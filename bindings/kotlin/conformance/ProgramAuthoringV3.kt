@@ -101,6 +101,18 @@ private fun verifyVisiblePairComparesFinalColorsOnTheirOwnSurfaces() {
             check(pair.distanceLower >= pair.minimum && pair.distanceUpper <= pair.maximum)
         }
         runtime.updateObserved(2uL, listOf(1u), ByteArray(6), 2u).use { check(it.state() == "unsatisfied") }
+        fun field(input: UInt, from: UByte, to: UByte) = ProgramGradientField(inputIndex = input,
+            stops = listOf(ProgramGradientStop(0.0, ProgramRgb8(from, from, from)),
+                ProgramGradientStop(1.0, ProgramRgb8(to, to, to))), coordinate = "time")
+        val fields = listOf(field(1u, 240u, 239u), field(0u, 0u, 1u))
+        runtime.updateGradientFields(3uL, ByteArray(6), fields).use { modeled ->
+            check(modeled.state() == "ready")
+            val reports = modeled.coordinateFieldAssessments()
+            check(reports.map { it.field.inputIndex } == listOf(0u, 1u))
+            check(reports.all { it.coordinateInputIndex == 0u && it.caseOffset == 0uL })
+            check(reports[0].field.witnesses.map { it.local.nominal.red.toInt() } == listOf(0, 1, 1))
+            check(reports[1].field.witnesses.map { it.local.nominal.red.toInt() } == listOf(240, 240, 239))
+        }
     }
 }
 
