@@ -1932,3 +1932,46 @@ fn better_worst_case_cannot_hide_worsening_another_declared_case() -> Result<(),
     );
     Ok(())
 }
+
+#[test]
+fn local_tone_reuses_only_certified_evidence_for_the_actual_ground() -> Result<(), String> {
+    use PointMeasurementPrecisionV1::{Refined, Screened};
+
+    let curve = ToneCurveV1::with_source(
+        ToneSourceV1::Backdrop,
+        vec![[0.0, 0.1], [0.5, 0.9], [1.0, 0.2]],
+    )
+    .map_err(fixture_error)?;
+    let resolve = |tone: &mut LocalToneV1, precision, light: f64, visits: &mut usize| {
+        tone.preferred_lightness::<Wcag22Srgb8V1>(precision, Some(&curve), || {
+            *visits += 1;
+            CertifiedScalarV1::exact(light)
+        })
+        .map(|value| value.bounds())
+        .map_err(fixture_error)
+    };
+    let mut fixed = LocalToneV1::IndependentBackdrop(None);
+    let mut visits = 0;
+    let first = resolve(&mut fixed, Screened, 0.25, &mut visits)?;
+    assert_eq!(resolve(&mut fixed, Screened, 0.25, &mut visits)?, first);
+    assert_eq!(visits, 1);
+    let refined = resolve(&mut fixed, Refined, 0.25, &mut visits)?;
+    assert_eq!(resolve(&mut fixed, Screened, 0.25, &mut visits)?, refined);
+    assert_eq!(visits, 2);
+    let mut parent = LocalToneV1::TupleBackdrop(None);
+    for light in [0.25, 0.75, 0.75, 0.5, 0.25] {
+        let expected = CertifiedScalarV1::exact(light)
+            .and_then(|v| v.map_tone(&curve))
+            .map_err(fixture_error)?;
+        assert_eq!(
+            resolve(&mut parent, Screened, light, &mut visits)?,
+            expected.bounds()
+        );
+    }
+    assert_eq!(
+        visits, 7,
+        "a selected parent's physical ground is read on every probe"
+    );
+    assert!(std::mem::size_of::<LocalToneV1>() <= std::mem::size_of::<[CertifiedScalarV1; 3]>());
+    Ok(())
+}
