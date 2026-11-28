@@ -127,7 +127,7 @@ sRGB. Для отображения передайте остановки рис
 
 ### Несколько градиентов в одной ревизии
 
-В Swift и Kotlin передайте в `updateGradientFields(revision, surfaces, fields)`
+В Swift и Kotlin начиная с native 0.11.0 передайте в `updateGradientFields(revision, surfaces, fields)`
 записи `ProgramGradientField(inputIndex, stops, coordinate)` в любом порядке.
 Одинаковое непустое имя `coordinate` означает, что в данной декларации поля
 читают одну нормированную позицию. Каждое поле без имени имеет собственную
