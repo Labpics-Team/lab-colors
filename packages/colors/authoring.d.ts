@@ -281,7 +281,7 @@ export type ColorViewUpdate<Name extends string = string, State extends Displaya
   | Readonly<{ state: "committed"; frame: InstalledColorFrame<Name, State> }>
   | Readonly<{ state: "rejected"; proposed: UnresolvedColorFrame | ModeledColorFrame<Name> }>;
 
-/** Несколько полей допустимы, когда каждая выбираемая компонента и каждое обязательное условие зависят максимум от одного поля. */
+/** Каждая выбираемая компонента и каждое условие могут читать несколько полей на одной координате с общими позициями остановок. */
 export type ColorContext = Readonly<Record<string, AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | null | undefined>>;
 
 export interface ColorAttachOptions {
