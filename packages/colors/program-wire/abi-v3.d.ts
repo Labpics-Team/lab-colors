@@ -20,7 +20,8 @@ export interface ProgramWireColorOptionsV3 {
   readonly appearance?: number;
   /** Anchor и identity относятся к source; visible-опору и maxChange Core выводит из reference occurrence. */
   readonly referenceAppearance?: number;
-  readonly tone?: Readonly<{from: number; curve: readonly (readonly [number, number])[]}>;
+  /** Без from читает подложку occurrence, указанного в appearance или referenceAppearance. */
+  readonly tone?: Readonly<{from?: number; curve: readonly (readonly [number, number])[]}>;
 }
 
 export interface ProgramWireAssignmentOptionsV3 {
@@ -51,5 +52,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
   /** Каждый computed target ровно один раз. Core выбирает целые физические компоненты;
    * порядок деклараций сохраняется только для совместимости implicit-reference компонентов. */
   compose(targets: readonly number[], options?: ProgramWireComposeOptionsV3): this;
+  /** Core совместно подбирает связанные применения с учётом физических подложек, включая адаптивные. */
+  composeReference(targets: readonly number[], reference: NonNullable<ProgramWireComposeOptionsV3["reference"]>): this;
   finish(): Uint8Array;
 }
