@@ -87,7 +87,7 @@ enum OklabPrecisionV1 {
 
 #[derive(Clone, Copy)]
 struct OklabCacheEntryV1 {
-    rgb: CertifiedRgbV1,
+    bounds: [[u128; 2]; 3],
     lab: [CertifiedScalarV1; 3],
     precision: OklabPrecisionV1,
 }
@@ -95,6 +95,9 @@ struct OklabCacheEntryV1 {
 // Sibling boxes share channel bounds and LMS endpoints. The exact input bits
 // identify a pure arithmetic operation; a collision only evicts its value.
 const TRANSFORM_SLOTS: usize = 32;
+// One session retains a bounded working set of complete RGB boxes across
+// roles and DFS siblings. Eviction affects only the cost of recomputation.
+const OKLAB_SLOTS: usize = 64;
 
 #[derive(Clone, Copy)]
 struct TransformEntry {
@@ -103,9 +106,10 @@ struct TransformEntry {
 }
 
 /// One bounded workspace for the entire Point session, independent of role
-/// and observation count. Only the canonical refined transform uses it.
+/// and observation count. A matching refined result also serves screening.
 pub(crate) struct PointTransformCache {
     entries: Vec<Option<TransformEntry>>,
+    labs: Vec<Option<OklabCacheEntryV1>>,
 }
 
 impl PointTransformCache {
@@ -113,10 +117,13 @@ impl PointTransformCache {
         let mut entries = Vec::new();
         entries.try_reserve_exact(2 * TRANSFORM_SLOTS)?;
         entries.resize(2 * TRANSFORM_SLOTS, None);
-        Ok(Self { entries })
+        let mut labs = Vec::new();
+        labs.try_reserve_exact(OKLAB_SLOTS)?;
+        labs.resize(OKLAB_SLOTS, None);
+        Ok(Self { entries, labs })
     }
 
-    fn evaluate(
+    fn cached_scalar(
         entries: &mut [Option<TransformEntry>],
         key: [u128; 2],
         compute: impl FnOnce() -> Result<CertifiedScalarV1, NumericUncertaintyV1>,
@@ -140,81 +147,58 @@ impl PointTransformCache {
         let (decodes, roots) = self.entries.split_at_mut(TRANSFORM_SLOTS);
         let mut linear = rgb.0;
         for channel in &mut linear {
-            *channel = Self::evaluate(decodes, channel.bounds(), || model::decode(*channel))?;
+            *channel = Self::cached_scalar(decodes, channel.bounds(), || model::decode(*channel))?;
         }
         model::oklab_from_linear(linear, |value| {
             value.root_with(|target| {
-                Self::evaluate(roots, [target.to_bits(), 0], || root_point(target, 3))
+                Self::cached_scalar(roots, [target.to_bits(), 0], || root_point(target, 3))
             })
         })
     }
-}
 
-/// Bounded memoization of the deterministic interval transform. Equal endpoint
-/// bits are valid function-input keys; they are never real-expression equality
-/// evidence. Two entries retain a source and its current visible appearance.
-#[derive(Default)]
-pub(crate) struct CertifiedOklabCacheV1 {
-    entries: [Option<OklabCacheEntryV1>; 2],
-    next: usize,
-}
-
-impl CertifiedOklabCacheV1 {
-    /// Always returns the unchanged binary128 calculation. Upgrade a matching
-    /// screened entry from its original encoded bounds, never from coarse Lab.
+    /// Refine the original encoded endpoints even after a screening hit.
     pub(crate) fn evaluate(
         &mut self,
         rgb: CertifiedRgbV1,
-        transforms: &mut PointTransformCache,
     ) -> Result<[CertifiedScalarV1; 3], NumericUncertaintyV1> {
-        self.evaluate_with_precision(rgb, transforms, OklabPrecisionV1::Refined)
+        self.evaluate_with_precision(rgb, OklabPrecisionV1::Refined)
     }
 
-    /// Filtering enclosure only. A caller that cannot decide from its bounds
-    /// must refine both operands, including region-pruning comparisons.
+    /// A matching refined enclosure also satisfies this filter.
     pub(crate) fn evaluate_screened(
         &mut self,
         rgb: CertifiedRgbV1,
-        transforms: &mut PointTransformCache,
     ) -> Result<[CertifiedScalarV1; 3], NumericUncertaintyV1> {
-        self.evaluate_with_precision(rgb, transforms, OklabPrecisionV1::Screened)
+        self.evaluate_with_precision(rgb, OklabPrecisionV1::Screened)
     }
 
     fn evaluate_with_precision(
         &mut self,
         rgb: CertifiedRgbV1,
-        transforms: &mut PointTransformCache,
         requested: OklabPrecisionV1,
     ) -> Result<[CertifiedScalarV1; 3], NumericUncertaintyV1> {
-        let existing = self.entries.iter().enumerate().find_map(|(index, entry)| {
-            let entry = entry.as_ref()?;
-            entry
-                .rgb
-                .0
-                .iter()
-                .zip(rgb.0)
-                .all(|(&a, b)| a.bounds() == b.bounds())
-                .then_some((index, entry))
-        });
-        if let Some((_, entry)) = existing.filter(|(_, entry)| {
-            requested == OklabPrecisionV1::Screened || entry.precision == OklabPrecisionV1::Refined
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let bounds = rgb.0.map(CertifiedScalarV1::bounds);
+        let mut hasher = DefaultHasher::new();
+        bounds.hash(&mut hasher);
+        let slot = hasher.finish() as usize % OKLAB_SLOTS;
+        if let Some(entry) = self.labs[slot].as_ref().filter(|entry| {
+            entry.bounds == bounds
+                && (requested == OklabPrecisionV1::Screened
+                    || entry.precision == OklabPrecisionV1::Refined)
         }) {
             return Ok(entry.lab);
         }
         let (lab, precision) = if requested == OklabPrecisionV1::Screened {
             match screening::oklab(rgb) {
                 Ok(lab) => (lab, OklabPrecisionV1::Screened),
-                Err(_) => (transforms.oklab(rgb)?, OklabPrecisionV1::Refined),
+                Err(_) => (self.oklab(rgb)?, OklabPrecisionV1::Refined),
             }
         } else {
-            (transforms.oklab(rgb)?, OklabPrecisionV1::Refined)
+            (self.oklab(rgb)?, OklabPrecisionV1::Refined)
         };
-        let index = existing.map_or(self.next, |(index, _)| index);
-        if existing.is_none() {
-            self.next ^= 1;
-        }
-        self.entries[index] = Some(OklabCacheEntryV1 {
-            rgb,
+        self.labs[slot] = Some(OklabCacheEntryV1 {
+            bounds,
             lab,
             precision,
         });

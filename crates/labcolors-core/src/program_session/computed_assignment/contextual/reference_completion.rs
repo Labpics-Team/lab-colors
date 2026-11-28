@@ -103,13 +103,12 @@ pub(super) enum PointMeasurementV1 {
 impl PointMeasurementPrecisionV1 {
     fn oklab(
         self,
-        cache: &mut crate::certified_numeric::CertifiedOklabCacheV1,
         transforms: &mut crate::certified_numeric::PointTransformCache,
         rgb: CertifiedRgbV1,
     ) -> Result<[CertifiedScalarV1; 3], NumericUncertaintyV1> {
         match self {
-            Self::Screened => cache.evaluate_screened(rgb, transforms),
-            Self::Refined => cache.evaluate(rgb, transforms),
+            Self::Screened => transforms.evaluate_screened(rgb),
+            Self::Refined => transforms.evaluate(rgb),
         }
     }
 }
@@ -132,7 +131,6 @@ struct UseV1 {
     preferred: Vec<[CertifiedScalarV1; 3]>,
     local_preferred: Vec<[CertifiedScalarV1; 3]>,
     reference: Option<ReferenceFactsV1>,
-    point_lab_cache: crate::certified_numeric::CertifiedOklabCacheV1,
 }
 
 struct PreferenceMeasurementV1 {
@@ -532,7 +530,6 @@ impl ReferenceCompletionStorageV1 {
                 preferred: Vec::new(),
                 local_preferred: Vec::new(),
                 reference: references[index],
-                point_lab_cache: crate::certified_numeric::CertifiedOklabCacheV1::default(),
             });
         }
         Ok(Self {
@@ -808,7 +805,6 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                 }
                 let (lo, hi) = bounds(local);
                 let lab = precision.oklab(
-                    &mut self.scratch.uses[target].point_lab_cache,
                     &mut self.scratch.point_transforms,
                     CertifiedRgbV1::from_encoded_bounds(lo, hi)?,
                 )?;
@@ -863,7 +859,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
             for variable in 0..component.point_variable_count() {
                 let local = component.point_variable(variable);
                 let target = component.targets[local];
-                let usage = &mut self.scratch.uses[target];
+                let usage = &self.scratch.uses[target];
                 if usage.point_anchor.is_none() {
                     if local_case == 0 {
                         primary.push(CertifiedScalarV1::exact(0.0)?);
@@ -883,11 +879,8 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                                 PointMeasurementPrecisionV1::Screened
                             }
                         };
-                        let ground = precision.oklab(
-                            &mut usage.point_lab_cache,
-                            &mut self.scratch.point_transforms,
-                            appearance.backdrop?,
-                        )?;
+                        let ground = precision
+                            .oklab(&mut self.scratch.point_transforms, appearance.backdrop?)?;
                         preferred[0] = ground[0].map_tone(curve)?;
                     }
                     appearance.visible?
@@ -900,11 +893,8 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                         visible_rgb.region_loss_witness(preferred)?
                     }
                     PointMeasurementV1::Profile(precision) => {
-                        let visible = precision.oklab(
-                            &mut usage.point_lab_cache,
-                            &mut self.scratch.point_transforms,
-                            visible_rgb,
-                        )?;
+                        let visible =
+                            precision.oklab(&mut self.scratch.point_transforms, visible_rgb)?;
                         source_distance_squared(visible, preferred)?
                     }
                 };
