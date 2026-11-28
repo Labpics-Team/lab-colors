@@ -246,7 +246,7 @@ fn declared_field_keeps_exact_interior_tie_coordinate_and_complete_regions() {
         );
         assert_eq!(observation.provenance(case), Some([].as_slice()));
         for cell in field
-            .cells(case)
+            .single_input_cells(case)
             .expect("each admitted physical case has coordinate cells")
         {
             regions += 1;
@@ -264,7 +264,7 @@ fn declared_field_keeps_exact_interior_tie_coordinate_and_complete_regions() {
     }
     assert_eq!(regions, 513);
     assert_eq!(tie, Some([128, 128, 0]));
-    assert!(field.cells(511).is_none());
+    assert!(field.single_input_cells(511).is_none());
     assert!(observation.physical_values(511).is_none());
 }
 
@@ -330,7 +330,7 @@ fn constant_declared_field_is_not_collapsed_into_a_finite_observation() {
     let regions: Vec<_> = observation
         .declared_field()
         .expect("constant field remains a declared context")
-        .cells(0)
+        .single_input_cells(0)
         .expect("a constant field has cells for its single physical case")
         .iter()
         .map(|cell| cell.local.region())
@@ -413,7 +413,7 @@ fn retained_field_descriptor_coordinates_and_constants_survive_pool_reuse() {
     let cells = old
         .declared_field()
         .expect("declared admission retains its field descriptor")
-        .cells(0)
+        .single_input_cells(0)
         .expect("the retained first physical case has coordinate cells")
         .to_vec();
     for revision in 2..8 {
@@ -431,7 +431,7 @@ fn retained_field_descriptor_coordinates_and_constants_survive_pool_reuse() {
         assert_eq!(
             old.declared_field()
                 .expect("declared admission retains its field descriptor")
-                .cells(0)
+                .single_input_cells(0)
                 .expect("the retained first physical case has coordinate cells"),
             cells
         );

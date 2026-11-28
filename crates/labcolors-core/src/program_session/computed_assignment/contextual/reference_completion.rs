@@ -555,18 +555,7 @@ impl ReferenceCompletionStorageV1 {
             return Err(Error::<E>::RequiresComputedTargets);
         };
         if let Some(field) = observation.declared_field() {
-            let mut inputs = reserve::<_, E>(field.fields().len())?;
-            for input in field.fields() {
-                inputs.push(
-                    u32::try_from(input.varying_input_index())
-                        .map_err(|_| Error::<E>::UnsupportedDeclaredField)?,
-                );
-            }
-            // Marginal supports cover the product exactly only when every
-            // component/factor reads at most one varying input. Check the same
-            // compiler proof used at public field admission, including fixed
-            // and report-only factors, before interpreting a full proposal.
-            if !selection.accepts_independent_fields(&inputs) {
+            if !selection.accepts_field_coordinates(|input| field.coordinate_for(input)) {
                 return Err(Error::<E>::UnsupportedDeclaredField);
             }
         }

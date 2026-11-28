@@ -709,37 +709,25 @@ pub(super) struct ComputedSelectionV1 {
 }
 
 impl ComputedSelectionV1 {
-    /// Each independently selected component, and each hard factor including
-    /// fixed-only constraints, must read at most one varying physical input.
-    pub(super) fn accepts_independent_fields(&self, fields: &[u32]) -> bool {
-        let include = |first: &mut Option<usize>, inputs: &[usize]| {
-            for &input in inputs {
-                if fields.binary_search(&(input as u32)).is_ok() {
-                    match *first {
-                        None => *first = Some(input),
-                        Some(previous) if previous == input => {}
-                        Some(_) => return false,
-                    }
-                }
-            }
-            true
+    /// Marginals of different axes are sufficient exactly when each component
+    /// and factor reads at most one axis. Its members vary together by construction.
+    pub(super) fn accepts_field_coordinates(
+        &self,
+        coordinate: impl Fn(usize) -> Option<usize>,
+    ) -> bool {
+        let one_axis = |inputs: &[usize]| {
+            let mut varying = inputs.iter().filter_map(|&input| coordinate(input));
+            let first = varying.next();
+            varying.all(|axis| Some(axis) == first)
         };
-        for component in &self.components {
-            if !include(&mut None, &component.inputs) {
-                return false;
-            }
-        }
-        for factor in &self.factors {
-            if !include(&mut None, &factor.inputs) {
-                return false;
-            }
-        }
-        for factor in &self.report_only_factors {
-            if !include(&mut None, &factor.inputs) {
-                return false;
-            }
-        }
-        true
+        self.components
+            .iter()
+            .all(|component| one_axis(&component.inputs))
+            && self
+                .factors
+                .iter()
+                .chain(&*self.report_only_factors)
+                .all(|factor| one_axis(&factor.inputs))
     }
 }
 

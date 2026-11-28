@@ -2097,6 +2097,9 @@ impl ProgramSessionV1 {
 
 fn map_runtime_update_error(error: crate::program::UpdateErrorV1) -> ProgramRuntimeErrorV1 {
     match error {
+        crate::program::UpdateErrorV1::FieldCoordinatePartitionUnsupported => {
+            ProgramRuntimeErrorV1::FieldCorrelationRequired
+        }
         crate::program::UpdateErrorV1::ResourceExhausted { .. } => {
             ProgramRuntimeErrorV1::ResourceExhausted
         }
