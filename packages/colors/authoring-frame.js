@@ -79,7 +79,7 @@ export function parseColorContext(graph, values) {
     rgb.set(Array.isArray(copied) ? copied : copied.from ?? copied.stops[0].color, index * 3);
     colors.push(Object.freeze({ name, value: copied, css: cssContextValue(copied) }));
   }
-  return { rgb, colors: Object.freeze(colors), unknown: Object.freeze(unknown), field: fields[0], fields: Object.freeze(fields) };
+  return { rgb, colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields) };
 }
 
 /** Transport only. Core derives physical cases and selects one assignment. */
@@ -115,7 +115,7 @@ export function updateColorField(runtime, revision, context, accept) {
       throw error;
     }
   }
-  const { inputIndex, descriptor } = context.field;
+  const [{ inputIndex, descriptor }] = context.fields;
   const args = [revision, context.rgb, inputIndex];
   if (descriptor.kind === "affine-srgb8") {
     args.push(new Uint8Array(descriptor.from), new Uint8Array(descriptor.to));
@@ -156,7 +156,7 @@ function copiedContext(context) {
 }
 
 function declaredContext(context) {
-  return context.field === undefined ? {} : { context: copiedContext(context) };
+  return context.fields.length === 0 ? {} : { context: copiedContext(context) };
 }
 
 export function unknownColorFrame(revision, inputs, context) {
@@ -166,8 +166,8 @@ export function unknownColorFrame(revision, inputs, context) {
 }
 
 function copyFieldAssessment(snapshot, context) {
-  if (context.field === undefined) return undefined;
-  if (context.fields.length === 1) return copyInputField(snapshot.fieldAssessment?.(), context.field);
+  if (context.fields.length === 0) return undefined;
+  if (context.fields.length === 1) return copyInputField(snapshot.fieldAssessment?.(), context.fields[0]);
   const reports = snapshot.fieldAssessments();
   if (reports.length !== context.fields.length) authoringError("resolution.field", "Core omitted a declared field", "color_core_contract");
   const fields = Object.freeze(context.fields.map((field, i) => copyInputField(reports[i], field)));
@@ -269,7 +269,7 @@ const scenario = new Uint32Array([1]);
 
 export function updateColorSnapshot(runtime, graph, context, revision) {
   if (context.unknown.length > 0) return runtime.updateUnknown(revision, 1);
-  if (context.field === undefined) return runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length);
+  if (context.fields.length === 0) return runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length);
   return updateColorField(runtime, revision, context);
 }
 

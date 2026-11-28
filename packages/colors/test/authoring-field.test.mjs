@@ -32,12 +32,12 @@ test("affine admission copies one descriptor and constants without expanding use
   field.from[0] = 99;
   field.to[0] = 255;
   field.kind = "changed";
-  assert.deepEqual(context.field, { inputIndex: 0, name: "canvas", descriptor: descriptor() });
+  assert.deepEqual(context.fields, [{ inputIndex: 0, name: "canvas", descriptor: descriptor() }]);
   assert.deepEqual([...context.rgb], [0, 0, 0, 255, 255, 255]);
   assert.equal(context.rgb.length, graph.inputs.length * 3);
-  assert.equal(Object.isFrozen(context.field.descriptor), true);
-  assert.equal(Object.isFrozen(context.field.descriptor.from), true);
-  assert.equal(Object.isFrozen(context.field.descriptor.to), true);
+  assert.equal(Object.isFrozen(context.fields[0].descriptor), true);
+  assert.equal(Object.isFrozen(context.fields[0].descriptor.from), true);
+  assert.equal(Object.isFrozen(context.fields[0].descriptor.to), true);
   assert.deepEqual(context.unknown, []);
 });
 
