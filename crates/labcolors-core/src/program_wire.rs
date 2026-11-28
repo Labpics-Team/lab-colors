@@ -830,7 +830,7 @@ impl ProgramSnapshotV1 {
         }
     }
 
-    /// Per-input coverage with coordinates local to each independent source.
+    /// Per-input coverage. Witnesses of one coordinate group share a local case index.
     pub fn field_assessments(&self) -> &[ProgramFieldAssessmentV1] {
         &self.field_assessment
     }

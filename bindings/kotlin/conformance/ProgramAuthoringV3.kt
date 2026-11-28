@@ -102,7 +102,11 @@ private fun verifyVisiblePairComparesFinalColorsOnTheirOwnSurfaces() {
             check(pair.left == ProgramRgb8(0u, 0u, 0u) && pair.right == ProgramRgb8(100u, 100u, 100u))
             check(pair.distanceLower >= pair.minimum && pair.distanceUpper <= pair.maximum)
         }
-        runtime.updateObserved(2uL, listOf(1u), ByteArray(6), 2u).use { check(it.state() == "unsatisfied") }
+        fun failure(snapshot: ProgramSnapshot) = requireNotNull(snapshot.diagnostics()?.witness)
+            .violations.filterIsInstance<ProgramDiagnostic.HardConstraint>().first()
+        runtime.updateObserved(2uL, listOf(1u), ByteArray(6), 2u).use {
+            check(it.state() == "unsatisfied" && failure(it).fieldCase == null)
+        }
         fun field(input: UInt, from: UByte, to: UByte) = ProgramGradientField(inputIndex = input,
             stops = listOf(ProgramGradientStop(0.0, ProgramRgb8(from, from, from)),
                 ProgramGradientStop(1.0, ProgramRgb8(to, to, to))), coordinate = "time")
@@ -114,6 +118,14 @@ private fun verifyVisiblePairComparesFinalColorsOnTheirOwnSurfaces() {
             check(reports.all { it.coordinateInputIndex == 0u && it.caseOffset == 0uL })
             check(reports[0].field.witnesses.map { it.local.nominal.red.toInt() } == listOf(0, 1, 1))
             check(reports[1].field.witnesses.map { it.local.nominal.red.toInt() } == listOf(240, 240, 239))
+        }
+        runtime.updateGradientFields(4uL, ByteArray(6), listOf(field(0u, 64u, 65u), field(1u, 65u, 64u))).use {
+            check(it.state() == "unsatisfied")
+            val origin = requireNotNull(failure(it).fieldCase)
+            val group = it.coordinateFieldAssessments().filter { row -> row.coordinateInputIndex.toULong() == origin.inputIndex }
+            check(group.size == 2)
+            val witnesses = group.map { row -> row.field.witnesses[origin.caseIndex.toInt()].local }
+            check(witnesses[0].numerator == witnesses[1].numerator && witnesses[0].denominator == witnesses[1].denominator)
         }
     }
 }
