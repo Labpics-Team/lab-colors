@@ -1995,6 +1995,10 @@ impl DraftV1 {
         self.inner.set_assignment(order);
     }
 
+    pub(crate) fn set_reference_composition(&mut self, targets: Vec<TargetId>) {
+        self.inner.set_reference_composition(targets);
+    }
+
     pub(crate) fn set_composition(&mut self, legacy_reference_order: Vec<TargetId>) {
         self.inner.set_composition(legacy_reference_order);
     }
@@ -2134,6 +2138,10 @@ impl OwnerV1 {
                 conflict_cells,
             })
             .ok_or(EvidenceBoundsErrorV1::CardinalityOverflow)
+    }
+
+    pub(crate) fn accepts_independent_fields(&self, inputs: &[u32]) -> bool {
+        self.compiled.accepts_independent_fields(inputs)
     }
 
     /// Число значений Surface в каждом schema-ordered сценарии.
