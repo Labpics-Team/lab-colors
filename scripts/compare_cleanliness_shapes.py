@@ -1,8 +1,10 @@
-"""Reproduce the printed Clean–Dirty comparisons when one geometry is held out.
+"""Reproduce the published Clean–Dirty comparisons with one study shape held out.
 
-Run with the public You dissertation PDF (ed. 2012), Python 3, NumPy and PyMuPDF.
-Figure 3.9 identifies the six diagrams. Table 3.6 and appendix pp. 66–74 identify
-the paints, reported area ratios and observed category estimates. No diagram is exported.
+Run with the official You 2012 thesis PDF, Python 3, NumPy and PyMuPDF.
+Figure 3.9 shows one rectangle and five women's garment silhouettes. The
+similarity proxy uses all dark drawing pixels, including internal lines.
+Table 3.6 and appendix pp. 66–74 provide paint labels, area fractions and
+group-level category estimates. No PDF or drawing is exported.
 """
 
 import argparse
@@ -18,11 +20,13 @@ import numpy as np
 import pymupdf
 
 
-SOURCE = "https://unist.dcollection.net/common/orgView/000001230505"
+SOURCE_RECORD = "https://scholarworks.unist.ac.kr/handle/201301/1117"
+PDF_SOURCE = "https://unist.dcollection.net/common/orgView/000001230505"
 PDF_SHA256 = "80bf8f6e4bf0d4ba1337cadae2cafd237a763815d5800f0c59b6977bd014d877"
-SHAPES = ("Rectangle", "shape(a)", "shape(b)", "shape(c)", "shape(d)", "shape(e)")
+STUDY_SHAPES = ("Rectangle", "shape(a)", "shape(b)", "shape(c)", "shape(d)", "shape(e)")
 GROUPS = ("Male", "Female")
-# These pair labels are inconsistent across Table 3.6 and the appendix's single-color rows.
+# Pair rows use these labels while corresponding single-color rows use 6P3/4 and 5PB5/8.
+# Keep the full label-matched analysis and offer an explicit strict subset.
 AMBIGUOUS_PAIR_PAINTS = {"5P3/4", "5PB3/2"}
 ROW = re.compile(r"^(Rectangle|shape\([a-e]\))\s+Pair\s+(.+?)\s+([01]\.\d{3})\s+(.+)$")
 PAINT = re.compile(r"N\d+|\d+(?:YR|BG|PB|R|Y|P)\s*\d+/\d+")
@@ -47,13 +51,14 @@ def read_observations(document):
             key = shape, group, tuple(labels)
             if key in rows:
                 raise ValueError(f"Repeated source row {key}")
-            # Exact integer units of the four printed decimal places, column clean/dirty.
+            # The published 11-scale order places Clean–Dirty fourth (zero-based index 3).
+            # Keep the four printed decimals as integer units so rounding is explicit.
             rows[key] = ratio, int(Decimal(values[3]) * 10_000)
     palettes = sorted({pair for _, _, pair in rows})
-    if len(palettes) != 20 or len(rows) != len(palettes) * len(SHAPES) * len(GROUPS):
+    if len(palettes) != 20 or len(rows) != len(palettes) * len(STUDY_SHAPES) * len(GROUPS):
         raise ValueError("The 20 printed pairs were not recovered for every shape and group")
     ratios = {}
-    for shape in SHAPES:
+    for shape in STUDY_SHAPES:
         printed = {rows[shape, group, p][0] for group in GROUPS for p in palettes}
         if len(printed) != 1:
             raise ValueError(f"Inconsistent printed areas for {shape}")
@@ -62,7 +67,7 @@ def read_observations(document):
 
 
 def normalized_ink(gray):
-    # Otsu separation of the drawing from the page, without altering aspect ratio.
+    # Otsu retains every dark pixel in the drawing, including internal lines.
     histogram = np.bincount(gray.ravel(), minlength=256).astype(float)
     counts = histogram.cumsum()
     sums = (histogram * np.arange(256)).cumsum()
@@ -79,12 +84,12 @@ def normalized_ink(gray):
     return np.unique(np.rint(centered * (94 / extent)).astype(np.int16), axis=0)
 
 
-def printed_contours(page):
+def printed_ink_fields(page):
     words = page.get_text("words")
-    # Captions locate the public drawings; prediction receives only ink coordinates.
-    labels = sorted((w for w in words if w[4] in {"rectangle", *SHAPES[1:]} and w[1] < 155),
+    # Captions locate the six study drawings; retain the complete dark-ink field.
+    labels = sorted((w for w in words if w[4] in {"rectangle", *STUDY_SHAPES[1:]} and w[1] < 155),
                     key=lambda w: w[0])
-    if len(labels) != len(SHAPES):
+    if len(labels) != len(STUDY_SHAPES):
         raise ValueError("Figure 3.9 labels were not located")
     centers = [(w[0] + w[2]) / 2 for w in labels]
     limits = ([centers[0] - (centers[1] - centers[0]) / 2]
@@ -103,8 +108,8 @@ def printed_contours(page):
     return result
 
 
-def contour_distance(a, b):
-    """Average of both directed mean nearest-ink-point distances (Euclidean)."""
+def ink_field_distance(a, b):
+    """Symmetric mean nearest-ink-point distance over normalized drawing ink."""
     b_min = np.full(len(b), np.inf)
     a_sum = 0.0
     for start in range(0, len(a), 128):
@@ -141,30 +146,30 @@ def outcome(prediction, gaps):
     return "both_profiles_higher" if min(signs) > 0 else "unresolved"
 
 
-def audit(samples, ratios, clouds):
+def audit(samples, ratios, ink_fields):
     folds, shared, details = {}, defaultdict(lambda: defaultdict(Counter)), []
-    for shape, query in clouds.items():
-        train = [s for s in SHAPES if s != shape]
-        distances = {s: contour_distance(query, clouds[s]) for s in train}
+    for shape, query in ink_fields.items():
+        train = [s for s in STUDY_SHAPES if s != shape]
+        distances = {s: ink_field_distance(query, ink_fields[s]) for s in train}
         nearest = [s for s in train if distances[s] == min(distances.values())]
         same_ratio = [s for s in train if ratios[s] == ratios[shape]]
         counts = defaultdict(Counter)
         for (a, b), gaps in samples.items():
             training = {s: gaps[s] for s in train}
-            predictions = {"outline": transfer(training, nearest),
-                           "ratio": transfer(training, same_ratio),
+            predictions = {"nearest_ink_field": transfer(training, nearest),
+                           "same_ratio_unanimity": transfer(training, same_ratio),
                            "all_other_shapes": transfer(training, train),
                            "majority": transfer(training, train, majority=True)}
             judged = {k: outcome(p, gaps[shape]) for k, p in predictions.items()}
             for key, result in judged.items():
                 counts[key][result] += 1
-            for control in ("ratio", "majority"):
-                if predictions["outline"] and predictions[control]:
-                    shared[control]["outline"][judged["outline"]] += 1
+            for control in ("same_ratio_unanimity", "majority"):
+                if predictions["nearest_ink_field"] and predictions[control]:
+                    shared[control]["nearest_ink_field"][judged["nearest_ink_field"]] += 1
                     shared[control]["control"][judged[control]] += 1
             details.append({"held": shape, "a": a, "b": b, "B_minus_A_in_1e-4": gaps[shape],
                             "direction_to_B": predictions})
-        folds[shape] = {"nearest": nearest, "counts": counts}
+        folds[shape] = {"nearest_ink_field": nearest, "counts": counts}
     return folds, shared, details
 
 
@@ -205,21 +210,39 @@ def main():
     args = cli.parse_args()
     raw = args.pdf.read_bytes()
     if hashlib.sha256(raw).hexdigest() != PDF_SHA256:
-        raise ValueError(f"Expected the You 2012 edition from {SOURCE}, SHA-256 {PDF_SHA256}")
+        raise ValueError(
+            f"Expected the official You 2012 thesis PDF from {PDF_SOURCE} "
+            f"(record {SOURCE_RECORD}), SHA-256 {PDF_SHA256}"
+        )
     with pymupdf.open(stream=raw, filetype="pdf") as document:
         rows, printed_palettes, ratios = read_observations(document)
-        clouds = printed_contours(document[39])
+        ink_fields = printed_ink_fields(document[39])
     palettes = printed_palettes
     if args.exclude_ambiguous_paints:
         palettes = [p for p in printed_palettes if AMBIGUOUS_PAIR_PAINTS.isdisjoint(p)]
-    samples = {(a, b): {s: [rows[s, g, b][1] - rows[s, g, a][1] for g in GROUPS] for s in SHAPES}
+    samples = {(a, b): {s: [rows[s, g, b][1] - rows[s, g, a][1] for g in GROUPS] for s in STUDY_SHAPES}
                for a, b in combinations(palettes, 2) if sum(x != y for x, y in zip(a, b)) == 1}
-    folds, common, details = audit(samples, ratios, clouds)
-    report = {"source": SOURCE, "pdf_sha256": PDF_SHA256, "geometry_count": len(SHAPES),
-              "printed_pairs": len(printed_palettes), "included_pairs": len(palettes),
-              "ambiguous_pair_paints": sorted(AMBIGUOUS_PAIR_PAINTS),
-              "single_slot_replacements": len(samples), "printed_fractions": ratios, "folds": folds,
-              "on_common_decisions": common, "geometry_blind_bounds": blind_limits(samples, ratios)}
+    folds, common, details = audit(samples, ratios, ink_fields)
+    report = {
+        "source_record": SOURCE_RECORD,
+        "pdf_source": PDF_SOURCE,
+        "pdf_sha256": PDF_SHA256,
+        "study_shapes": STUDY_SHAPES,
+        "study_shape_count": len(STUDY_SHAPES),
+        "distance_metric": "symmetric mean nearest-ink-point distance over normalized figure ink",
+        "nearest_rule": "direction transferred from the nearest ink field",
+        "same_ratio_rule": "unanimity across training shapes with the same printed area fraction",
+        "all_other_shapes_rule": "unanimity across all other study shapes",
+        "majority_rule": "per-group majority, requiring both group directions to agree",
+        "printed_pairs": len(printed_palettes),
+        "included_pairs": len(palettes),
+        "ambiguous_pair_paints": sorted(AMBIGUOUS_PAIR_PAINTS),
+        "single_slot_replacements": len(samples),
+        "printed_fractions": ratios,
+        "folds": folds,
+        "on_common_decisions": common,
+        "shape_blind_bounds": blind_limits(samples, ratios),
+    }
     if args.details:
         report["held_out_predictions"] = details
     print(json.dumps(report, indent=2))
