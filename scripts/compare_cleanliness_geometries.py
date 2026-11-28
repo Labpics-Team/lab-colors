@@ -22,6 +22,8 @@ SOURCE = "https://unist.dcollection.net/common/orgView/000001230505"
 PDF_SHA256 = "80bf8f6e4bf0d4ba1337cadae2cafd237a763815d5800f0c59b6977bd014d877"
 SHAPES = ("Rectangle", "shape(a)", "shape(b)", "shape(c)", "shape(d)", "shape(e)")
 GROUPS = ("Male", "Female")
+# These pair labels are inconsistent across Table 3.6 and the appendix's single-color rows.
+AMBIGUOUS_PAIR_PAINTS = {"5P3/4", "5PB3/2"}
 ROW = re.compile(r"^(Rectangle|shape\([a-e]\))\s+Pair\s+(.+?)\s+([01]\.\d{3})\s+(.+)$")
 PAINT = re.compile(r"N\d+|\d+(?:YR|BG|PB|R|Y|P)\s*\d+/\d+")
 
@@ -42,17 +44,14 @@ def read_observations(document):
             values = values.split()
             if len(labels) != 2 or len(values) != 11:
                 raise ValueError("Unexpected appendix row")
-            # Table 3.6 and appendix disagree on these two blue identities.
-            if set(labels) & {"5P3/4", "6P3/4", "5PB3/2", "5PB5/8"}:
-                continue
             key = shape, group, tuple(labels)
             if key in rows:
                 raise ValueError(f"Repeated source row {key}")
             # Exact integer units of the four printed decimal places, column clean/dirty.
             rows[key] = ratio, int(Decimal(values[3]) * 10_000)
     palettes = sorted({pair for _, _, pair in rows})
-    if len(palettes) != 12 or len(rows) != len(palettes) * len(SHAPES) * len(GROUPS):
-        raise ValueError("The complete, unambiguous table was not recovered")
+    if len(palettes) != 20 or len(rows) != len(palettes) * len(SHAPES) * len(GROUPS):
+        raise ValueError("The 20 printed pairs were not recovered for every shape and group")
     ratios = {}
     for shape in SHAPES:
         printed = {rows[shape, group, p][0] for group in GROUPS for p in palettes}
@@ -76,7 +75,7 @@ def normalized_ink(gray):
     cloud = np.argwhere(gray <= np.argmax(between))
     extent = np.ptp(cloud, axis=0).max()
     centered = cloud - (cloud.min(axis=0) + cloud.max(axis=0)) / 2
-    # Primary comparison uses a common 96-cell square, one-cell border.
+    # The longest side spans 94 coordinate units before rounding to the common grid.
     return np.unique(np.rint(centered * (94 / extent)).astype(np.int16), axis=0)
 
 
@@ -154,6 +153,7 @@ def audit(samples, ratios, clouds):
             training = {s: gaps[s] for s in train}
             predictions = {"outline": transfer(training, nearest),
                            "ratio": transfer(training, same_ratio),
+                           "all_other_shapes": transfer(training, train),
                            "majority": transfer(training, train, majority=True)}
             judged = {k: outcome(p, gaps[shape]) for k, p in predictions.items()}
             for key, result in judged.items():
@@ -170,8 +170,11 @@ def audit(samples, ratios, clouds):
 
 def blind_limits(samples, ratios):
     lower = coverage = decisive_lower = mixed = unresolved = 0
-    reversals = []
+    reversals, consistent = [], []
     for (a, b), gaps in samples.items():
+        sign = agree(direction(v) for row in gaps.values() for v in row)
+        if sign:
+            consistent.append({"a": a, "b": b, "direction_to_b": sign})
         for ratio in sorted(set(ratios.values())):
             group = {s: [direction(v) for v in row] for s, row in gaps.items() if ratios[s] == ratio}
             up = [s for s, signs in group.items() if min(signs) > 0]
@@ -189,24 +192,32 @@ def blind_limits(samples, ratios):
                                   "both_higher_for_a": down})
     return {"forced_minimum_lower_profile_cases": lower, "conflicting_profiles": mixed,
             "minimum_errors_on_unanimous_profiles": decisive_lower, "rounding_unresolved": unresolved,
-            "maximum_cases_with_both_profiles_higher_everywhere": coverage, "reversals": reversals}
+            "maximum_cases_with_both_profiles_higher_everywhere": coverage, "reversals": reversals,
+            "same_direction_on_all_observed_shapes": consistent}
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("pdf", type=Path)
+    cli.add_argument("--exclude-ambiguous-paints", action="store_true",
+                     help="restrict comparisons to pairs whose paint labels agree across the source")
     cli.add_argument("--details", action="store_true", help="include all held-out predictions and gaps")
     args = cli.parse_args()
     raw = args.pdf.read_bytes()
     if hashlib.sha256(raw).hexdigest() != PDF_SHA256:
         raise ValueError(f"Expected the You 2012 edition from {SOURCE}, SHA-256 {PDF_SHA256}")
     with pymupdf.open(stream=raw, filetype="pdf") as document:
-        rows, palettes, ratios = read_observations(document)
+        rows, printed_palettes, ratios = read_observations(document)
         clouds = printed_contours(document[39])
+    palettes = printed_palettes
+    if args.exclude_ambiguous_paints:
+        palettes = [p for p in printed_palettes if AMBIGUOUS_PAIR_PAINTS.isdisjoint(p)]
     samples = {(a, b): {s: [rows[s, g, b][1] - rows[s, g, a][1] for g in GROUPS] for s in SHAPES}
                for a, b in combinations(palettes, 2) if sum(x != y for x, y in zip(a, b)) == 1}
     folds, common, details = audit(samples, ratios, clouds)
     report = {"source": SOURCE, "pdf_sha256": PDF_SHA256, "geometry_count": len(SHAPES),
+              "printed_pairs": len(printed_palettes), "included_pairs": len(palettes),
+              "ambiguous_pair_paints": sorted(AMBIGUOUS_PAIR_PAINTS),
               "single_slot_replacements": len(samples), "printed_fractions": ratios, "folds": folds,
               "on_common_decisions": common, "geometry_blind_bounds": blind_limits(samples, ratios)}
     if args.details:
