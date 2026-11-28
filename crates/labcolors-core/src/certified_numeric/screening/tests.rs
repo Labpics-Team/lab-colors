@@ -1,4 +1,4 @@
-use super::super::{CertifiedOklabCacheV1, source_distance_squared};
+use super::super::source_distance_squared;
 use super::*;
 use crate::composition::AdmittedOpacityV1;
 
@@ -182,32 +182,29 @@ fn screening_does_not_turn_overlap_into_an_order_or_rounding_cell()
 #[test]
 fn memoization_upgrades_screened_values_and_fallback_uses_original_rgb()
 -> Result<(), NumericUncertaintyV1> {
-    let mut cache = CertifiedOklabCacheV1::default();
     let mut transforms =
         crate::certified_numeric::PointTransformCache::new().expect("bounded test workspace");
     let rgb = CertifiedRgbV1::from_encoded([49.0, 85.0, 190.0])?;
-    let screened = cache
-        .evaluate_screened(rgb, &mut transforms)?
+    let screened = transforms
+        .evaluate_screened(rgb)?
         .map(CertifiedScalarV1::bounds);
     let refined = rgb.oklab()?.map(CertifiedScalarV1::bounds);
     assert_ne!(screened, refined);
     assert_eq!(
-        cache
-            .evaluate(rgb, &mut transforms)?
-            .map(CertifiedScalarV1::bounds),
+        transforms.evaluate(rgb)?.map(CertifiedScalarV1::bounds),
         refined
     );
     assert_eq!(
-        cache
-            .evaluate_screened(rgb, &mut transforms)?
+        transforms
+            .evaluate_screened(rgb)?
             .map(CertifiedScalarV1::bounds),
         refined
     );
     let tiny = CertifiedRgbV1::from_encoded([f64::from_bits(1); 3])?;
     assert!(oklab(tiny).is_err());
     assert_eq!(
-        cache
-            .evaluate_screened(tiny, &mut transforms)?
+        transforms
+            .evaluate_screened(tiny)?
             .map(CertifiedScalarV1::bounds),
         tiny.oklab()?.map(CertifiedScalarV1::bounds)
     );
