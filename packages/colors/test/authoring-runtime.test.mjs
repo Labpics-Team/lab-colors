@@ -139,6 +139,37 @@ test("affine contexts model independent fields and retain missing constant input
   } finally { program.dispose(); }
 });
 
+test("a shared gradient coordinate keeps jointly reachable colors, including the isolated rounding boundary", async () => {
+  const c = colors(), track = c.surface("track"), band = c.surface("band");
+  const mark = c.fixed("transparent", "#ffffff");
+  const left = mark.on(track, { opacity: 0 }), right = mark.on(band, { opacity: 0 });
+  c.separate(left, right, [0.001, 2]);
+  const program = await c.compile({ left, right });
+  const field = (from, to) => ({ kind: "affine-srgb8", coordinate: "time", from, to });
+  const trackField = field("#303030", "#707070"), bandField = field("#505050", "#909090");
+  try {
+    const model = program.resolve({ band: bandField, track: trackField });
+    assert.equal(model.state, "modeled");
+    assert.equal(model.coverage.sourceModel, "coordinate-opaque-srgb8-fields-v1");
+    assert.deepEqual(model.fields.map(f => [f.coordinate, f.caseOffset, f.witnesses.length]), [["time", 0, 65], ["time", 0, 65]]);
+    for (const [i, witness] of model.fields[0].witnesses.entries()) {
+      assert.deepEqual(witness.coordinate, model.fields[1].witnesses[i].coordinate);
+      assert.equal(model.fields[1].witnesses[i].nominal[0] - witness.nominal[0], 32);
+    }
+    assert.throws(() => program.resolve({ track: trackField, band: { ...bandField, coordinate: "other" } }),
+      { code: "color_unsupported_context" });
+    const conflict = program.resolve({ track: field("#3f3f3f", "#404040"), band: field("#404040", "#3f3f3f") });
+    assert.equal(conflict.state, "conflict");
+    const violation = conflict.diagnostics.find(item => item.kind === "relation");
+    assert.deepEqual(violation.fieldWitnesses, ["track", "band"].map(input =>
+      ({ input, nominal: [64, 64, 64], coordinate: [1, 2] })));
+    assert.equal("fieldWitness" in violation, false);
+    const replay = program.resolve({ track: trackField, band: bandField });
+    assert.deepEqual(replay.values, model.values);
+    assert.deepEqual(replay.fields, model.fields);
+  } finally { program.dispose(); }
+});
+
 test("independent field witnesses follow the failing input through unequal support lengths and source order", async () => {
   for (const reverse of [false, true]) {
     const c = colors();

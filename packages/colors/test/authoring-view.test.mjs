@@ -112,6 +112,33 @@ test("preview preserves adjacent positions in its CSS and retains the entire acc
   } finally { view.dispose(); program.dispose(); }
 });
 
+test("a multi-field preview installs all surfaces atomically and checks the browser syntax of each", async () => {
+  const h = host(), c = colors();
+  const program = await c.compile({
+    label: c.fixed("label", "#000000").on(c.surface("track")),
+    mark: c.fixed("mark", "#222222").on(c.surface("band")),
+  });
+  const track = { kind: "affine-srgb8", from: "#cccccc", to: "#dddddd" };
+  const band = { kind: "linear-srgb8", stops: [
+    { at: 0, color: "#aaaaaa" }, { at: 0.25, color: "#bbbbbb" }, { at: 1, color: "#cccccc" },
+  ] };
+  const view = program.preview(h.root, { track, band });
+  try {
+    const frame = view.current, sheet = h.sheet;
+    assert.equal(frame.state, "modeled");
+    for (const name of ["track", "band"]) assert.ok(sheet.includes(`--${name}:${frame.contextCss[name]};`));
+    h.document.defaultView.CSS.supports = (_, value) => !value.includes("calc(");
+    assert.throws(() => view.set({ track: { ...track, to: "#ffffff" }, band }),
+      { code: "color_unsupported_context", path: "context.band" });
+    assert.equal(view.current, frame);
+    assert.equal(h.sheet, sheet);
+    h.document.defaultView.CSS.supports = () => true;
+    const shared = view.set({ track: { ...track, coordinate: "time" }, band: { ...track, coordinate: "time" } });
+    assert.equal(shared.state, "committed");
+    assert.equal(shared.frame.coverage.sourceModel, "coordinate-opaque-srgb8-fields-v1");
+  } finally { view.dispose(); program.dispose(); }
+});
+
 test("unsupported gradient syntax leaves the preview and its last accepted update untouched", async () => {
   const h = host(), program = await fixedProgram("ink", "#000000", {});
   const field = { kind: "affine-srgb8", from: "#dddddd", to: "#ffffff" };

@@ -75,8 +75,10 @@ export function createCssScope(element, options, operation = "attach") {
         || element.getAttribute(attribute) !== token || style.textContent !== text) {
         authoringError("view", "owned CSS scope was changed externally", "color_host_changed");
       }
-      if (frame.state === "modeled" && !realm.CSS?.supports?.("background-image", frame.contextCss[frame.field.input])) {
-        authoringError(`context.${frame.field.input}`, "the browser does not support this gradient syntax", "color_unsupported_context");
+      for (const { name } of context.fields) {
+        if (!realm.CSS?.supports?.("background-image", frame.contextCss[name])) {
+          authoringError(`context.${name}`, "the browser does not support this gradient syntax", "color_unsupported_context");
+        }
       }
       const values = [...context.colors.map(({ name, css }) => [name, css]),
         ...Object.entries(frame.values).map(([name, value]) => [name, value.css])];

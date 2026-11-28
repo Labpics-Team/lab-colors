@@ -6,10 +6,15 @@ function contextValue(value, path) {
     const own = (key) => Object.hasOwn(value, key) ? value[key] : undefined;
     const kind = own("kind"), gradient = kind === "linear-srgb8";
     if (!gradient && kind !== "affine-srgb8") authoringError(path + ".kind", "expected linear-srgb8 or affine-srgb8", "color_invalid_context");
-    const allowed = gradient ? ["kind", "stops"] : ["kind", "from", "to"];
+    const allowed = gradient ? ["kind", "stops", "coordinate"] : ["kind", "from", "to", "coordinate"];
     for (const key of Object.keys(value)) {
       if (!allowed.includes(key)) authoringError(path + "." + key, "unknown field option", "color_invalid_context");
     }
+    const coordinate = own("coordinate");
+    if (coordinate !== undefined && (typeof coordinate !== "string" || coordinate.length === 0)) {
+      authoringError(path + ".coordinate", "expected a non-empty coordinate name", "color_invalid_context");
+    }
+    const axis = coordinate === undefined ? {} : { coordinate };
     if (gradient) {
       const source = own("stops");
       if (!Array.isArray(source) || source.length < 2) authoringError(path + ".stops", "expected at least two stops", "color_invalid_context");
@@ -27,9 +32,9 @@ function contextValue(value, path) {
         }
         stops.push(Object.freeze({ at: at === 0 ? 0 : at, color: authoredRgb(stop.color, where + ".color") }));
       }
-      return Object.freeze({ kind, stops: Object.freeze(stops) });
+      return Object.freeze({ kind, ...axis, stops: Object.freeze(stops) });
     }
-    return Object.freeze({ kind: "affine-srgb8",
+    return Object.freeze({ kind, ...axis,
       from: authoredRgb(own("from"), `${path}.from`), to: authoredRgb(own("to"), `${path}.to`) });
   } catch (error) {
     if (error?.code === "color_invalid_definition") error.code = "color_invalid_context";
@@ -49,6 +54,7 @@ export function parseColorContext(graph, values) {
   }
   const rgb = new Uint8Array(graph.inputs.length * 3), colors = [], unknown = [];
   const fields = [];
+  let namedCoordinates;
   for (let index = 0; index < graph.inputs.length; index++) {
     const { name } = graph.inputs[index];
     let value;
@@ -60,7 +66,14 @@ export function parseColorContext(graph, values) {
     }
     const copied = contextValue(value, `context.${name}`);
     if (!Array.isArray(copied)) {
-      fields.push(Object.freeze({ inputIndex: index, name, descriptor: copied }));
+      const field = { inputIndex: index, name, descriptor: copied };
+      if (copied.coordinate !== undefined) {
+        namedCoordinates ??= new Map();
+        const firstInput = namedCoordinates.get(copied.coordinate) ?? index;
+        namedCoordinates.set(copied.coordinate, firstInput);
+        field.coordinateInputIndex = firstInput;
+      }
+      fields.push(Object.freeze(field));
     }
     // The varying slot is ignored by Core admission; endpoints travel separately.
     rgb.set(Array.isArray(copied) ? copied : copied.from ?? copied.stops[0].color, index * 3);
@@ -72,10 +85,12 @@ export function parseColorContext(graph, values) {
 /** Transport only. Core derives physical cases and selects one assignment. */
 export function updateColorField(runtime, revision, context, accept) {
   if (context.fields.length > 1) {
-    const inputs = new Uint32Array(context.fields.length), offsets = new Uint32Array(inputs.length + 1);
+    const inputs = new Uint32Array(context.fields.length), coordinates = new Uint32Array(inputs.length);
+    const offsets = new Uint32Array(inputs.length + 1);
     let count = 0;
-    for (const [i, {inputIndex, descriptor}] of context.fields.entries()) {
+    for (const [i, {inputIndex, coordinateInputIndex, descriptor}] of context.fields.entries()) {
       inputs[i] = inputIndex;
+      coordinates[i] = coordinateInputIndex ?? inputIndex;
       offsets[i] = count;
       count += descriptor.stops?.length ?? 2;
     }
@@ -92,11 +107,11 @@ export function updateColorField(runtime, revision, context, accept) {
         colors.set(stop.color, offset++ * 3);
       }
     }
-    const args = [revision, context.rgb, inputs, offsets, positions, colors];
+    const args = [revision, context.rgb, inputs, coordinates, offsets, positions, colors];
     try {
-      return accept === undefined ? runtime.updateIndependentGradients(...args) : runtime.updateIndependentGradientsWith(...args, accept);
+      return accept === undefined ? runtime.updateCoordinateGradients(...args) : runtime.updateCoordinateGradientsWith(...args, accept);
     } catch (error) {
-      if (error?.code === "program_field_correlation_required") authoringError("context", "these gradient inputs require a joint spatial observation", "color_unsupported_context");
+      if (error?.code === "program_field_correlation_required") authoringError("context", "related gradients require a shared coordinate and matching stop positions", "color_unsupported_context");
       throw error;
     }
   }
@@ -155,7 +170,9 @@ function copyFieldAssessment(snapshot, context) {
   if (context.fields.length === 1) return copyInputField(snapshot.fieldAssessment?.(), context.field);
   const reports = snapshot.fieldAssessments();
   if (reports.length !== context.fields.length) authoringError("resolution.field", "Core omitted a declared field", "color_core_contract");
-  return Object.freeze({ fields: Object.freeze(context.fields.map((field, i) => copyInputField(reports[i], field))) });
+  const fields = Object.freeze(context.fields.map((field, i) => copyInputField(reports[i], field)));
+  const shared = reports.some(report => report.coordinateInputIndex !== report.inputIndex);
+  return Object.freeze({ fields, sourceModel: shared ? "coordinate-opaque-srgb8-fields-v1" : "independent-opaque-srgb8-fields-v1" });
 }
 
 function copyInputField(report, field) {
@@ -164,6 +181,7 @@ function copyInputField(report, field) {
   const piecewise = stops !== undefined && stops.length > 2;
   const same = (rgb, expected) => expected?.length === 3 && rgb.every((byte, i) => byte === expected[i]);
   if (report === null || report === undefined || report.inputIndex !== inputIndex
+    || report.coordinateInputIndex !== (field.coordinateInputIndex ?? inputIndex)
     || report.sourceModel !== (piecewise ? "opaque-piecewise-affine-encoded-srgb8-half-up-v1" : "opaque-affine-encoded-srgb8-half-up-v1")
     || report.domain !== "whole-field" || report.rendering !== "unknown"
     || !same(stops?.[0].color ?? descriptor.from, report.from)
@@ -173,6 +191,7 @@ function copyInputField(report, field) {
     authoringError("resolution.field", "Core omitted the current declared source assessment", "color_core_contract");
   }
   return Object.freeze({ input: field.name, sourceModel: report.sourceModel,
+    ...(descriptor.coordinate === undefined ? {} : { coordinate: descriptor.coordinate }),
     caseOffset: report.caseOffset, domain: report.domain, rendering: report.rendering, regionCount: report.regionCount,
     witnesses: Object.freeze(report.witnesses.map((witness) => Object.freeze({
       ...(piecewise ? { segmentIndex: witness.segmentIndex } : {}),
@@ -182,7 +201,7 @@ function copyInputField(report, field) {
 
 function fieldScope(field, model) {
   if (field?.fields) return { scope: "nominal-model", fields: field.fields,
-    coverage: Object.freeze({ model, rendering: "unknown", sourceModel: "independent-opaque-srgb8-fields-v1" }) };
+    coverage: Object.freeze({ model, rendering: "unknown", sourceModel: field.sourceModel }) };
   return field === undefined ? {} : { scope: "nominal-model", field,
     coverage: Object.freeze({ model, rendering: field.rendering, sourceModel: field.sourceModel }) };
 }
@@ -296,7 +315,19 @@ function copyDiagnostics(snapshot, graph, field) {
       const source = field?.fields?.find((entry) => entry.input === name) ?? (field?.input === name ? field : undefined);
       const witness = Number.isSafeInteger(caseIndex) && caseIndex >= 0 ? source?.witnesses[caseIndex] : undefined;
       if (witness === undefined) authoringError("resolution.diagnostics", "Core witness refers to an unknown field coordinate", "color_core_contract");
-      coordinates = { fieldWitness: Object.freeze({ input: source.input, ...witness }) };
+      const group = source.coordinate === undefined ? undefined : field.fields?.filter(entry => entry.coordinate === source.coordinate);
+      if (group?.length > 1) {
+        coordinates = { fieldWitnesses: Object.freeze(group.map(entry => {
+          const peer = entry.witnesses[caseIndex];
+          if (peer === undefined || peer.segmentIndex !== witness.segmentIndex ||
+              peer.coordinate[0] !== witness.coordinate[0] || peer.coordinate[1] !== witness.coordinate[1]) {
+            authoringError("resolution.diagnostics", "Core returned inconsistent shared coordinates", "color_core_contract");
+          }
+          return Object.freeze({ input: entry.input, ...peer });
+        })) };
+      } else {
+        coordinates = { fieldWitness: Object.freeze({ input: source.input, ...witness }) };
+      }
     } else if (field !== undefined && violation.caseIndex !== undefined && violation.fieldCase !== null) {
       authoringError("resolution.diagnostics", "Core omitted diagnostic dependency provenance", "color_core_contract");
     }
