@@ -127,9 +127,10 @@ export interface ColorInputSurface {
 export type ColorSurface = ColorInputSurface | ColorUse;
 
 export interface ColorTonePolicy {
-  readonly from: ColorInputSurface;
-  /** [Oklab L входа, предпочтительный Oklab L]; абсциссы возрастают от 0 до 1. */
-  readonly curve: readonly (readonly [number, number])[];
+  /** Внешний вход кривой. По умолчанию кривая читает видимую подложку этого применения. */
+  readonly from?: ColorInputSurface;
+  /** Пары [светлота входа, предпочтительная светлота]. Число задаёт Oklab L, образец sRGB8 передаёт его L. Абсциссы возрастают от чёрного до белого. */
+  readonly curve: readonly (readonly [number | AuthoredColor, number | AuthoredColor])[];
 }
 
 export interface ColorUsePolicy {

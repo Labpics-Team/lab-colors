@@ -95,6 +95,12 @@ test("references from another declaration and fabricated references are rejected
   }
   assert.throws(() => role.on(surface, { tone: { from: b.surface("tone"), curve: [[0, 0.1], [1, 0.9]] } }),
     (error) => error.code === "color_foreign_reference");
+  const panel = role.on(surface);
+  assert.doesNotThrow(() => role.on(panel, { tone: { curve: [[0, 0.1], [1, 0.9]] } }));
+  for (const from of [panel, null]) {
+    assert.throws(() => role.on(panel, { tone: { from, curve: [[0, 0.1], [1, 0.9]] } }),
+      { code: "color_foreign_reference", path: "role.on.policy.tone.from" });
+  }
 });
 
 test("an explicitly fixed source rejects an adaptation preference", () => {
@@ -103,6 +109,25 @@ test("an explicitly fixed source rejects an adaptation preference", () => {
   assert.doesNotThrow(() => fixed.on(canvas, { opacity: 0.8 }));
   assert.throws(() => fixed.on(canvas, { tone: { from: canvas, curve: [[0, 0.1], [1, 0.9]] } }),
     (error) => error.code === "color_invalid_definition" && error.path === "role.on.policy.tone");
+  assert.throws(() => fixed.on(canvas, { tone: { curve: [[0, 0.1], [1, 0.9]] } }),
+    { code: "color_invalid_definition", path: "role.on.policy.tone" });
+});
+
+test("tone swatches encode without WASM and capture the caller's RGB channels", () => {
+  const c = colors(), canvas = c.surface("canvas"), layer = c.role("layer", "#444444");
+  const red = [255, 0, 0], white = [255, 255, 255];
+  const use = layer.on(canvas, { tone: { curve: [[0, white], [red, "#222222"], ["#ffffff", 0]] } });
+  const original = c.encode({ use }).bytes;
+  red.fill(1);
+  white.fill(0);
+  assert.deepEqual(c.encode({ use }).bytes, original);
+  const copy = colors(), otherCanvas = copy.surface("canvas");
+  const same = copy.role("layer", "#444444").on(otherCanvas,
+    { tone: { curve: [[0, "#ffffff"], ["#ff0000", [34, 34, 34]], [[255, 255, 255], 0]] } });
+  assert.deepEqual(copy.encode({ use: same }).bytes, original);
+  for (const bad of ["#fff", "#ffffff80", [0, 1], [0, 1, 2, 3], [0, -1, 0]]) {
+    assert.throws(() => layer.on(canvas, { tone: { curve: [[0, bad], [1, 1]] } }), ColorAuthoringError);
+  }
 });
 
 test("malformed physical policies fail before compilation", () => {
