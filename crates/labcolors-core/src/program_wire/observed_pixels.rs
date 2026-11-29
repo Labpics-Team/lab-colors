@@ -10,6 +10,69 @@ pub use crate::observation::pixels::{
     ProgramPixelV1,
 };
 
+/// Входы схемы на одной зарегистрированной сетке. После привязки текстуры
+/// объект хранит только ссылку на её неизменяемые пиксели.
+pub struct ProgramPixelBindingsV1 {
+    grid: std::sync::Arc<ProgramPixelGridV1>,
+    values: Vec<BoundPixelInput>,
+}
+
+enum BoundPixelInput {
+    Solid(Srgb8),
+    Plane(ProgramPixelPlaneV1),
+}
+
+impl ProgramPixelBindingsV1 {
+    pub fn new(
+        grid: std::sync::Arc<ProgramPixelGridV1>,
+        solids: &[u8],
+    ) -> Result<Self, ProgramRuntimeErrorV1> {
+        let colors = solids.chunks_exact(3);
+        if !colors.remainder().is_empty() {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(colors.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        values
+            .extend(colors.map(|rgb| BoundPixelInput::Solid(Srgb8::new([rgb[0], rgb[1], rgb[2]]))));
+        Ok(Self { grid, values })
+    }
+
+    pub fn bind(
+        &mut self,
+        slot: u32,
+        plane: &ProgramPixelPlaneV1,
+    ) -> Result<(), ProgramRuntimeErrorV1> {
+        let value = self
+            .values
+            .get_mut(slot as usize)
+            .ok_or(ProgramRuntimeErrorV1::Update)?;
+        if !std::ptr::eq(&*self.grid, plane.grid()) {
+            return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
+        }
+        *value = BoundPixelInput::Plane(plane.clone());
+        Ok(())
+    }
+
+    pub fn prepare<'s>(
+        &self,
+        session: &'s mut ProgramSessionV1,
+        revision: u64,
+    ) -> Result<PreparedProgramUpdateV1<'s>, ProgramRuntimeErrorV1> {
+        let mut inputs = Vec::new();
+        inputs
+            .try_reserve_exact(self.values.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        inputs.extend(self.values.iter().map(|value| match value {
+            BoundPixelInput::Solid(rgb) => ProgramPixelInputV1::solid(*rgb),
+            BoundPixelInput::Plane(plane) => plane.input(),
+        }));
+        session.prepare_observed_pixels(revision, &self.grid, &inputs)
+    }
+}
+
 impl ProgramSessionV1 {
     /// Принимает транспорт SDK: RGB-точки в порядке схемы и последовательные
     /// RGBA8-изображения для перечисленных по возрастанию номеров входов.

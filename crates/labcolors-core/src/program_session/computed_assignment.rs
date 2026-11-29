@@ -1851,6 +1851,8 @@ pub(super) fn prepare_point_anchors<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 pub(crate) struct ComputedVerifiedV1<Evaluation: ProgramConstraintEvaluatorSetV1> {
+    pub(super) identity: ComputedIdentityV1,
+    execution_profile: [u8; 32],
     pub(super) observation: RevisionBoundObservationV1,
     pub(super) proof: crate::shared::Shared<ComputedProofV1<Evaluation>>,
 }
@@ -1858,11 +1860,9 @@ pub(crate) struct ComputedVerifiedV1<Evaluation: ProgramConstraintEvaluatorSetV1
 /// Exact evidence of one physical input, assignment and execution profile.
 /// Several admitted revisions may share this proof and its evaluation arena.
 pub(crate) struct ComputedProofV1<Evaluation: ProgramConstraintEvaluatorSetV1> {
-    pub(super) identity: ComputedIdentityV1,
     pub(super) pixel_report: std::sync::OnceLock<crate::program_wire::ProgramAssessmentReportV1>,
     values: Box<[Srgb8]>,
     search: SearchEvidenceV1,
-    execution_profile: [u8; 32],
     reference_selections:
         Option<std::sync::Arc<[crate::program_wire::ProgramReferenceSelectionV1]>>,
     components: std::sync::Arc<[components::VerifiedComponentV1]>,
@@ -1944,6 +1944,8 @@ where
     }) {
         return Ok(SessionDecision::Verified(
             ProgramVerifiedOutcomeV1::Computed(ComputedVerifiedV1 {
+                identity,
+                execution_profile: selection.execution_profile,
                 observation,
                 proof: accepted.proof.clone(),
             }),
@@ -2070,10 +2072,10 @@ where
             }
             Ok(SessionDecision::Verified(
                 ProgramVerifiedOutcomeV1::Computed(ComputedVerifiedV1 {
+                    identity,
+                    execution_profile: selection.execution_profile,
                     observation,
                     proof: crate::shared::Shared::new(ComputedProofV1 {
-                        identity,
-                        execution_profile: selection.execution_profile,
                         pixel_report: std::sync::OnceLock::new(),
                         values,
                         search: selected.evidence,

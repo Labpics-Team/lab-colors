@@ -157,17 +157,84 @@ pub trait ProgramUpdateHost: Send + Sync {
     fn accept(&self, snapshot: Arc<ProgramSnapshot>) -> Result<bool, LabColorsError>;
 }
 
+fn host_accepts(
+    accept: &dyn ProgramUpdateHost,
+    snapshot: Arc<ProgramSnapshot>,
+    operation: &str,
+) -> Result<bool, LabColorsError> {
+    // Foreign exceptions use UniFFI conversion. Rust callbacks may also unwind.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| accept.accept(snapshot)))
+        .map_err(|_| LabColorsError::new("program_host_protocol", operation))?
+}
+
 fn commit_with_host(
     prepared: core::PreparedProgramUpdateV1<'_>,
     accept: Box<dyn ProgramUpdateHost>,
     operation: &str,
 ) -> Result<bool, LabColorsError> {
     prepared.commit_with(|inner| {
-        let snapshot = Arc::new(ProgramSnapshot { inner });
-        // Foreign exceptions use UniFFI conversion. Rust callbacks may also unwind.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| accept.accept(snapshot)))
-            .map_err(|_| LabColorsError::new("program_host_protocol", operation))?
+        host_accepts(
+            accept.as_ref(),
+            Arc::new(ProgramSnapshot { inner }),
+            operation,
+        )
     })
+}
+
+/// Ссылки на неизменяемые зарегистрированные плоскости для низкоуровневой схемы.
+#[derive(uniffi::Object)]
+pub struct RegisteredPixelInputs {
+    bindings: Mutex<core::ProgramPixelBindingsV1>,
+}
+
+impl RegisteredPixelInputs {
+    pub(crate) fn new(bindings: core::ProgramPixelBindingsV1) -> Self {
+        Self {
+            bindings: Mutex::new(bindings),
+        }
+    }
+}
+
+#[uniffi::export]
+impl RegisteredPixelInputs {
+    pub fn bind(
+        &self,
+        slot: u32,
+        plane: Arc<crate::ColorPixelPlane>,
+    ) -> Result<(), LabColorsError> {
+        let operation = "updateObservedPixels";
+        enter(&self.bindings, operation, "program_busy")?
+            .bind(slot, &plane.plane)
+            .map_err(|error| runtime_error(error, operation))
+    }
+
+    #[uniffi::method(default(accept = None))]
+    pub fn update(
+        &self,
+        runtime: Arc<ProgramRuntime>,
+        revision: u64,
+        accept: Option<Box<dyn ProgramUpdateHost>>,
+    ) -> Result<Option<Arc<ProgramSnapshot>>, LabColorsError> {
+        let operation = if accept.is_some() {
+            "updateObservedPixelsWith"
+        } else {
+            "updateObservedPixels"
+        };
+        let mut runtime = enter(&runtime.inner, operation, "program_busy")?;
+        let prepared = enter(&self.bindings, operation, "program_busy")?
+            .prepare(&mut runtime, revision)
+            .map_err(|error| runtime_error(error, operation))?;
+        if let Some(host) = accept {
+            return prepared
+                .commit_with_result(|inner| {
+                    let snapshot = Arc::new(ProgramSnapshot { inner });
+                    let accepted = host_accepts(host.as_ref(), snapshot.clone(), operation)?;
+                    Ok((accepted.then_some(snapshot), accepted))
+                })
+                .map(|(snapshot, _)| snapshot);
+        }
+        Ok(Some(commit_snapshot(prepared)))
+    }
 }
 
 fn prepare_field<'s>(

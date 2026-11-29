@@ -23,6 +23,13 @@ impl ColorPixelGrid {
         }))
     }
 
+    /// Открывает набор входов схемы для низкоуровневого ProgramRuntime.
+    pub fn observation(&self, solids: Vec<u8>) -> Result<Arc<crate::RegisteredPixelInputs>> {
+        let bindings = core::ProgramPixelBindingsV1::new(self.grid.clone(), &solids)
+            .map_err(|error| crate::program::runtime_error(error, "updateObservedPixels"))?;
+        Ok(Arc::new(crate::RegisteredPixelInputs::new(bindings)))
+    }
+
     /// Построчные, уже совмещённые пиксели завершённой непрозрачной подложки в sRGB.
     pub fn rgba8(&self, bytes: Vec<u8>) -> Result<Arc<ColorPixelPlane>> {
         let plane = self
@@ -35,7 +42,7 @@ impl ColorPixelGrid {
 
 #[derive(uniffi::Object)]
 pub struct ColorPixelPlane {
-    pub(super) plane: core::ProgramPixelPlaneV1,
+    pub(crate) plane: core::ProgramPixelPlaneV1,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]

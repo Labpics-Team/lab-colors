@@ -60,6 +60,7 @@ pub struct ProgramPixelGridV1 {
 }
 
 /// Неизменяемое наблюдение, которое можно повторно передать без копирования пикселей.
+#[derive(Clone)]
 pub struct ProgramPixelPlaneV1 {
     grid: Arc<ProgramPixelGridV1>,
     bytes: Arc<Vec<u8>>,

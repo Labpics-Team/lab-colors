@@ -599,8 +599,8 @@ pub use field::{
     ProgramFieldWitnessV1,
 };
 pub use observed_pixels::{
-    ProgramObservedPixelRegionV1, ProgramPixelGridV1, ProgramPixelInputV1, ProgramPixelPlaneV1,
-    ProgramPixelV1,
+    ProgramObservedPixelRegionV1, ProgramPixelBindingsV1, ProgramPixelGridV1, ProgramPixelInputV1,
+    ProgramPixelPlaneV1, ProgramPixelV1,
 };
 
 pub struct CompiledProgramV1 {
