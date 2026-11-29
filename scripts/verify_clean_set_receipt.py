@@ -101,6 +101,7 @@ PRODUCT_ARTIFACT_PATHS = {
     "gradient_domain_source": "crates/labcolors-core/src/gradient_domain.rs",
     "joint_selection_source": "crates/labcolors-core/src/joint.rs",
     "module_registration_source": "crates/labcolors-core/src/lib.rs",
+    "observed_pixel_capture_source": "crates/labcolors-core/src/observation/pixels.rs",
     "observation_runtime_source": "crates/labcolors-core/src/observation.rs",
     "point_attachment_allocator_oracle": "crates/labcolors-core/src/test_support.rs",
     "point_attachment_source": "crates/labcolors-core/src/program/attachment.rs",
