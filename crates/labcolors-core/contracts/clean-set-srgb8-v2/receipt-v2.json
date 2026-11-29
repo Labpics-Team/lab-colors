@@ -286,11 +286,11 @@
       "sha256": "3cbfda84a94d6e0aabdd22478be623e07666c29c31862b87d5cccf084be392f6"
     },
     {
-      "bytes": 9794,
+      "bytes": 9935,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_wire/observed_pixels.rs",
       "role": "program_observed_pixels_source",
-      "sha256": "f72680d725482754a821c649b7c41b653a1f18b69726384ac09e78d2a664c2dd"
+      "sha256": "d5166500e285391353443089b0ac5d42281d53121cdd8c1fb2e582a760df1607"
     },
     {
       "bytes": 5887,

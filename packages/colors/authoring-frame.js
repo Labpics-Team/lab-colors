@@ -1,5 +1,5 @@
 import { authoringError, authoredRgb } from "./authoring.js";
-import { observedPixelScope, pixelObservation, pixelScene, updateObservedPixels } from "./authoring-pixels.js";
+import { observedPixelScope, pixelObservation, pixelScene, retainPixelScene, updateObservedPixels } from "./authoring-pixels.js";
 
 function contextValue(value, path) {
   try {
@@ -63,7 +63,7 @@ export function parseColorContext(graph, values) {
       if (occurrence === undefined) authoringError("context.scene", "expected a reachable use of this program", "color_foreign_reference");
       return {use, occurrence, area, data};
     });
-    scene = {region: placed.region, storage: placed.storage, placements,
+    scene = {definition: placed, region: placed.region, storage: placed.storage, placements,
       readout: Object.freeze(placements.map(({use, area}) => Object.freeze({use, area})))};
   }
   for (let index = 0; index < graph.inputs.length; index++) {
@@ -175,7 +175,8 @@ export function cssContextValue(value) {
 }
 
 function copiedContext(context) {
-  return Object.freeze(Object.fromEntries(context.colors.map(({ name, value }) => [name, value])));
+  const values = Object.freeze(Object.fromEntries(context.colors.map(({ name, value }) => [name, value])));
+  return retainPixelScene(values, context.scene?.definition);
 }
 
 function declaredContext(context) {

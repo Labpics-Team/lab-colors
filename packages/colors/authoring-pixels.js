@@ -6,6 +6,10 @@ const observations = new WeakMap();
 const areas = new WeakMap();
 const scenes = new WeakMap();
 export function pixelScene(value) { return scenes.get(value); }
+export function retainPixelScene(values, descriptor) {
+  if (descriptor) scenes.set(values, descriptor);
+  return values;
+}
 
 function retainArea(region, create) {
   const area = Object.freeze({});
@@ -31,8 +35,7 @@ function invalid(path, message) {
 }
 
 // Use intrinsic ImageData accessors across realms. A source can also be a packed RGBA8 view in Node.
-function readSurface(source, region) {
-  const path = "pixelGrid.surface";
+function readSurface(source, region, path) {
   let data = source;
   const tag = Reflect.apply(tagOf, source, []);
   if (tag !== "Uint8Array" && tag !== "Uint8ClampedArray") {
@@ -57,9 +60,7 @@ function readSurface(source, region) {
     if (error?.code === "color_invalid_context") throw error;
     invalid(path, "expected a readable, unshared RGBA8 buffer");
   }
-  // The renderer may reuse its ImageData before the program or WASM runtime is ready.
-  try { return new Uint8Array(data); }
-  catch { throw programIngressError("updateObservedPixels", "program_resource_exhausted"); }
+  return data;
 }
 
 export function pixelGrid(options) {
@@ -105,7 +106,9 @@ export function pixelGrid(options) {
       return retainArea(region, () => storage().points(xy));
     },
     correspond(members) {
-      const list = Array.from(members, member => areas.get(member));
+      let list;
+      try { list = Array.from(members, member => areas.get(member)); }
+      catch { invalid("pixelGrid.correspond", "expected an iterable of areas"); }
       if (list.length < 2 || list.some(area => area?.region !== region)) invalid("pixelGrid.correspond", "expected at least two areas of this grid");
       let axis;
       return Object.freeze(list.map(area => retainArea(region, () => {
@@ -123,7 +126,7 @@ export function pixelGrid(options) {
           bytes = new Uint8Array(source);
         } catch { invalid("pixelGrid.mask", "expected readable unshared coverage bytes"); }
       } else {
-        const rgba = readSurface(source, region);
+        const rgba = readSurface(source, region, "pixelGrid.mask");
         bytes = new Uint8Array(width * height);
         for (let i = 0; i < bytes.length; i++) bytes[i] = rgba[i * 4 + 3];
       }
@@ -133,20 +136,31 @@ export function pixelGrid(options) {
     scene(inputs, placements) {
       if (!inputs || typeof inputs !== "object") invalid("pixelGrid.scene", "expected surface inputs");
       const proposed = [], seen = new Set();
-      for (const [use, area] of placements) {
-        const data = areas.get(area);
-        if (data?.region !== region || seen.has(use)) invalid("pixelGrid.scene", "expected distinct uses with areas from this grid");
-        proposed.push({use, area, data});
-        seen.add(use);
+      try {
+        for (const [use, area] of placements) {
+          const data = areas.get(area);
+          if (data?.region !== region || seen.has(use)) invalid("pixelGrid.scene", "expected distinct uses with areas from this grid");
+          proposed.push({use, area, data});
+          seen.add(use);
+        }
+      } catch (error) {
+        if (error?.code === "color_invalid_context") throw error;
+        invalid("pixelGrid.scene", "expected an iterable of use and area pairs");
       }
       if (!proposed.length) invalid("pixelGrid.scene", "expected at least one placed use");
-      const values = Object.freeze(Object.fromEntries(Object.entries(inputs).map(([name, value]) =>
-        [name, Array.isArray(value) ? Object.freeze([...value]) : value])));
-      scenes.set(values, {region, storage, proposed});
-      return values;
+      let values;
+      try {
+        values = Object.freeze(Object.fromEntries(Object.entries(inputs).map(([name, value]) =>
+          [name, Array.isArray(value) ? Object.freeze([...value]) : value])));
+      } catch { invalid("pixelGrid.scene", "surface inputs could not be read"); }
+      return retainPixelScene(values, {region, storage, proposed});
     },
     surface(source) {
-      let rgba = readSurface(source, region);
+      const bytes = readSurface(source, region, "pixelGrid.surface");
+      let rgba;
+      // The renderer may reuse its ImageData before WASM is initialized.
+      try { rgba = new Uint8Array(bytes); }
+      catch { throw programIngressError("updateObservedPixels", "program_resource_exhausted"); }
       let plane;
       const surface = Object.freeze({kind: "observed-pixels", region});
       observations.set(surface, {region, storage, bind(inputs, slot) {

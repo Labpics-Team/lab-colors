@@ -145,6 +145,12 @@ test("renderer areas preserve independent and ordered pairs through material and
     assert.equal(accepted.scope, "observed-pixel-areas");
     assert.deepEqual(accepted.placements.map(item => item.use), [text, sheet, mark]);
     assert.ok(Object.isFrozen(accepted.placements));
+    const replay = program.resolve(accepted.context);
+    assert.equal(replay.state, "ready");
+    assert.equal(replay.scope, "observed-pixel-areas");
+    assert.deepEqual(replay.placements, accepted.placements);
+    assert.throws(() => grid.scene({paper: captured}, null), {code: "color_invalid_context"});
+    assert.throws(() => grid.correspond(null), {code: "color_invalid_context"});
 
     const moved = grid.rectangle({x: 0, y: 9, width: 1, height: 1});
     const bad = program.resolve(place(left, right, moved));

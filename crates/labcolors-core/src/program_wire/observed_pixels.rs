@@ -63,16 +63,19 @@ impl ProgramPixelBindingsV1 {
 
     pub fn bind_area(
         &mut self,
-        site: u32,
+        occurrence: u32,
         area: &super::ProgramPixelAreaV1,
     ) -> Result<(), ProgramRuntimeErrorV1> {
-        if site == 0 || self.areas.iter().any(|(id, _)| *id == site) {
+        if !std::ptr::eq(&*self.grid, area.grid()) {
+            return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
+        }
+        if self.areas.iter().any(|(id, _)| *id == occurrence) {
             return Err(ProgramRuntimeErrorV1::Update);
         }
         self.areas
             .try_reserve(1)
             .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
-        self.areas.push((site, area.clone()));
+        self.areas.push((occurrence, area.clone()));
         Ok(())
     }
 
