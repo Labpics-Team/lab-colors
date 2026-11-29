@@ -453,6 +453,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             self.best_values.copy_from_slice(values);
             self.authored_exact = false;
             if authored_transport_minimum
+                && context.shared_point_misses(values) == 0
                 && values
                     .iter()
                     .zip(context.targets.iter())
@@ -490,6 +491,17 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             &[0, 4, 1, 2, 3]
         };
         for &tier in tiers {
+            // Explicit tone and any explicitly preferred source character come
+            // first. Compensation that cannot preserve the shared pigment's
+            // chromatic family remains ranked by the original visible goal.
+            if tier == 1 && !context.shared_characters.is_empty() {
+                let order = context
+                    .shared_character_misses(&domain_at)
+                    .cmp(&context.shared_point_misses(&self.best_values));
+                if order != Ordering::Equal {
+                    return Some(order);
+                }
+            }
             let mut used = 0;
             for &(target, _) in &self.preferences {
                 let same = if tier >= 3 {

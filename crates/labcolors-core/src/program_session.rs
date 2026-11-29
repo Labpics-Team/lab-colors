@@ -6468,6 +6468,16 @@ struct IndexedProgramDependenciesV1 {
 }
 
 impl IndexedProgramDependenciesV1 {
+    fn occurrence_target(&self, occurrence: usize) -> usize {
+        let mut paint = self.occurrence_paints[occurrence];
+        loop {
+            match self.paint_dependencies[paint] {
+                IndexedPaintDependencyV1::Target(target) => return target,
+                IndexedPaintDependencyV1::Paint(source) => paint = source,
+            }
+        }
+    }
+
     fn paint(&self, id: PaintId) -> Option<usize> {
         self.paint_ids
             .binary_search_by_key(&id, |(candidate, _)| *candidate)

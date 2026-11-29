@@ -5,6 +5,7 @@ use super::*;
 use crate::appearance::SourceOverCertificateV1;
 use crate::color_intent::character::HueChromaReferenceV1;
 use crate::color_intent::{ColorIdentityDomainV1, ToneCurveV1, ToneSourceV1};
+use crate::composition::AdmittedOpacityV1;
 use crate::program_wire::{ProgramSelectionComponentV1, ProgramSelectionModeV1};
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -449,10 +450,47 @@ struct CompiledComputedTargetV1 {
     effective_anchor: Srgb8,
     reference_backdrop: Option<Srgb8>,
     independent_backdrop: bool,
+    shared_paint: SharedPaintExposureV1,
     appearance: Option<CompiledOccurrenceSlotV1>,
     appearance_inputs: Box<[usize]>,
     tone_input: Option<ToneSourceV1<usize>>,
     opaque: bool,
+}
+
+#[derive(PartialEq, Eq)]
+enum SharedPaintExposureV1 {
+    Always,
+    Observed(Vec<PaintExposureComparisonV1>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PaintExposureComparisonV1 {
+    independent_primary: Option<ExposureOpacityV1>,
+    repeat: ExposureOpacityV1,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExposureOpacityV1 {
+    Fixed(AdmittedOpacityV1),
+    Bound(CompiledPaintSlotV1),
+}
+
+impl ExposureOpacityV1 {
+    fn read(self, paints: &PreparedAppearancePaints<'_, '_, '_>) -> Option<AdmittedOpacityV1> {
+        match self {
+            Self::Fixed(value) => Some(value),
+            Self::Bound(slot) => paints.paint_opacity(slot),
+        }
+    }
+}
+
+impl SharedPaintExposureV1 {
+    fn observed(&self) -> &[PaintExposureComparisonV1] {
+        match self {
+            Self::Always => &[],
+            Self::Observed(slots) => slots,
+        }
+    }
 }
 
 struct SourceCharacterV1 {
@@ -564,6 +602,20 @@ impl CompiledComputedTargetV1 {
     }
     fn effective_anchor(&self) -> Srgb8 {
         self.effective_anchor
+    }
+
+    fn shared_chromatic_family(&self) -> Option<ColorIdentityDomainV1> {
+        if matches!(&self.shared_paint, SharedPaintExposureV1::Observed(slots) if slots.is_empty())
+        {
+            return None;
+        }
+        Some(
+            self.declaration
+                .intent
+                .as_ref()?
+                .identity
+                .chromatic_family(),
+        )
     }
 
     // Reference composition describes the use's appearance. It never changes
@@ -1123,6 +1175,7 @@ pub(super) fn compile_selection(
             effective_anchor: declaration.anchor,
             reference_backdrop: None,
             independent_backdrop: false,
+            shared_paint: SharedPaintExposureV1::Observed(Vec::new()),
             appearance_inputs: Box::new([]),
             source_anchor_lab,
             character,

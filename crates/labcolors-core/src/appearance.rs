@@ -1928,6 +1928,18 @@ pub(crate) struct PreparedAppearancePaints<'program, 'bindings, 'workspace> {
 }
 
 impl<'program> PreparedAppearancePaints<'program, '_, '_> {
+    /// Read the physical material before evaluating any backdrop or raster case.
+    pub(crate) fn paint_opacity(
+        &self,
+        slot: CompiledPaintSlotV1,
+    ) -> Option<crate::composition::AdmittedOpacityV1> {
+        if self.scope.is_some() && !self.workspace.cone.paint_seen.get(slot.index).copied()? {
+            return None;
+        }
+        let paint = self.workspace.paints.get(slot.index)?.as_ref()?;
+        (paint.id == slot.id).then_some(paint.opacity())
+    }
+
     /// Свежий render полной либо замкнутой scoped области по canonical
     /// Surface-схеме. Каждый case перезаписывает все включённые render slots.
     pub(crate) fn evaluate_surface_inputs_canonical(

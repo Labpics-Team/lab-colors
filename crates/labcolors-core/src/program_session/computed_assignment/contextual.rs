@@ -130,6 +130,7 @@ struct ContextV1<'a> {
     visible_labs: RefCell<Vec<Option<VisibleLabV1>>>,
     opaque: Vec<bool>,
     target_representatives: Option<Cow<'a, [usize]>>,
+    shared_characters: Vec<(usize, ColorIdentityDomainV1)>,
 }
 
 #[derive(Default)]
@@ -143,6 +144,7 @@ struct LocalCasesV1 {
 pub(super) struct LocalObservationV1<'a, 's> {
     component: &'a ComputedComponentV1,
     scenarios: NonEmptyScenarioSetV1<'s>,
+    pub(super) shared_paints: &'s [bool],
     cases: LocalCasesV1,
 }
 
@@ -154,6 +156,7 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
         Ok(Self {
             component,
             scenarios,
+            shared_paints: &[],
             cases: local_cases::<E>(&component.inputs, scenarios)?,
         })
     }
@@ -356,7 +359,14 @@ impl<'a> ContextV1<'a> {
                 None,
             )
         } else {
-            Self::with_cases::<E>(selection, None, scenarios, None, LocalCasesV1::default())
+            Self::with_cases::<E>(
+                selection,
+                None,
+                scenarios,
+                None,
+                LocalCasesV1::default(),
+                &[],
+            )
         }
     }
 
@@ -369,13 +379,21 @@ impl<'a> ContextV1<'a> {
             component,
             scenarios,
             mut cases,
+            shared_paints,
         } = observation;
         if let Some(order) = order {
             if cases.order.len() > 1 && order.inputs.as_slice() != component.inputs.as_ref() {
                 cases.reorder::<E>(&order.inputs, scenarios)?;
             }
         }
-        Self::with_cases::<E>(selection, Some(component), scenarios, order, cases)
+        Self::with_cases::<E>(
+            selection,
+            Some(component),
+            scenarios,
+            order,
+            cases,
+            shared_paints,
+        )
     }
 
     fn with_cases<E: ProgramConstraintEvaluatorSetV1>(
@@ -384,6 +402,7 @@ impl<'a> ContextV1<'a> {
         scenarios: NonEmptyScenarioSetV1<'_>,
         order: Option<&'a identity::ObservedComponentOrder>,
         local_cases: LocalCasesV1,
+        shared_paints: &[bool],
     ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let mut targets = ComputedTargetsV1::new(selection, component);
         if let Some(order) = order {
@@ -484,6 +503,24 @@ impl<'a> ContextV1<'a> {
                 .map(|equivalence| Cow::Borrowed(equivalence.representatives.as_ref())),
             _ => None,
         };
+        let mut shared_characters = Vec::new();
+        for (local, target) in targets.iter().enumerate() {
+            let global = targets.indices.map_or(local, |indices| indices[local]);
+            let exposed = target.shared_paint == SharedPaintExposureV1::Always
+                || shared_paints.get(global) == Some(&true);
+            let representative = target_representatives
+                .as_ref()
+                .is_none_or(|reps| reps[local] == local);
+            if !exposed || !representative {
+                continue;
+            }
+            if let Some(family) = target.shared_chromatic_family() {
+                shared_characters
+                    .try_reserve(1)
+                    .map_err(|_| allocation(()))?;
+                shared_characters.push((local, family));
+            }
+        }
         let physical_cases = component.map_or(scenarios.len().get(), |_| local_cases.order.len());
         Ok(Self {
             targets,
@@ -502,6 +539,7 @@ impl<'a> ContextV1<'a> {
             visible_labs: RefCell::new(buffer(count, None).map_err(allocation)?),
             opaque,
             target_representatives,
+            shared_characters,
         })
     }
 
@@ -513,6 +551,25 @@ impl<'a> ContextV1<'a> {
 
     fn represents_target(&self, local: usize) -> bool {
         self.target_representative(local) == local
+    }
+
+    // Sorting one binary loss per distinct physical paint is equivalent to
+    // counting misses. For a region only a disjoint box proves a miss.
+    fn shared_character_misses(&self, bounds: impl Fn(usize) -> ([u8; 3], [u8; 3])) -> usize {
+        self.shared_characters
+            .iter()
+            .filter(|(local, family)| {
+                let (lo, hi) = bounds(*local);
+                !family.may_intersect_rgb_box(lo, hi)
+            })
+            .count()
+    }
+
+    fn shared_point_misses(&self, values: &[Srgb8]) -> usize {
+        self.shared_character_misses(|local| {
+            let rgb = values[local].bytes();
+            (rgb, rgb)
+        })
     }
 
     fn expand_sources(&self, values: &mut [Srgb8]) {

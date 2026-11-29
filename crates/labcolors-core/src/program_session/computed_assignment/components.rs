@@ -59,6 +59,7 @@ fn physical_cone<Invocation>(
 struct LayerDependencies {
     source: bool,
     backdrop: bool,
+    fixed_opacity: Option<AdmittedOpacityV1>,
 }
 
 struct VisibleDependenciesV1 {
@@ -84,8 +85,8 @@ impl VisibleDependenciesV1 {
             let mut values = Vec::new();
             values.try_reserve_exact(program.occurrences.len()).map_err(|_| ProgramCompileError::ResourceExhausted)?;
             for occurrence in &program.occurrences {
-                let alpha = evaluation.paint(occurrence.subject).ok_or(ProgramCompileError::InternalInvariant)?.opacity().value();
-                values.push(LayerDependencies { source: alpha > 0.0, backdrop: alpha < 1.0 });
+                let alpha = evaluation.paint(occurrence.subject).ok_or(ProgramCompileError::InternalInvariant)?.opacity();
+                values.push(LayerDependencies { source: alpha != AdmittedOpacityV1::TRANSPARENT, backdrop: alpha != AdmittedOpacityV1::OPAQUE, fixed_opacity: Some(alpha) });
             }
             Ok(values)
         };
@@ -105,6 +106,9 @@ impl VisibleDependenciesV1 {
             let maximum = at(crate::composition::AdmittedOpacityV1::OPAQUE)?;
             for (lo, hi) in minimum.iter_mut().zip(maximum) {
                 lo.source = hi.source;
+                if lo.fixed_opacity != hi.fixed_opacity {
+                    lo.fixed_opacity = None;
+                }
             }
             minimum
         } else {
@@ -182,16 +186,7 @@ impl VisibleDependenciesV1 {
             cursor += 1;
             let layer = self.layers[occurrence];
             if layer.source {
-                let mut paint = index.occurrence_paints[occurrence];
-                loop {
-                    match index.paint_dependencies[paint] {
-                        IndexedPaintDependencyV1::Target(target) => {
-                            mark_target(target);
-                            break;
-                        }
-                        IndexedPaintDependencyV1::Paint(source) => paint = source,
-                    }
-                }
+                mark_target(index.occurrence_target(occurrence));
             }
             if layer.backdrop {
                 let surface = index.occurrence_surfaces[occurrence];
@@ -425,6 +420,72 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     }
     let mut marked = FactorTargetsV1::new(program.targets.len())?;
     let mut visible = VisibleDependenciesV1::new(program, graph, bindings)?;
+    for occurrence in 0..visible.layers.len() {
+        let layer = visible.layers[occurrence];
+        if !layer.source {
+            continue;
+        }
+        let source = index.occurrence_target(occurrence);
+        let Some(local) = selected[source] else {
+            continue;
+        };
+        let target = &mut selection.targets[local];
+        let Some(own) = target
+            .declaration
+            .intent
+            .as_ref()
+            .and_then(|v| v.appearance)
+            .and_then(|id| index.occurrence(id))
+        else {
+            continue;
+        };
+        if own == occurrence
+            || !visible.layers[own].backdrop
+            || target.shared_paint == SharedPaintExposureV1::Always
+            || target.declaration.reference_appearance
+            || target.declaration.prefer_hue_chroma
+        {
+            continue;
+        }
+        if !layer.backdrop {
+            target.shared_paint = SharedPaintExposureV1::Always;
+            continue;
+        }
+        // A wire program may designate an appearance above another use of
+        // this target. Its own opacity alone cannot bound its total response.
+        let mut depends_on_source = false;
+        visible.backdrop(index, program.occurrences[own].id, &mut |other| {
+            depends_on_source |= other == source;
+        })?;
+        let opacity = |i: usize| match visible.layers[i].fixed_opacity {
+            Some(a) => Ok(ExposureOpacityV1::Fixed(a)),
+            None => graph
+                .bind_paint(program.occurrences[i].subject)
+                .map(ExposureOpacityV1::Bound)
+                .ok_or(ProgramCompileError::InternalInvariant),
+        };
+        let primary = (!depends_on_source).then(|| opacity(own)).transpose()?;
+        let repeat = opacity(occurrence)?;
+        if let (Some(ExposureOpacityV1::Fixed(p)), ExposureOpacityV1::Fixed(r)) = (primary, repeat)
+        {
+            if reveals_pigment(target.declaration.domain, Some(p), r) {
+                target.shared_paint = SharedPaintExposureV1::Always;
+            }
+        } else if primary.is_none() && matches!(repeat, ExposureOpacityV1::Fixed(_)) {
+            continue;
+        } else if let SharedPaintExposureV1::Observed(pairs) = &mut target.shared_paint {
+            let comparison = PaintExposureComparisonV1 {
+                independent_primary: primary,
+                repeat,
+            };
+            if !pairs.contains(&comparison) {
+                pairs
+                    .try_reserve(1)
+                    .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+                pairs.push(comparison);
+            }
+        }
+    }
     for target in &mut selection.targets {
         if let Some(appearance) = target
             .declaration
@@ -943,6 +1004,20 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
             b"labcolors.role-preference.hue-and-chroma.v1\0",
         );
     }
+    if selection.components.iter().any(|component| {
+        matches!(
+            component.mode,
+            ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1
+        ) && component
+            .targets
+            .iter()
+            .any(|&local| selection.targets[local].shared_chromatic_family().is_some())
+    }) {
+        selection.execution_profile = contextual::profile_with_policy(
+            selection.execution_profile,
+            b"labcolors.shared-paint.encoded-response-span.v1\0",
+        );
+    }
     Ok(())
 }
 
@@ -1309,6 +1384,92 @@ impl VerifiedComponentV1 {
     }
 }
 
+/// With other paints held fixed, vary one source channel across its declared
+/// byte domain. If the repeat spans more visible codes for every possible
+/// backdrop than the primary can span for any backdrop, it exposes variation
+/// in this pigment that the primary can hide. A backdrop including the same
+/// pigment is monotone in it and can only increase the repeat's endpoint span.
+fn reveals_pigment(
+    domain: AssignmentDomainV1,
+    independent_primary: Option<AdmittedOpacityV1>,
+    repeat: AdmittedOpacityV1,
+) -> bool {
+    use crate::composition::source_over_channel_srgb8;
+    if repeat == AdmittedOpacityV1::OPAQUE {
+        return true;
+    }
+    let Some(primary) = independent_primary else {
+        return false;
+    };
+    if repeat.value() <= primary.value() {
+        return false;
+    }
+    let (lo, hi) = domain.bounds();
+    for axis in 0..3 {
+        if lo[axis] == hi[axis] || (0..axis).any(|i| lo[i] == lo[axis] && hi[i] == hi[axis]) {
+            continue;
+        }
+        let span = |alpha: AdmittedOpacityV1, bg| {
+            source_over_channel_srgb8(hi[axis], alpha.value(), bg)
+                - source_over_channel_srgb8(lo[axis], alpha.value(), bg)
+        };
+        let mut primary_max = 0;
+        let mut repeat_min = u8::MAX;
+        for bg in 0..=u8::MAX {
+            primary_max = primary_max.max(span(primary, bg));
+            repeat_min = repeat_min.min(span(repeat, bg));
+            if repeat_min <= primary_max {
+                break;
+            }
+        }
+        if repeat_min > primary_max {
+            return true;
+        }
+    }
+    false
+}
+
+fn exposed_shared_paints<E: ProgramConstraintEvaluatorSetV1>(
+    selection: &ComputedSelectionV1,
+    runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+    epoch: &ProgramEpochV1<E>,
+) -> Result<Vec<bool>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    if selection
+        .targets
+        .iter()
+        .all(|target| target.shared_paint.observed().is_empty())
+    {
+        return Ok(Vec::new());
+    }
+    // Each material's opacity is independent of the chosen RGB and surface
+    // cases. Evaluate the physical paint graph once for the whole observation.
+    let paints = prepare_candidate_paints(
+        &epoch.graph,
+        None,
+        runtime.bindings,
+        epoch.observation_group.schema.as_slice(),
+        runtime.workspace,
+    )
+    .map_err(map_program_execution_binding_error)?;
+    let mut exposed = buffer(selection.targets.len(), false)
+        .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+    for (active, target) in exposed.iter_mut().zip(&selection.targets) {
+        for comparison in target.shared_paint.observed() {
+            let read = |opacity: ExposureOpacityV1| {
+                opacity
+                    .read(&paints)
+                    .ok_or(ProgramSessionEvaluationError::InternalInvariant)
+            };
+            let primary = comparison.independent_primary.map(read).transpose()?;
+            if reveals_pigment(target.declaration.domain, primary, read(comparison.repeat)?) {
+                *active = true;
+                break;
+            }
+        }
+    }
+    Ok(exposed)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
     selection: &ComputedSelectionV1,
@@ -1385,8 +1546,11 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             ));
         }
     }
+    let shared_paints = exposed_shared_paints(selection, runtime, epoch)?;
     for (index, component) in selection.components.iter().enumerate() {
-        let local_observation = contextual::LocalObservationV1::prepare::<E>(component, scenarios)?;
+        let mut local_observation =
+            contextual::LocalObservationV1::prepare::<E>(component, scenarios)?;
+        local_observation.shared_paints = &shared_paints;
         let support = local_observation.support::<E>()?;
         let reusable =
             previous.filter(|previous| previous.components[index].support.as_ref() == support);

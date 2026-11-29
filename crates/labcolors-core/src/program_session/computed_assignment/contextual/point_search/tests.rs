@@ -823,6 +823,152 @@ fn small_alpha_program() -> Program<Wcag22Srgb8V1> {
     p
 }
 
+#[test]
+fn shared_paint_preserves_a_feasible_neutral_and_allows_compensation() -> Result<(), String> {
+    let cube = |lo, hi| AssignmentDomainV1::Cube {
+        lower: lo,
+        upper: hi,
+    };
+    // On either polarity the closest permissible neutral is the first byte
+    // crossing WCAG's 4.5:1 threshold, including when the primary is hidden.
+    let neutral_boundary = |bg: u8| -> u8 {
+        let channel = |byte| {
+            let c = f64::from(byte) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        (0..=255_u8)
+            .filter(|&v| {
+                let (v, b) = (channel(v), channel(bg));
+                (v.max(b) + 0.05) / (v.min(b) + 0.05) >= 4.5
+            })
+            .min_by_key(|&v| v.abs_diff(bg))
+            .expect("pure black and white each have a readable neutral counterpart")
+    };
+    let neutral = cube([115; 3], [120; 3]);
+    let mut cases = Vec::new();
+    for alpha in [0.0, 0.004, 0.04, 0.5] {
+        for background in [0, 255] {
+            cases.push((
+                background,
+                [255 - background; 3],
+                alpha,
+                background,
+                neutral,
+                [neutral_boundary(background); 3],
+                None,
+            ));
+        }
+    }
+    // (64,160,160) at one half over (192,96,96) is exactly (128,128,128).
+    // Neighbouring compensations are feasible, but the visible anchor is primary
+    // when all feasible pigments lie outside the declared chromatic family.
+    cases.push((
+        128,
+        [192, 96, 96],
+        0.5,
+        0,
+        cube([63, 159, 159], [65, 161, 161]),
+        [64, 160, 160],
+        None,
+    ));
+    // One unit of red offsets the reddish-channel deficit of the primary
+    // backdrop. The primary spans one byte over every backdrop. A repeat
+    // that still spans one preserves that compensation; one spanning two
+    // codes distinguishes more of the pigment even just below full opacity.
+    let below_opaque = f64::from_bits(1.0_f64.to_bits() - 1);
+    for repeat in [0.0, 0.5, below_opaque, 1.0] {
+        cases.push((
+            64,
+            [128, 129, 129],
+            0.5,
+            0,
+            cube([0; 3], [2; 3]),
+            if repeat >= below_opaque {
+                [1; 3]
+            } else {
+                [1, 0, 0]
+            },
+            Some(repeat),
+        ));
+    }
+    for (anchor, primary_bg, alpha, other_bg, domain, expected, repeat) in cases {
+        let mut p = program(
+            target(10, anchor, 0, 255, 0),
+            Wcag22CriterionV1::Sc143TextDefault,
+            Wcag22Srgb8V1,
+        );
+        let primary = OccurrenceId::new(15);
+        let TargetIntentV1::Computed(target) = &mut p.targets[0].intent else {
+            unreachable!()
+        };
+        target.domain = domain;
+        target.max_delta_bits = 2.0f64.to_bits();
+        target.intent = Some(ColorUseIntentV1 {
+            identity: ColorIdentityDomainV1::new(target.anchor, false, Default::default())
+                .map_err(fixture_error)?,
+            appearance: Some(primary),
+            tone: None,
+        });
+        let opacity = OpacityInputId::new(1);
+        p.opacities.push(OpacityInput::new(opacity, alpha));
+        let paint = PaintId::new(13);
+        p.paints.push(Paint::Opacity {
+            id: paint,
+            source: PaintId::new(3),
+            opacity,
+        });
+        let port = SurfaceInputPortId::new(12);
+        let surface = SurfaceId::new(14);
+        p.observation_group.surface_input_ports.push(port);
+        p.surfaces.push(Surface::Input {
+            id: surface,
+            input: port,
+        });
+        p.occurrences.push(Occurrence::new(
+            primary,
+            paint,
+            surface,
+            CompositionProfile::EncodedSrgb8SourceOverV1,
+            p.occurrences[0].context,
+        ));
+        if let Some(alpha) = repeat {
+            let input = OpacityInputId::new(2);
+            let material = PaintId::new(23);
+            p.opacities.push(OpacityInput::new(input, alpha));
+            p.paints.push(Paint::Opacity {
+                id: material,
+                source: PaintId::new(3),
+                opacity: input,
+            });
+            p.occurrences[0].subject = material;
+            p.constraints = ConstraintSet::new(vec![], vec![]);
+        }
+        let compiled = compile(p, 4096, false);
+        let mut session = compiled
+            .instantiate(ObservationStreamId::new(8))
+            .map_err(fixture_error)?;
+        let mut observation = update(1, other_bg);
+        let ObservationPayloadInput::Scenarios(set) = &mut observation.payload else {
+            unreachable!()
+        };
+        set.scenarios[0].bindings.push(SurfaceInputBinding::new(
+            port,
+            ColorSignal::from_srgb8(Srgb8::new(primary_bg)),
+        ));
+        session.commit(observation).map_err(fixture_error)?;
+        assert_eq!(
+            rgb(&session).bytes(),
+            expected,
+            "alpha={alpha}, primary={primary_bg:?}"
+        );
+    }
+    Ok(())
+}
+
 fn nested_tone_curves() -> Program<Wcag22Srgb8V1> {
     let mut p = translucent_child_over_variable_parent();
     for target in &mut p.targets {

@@ -10,6 +10,7 @@ fn same_intent(a: &CompiledComputedTargetV1, b: &CompiledComputedTargetV1) -> bo
     let a_decl = &a.declaration;
     let b_decl = &b.declaration;
     a_decl.domain == b_decl.domain
+        && a.shared_paint == b.shared_paint
         && a_decl.anchor == b_decl.anchor
         && a_decl.max_delta_bits == b_decl.max_delta_bits
         && a_decl.reference_appearance == b_decl.reference_appearance
@@ -30,15 +31,7 @@ fn own_occurrence<E: ProgramConstraintEvaluatorSetV1>(
     index: &IndexedProgramDependenciesV1,
 ) -> Option<usize> {
     let occurrence = index.occurrence(target.declaration.intent.as_ref()?.appearance?)?;
-    let mut paint = index.occurrence_paints[occurrence];
-    loop {
-        match index.paint_dependencies[paint] {
-            IndexedPaintDependencyV1::Target(source) => {
-                return (program.targets[source].id == target.id).then_some(occurrence);
-            }
-            IndexedPaintDependencyV1::Paint(source) => paint = source,
-        }
-    }
+    (program.targets[index.occurrence_target(occurrence)].id == target.id).then_some(occurrence)
 }
 
 fn same_backdrop(a: Surface, b: Surface) -> bool {
