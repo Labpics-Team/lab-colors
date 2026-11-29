@@ -29,6 +29,19 @@ test("compiled inheritance and additional lawful SDK operations are admitted", (
   assert.equal(verifySwiftSurface(inventory, declarations, compiled), 6);
 });
 
+test("a Rust primary constructor requires a compiled initializer on that class", () => {
+  const expected = structuredClone(inventory);
+  expected.operations["Grid::init"] = 4;
+  const compiled = graph();
+  const init = operation("Grid", "init", 4);
+  compiled.symbols.push(init);
+  assert.throws(() => verifySwiftSurface(expected, declarations, compiled), /Grid::init/u);
+  init.kind.identifier = "swift.init";
+  assert.equal(verifySwiftSurface(expected, declarations, compiled), 7);
+  init.functionSignature.parameters.pop();
+  assert.throws(() => verifySwiftSurface(expected, declarations, compiled), /Grid::init/u);
+});
+
 test("new native or authoring operations require a real public compiled symbol", () => {
   const next = structuredClone(inventory); next.operations["fn::next_operation"] = 1;
   assert.throws(() => verifySwiftSurface(next, declarations, graph()), /nextOperation/u);
