@@ -2119,11 +2119,13 @@ impl SchemaOrderedScenarioSourceV1 for MaterialScenario<'_> {
     }
     fn pixel_capture(
         &self,
-    ) -> Option<(
-        &crate::shared::Shared<crate::observation::pixels::PixelCapture>,
-        bool,
-    )> {
+    ) -> Option<&crate::shared::Shared<crate::observation::pixels::PixelCapture>> {
         self.source.pixel_capture()
+    }
+    fn verified_observation(&self) -> Option<&crate::observation::RevisionBoundObservationV1> {
+        self.source
+            .verified_observation()
+            .filter(|observation| observation.materials.as_ref() == Some(&self.materials))
     }
     fn scenario_count(&self) -> usize {
         self.source.scenario_count()
@@ -2254,20 +2256,7 @@ impl ProgramSessionV1 {
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         self.scene_head.check(revision, None)?;
         let computed = self.owner.snapshot_version() == 2;
-        if computed
-            && !source.pixel_capture().is_some_and(|(_, share_verified)| {
-                share_verified
-                    && (source.materials().is_none()
-                        || self
-                            .session
-                            .evidence()
-                            .snapshot_evidence()
-                            .observation()
-                            .is_some_and(|observation| {
-                                observation.materials() == source.materials()
-                            }))
-            })
-        {
+        if computed && source.verified_observation().is_none() {
             Self::reserve_computed_snapshot(
                 &self.owner,
                 &mut self.outputs_scratch,

@@ -2800,6 +2800,12 @@ impl<'a> SnapshotEvidenceV1<'a> {
     pub(crate) const fn revision(self) -> u64 {
         self.revision
     }
+    pub(crate) fn verified_observation(
+        self,
+    ) -> Option<crate::observation::RevisionBoundObservationV1> {
+        self.current_verified
+            .map(|verified| verified.observation().inner.clone())
+    }
     pub(crate) const fn current_verified(self) -> Option<VerifiedOutputV1<'a>> {
         self.current_verified
     }
@@ -3063,10 +3069,6 @@ pub(crate) struct ObservationV1<'a> {
 }
 
 impl<'a> ObservationV1<'a> {
-    pub(crate) fn materials(self) -> Option<&'a crate::observation::MaterialValuesV1> {
-        self.inner.materials.as_ref()
-    }
-
     pub(crate) fn pixel_capture(
         self,
     ) -> Option<&'a crate::shared::Shared<crate::observation::pixels::PixelCapture>> {
