@@ -4,3 +4,37 @@ package pics.lab.colors
 fun ColorSystem.reapply(application: ColorUse, surface: ColorSurface, opacity: Double? = null,
                         contrast: Wcag22Criterion? = null): ColorUse =
     reapplyColor(this, application, surface, opacity, contrast)
+
+/** Исходная доля принадлежит материалу, текущая передаётся вместе с поверхностями. */
+fun ColorSystem.opacity(name: String, reference: Double): ColorOpacity =
+    declareColorOpacity(this, name, reference)
+
+fun ColorSystem.reapply(application: ColorUse, surface: ColorSurface, opacity: ColorOpacity,
+                        contrast: Wcag22Criterion? = null): ColorUse =
+    reapplyColorWithOpacity(this, application, surface, opacity, contrast)
+
+fun ColorRole.on(surface: ColorSurface, opacity: ColorOpacity, contrast: Wcag22Criterion? = null,
+                 tone: ColorToneCurve? = null): ColorUse =
+    applyColorWithOpacity(this, surface, opacity, contrast, tone)
+
+fun ColorProgram.resolve(surfaces: Map<String, ProgramRgb8>, opacities: Map<String, Double>): ColorFrame =
+    resolveColorOpacities(this, surfaces, opacities)
+
+fun ColorProgram.resolveWith(surfaces: Map<String, ProgramRgb8>, opacities: Map<String, Double>,
+                             host: ColorUpdateHost): ColorUpdate =
+    resolveColorOpacitiesWith(this, surfaces, opacities, host)
+
+fun ColorProgram.resolvePixels(planes: Map<String, ColorPixelPlane>, opacities: Map<String, Double>,
+                               surfaces: Map<String, ProgramRgb8>? = null): ColorFrame =
+    resolvePixelOpacities(this, planes, opacities, surfaces)
+
+fun ColorProgram.resolvePixelsWith(planes: Map<String, ColorPixelPlane>, opacities: Map<String, Double>,
+                                   host: ColorUpdateHost, surfaces: Map<String, ProgramRgb8>? = null): ColorUpdate =
+    resolvePixelOpacitiesWith(this, planes, opacities, host, surfaces)
+
+fun ColorProgram.resolveScene(scene: ColorPixelScene, opacities: Map<String, Double>): ColorFrame =
+    resolveSceneOpacities(this, scene, opacities)
+
+fun ColorProgram.resolveSceneWith(scene: ColorPixelScene, opacities: Map<String, Double>,
+                                 host: ColorUpdateHost): ColorUpdate =
+    resolveSceneOpacitiesWith(this, scene, opacities, host)

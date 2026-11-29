@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { copyColorFrame, parseColorContext } from "../authoring-frame.js";
+import { lowerColorSystem } from "../authoring-graph.js";
 
-const node = Object.freeze({ role: { id: "ink" }, handle: Object.freeze({}) });
-const graph = {
-  inputs: [{ name: "canvas" }, { name: "paper" }], outputs: [{ name: "ink", slot: 1 }],
-  targets: new Map([[1, node]]), occurrences: new Map([[2, node]]),
-  constraints: new Map([[7, { node, requirement: "contrast" }]]),
-  outputNames: new Map([[node, Object.freeze(["ink"])]])
-};
+const canvas = { kind: "input", id: "canvas", ordinal: 0 };
+const paper = { kind: "input", id: "paper", ordinal: 1 };
+const ink = { kind: "use", ordinal: 2, handle: {}, against: canvas,
+  role: { id: "ink", adaptive: true, anchor: [64, 64, 64], options: {} },
+  policy: { opacity: 1, contrast: "wcag22-text", tone: { from: paper, curve: [[0, 0], [1, 1]] } } };
+const graph = lowerColorSystem([{ name: "ink", node: ink }], {});
+const [constraintId] = graph.constraints.keys();
+const [targetId] = graph.targets.keys();
 const descriptor = () => ({ kind: "affine-srgb8", from: [0, 0, 0], to: [1, 0, 0] });
 const assessment = () => ({ inputIndex: 0, coordinateInputIndex: 0, from: [0, 0, 0], to: [1, 0, 0],
   sourceModel: "opaque-affine-encoded-srgb8-half-up-v1", domain: "whole-field", rendering: "unknown",
@@ -19,10 +21,10 @@ const assessment = () => ({ inputIndex: 0, coordinateInputIndex: 0, from: [0, 0,
 const snapshot = (state = "ready", report = assessment()) => ({
   state, revision: 5n, optimality: "exact", fieldAssessment: () => report,
   cleanlinessAssessment: () => Object.freeze({ status: "not-assessed", reason: "no-declared-profile" }),
-  referenceSelections: () => [], copyOutputTable: () => new Float64Array([1, 255, 255, 255, 1]),
-  selectionComponents: () => [{ mode: "ordered-v1", targets: [1] }],
+  referenceSelections: () => [], copyOutputTable: () => new Float64Array([graph.outputs[0].slot, 255, 255, 255, 1]),
+  selectionComponents: () => [{ mode: "ordered-v1", targets: [targetId] }],
   diagnostics: () => ({ searchVisited: 3n, searchBudget: 3n, witness: { violations: [
-    { kind: "hard-constraint", constraintId: 7, caseIndex: 1, fieldCase: { inputIndex: 0, caseIndex: 1 } },
+    { kind: "hard-constraint", constraintId, caseIndex: 1, fieldCase: { inputIndex: 0, caseIndex: 1 } },
   ] } }),
 });
 
@@ -118,8 +120,8 @@ test("independent diagnostics project Core dependency origin and preserve fixed 
     ...snapshot("unsatisfied"),
     fieldAssessments: () => reports,
     diagnostics: () => ({ witness: { violations: [
-      { kind: "hard-constraint", constraintId: 7, caseIndex: 3, fieldCase: { inputIndex: 1, caseIndex: 1 } },
-      { kind: "hard-constraint", constraintId: 7, caseIndex: 0, fieldCase: null },
+      { kind: "hard-constraint", constraintId, caseIndex: 3, fieldCase: { inputIndex: 1, caseIndex: 1 } },
+      { kind: "hard-constraint", constraintId, caseIndex: 0, fieldCase: null },
     ] } }),
   };
   const frame = copyColorFrame(multiSnapshot, graph, context);
@@ -136,7 +138,7 @@ test("independent diagnostics project Core dependency origin and preserve fixed 
   assert.equal("fieldWitness" in fixed, false);
   for (const fieldCase of [undefined, { inputIndex: 2, caseIndex: 0 }, { inputIndex: 1, caseIndex: 3 }]) {
     const invalid = { ...multiSnapshot, diagnostics: () => ({ witness: { violations: [
-      { kind: "hard-constraint", constraintId: 7, caseIndex: 0, fieldCase },
+      { kind: "hard-constraint", constraintId, caseIndex: 0, fieldCase },
     ] } }) };
     assert.throws(() => copyColorFrame(invalid, graph, context), { code: "color_core_contract" });
   }

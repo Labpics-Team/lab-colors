@@ -125,8 +125,11 @@ impl Projection<'_> {
 
 impl CompiledCoreProgramV1 {
     /// Transparency can make different uses observe a single underlying material.
-    /// This identity depends only on immutable opacities in the admitted graph.
-    pub(crate) fn shared_emission_relations(&self) -> Result<Vec<(u32, u32, u32)>, Error> {
+    /// A transparent material inherits the emission of its current backdrop.
+    pub(crate) fn shared_emission_relations(
+        &self,
+        materials: Option<&crate::observation::ObservedOpacitiesV1>,
+    ) -> Result<Vec<(u32, u32, u32)>, Error> {
         let epoch = &self.owner_generation;
         let mut pairs = Vec::new();
         if !epoch.constraints.iter().any(|constraint| matches!(&constraint.body,
@@ -137,9 +140,24 @@ impl CompiledCoreProgramV1 {
             .graph
             .new_workspace()
             .map_err(|_| Error::ResourceExhausted)?;
+        let mut observed;
+        let bindings = if let Some(values) = materials {
+            observed = epoch
+                .binding_template
+                .try_clone_v1()
+                .map_err(|_| Error::ResourceExhausted)?;
+            for (&id, &value) in epoch.material_ports.iter().zip(values.iter()) {
+                observed
+                    .set_opacity(id, value)
+                    .map_err(|_| Error::InternalInvariant)?;
+            }
+            &observed
+        } else {
+            &epoch.binding_template
+        };
         let evaluated = epoch
             .graph
-            .evaluate_admitted_into(&epoch.binding_template, &mut workspace)
+            .evaluate_admitted_into(bindings, &mut workspace)
             .map_err(|_| Error::InternalInvariant)?;
         for constraint in &epoch.constraints {
             let CompiledProgramConstraintBodyV1::VisibleRelation {

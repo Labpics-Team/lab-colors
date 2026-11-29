@@ -679,13 +679,14 @@ impl ProgramSessionV1 {
         inputs: &[ProgramPixelInputV1<'_>],
         coverage: Arc<LocatedPixels>,
         verified: Option<crate::observation::RevisionBoundObservationV1>,
+        opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'_>, Error> {
         let cases = Cases {
             verified,
             coverage: coverage.clone(),
             inputs,
         };
-        let mut update = self.prepare_observed_source(revision, &cases)?;
+        let mut update = self.prepare_material_source(revision, &cases, opacities)?;
         update.snapshot.located_pixels = Some(coverage);
         Ok(update)
     }
@@ -885,7 +886,11 @@ mod tests {
             .iter()
             .map(|&(i, id)| (id, i as u32))
             .collect::<Vec<_>>();
-        let compiled = compile_program_at_sites(bytes, &ordinary.owner, &sites)?;
+        let compiled = compile_program_at_sites(
+            bytes,
+            &ordinary.owner.shared_emission_relations(None)?,
+            &sites,
+        )?;
         let placement = compiled
             .placement
             .as_ref()

@@ -284,6 +284,7 @@ private fun verifyRasterReference() {
 
 /** The same external consumer checks run against installed Android and JVM packages. */
 private fun verifyLocalColorApplications() {
+    verifyManagedMaterialOpacities()
     verifyHalfOpaqueRolePreference()
     verifyExplicitToneRoleReport()
     verifyUnavailableColorApplication()
@@ -364,6 +365,36 @@ private fun verifyHalfOpaqueRolePreference() {
                     check(paint.opacity == 0.5 && paint.rgb == expected)
                 }
             }
+        }
+    }
+}
+
+private fun verifyManagedMaterialOpacities() {
+    val surfaces = mapOf("paper" to ProgramRgb8(255u, 255u, 255u))
+    val c = colors(reference = surfaces)
+    val paper = c.surface("paper")
+    val ink = c.fixed("ink", ProgramRgb8(0u, 0u, 0u))
+    val title = ink.on(paper, c.opacity("secondary", 1.0), contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+    val film = c.reapply(title, paper, opacity = c.opacity("film", 0.6))
+    val echo = c.reapply(film, paper)
+    val current = mapOf("secondary" to 0.95, "film" to 0.3)
+    c.compile(listOf(title, film, echo)).use { p ->
+        p.resolve(surfaces, current).use { old ->
+            check(old.state() == "ready" && old.paint(title)?.opacity == 0.95)
+            check(old.paint(film)?.opacity == 0.3 && old.paint(echo)?.opacity == 0.3)
+            val refusal = p.resolveWith(surfaces, mapOf("secondary" to 0.0, "film" to 1.0), object : ColorUpdateHost {
+                override fun accept(frame: ColorFrame): Boolean = error("unreadable title reached host")
+            })
+            check(!refusal.accepted)
+            refusal.frame.use { frame ->
+                check(frame.state() == "unsatisfied" && frame.violations(title).first().requirement == ColorRequirement.CONTRAST)
+            }
+            p.resolve(surfaces, current).use { restored ->
+                check(restored.paint(title) == old.paint(title) && restored.paint(film) == old.paint(film))
+                old.snapshot().use { a -> restored.snapshot().use { b -> check(b.revision() == a.revision() + 1uL) } }
+            }
+            p.resolve(surfaces, mapOf("secondary" to 1.0)).use { check(it.missingInputs() == listOf("film")) }
+            check(old.paint(echo)?.opacity == 0.3)
         }
     }
 }
@@ -545,6 +576,21 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     val composeTargets = listOf(0x01020304u, 0xffffffffu, 0u)
     val composeReference = listOf(ProgramWireReferenceInputV3(0x10203040u, rgb(1, 128, 255)),
         ProgramWireReferenceInputV3(0xffffffffu, rgb(254, 129, 0)))
+    val materials = listOf(UInt.MAX_VALUE, 3u)
+    val materialBuilder = ProgramWireBuilderV3()
+    check(runCatching { materialBuilder.composeReference(composeTargets, composeReference, listOf(3u, 3u)) }
+        .exceptionOrNull() is ProgramWireException.InvalidDeclaration)
+    val materialPeers = materialBuilder.composeReference(composeTargets, composeReference, materials).finish()
+    check(materialPeers[26].toInt() == 23)
+    materialPeers[26] = 22
+    val materialReference = requireNotNull(fixtures["composeMaterialsReference"]).wireBytes()
+    bytesEqual(materialReference, materialPeers)
+    bytesEqual(materialReference, ProgramWireBuilderV3().compose(composeTargets,
+        ProgramWireComposeOptionsV3(composeReference), materials).finish())
+    bytesEqual(requireNotNull(fixtures["composeMaterials"]).wireBytes(),
+        ProgramWireBuilderV3().compose(composeTargets, opacities = materials).finish())
+    bytesEqual(requireNotNull(fixtures["compose"]).wireBytes(),
+        ProgramWireBuilderV3().compose(composeTargets, opacities = emptyList()).finish())
     val peers = ProgramWireBuilderV3().composeReference(composeTargets, composeReference).finish()
     check(peers[26].toInt() == 7)
     peers[26] = 6

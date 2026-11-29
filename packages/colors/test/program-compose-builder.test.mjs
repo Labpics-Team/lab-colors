@@ -104,7 +104,8 @@ test("ordinary lowering always composes the complete declaration order", (t) => 
       const expectedTargets = [...graph.targets].filter(([, node]) => node.role.adaptive).map(([target]) => target);
       assert.deepEqual(call.arguments[0], expectedTargets);
       assert.equal(expectedTargets.length, adaptive ? 3 : 0);
-      assert.deepEqual(call.arguments[1], authored ? [[graph.inputs[0].port, [255, 255, 255]]] : undefined);
+      const reference = authored ? call.arguments[1] : call.arguments[1]?.reference;
+      assert.deepEqual(reference, authored ? [[graph.inputs[0].port, [255, 255, 255]]] : undefined);
     }
   }
   assert.equal(compose.mock.callCount(), 2);

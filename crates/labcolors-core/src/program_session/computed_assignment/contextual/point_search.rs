@@ -64,7 +64,7 @@ pub(super) fn measured<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 pub(in crate::program_session) fn execution_profile_identity(budget: u64) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.composition-point.v13.bounded-opaque-backdrop-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
+    const DOMAIN: &[u8] = b"labcolors.composition-point.v14.transparent-primary.bounded-opaque-backdrop-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
     execution_identity_with_budget(DOMAIN, budget)
 }
 
@@ -75,6 +75,7 @@ pub(super) struct BuffersV1 {
     working: Vec<Srgb8>,
     authored: Vec<Srgb8>,
     scores: Vec<f64>,
+    constant_primary: Vec<bool>,
     primary: Vec<CertifiedScalarV1>,
     source: Vec<CertifiedScalarV1>,
     best_primary: Vec<CertifiedScalarV1>,
@@ -217,6 +218,7 @@ fn compare_primary<E: ProgramConstraintEvaluatorSetV1>(
         for variable in 0..component.point_variable_count() {
             let local = component.point_variable(variable);
             if context.targets[local].tone_input.is_some() != explicit_tone
+                || buffers.constant_primary.get(local) == Some(&true)
                 || prepared.same_point_expression(
                     component,
                     local,
@@ -771,6 +773,43 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         // source domain. The authored tuple also minimizes every source distance.
         state.evidence.completion = CompletionV1::AuthoredExact;
     } else {
+        // Opacity is uniform across surface cases. A zero-alpha primary use on
+        // an independent backdrop has a constant visible and preferred color
+        // for every tuple. One physical evaluation covers the entire component.
+        let constants = &mut state.buffers.constant_primary;
+        constants.clear();
+        if context
+            .targets
+            .iter()
+            .any(|target| !target.opaque && target.independent_backdrop)
+        {
+            constants
+                .try_reserve(count)
+                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+            let inputs = scenarios
+                .physical_values(context.local_cases.order[0])
+                .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+            let mut paints = prepare_candidate_paints(
+                &epoch.graph,
+                context.physical,
+                runtime.bindings,
+                epoch.observation_group.schema.as_slice(),
+                runtime.workspace,
+            )
+            .map_err(map_program_execution_binding_error)?;
+            let evaluation = paints.evaluate_surface_inputs_canonical(|i| inputs[i].srgb8());
+            for target in context.targets.iter() {
+                constants.push(
+                    target.independent_backdrop
+                        && target
+                            .appearance
+                            .and_then(|slot| evaluation.occurrence_at(slot))
+                            .is_some_and(|usage| {
+                                usage.certificate().subject_opacity().value() == 0.0
+                            }),
+                );
+            }
+        }
         let seed_limit = (selection.budget / COORDINATE_BUDGET_DIVISOR).max(state.evidence.visited);
         if !state.incumbent.has_value() && variables >= 2 {
             let proposals = component
@@ -854,7 +893,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                             if state.evidence.visited >= origin_limit {
                                 break;
                             }
-                            let value = if target.declaration.reference_appearance {
+                            let value = if alpha == 0.0 || target.declaration.reference_appearance {
                                 color_at_lightness(
                                     target.declaration.anchor,
                                     f64::from(step) / 255.0,

@@ -1,4 +1,4 @@
-import { authoringError } from "./authoring.js";
+import { authoringError, observationInputs } from "./authoring.js";
 import * as wasm from "./pkg/labcolors.js";
 import { borrowForAcceptance, programIngressError, withRuntimeOperation } from "./program-transaction.js";
 
@@ -196,7 +196,7 @@ export function pixelGrid(options) {
       if (!proposed.length) invalid("pixelGrid.scene", "expected at least one placed use");
       let values;
       try {
-        values = Object.freeze(Object.fromEntries(Object.entries(inputs).map(([name, value]) =>
+        values = Object.freeze(Object.fromEntries(Object.entries(observationInputs(inputs)).map(([name, value]) =>
           [name, Array.isArray(value) ? Object.freeze([...value]) : value])));
       } catch { invalid("pixelGrid.scene", "surface inputs could not be read"); }
       return retainPixelScene(values, {region, storage, proposed});
@@ -218,7 +218,7 @@ export function updateObservedPixels(runtime, revision, context, accept) {
     for (const pixel of pixels) pixel.bind(inputs, pixel.inputIndex);
     const operation = accept === undefined ? "updateObservedPixels" : "updateObservedPixelsWith";
     return withRuntimeOperation(runtime, operation, () =>
-      inputs.update(runtime, revision, accept === undefined ? undefined : borrowForAcceptance(accept)));
+      inputs.update(runtime, revision, accept === undefined ? undefined : borrowForAcceptance(accept), context.opacities));
   } catch (error) {
     if (error?.code === "program_field_correlation_required") {
       authoringError("context", "corresponding areas require the same grid and number of positions", "color_unsupported_context");

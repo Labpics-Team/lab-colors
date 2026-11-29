@@ -73,6 +73,16 @@ test("mixed tone coordinates match both independent source encodings", () => {
 test("composition uses distinct tags with the unchanged assignment field grammar", () => {
   const targets = [0x01020304, 0xffffffff, 0];
   const reference = [[0x10203040, [1, 128, 255]], [0xffffffff, [254, 129, 0]]];
+  const materials = [0xffffffff, 3];
+  const builder = new ProgramWireBuilderV3();
+  assert.throws(() => builder.composeReference(targets, reference, [3, 3]), /duplicate material port/);
+  const withMaterials = builder.composeReference(targets, reference, materials).finish();
+  assert.equal(withMaterials[26], 23);
+  withMaterials[26] = 22;
+  assert.equal(Buffer.from(withMaterials).toString("hex"), fixture.composeMaterialsReference);
+  assert.equal(hex(new ProgramWireBuilderV3().compose(targets, { reference, opacities: materials })), fixture.composeMaterialsReference);
+  assert.equal(hex(new ProgramWireBuilderV3().compose(targets, { opacities: materials })), fixture.composeMaterials);
+  assert.equal(hex(new ProgramWireBuilderV3().compose(targets, { opacities: [] })), fixture.compose);
   const peers = new ProgramWireBuilderV3().composeReference(targets, reference).finish();
   assert.equal(peers[26], 7);
   peers[26] = 6;

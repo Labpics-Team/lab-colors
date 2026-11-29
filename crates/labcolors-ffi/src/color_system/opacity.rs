@@ -1,0 +1,164 @@
+//! Именованная физическая непрозрачность, общая для связанных материалов.
+use super::*;
+
+#[derive(uniffi::Object)]
+pub struct ColorOpacity {
+    identity: Arc<()>,
+    port: usize,
+    reference: f64,
+}
+
+pub(super) enum MaterialOpacity<'a> {
+    Fixed(f64),
+    Port(&'a ColorOpacity),
+}
+
+impl MaterialOpacity<'_> {
+    pub(super) fn resolve(self, system: &ColorSystem, op: &str) -> Result<(f64, Option<usize>)> {
+        match self {
+            Self::Fixed(value) if (0.0..=1.0).contains(&value) => Ok((value, None)),
+            Self::Fixed(_) => Err(LabColorsError::new("color_invalid_definition", op)),
+            Self::Port(input) => {
+                system.local(&input.identity, op)?;
+                Ok((input.reference, Some(input.port)))
+            }
+        }
+    }
+}
+
+/// Объявляет авторское значение входа. Фактическая доля приходит с каждым кадром.
+#[uniffi::export]
+pub fn declare_color_opacity(
+    system: Arc<ColorSystem>,
+    name: String,
+    reference: f64,
+) -> Result<Arc<ColorOpacity>> {
+    let op = "opacity";
+    let mut draft = system.edit(op)?;
+    if name.is_empty()
+        || !(0.0..=1.0).contains(&reference)
+        || system
+            .reference
+            .as_ref()
+            .is_some_and(|colors| colors.contains_key(&name))
+        || !draft.inputs.insert(name.clone())
+    {
+        return Err(LabColorsError::new("color_invalid_definition", op));
+    }
+    let port = draft.opacity_names.len();
+    draft.opacity_names.push(name);
+    Ok(Arc::new(ColorOpacity {
+        identity: system.identity.clone(),
+        port,
+        reference,
+    }))
+}
+
+#[uniffi::export(default(contrast = None, tone = None))]
+pub fn apply_color_with_opacity(
+    role: Arc<ColorRole>,
+    surface: Arc<ColorSurface>,
+    opacity: Arc<ColorOpacity>,
+    contrast: Option<Wcag22Criterion>,
+    tone: Option<ColorToneCurve>,
+) -> Result<Arc<ColorUse>> {
+    role.apply(surface, MaterialOpacity::Port(&opacity), contrast, tone)
+}
+
+#[uniffi::export(default(contrast = None))]
+pub fn reapply_color_with_opacity(
+    system: Arc<ColorSystem>,
+    application: Arc<ColorUse>,
+    surface: Arc<ColorSurface>,
+    opacity: Arc<ColorOpacity>,
+    contrast: Option<Wcag22Criterion>,
+) -> Result<Arc<ColorUse>> {
+    reapply(
+        &system,
+        &application,
+        &surface,
+        Some(MaterialOpacity::Port(&opacity)),
+        contrast,
+    )
+}
+
+#[uniffi::export]
+pub fn resolve_color_opacities(
+    program: Arc<ColorProgram>,
+    surfaces: HashMap<String, ProgramRgb8>,
+    opacities: HashMap<String, f64>,
+) -> Result<Arc<ColorFrame>> {
+    program.resolve_context(&surfaces, None, Some(&opacities), "resolve")
+}
+
+#[uniffi::export]
+pub fn resolve_color_opacities_with(
+    program: Arc<ColorProgram>,
+    surfaces: HashMap<String, ProgramRgb8>,
+    opacities: HashMap<String, f64>,
+    host: Box<dyn ColorUpdateHost>,
+) -> Result<ColorUpdate> {
+    program.resolve_context_with(&surfaces, None, Some(&opacities), host, "resolveWith")
+}
+
+#[uniffi::export(default(surfaces = None))]
+pub fn resolve_pixel_opacities(
+    program: Arc<ColorProgram>,
+    planes: HashMap<String, Arc<ColorPixelPlane>>,
+    opacities: HashMap<String, f64>,
+    surfaces: Option<HashMap<String, ProgramRgb8>>,
+) -> Result<Arc<ColorFrame>> {
+    program.resolve_context(
+        &surfaces.unwrap_or_default(),
+        Some(pixels::PixelContext::Whole(&planes)),
+        Some(&opacities),
+        "resolvePixels",
+    )
+}
+
+#[uniffi::export(default(surfaces = None))]
+pub fn resolve_pixel_opacities_with(
+    program: Arc<ColorProgram>,
+    planes: HashMap<String, Arc<ColorPixelPlane>>,
+    opacities: HashMap<String, f64>,
+    host: Box<dyn ColorUpdateHost>,
+    surfaces: Option<HashMap<String, ProgramRgb8>>,
+) -> Result<ColorUpdate> {
+    program.resolve_context_with(
+        &surfaces.unwrap_or_default(),
+        Some(pixels::PixelContext::Whole(&planes)),
+        Some(&opacities),
+        host,
+        "resolvePixelsWith",
+    )
+}
+
+#[uniffi::export]
+pub fn resolve_scene_opacities(
+    program: Arc<ColorProgram>,
+    scene: Arc<ColorPixelScene>,
+    opacities: HashMap<String, f64>,
+) -> Result<Arc<ColorFrame>> {
+    program.resolve_context(
+        &scene.surfaces,
+        Some(pixels::PixelContext::Scene(&scene)),
+        Some(&opacities),
+        "resolveScene",
+    )
+}
+
+#[uniffi::export]
+pub fn resolve_scene_opacities_with(
+    program: Arc<ColorProgram>,
+    scene: Arc<ColorPixelScene>,
+    opacities: HashMap<String, f64>,
+    host: Box<dyn ColorUpdateHost>,
+) -> Result<ColorUpdate> {
+    program.resolve_context_with(
+        &scene.surfaces,
+        Some(pixels::PixelContext::Scene(&scene)),
+        Some(&opacities),
+        host,
+        "resolveSceneWith",
+    )
+}

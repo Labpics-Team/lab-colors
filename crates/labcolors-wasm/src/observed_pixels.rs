@@ -224,15 +224,17 @@ impl RegisteredPixelInputs {
         session: &'a mut ProgramSessionV1,
         revision: JsValue,
         op: ProgramOperation,
+        opacities: Option<Vec<f64>>,
     ) -> Result<PreparedProgramUpdateV1<'a>, JsValue> {
         let revision = u64::try_from(revision)
             .map_err(|_| to_program_js_error(ProgramRuntimeErrorV1::Update, op))?;
         self.bindings
-            .prepare(session, revision)
+            .prepare_with_opacities(session, revision, &super::material_inputs(opacities, op)?)
             .map_err(|e| to_program_js_error(e, op))
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare<'a>(
     session: &'a mut ProgramSessionV1,
     revision: JsValue,
@@ -240,6 +242,7 @@ fn prepare<'a>(
     solids: &Uint8Array,
     plane_slots: &Uint32Array,
     rgba: &Uint8Array,
+    opacities: Option<Vec<f64>>,
     operation: ProgramOperation,
 ) -> Result<PreparedProgramUpdateV1<'a>, JsValue> {
     let invalid = || to_program_js_error(ProgramRuntimeErrorV1::Update, operation);
@@ -281,7 +284,14 @@ fn prepare<'a>(
         )?);
     }
     session
-        .prepare_observed_pixel_planes(revision, &grid, &colors, &slots, &planes)
+        .prepare_observed_pixel_planes_with_opacities(
+            revision,
+            &grid,
+            &colors,
+            &slots,
+            &planes,
+            &super::material_inputs(opacities, operation)?,
+        )
         .map_err(|e| to_program_js_error(e, operation))
 }
 
@@ -293,15 +303,21 @@ impl RegisteredPixelInputs {
         runtime: &mut ProgramRuntime,
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
         accept: Option<js_sys::Function>,
+        opacities: Option<Vec<f64>>,
     ) -> Result<JsValue, JsValue> {
         if let Some(accept) = accept {
             let op = ProgramOperation::UpdateObservedPixelsWith;
-            accept_program_update(self.prepare(&mut runtime.inner, revision, op)?, &accept, op)
+            accept_program_update(
+                self.prepare(&mut runtime.inner, revision, op, opacities)?,
+                &accept,
+                op,
+            )
         } else {
             let prepared = self.prepare(
                 &mut runtime.inner,
                 revision,
                 ProgramOperation::UpdateObservedPixels,
+                opacities,
             )?;
             Ok(ProgramSnapshot {
                 inner: prepared.commit(),
@@ -322,6 +338,7 @@ impl ProgramRuntime {
         solids: &Uint8Array,
         plane_slots: &Uint32Array,
         rgba: &Uint8Array,
+        opacities: Option<Vec<f64>>,
     ) -> Result<ProgramSnapshot, JsValue> {
         let proposal = prepare(
             &mut self.inner,
@@ -330,6 +347,7 @@ impl ProgramRuntime {
             solids,
             plane_slots,
             rgba,
+            opacities,
             ProgramOperation::UpdateObservedPixels,
         )?;
         Ok(ProgramSnapshot {
@@ -339,6 +357,7 @@ impl ProgramRuntime {
 
     /// The consumer accepts or refuses the complete observed revision and its selected paints.
     #[wasm_bindgen(js_name = updateObservedPixelsWith, unchecked_return_type = "ProgramSnapshot | undefined")]
+    #[allow(clippy::too_many_arguments)]
     pub fn update_observed_pixels_with(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
@@ -348,6 +367,7 @@ impl ProgramRuntime {
         rgba: &Uint8Array,
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
+        opacities: Option<Vec<f64>>,
     ) -> Result<JsValue, JsValue> {
         let op = ProgramOperation::UpdateObservedPixelsWith;
         let proposal = prepare(
@@ -357,6 +377,7 @@ impl ProgramRuntime {
             solids,
             plane_slots,
             rgba,
+            opacities,
             op,
         )?;
         accept_program_update(proposal, accept, op)

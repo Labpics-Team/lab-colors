@@ -187,6 +187,9 @@ Builder принадлежит одному вызывающему контек�
 | `referenceAppearance` | ID occurrence с исходным видом на объявленной опорной поверхности; не совмещается с `appearance`. |
 | `tone` | `ProgramWireToneV3(from, curve)`: предпочтительная светлота относительно входной поверхности. Кривая содержит минимум две пары, начинается с входа `0`, заканчивается `1`; входы строго возрастают, обе координаты в `0..1`. |
 
+Аргумент `opacities` у `compose` и `composeReference` принимает идентификаторы
+управляемых `opacityInput`. При обновлении передавайте значения в `Map<UInt, Double>` по этим идентификаторам.
+
 Для кривой от видимой подложки используйте
 `colorTarget(id, anchor, options, backdropTone = curve)` с `compose` или
 `composeReference`. В `options` укажите `appearance` или `referenceAppearance`

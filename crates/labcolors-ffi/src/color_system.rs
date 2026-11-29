@@ -6,9 +6,11 @@ use crate::program::{enter, runtime_error};
 use crate::{LabColorsError, ProgramRgb8, ProgramSnapshot, Wcag22Criterion};
 use labcolors_core::{Srgb8, program_wire as core};
 mod diagnostics;
+mod opacity;
 mod pixels;
 use diagnostics::CompiledApplications;
 pub use diagnostics::{ColorRequirement, ColorViolation, ColorViolationUse};
+pub use opacity::*;
 pub use pixels::{
     ColorDevicePixel, ColorObservedPixelRegion, ColorPixelArea, ColorPixelAxis, ColorPixelGrid,
     ColorPixelPlacement, ColorPixelPlane, ColorPixelScene, ColorPixelViolation,
@@ -29,6 +31,7 @@ struct Declaration {
     options: core::AuthoredColorOptions,
     roles: HashSet<String>,
     inputs: HashSet<String>,
+    opacity_names: Vec<String>,
 }
 
 #[derive(uniffi::Object)]
@@ -92,6 +95,22 @@ pub fn reapply_color(
     opacity: Option<f64>,
     contrast: Option<Wcag22Criterion>,
 ) -> Result<Arc<ColorUse>> {
+    reapply(
+        &system,
+        &application,
+        &surface,
+        opacity.map(MaterialOpacity::Fixed),
+        contrast,
+    )
+}
+
+fn reapply(
+    system: &ColorSystem,
+    application: &ColorUse,
+    surface: &ColorSurface,
+    opacity: Option<MaterialOpacity<'_>>,
+    contrast: Option<Wcag22Criterion>,
+) -> Result<Arc<ColorUse>> {
     let op = "reapply";
     system.local(&application.identity, op)?;
     system.local(&surface.identity, op)?;
@@ -104,11 +123,17 @@ pub fn reapply_color(
     else {
         return Err(LabColorsError::new("program_internal_invariant", op));
     };
-    let opacity = opacity.unwrap_or(inherited);
-    if !(0.0..=1.0).contains(&opacity) {
-        return Err(LabColorsError::new("color_invalid_definition", op));
-    }
+    let (opacity, port) = match opacity {
+        Some(value) => value.resolve(system, op)?,
+        None => (
+            inherited,
+            draft.options.opacity_ports.get(&application.node).copied(),
+        ),
+    };
     let node = draft.graph.nodes.len();
+    if let Some(port) = port {
+        draft.options.opacity_ports.insert(node, port);
+    }
     draft.graph.nodes.push(core::AuthoredColorNode::Use {
         role,
         backdrop: surface.node,
@@ -320,6 +345,11 @@ impl ColorSystem {
             inputs.push(name.clone());
         }
         let bytes = std::mem::take(&mut encoded.composition.bytes);
+        let opacity_inputs = encoded
+            .opacity_ports
+            .iter()
+            .map(|&(port, id)| (draft.opacity_names[port].clone(), id))
+            .collect();
         let applications = Arc::new(CompiledApplications::new(
             self.identity.clone(),
             &draft.graph,
@@ -331,6 +361,7 @@ impl ColorSystem {
         Ok(Arc::new(ColorProgram {
             session: Mutex::new((session, 0)),
             inputs,
+            opacity_inputs,
             applications,
         }))
     }
@@ -346,11 +377,23 @@ impl ColorRole {
         contrast: Option<Wcag22Criterion>,
         tone: Option<ColorToneCurve>,
     ) -> Result<Arc<ColorUse>> {
+        self.apply(surface, MaterialOpacity::Fixed(opacity), contrast, tone)
+    }
+}
+
+impl ColorRole {
+    fn apply(
+        &self,
+        surface: Arc<ColorSurface>,
+        opacity: MaterialOpacity<'_>,
+        contrast: Option<Wcag22Criterion>,
+        tone: Option<ColorToneCurve>,
+    ) -> Result<Arc<ColorUse>> {
         let op = "on";
         self.system.local(&surface.identity, op)?;
+        let (opacity, port) = opacity.resolve(&self.system, op)?;
         let mut draft = self.system.edit(op)?;
-        if !(0.0..=1.0).contains(&opacity) || (tone.is_some() && draft.graph.roles[self.role].fixed)
-        {
+        if tone.is_some() && draft.graph.roles[self.role].fixed {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
         let curve = tone
@@ -375,6 +418,9 @@ impl ColorRole {
             })
             .transpose()?;
         let node = draft.graph.nodes.len();
+        if let Some(port) = port {
+            draft.options.opacity_ports.insert(node, port);
+        }
         draft.graph.nodes.push(core::AuthoredColorNode::Use {
             role: self.role,
             backdrop: surface.node,
@@ -408,6 +454,7 @@ impl ColorUse {
 pub struct ColorProgram {
     session: Mutex<(core::ProgramSessionV1, u64)>,
     inputs: Vec<String>,
+    opacity_inputs: Vec<(String, u32)>,
     applications: Arc<CompiledApplications>,
 }
 
@@ -499,6 +546,7 @@ impl ColorProgram {
         &self,
         values: &HashMap<String, ProgramRgb8>,
         pixels: Option<pixels::PixelContext<'_>>,
+        opacities: Option<&HashMap<String, f64>>,
         op: &str,
         complete: impl FnOnce(core::PreparedProgramUpdateV1<'_>, Vec<String>) -> Result<(T, bool)>,
     ) -> Result<T> {
@@ -543,16 +591,29 @@ impl ColorProgram {
         if self.inputs.len() - missing.len() != values.len() + plane_count {
             return Err(invalid());
         }
+        let mut fractions = Vec::with_capacity(self.opacity_inputs.len());
+        for (name, id) in &self.opacity_inputs {
+            match opacities.and_then(|values| values.get(name)) {
+                None => missing.push(name.clone()),
+                Some(value) if (0.0..=1.0).contains(value) => fractions.push((*id, *value)),
+                Some(_) => return Err(invalid()),
+            }
+        }
+        if fractions.len() != opacities.map_or(0, HashMap::len) {
+            return Err(invalid());
+        }
         let proposed = if !missing.is_empty() {
             runtime.prepare_unknown(revision, 1)
         } else if let (Some(grid), Some(placements)) = (grid, placed.as_deref()) {
-            runtime.prepare_placed_pixels(revision, grid, &sampled, placements)
+            runtime.prepare_placed_pixels_with_opacities(
+                revision, grid, &sampled, placements, &fractions,
+            )
         } else if let Some(grid) = grid {
-            runtime.prepare_observed_pixels(revision, grid, &sampled)
+            runtime.prepare_observed_pixels_with_opacities(revision, grid, &sampled, &fractions)
         } else {
             let context = core::ProgramObservationV1::from_rgb8(&[1], &rgb, self.inputs.len())
                 .map_err(|_| invalid())?;
-            runtime.prepare_observed_view(revision, context)
+            runtime.prepare_observed_view_with_opacities(revision, context, &fractions)
         }
         .map_err(|e| runtime_error(e, op))?;
         let (out, accepted) = complete(proposed, missing)?;
@@ -580,9 +641,10 @@ impl ColorProgram {
         &self,
         surfaces: &HashMap<String, ProgramRgb8>,
         pixels: Option<pixels::PixelContext<'_>>,
+        opacities: Option<&HashMap<String, f64>>,
         op: &str,
     ) -> Result<Arc<ColorFrame>> {
-        self.with_proposal(surfaces, pixels, op, |proposal, missing| {
+        self.with_proposal(surfaces, pixels, opacities, op, |proposal, missing| {
             Ok((self.frame(proposal.commit(), missing), true))
         })
     }
@@ -591,10 +653,11 @@ impl ColorProgram {
         &self,
         surfaces: &HashMap<String, ProgramRgb8>,
         pixels: Option<pixels::PixelContext<'_>>,
+        opacities: Option<&HashMap<String, f64>>,
         host: Box<dyn ColorUpdateHost>,
         op: &str,
     ) -> Result<ColorUpdate> {
-        self.with_proposal(surfaces, pixels, op, |proposal, missing| {
+        self.with_proposal(surfaces, pixels, opacities, op, |proposal, missing| {
             proposal.commit_with_result(|snapshot| {
                 let ready = snapshot.state() == core::ProgramSnapshotStateV1::Ready;
                 let frame = self.frame(snapshot, missing);
@@ -618,7 +681,7 @@ impl ColorProgram {
 #[uniffi::export]
 impl ColorProgram {
     pub fn resolve(&self, surfaces: HashMap<String, ProgramRgb8>) -> Result<Arc<ColorFrame>> {
-        self.resolve_context(&surfaces, None, "resolve")
+        self.resolve_context(&surfaces, None, None, "resolve")
     }
 
     pub fn resolve_with(
@@ -626,6 +689,6 @@ impl ColorProgram {
         surfaces: HashMap<String, ProgramRgb8>,
         host: Box<dyn ColorUpdateHost>,
     ) -> Result<ColorUpdate> {
-        self.resolve_context_with(&surfaces, None, host, "resolveWith")
+        self.resolve_context_with(&surfaces, None, None, host, "resolveWith")
     }
 }

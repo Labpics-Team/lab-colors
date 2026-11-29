@@ -68,7 +68,7 @@ pub struct ColorPixelScene {
     grid: Arc<core::ProgramPixelGridV1>,
     placements: Vec<ColorPixelPlacement>,
     planes: Planes,
-    surfaces: HashMap<String, ProgramRgb8>,
+    pub(super) surfaces: HashMap<String, ProgramRgb8>,
 }
 
 impl ColorPixelScene {
@@ -356,6 +356,7 @@ impl ColorProgram {
         self.resolve_context(
             &surfaces.unwrap_or_default(),
             Some(PixelContext::Whole(&planes)),
+            None,
             "resolvePixels",
         )
     }
@@ -370,6 +371,7 @@ impl ColorProgram {
         self.resolve_context_with(
             &surfaces.unwrap_or_default(),
             Some(PixelContext::Whole(&planes)),
+            None,
             host,
             "resolvePixelsWith",
         )
@@ -379,6 +381,7 @@ impl ColorProgram {
         self.resolve_context(
             &scene.surfaces,
             Some(PixelContext::Scene(&scene)),
+            None,
             "resolveScene",
         )
     }
@@ -391,6 +394,7 @@ impl ColorProgram {
         self.resolve_context_with(
             &scene.surfaces,
             Some(PixelContext::Scene(&scene)),
+            None,
             host,
             "resolveSceneWith",
         )

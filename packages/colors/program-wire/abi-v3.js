@@ -193,9 +193,9 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     return selection(this, targets, options, 5, "compose");
   }
 
-  composeReference(targets, reference) {
+  composeReference(targets, reference, opacities) {
     if (reference === undefined) invalid("composeReference requires a reference environment");
-    return selection(this, targets, { reference }, 6, "composeReference");
+    return selection(this, targets, { reference, opacities }, 6, "composeReference");
   }
 
   finish() {
@@ -223,8 +223,16 @@ function selection(builder, declaredTargets, options, tag, operation) {
     });
     if (new Set(reference.map(([port]) => port)).size !== reference.length) invalid("reference input ports must be distinct");
   }
+  const ports = tag >= 5 ? inputProperty(options, "opacities", operation + " options") : undefined;
+  let materials = [];
+  if (ports !== undefined) {
+    const length = inputArrayLength(ports, operation + " opacities");
+    if (length > MAX_SECTION_ENTRIES_V1) invalid("too many material inputs");
+    materials = indexedValues(ports, length, operation + " opacities").map(id => u32Value(id, "material port")).sort((a,b) => a-b);
+    if (materials.some((id, i) => i > 0 && id === materials[i - 1])) invalid("duplicate material port");
+  }
   const payload = new ByteSink();
-  payload.u8(reference === undefined ? tag : tag + 1);
+  payload.u8((reference === undefined ? tag : tag + 1) | (materials.length ? 0x10 : 0));
   payload.u8(0);
   payload.u32(targets.length);
   for (const target of targets) payload.u32(target);
@@ -234,6 +242,10 @@ function selection(builder, declaredTargets, options, tag, operation) {
       payload.u32(port);
       payload.rgb24(rgb);
     }
+  }
+  if (materials.length) {
+    payload.u32(materials.length);
+    for (const id of materials) payload.u32(id);
   }
   // Getter мог принять вложенную selection; внешняя не заменяет её.
   if (builder.section("jointSelection").count !== 0) invalid(`${operation} is already declared`);

@@ -41,7 +41,6 @@ pub(crate) struct AdmittedOpacityV1(NonZeroU64);
 impl AdmittedOpacityV1 {
     const STORAGE_BIT: u64 = 1 << 63;
 
-    #[cfg(any(test, kani))]
     pub(crate) const TRANSPARENT: Self = Self::from_canonical_bits(0.0f64.to_bits());
     pub(crate) const OPAQUE: Self = Self::from_canonical_bits(1.0f64.to_bits());
 

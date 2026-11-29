@@ -274,6 +274,11 @@ for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredFie
           args[ordinal + 1] = copyProgramInput(args[ordinal + 1], storage, operation, "program_update");
         }
       }
+      const materialSlot = acceptIndex !== undefined ? acceptIndex + 1
+        : buffers !== undefined ? buffers.length + 1 : method === "updateObserved" ? 4 : 5;
+      if (method !== "updateUnknown" && method !== "free" && args[materialSlot] != null) {
+        args[materialSlot] = copyProgramInput(args[materialSlot], positionStorage, operation, "program_update");
+      }
       if (acceptIndex !== undefined) args[acceptIndex] = borrowForAcceptance(args[acceptIndex]);
       return original.apply(this, args);
     });

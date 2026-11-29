@@ -88,7 +88,7 @@ export interface ColorPixelGrid {
   points(coordinates: Int32Array): ColorPixelArea;
   /** Связывает i-й пиксель каждой области. Размеры последовательностей должны совпадать. */
   correspond(areas: Iterable<ColorPixelArea>): readonly ColorPixelArea[];
-  scene(inputs: Readonly<Record<string, AuthoredColor | ColorPixelSurface | null | undefined>>,
+  scene(inputs: Readonly<Record<string, number | AuthoredColor | ColorPixelSurface | null | undefined>>,
     placements: Iterable<readonly [ColorUse, ColorPixelArea]>): ColorContext;
   readonly region: ColorPixelRegion;
   /** Сохраняет плоскость encoded sRGB RGBA8 в порядке строк. Все пиксели должны быть непрозрачными. */
@@ -102,6 +102,11 @@ type ResolvedFieldContext = Readonly<Record<string,
   readonly [number, number, number] | ResolvedColorAffineSrgb8Field | ResolvedColorLinearSrgb8Field>>;
 type ResolvedPixelContext = Readonly<Record<string, readonly [number, number, number] | ColorPixelSurface>>;
 export type ResolvedColorContext = ResolvedFieldContext | ResolvedPixelContext;
+
+interface ObservedMaterialInputs {
+  /** Observed opacity ports carried by the captured context when the program uses them. */
+  readonly opacities?: Readonly<Record<string, number>>;
+}
 
 type ObservedPixelScope = Readonly<{
   region: ColorPixelRegion;
@@ -207,10 +212,16 @@ export interface ColorTonePolicy {
   readonly curve: readonly (readonly [number | AuthoredColor, number | AuthoredColor])[];
 }
 
+export interface ColorOpacityInput {
+  readonly [colorHandle]: "opacity";
+  readonly id: string;
+  readonly reference: number;
+}
+
 export interface ColorUsePolicy {
   readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic";
   /** Opacity самого paint, а не CSS opacity всей группы с дочерними элементами. */
-  readonly opacity?: number;
+  readonly opacity?: number | ColorOpacityInput;
   readonly tone?: ColorTonePolicy;
   /** Требуемый диапазон прямого ΔE Oklab между final visible и backdrop; не JND. */
   readonly separation?: readonly [number, number];
@@ -321,7 +332,7 @@ export type ColorDiagnostic =
   | Readonly<{ kind: "unknown-input"; input: string }>
   | Readonly<{ kind: "stale-context"; revision: bigint }>;
 
-export type UnresolvedColorFrame =
+export type UnresolvedColorFrame = ObservedMaterialInputs & (
   | Readonly<{ state: "conflict"; scope?: never; revision: bigint; diagnostics: readonly ColorDiagnostic[] }>
   | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[] } & ObservedPixelScope>
   | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[];
@@ -331,7 +342,7 @@ export type UnresolvedColorFrame =
   | Readonly<{ state: "unresolved"; reason: "search-limit"; revision: bigint; diagnostics: readonly ColorDiagnostic[];
       context: ResolvedFieldContext } & ColorFieldModelScope<"incomplete">>
   | Readonly<{ state: "unknown"; revision: bigint; diagnostics: readonly ColorDiagnostic[]; context?: ResolvedColorContext }>
-  | Readonly<{ state: "stale"; revision: bigint; diagnostics: readonly ColorDiagnostic[]; context?: ResolvedColorContext }>;
+  | Readonly<{ state: "stale"; revision: bigint; diagnostics: readonly ColorDiagnostic[]; context?: ResolvedColorContext }>);
 
 /** Пригодный результат на всей области модели; точность браузерного отображения неизвестна. */
 export type ModeledColorFrame<Name extends string = string> = Readonly<{
@@ -345,9 +356,9 @@ export type ModeledColorFrame<Name extends string = string> = Readonly<{
   /** Целые входы для явного preview: affine поле сериализовано с `in srgb` от 0% до 100%. */
   contextCss: Readonly<Record<string, string>>;
   values: Readonly<Record<Name, ResolvedColor>>;
-} & ColorFieldModelScope<"complete">>;
+} & ColorFieldModelScope<"complete"> & ObservedMaterialInputs>;
 
-type ReadyColorFrame<Name extends string> = Readonly<{
+type ReadyColorFrame<Name extends string> = ObservedMaterialInputs & Readonly<{
   state: "ready";
   revision: bigint;
   optimality: "exact" | "unfinished";
@@ -380,7 +391,7 @@ export type ColorViewUpdate<Name extends string = string, State extends Displaya
   | Readonly<{ state: "rejected"; proposed: UnresolvedColorFrame | ModeledColorFrame<Name> }>;
 
 /** Каждая выбираемая компонента и каждое условие могут читать несколько полей на одной координате с общими позициями остановок. */
-export type ColorContext = Readonly<Record<string, AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | ColorPixelSurface | null | undefined>>;
+export type ColorContext = Readonly<Record<string, number | AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | ColorPixelSurface | null | undefined>>;
 
 export interface ColorAttachOptions {
   /** Доверенный nonce приложения для принадлежащего view stylesheet при CSP. */
@@ -435,7 +446,7 @@ export interface ColorProgram<Name extends string = string> {
   readonly inputs: readonly string[];
   readonly outputs: readonly Name[];
   /** Явные данные контекста; поле возвращает modeled, недоступный результат не выдаёт старые outputs за свежие. */
-  resolve(surfaces: Readonly<Record<string, AuthoredColor | null | undefined>>): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
+  resolve(surfaces: Readonly<Record<string, number | AuthoredColor | null | undefined>>): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
   resolve(surfaces: ColorContext): ColorResolution<Name>;
   /** Владеет CSS custom properties; modeled остаётся lastUpdate.proposed, автоматически не применяется. */
   attach(element: HTMLElement, surfaces?: ColorContext, options?: ColorAttachOptions): ColorView<Name>;
@@ -449,11 +460,14 @@ export interface EncodedColorSystem<Name extends string = string> {
   /** Owned by this invocation. Mutating these bytes cannot change other programs. */
   readonly bytes: Uint8Array;
   readonly inputs: readonly Readonly<{ name: string; port: number }>[];
+  readonly opacities?: readonly Readonly<{ name: string; port: number }>[];
   readonly outputs: readonly Readonly<{ name: Name; slot: number }>[];
 }
 
 export interface ColorSystem {
   surface(id: string): ColorInputSurface;
+  /** Именованный вход непрозрачности и его значение в исходной композиции. */
+  opacity(id: string, reference: number): ColorOpacityInput;
   role(id: string, anchor: AuthoredColor, options?: ColorRoleOptions): ColorAdaptiveRole;
   fixed(id: string, source: AuthoredColor): ColorFixedRole;
   /** Та же выбранная RGB-краска на другой подложке. Явная opacity заменяет исходную. */

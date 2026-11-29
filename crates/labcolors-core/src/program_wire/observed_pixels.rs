@@ -84,6 +84,16 @@ impl ProgramPixelBindingsV1 {
         session: &'s mut ProgramSessionV1,
         revision: u64,
     ) -> Result<PreparedProgramUpdateV1<'s>, ProgramRuntimeErrorV1> {
+        self.prepare_with_opacities(session, revision, &[])
+    }
+
+    /// Includes the material values observed with this registered grid.
+    pub fn prepare_with_opacities<'s>(
+        &self,
+        session: &'s mut ProgramSessionV1,
+        revision: u64,
+        opacities: &[(u32, f64)],
+    ) -> Result<PreparedProgramUpdateV1<'s>, ProgramRuntimeErrorV1> {
         let mut inputs = Vec::new();
         inputs
             .try_reserve_exact(self.values.len())
@@ -93,10 +103,12 @@ impl ProgramPixelBindingsV1 {
             BoundPixelInput::Plane(plane) => plane.input(),
         }));
         if self.areas.is_empty() {
-            session.prepare_observed_pixels(revision, &self.grid, &inputs)
+            session.prepare_observed_pixels_with_opacities(revision, &self.grid, &inputs, opacities)
         } else {
             let areas: Vec<_> = self.areas.iter().map(|(id, area)| (*id, area)).collect();
-            session.prepare_placed_pixels(revision, &self.grid, &inputs, &areas)
+            session.prepare_placed_pixels_with_opacities(
+                revision, &self.grid, &inputs, &areas, opacities,
+            )
         }
     }
 }
@@ -112,6 +124,26 @@ impl ProgramSessionV1 {
         plane_slots: &[u32],
         rgba: &[u8],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_packed_observed_pixels_with_opacities(
+            revision,
+            grid,
+            solids,
+            plane_slots,
+            rgba,
+            &[],
+        )
+    }
+
+    /// Принимает RGBA8-плоскости и фактические доли материалов в одной ревизии.
+    pub fn prepare_packed_observed_pixels_with_opacities(
+        &mut self,
+        revision: u64,
+        grid: &ProgramPixelGridV1,
+        solids: &[u8],
+        plane_slots: &[u32],
+        rgba: &[u8],
+        opacities: &[(u32, f64)],
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         let plane_bytes = (grid.region().pixel_count() as usize)
             .checked_mul(4)
             .ok_or(ProgramRuntimeErrorV1::Update)?;
@@ -123,6 +155,7 @@ impl ProgramSessionV1 {
             grid,
             solids,
             plane_slots,
+            opacities,
             rgba.chunks_exact(plane_bytes)
                 .map(|bytes| grid.rgba8(bytes)),
         )
@@ -138,11 +171,31 @@ impl ProgramSessionV1 {
         plane_slots: &[u32],
         planes: &[ProgramPixelPlaneV1],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_observed_pixel_planes_with_opacities(
+            revision,
+            grid,
+            solids,
+            plane_slots,
+            planes,
+            &[],
+        )
+    }
+
+    pub fn prepare_observed_pixel_planes_with_opacities(
+        &mut self,
+        revision: u64,
+        grid: &ProgramPixelGridV1,
+        solids: &[u8],
+        plane_slots: &[u32],
+        planes: &[ProgramPixelPlaneV1],
+        opacities: &[(u32, f64)],
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         self.prepare_schema_pixels(
             revision,
             grid,
             solids,
             plane_slots,
+            opacities,
             planes.iter().map(|plane| Ok(plane.input())),
         )
     }
@@ -153,6 +206,7 @@ impl ProgramSessionV1 {
         grid: &'a ProgramPixelGridV1,
         solids: &[u8],
         plane_slots: &[u32],
+        opacities: &[(u32, f64)],
         planes: impl ExactSizeIterator<Item = Result<ProgramPixelInputV1<'a>, ProgramRuntimeErrorV1>>,
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         let invalid = ProgramRuntimeErrorV1::Update;
@@ -180,7 +234,7 @@ impl ProgramSessionV1 {
         if planes.next().is_some() {
             return Err(invalid);
         }
-        self.prepare_pixels(revision, grid, &inputs, false)
+        self.prepare_pixels(revision, grid, &inputs, false, opacities)
     }
 
     /// Все плоскости опрашиваются в одном пикселе. Одинаковые кортежи
@@ -191,7 +245,18 @@ impl ProgramSessionV1 {
         grid: &ProgramPixelGridV1,
         inputs: &[ProgramPixelInputV1<'_>],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
-        self.prepare_pixels(revision, grid, inputs, true)
+        self.prepare_observed_pixels_with_opacities(revision, grid, inputs, &[])
+    }
+
+    /// Registered pixels and their uniform material observations share a revision.
+    pub fn prepare_observed_pixels_with_opacities(
+        &mut self,
+        revision: u64,
+        grid: &ProgramPixelGridV1,
+        inputs: &[ProgramPixelInputV1<'_>],
+        opacities: &[(u32, f64)],
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_pixels(revision, grid, inputs, true, opacities)
     }
 
     fn prepare_pixels(
@@ -200,6 +265,7 @@ impl ProgramSessionV1 {
         grid: &ProgramPixelGridV1,
         inputs: &[ProgramPixelInputV1<'_>],
         registered: bool,
+        opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         if inputs.len() != self.owner.surface_input_port_count() {
             return Err(ProgramRuntimeErrorV1::Update);
@@ -216,7 +282,7 @@ impl ProgramSessionV1 {
         } else {
             None
         };
-        self.prepare_observed_source(revision, &PixelCases { capture, verified })
+        self.prepare_material_source(revision, &PixelCases { capture, verified }, opacities)
     }
 }
 

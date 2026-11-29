@@ -1534,6 +1534,7 @@ fn shared_observation_ssot_has_one_backing_without_lifecycle_or_adapter_facades(
         "arena_slot: ObservationArenaSlotV1,",
         "schema: CanonicalObservationSchemaV1,",
         "context: AdmittedContextV1,",
+        "opacities: Option<super::ObservedOpacitiesV1>,",
     ] {
         assert_eq!(
             observation_backing.matches(backing_field).count(),

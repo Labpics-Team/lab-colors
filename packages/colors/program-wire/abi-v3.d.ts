@@ -32,6 +32,7 @@ export interface ProgramWireAssignmentOptionsV3 {
 }
 
 export interface ProgramWireComposeOptionsV3 {
+  readonly opacities?: readonly number[];
   /** Неизменяемое авторское окружение: [SurfaceInputPortId, RGB]; [] задаёт окружение без входов. */
   readonly reference?: readonly (readonly [number, ProgramWireRgbV1])[];
 }
@@ -55,6 +56,6 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
    * порядок деклараций сохраняется только для совместимости implicit-reference компонентов. */
   compose(targets: readonly number[], options?: ProgramWireComposeOptionsV3): this;
   /** Core совместно подбирает связанные применения с учётом физических подложек, включая адаптивные. */
-  composeReference(targets: readonly number[], reference: NonNullable<ProgramWireComposeOptionsV3["reference"]>): this;
+  composeReference(targets: readonly number[], reference: NonNullable<ProgramWireComposeOptionsV3["reference"]>, opacities?: readonly number[]): this;
   finish(): Uint8Array;
 }

@@ -1116,3 +1116,29 @@ fn translucent_child_over_variable_parent() -> Program<Wcag22Srgb8V1> {
     }
     p
 }
+
+#[test]
+fn transparent_child_on_variable_parent_keeps_its_visible_loss() -> Result<(), String> {
+    let mut program = translucent_child_over_variable_parent();
+    program.opacities[0] = OpacityInput::new(OpacityInputId::new(1), 0.0);
+    let compiled = compile(program, 8192, false);
+    let mut session = compiled
+        .instantiate(ObservationStreamId::new(8))
+        .map_err(fixture_error)?;
+    session.commit(update(1, 255)).map_err(fixture_error)?;
+
+    // The transparent child sees exactly the parent. Both visible preferences
+    // therefore respond to the same parent color, irrespective of the child source.
+    let loss = |gray| {
+        let visible = lab(Srgb8::new([gray; 3]));
+        [32, 224]
+            .map(|anchor| squared_distance(visible, lab(Srgb8::new([anchor; 3]))))
+            .into_iter()
+            .fold(0.0, f64::max)
+    };
+    let expected = (0..=255)
+        .min_by(|&a, &b| loss(a).total_cmp(&loss(b)))
+        .ok_or("the gray byte domain must contain a minimum")?;
+    assert_eq!(rgb(&session), Srgb8::new([expected; 3]));
+    Ok(())
+}

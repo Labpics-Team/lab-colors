@@ -30,6 +30,97 @@ fn rgb(gray: u8) -> ProgramRgb8 {
 }
 
 #[test]
+fn native_wire_observes_materials_in_point_field_and_pixel_revisions() -> TestResult {
+    use labcolors_core::Srgb8;
+    use labcolors_core::program_wire::{
+        AuthoredColorGraph, AuthoredColorNode, AuthoredColorOptions, AuthoredColorRole,
+    };
+    use std::collections::HashMap;
+
+    let application = || AuthoredColorNode::Use {
+        role: 0,
+        backdrop: 0,
+        opacity: 1.0,
+        contrast: None,
+        tone: None,
+    };
+    let graph = AuthoredColorGraph {
+        roles: vec![AuthoredColorRole {
+            name: "ink".into(),
+            anchor: Srgb8::new([0; 3]),
+            fixed: true,
+            neutral: false,
+        }],
+        nodes: vec![
+            AuthoredColorNode::Input {
+                name: "paper".into(),
+                reference: None,
+            },
+            application(),
+            application(),
+        ],
+        relations: vec![],
+    };
+    let mut options = AuthoredColorOptions::default();
+    options.opacity_ports.extend([(1, 10), (2, 11)]);
+    let encoded = graph
+        .encode_with_options(&[1, 2], false, &options)
+        .expect("authored program");
+    let ports = encoded.opacity_ports.into_iter().collect::<HashMap<_, _>>();
+    let materials = |first, second| HashMap::from([(ports[&11], second), (ports[&10], first)]);
+    let runtime = compile_color_program(encoded.composition.bytes, 7)?;
+    let alphas = |snapshot: &ProgramSnapshot| -> Result<_, LabColorsError> {
+        Ok([snapshot.output_opacity(0)?, snapshot.output_opacity(1)?])
+    };
+
+    assert!(
+        runtime
+            .update_observed(1, vec![1], vec![255; 3], 1)
+            .is_err()
+    );
+    let first =
+        runtime.update_observed_with_opacities(1, vec![1], vec![255; 3], 1, materials(0.2, 0.8))?;
+    assert_eq!(alphas(&first)?, [0.2, 0.8]);
+    let proposals = Arc::new(Mutex::new(Vec::new()));
+    assert!(!runtime.update_gradient_with_opacities_and_host(
+        2,
+        vec![255; 3],
+        0,
+        vec![0.0, 1.0],
+        vec![240, 240, 240, 255, 255, 255],
+        materials(0.9, 0.1),
+        Box::new(Capture {
+            snapshots: proposals.clone(),
+            decision: Decision::Refuse
+        }),
+    )?);
+    assert_eq!(alphas(&proposals.lock().unwrap()[0])?, [0.9, 0.1]);
+    let region = ColorObservedPixelRegion {
+        origin: ColorDevicePixel { x: 0, y: 0 },
+        width: 1,
+        height: 1,
+    };
+    let packed = runtime.update_observed_pixels_with_opacities(
+        2,
+        region,
+        vec![0; 3],
+        vec![0],
+        vec![255; 4],
+        materials(0.7, 0.3),
+    )?;
+    assert_eq!(alphas(&packed)?, [0.7, 0.3]);
+    let grid = ColorPixelGrid::new(0, 0, 1, 1)?;
+    let registered = grid.observation(vec![0; 3])?;
+    registered.bind(0, grid.rgba8(vec![255; 4])?)?;
+    let result = registered
+        .update_with_opacities(runtime, 3, materials(0.4, 0.6), None)?
+        .ok_or("pixel snapshot")?;
+    assert_eq!(alphas(&result)?, [0.4, 0.6]);
+    assert_eq!(alphas(&first)?, [0.2, 0.8]);
+    Ok(())
+}
+
+#[test]
 fn native_reference_hierarchy_preserves_owned_pairs_and_explains_fixed_conflict() -> TestResult {
     let runtime = compile_program_wire(
         include_bytes!("../../labcolors-core/tests/fixtures/reference-hierarchy.lcpw").to_vec(),

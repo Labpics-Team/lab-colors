@@ -1358,6 +1358,7 @@ fn compile_runtime(
 impl ProgramRuntime {
     /// Prepares the model without publishing it until the host explicitly accepts.
     #[wasm_bindgen(js_name = updateDeclaredFieldWith, unchecked_return_type = "ProgramSnapshot | undefined")]
+    #[allow(clippy::too_many_arguments)]
     pub fn update_declared_field_with(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
@@ -1367,6 +1368,7 @@ impl ProgramRuntime {
         to: &[u8],
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
+        opacities: Option<Vec<f64>>,
     ) -> Result<JsValue, JsValue> {
         use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
         let operation = ProgramOperation::UpdateDeclaredFieldWith;
@@ -1375,7 +1377,11 @@ impl ProgramRuntime {
         let field = checked_declared_field(surfaces, varying_input, from, to, operation)?;
         let prepared = self
             .inner
-            .prepare_declared_field(revision, field)
+            .prepare_declared_field_with_opacities(
+                revision,
+                field,
+                &material_inputs(opacities, operation)?,
+            )
             .map_err(|error| to_program_js_error(error, operation))?;
         accept_program_update(prepared, accept, operation)
     }
@@ -1389,6 +1395,7 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_param_type = "number")] varying_input: JsValue,
         from: &[u8],
         to: &[u8],
+        opacities: Option<Vec<f64>>,
     ) -> Result<ProgramSnapshot, JsValue> {
         use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
         let operation = ProgramOperation::UpdateDeclaredField;
@@ -1396,7 +1403,12 @@ impl ProgramRuntime {
             u64::try_from(revision).map_err(|_| to_program_js_error(E::Update, operation))?;
         let field = checked_declared_field(surfaces, varying_input, from, to, operation)?;
         self.inner
-            .update_declared_field(revision, field)
+            .prepare_declared_field_with_opacities(
+                revision,
+                field,
+                &material_inputs(opacities, operation)?,
+            )
+            .map(core_wire::PreparedProgramUpdateV1::commit)
             .map(|inner| ProgramSnapshot { inner })
             .map_err(|error| to_program_js_error(error, operation))
     }
@@ -1409,6 +1421,7 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_param_type = "number")] varying_input: JsValue,
         positions: &[f64],
         colors: &[u8],
+        opacities: Option<Vec<f64>>,
     ) -> Result<ProgramSnapshot, JsValue> {
         let operation = ProgramOperation::UpdateGradient;
         let (revision, field) = checked_gradient(
@@ -1420,13 +1433,19 @@ impl ProgramRuntime {
             operation,
         )?;
         self.inner
-            .update_declared_field(revision, field)
+            .prepare_declared_field_with_opacities(
+                revision,
+                field,
+                &material_inputs(opacities, operation)?,
+            )
+            .map(core_wire::PreparedProgramUpdateV1::commit)
             .map(|inner| ProgramSnapshot { inner })
             .map_err(|e| to_program_js_error(e, operation))
     }
 
     /// Prepare one composition for the entire gradient, then ask the host to accept it.
     #[wasm_bindgen(js_name = updateGradientWith, unchecked_return_type = "ProgramSnapshot | undefined")]
+    #[allow(clippy::too_many_arguments)]
     pub fn update_gradient_with(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
@@ -1436,6 +1455,7 @@ impl ProgramRuntime {
         colors: &[u8],
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
+        opacities: Option<Vec<f64>>,
     ) -> Result<JsValue, JsValue> {
         let operation = ProgramOperation::UpdateGradientWith;
         let (revision, field) = checked_gradient(
@@ -1448,13 +1468,18 @@ impl ProgramRuntime {
         )?;
         let prepared = self
             .inner
-            .prepare_declared_field(revision, field)
+            .prepare_declared_field_with_opacities(
+                revision,
+                field,
+                &material_inputs(opacities, operation)?,
+            )
             .map_err(|e| to_program_js_error(e, operation))?;
         accept_program_update(prepared, accept, operation)
     }
 
     /// Multiple independent gradients, each with its own normalized coordinate.
     #[wasm_bindgen(js_name = updateIndependentGradients)]
+    #[allow(clippy::too_many_arguments)]
     pub fn update_independent_gradients(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
@@ -1463,13 +1488,19 @@ impl ProgramRuntime {
         offsets: &[u32],
         positions: &[f64],
         colors: &[u8],
+        opacities: Option<Vec<f64>>,
     ) -> Result<ProgramSnapshot, JsValue> {
         let op = ProgramOperation::UpdateIndependentGradients;
         let (revision, field) = checked_coordinate_gradients(
             revision, surfaces, inputs, inputs, offsets, positions, colors, op,
         )?;
         self.inner
-            .update_declared_field(revision, field)
+            .prepare_declared_field_with_opacities(
+                revision,
+                field,
+                &material_inputs(opacities, op)?,
+            )
+            .map(core_wire::PreparedProgramUpdateV1::commit)
             .map(|inner| ProgramSnapshot { inner })
             .map_err(|err| to_program_js_error(err, op))
     }
@@ -1487,6 +1518,7 @@ impl ProgramRuntime {
         colors: &[u8],
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
+        opacities: Option<Vec<f64>>,
     ) -> Result<JsValue, JsValue> {
         let op = ProgramOperation::UpdateIndependentGradientsWith;
         let (revision, field) = checked_coordinate_gradients(
@@ -1494,7 +1526,11 @@ impl ProgramRuntime {
         )?;
         let prepared = self
             .inner
-            .prepare_declared_field(revision, field)
+            .prepare_declared_field_with_opacities(
+                revision,
+                field,
+                &material_inputs(opacities, op)?,
+            )
             .map_err(|err| to_program_js_error(err, op))?;
         accept_program_update(prepared, accept, op)
     }
@@ -1511,6 +1547,7 @@ impl ProgramRuntime {
         offsets: &[u32],
         positions: &[f64],
         colors: &[u8],
+        opacities: Option<Vec<f64>>,
     ) -> Result<ProgramSnapshot, JsValue> {
         let op = ProgramOperation::UpdateCoordinateGradients;
         let (revision, field) = checked_coordinate_gradients(
@@ -1524,7 +1561,12 @@ impl ProgramRuntime {
             op,
         )?;
         self.inner
-            .update_declared_field(revision, field)
+            .prepare_declared_field_with_opacities(
+                revision,
+                field,
+                &material_inputs(opacities, op)?,
+            )
+            .map(core_wire::PreparedProgramUpdateV1::commit)
             .map(|inner| ProgramSnapshot { inner })
             .map_err(|err| to_program_js_error(err, op))
     }
@@ -1543,6 +1585,7 @@ impl ProgramRuntime {
         colors: &[u8],
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
+        opacities: Option<Vec<f64>>,
     ) -> Result<JsValue, JsValue> {
         let op = ProgramOperation::UpdateCoordinateGradientsWith;
         let (revision, field) = checked_coordinate_gradients(
@@ -1557,7 +1600,11 @@ impl ProgramRuntime {
         )?;
         let prepared = self
             .inner
-            .prepare_declared_field(revision, field)
+            .prepare_declared_field_with_opacities(
+                revision,
+                field,
+                &material_inputs(opacities, op)?,
+            )
             .map_err(|err| to_program_js_error(err, op))?;
         accept_program_update(prepared, accept, op)
     }
@@ -1571,8 +1618,10 @@ impl ProgramRuntime {
         scenario_ids: &[u32],
         surfaces: &[u8],
         #[wasm_bindgen(unchecked_param_type = "number")] surface_count: JsValue,
+        opacities: Option<Vec<f64>>,
     ) -> Result<ProgramSnapshot, JsValue> {
         use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
+        let operation = ProgramOperation::UpdateObserved;
         let revision = u64::try_from(revision)
             .map_err(|_| to_program_js_error(E::Update, ProgramOperation::UpdateObserved))?;
         let surface_count = checked_u32(surface_count)
@@ -1585,7 +1634,12 @@ impl ProgramRuntime {
         )
         .map_err(|_| to_program_js_error(E::Update, ProgramOperation::UpdateObserved))?;
         self.inner
-            .update_observed_view(revision, observation)
+            .prepare_observed_view_with_opacities(
+                revision,
+                observation,
+                &material_inputs(opacities, operation)?,
+            )
+            .map(core_wire::PreparedProgramUpdateV1::commit)
             .map(|inner| ProgramSnapshot { inner })
             .map_err(|error| to_program_js_error(error, ProgramOperation::UpdateObserved))
     }
@@ -1603,6 +1657,7 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_param_type = "number")] surface_count: JsValue,
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
+        opacities: Option<Vec<f64>>,
     ) -> Result<JsValue, JsValue> {
         use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
         let operation = ProgramOperation::UpdateObservedWith;
@@ -1619,7 +1674,11 @@ impl ProgramRuntime {
         .map_err(|_| to_program_js_error(E::Update, operation))?;
         let prepared = self
             .inner
-            .prepare_observed_view(revision, observation)
+            .prepare_observed_view_with_opacities(
+                revision,
+                observation,
+                &material_inputs(opacities, operation)?,
+            )
             .map_err(|error| to_program_js_error(error, operation))?;
         accept_program_update(prepared, accept, operation)
     }
@@ -1717,6 +1776,32 @@ fn checked_declared_field<'a>(
         labcolors_core::Srgb8::new(to),
     )
     .map_err(|_| invalid())
+}
+
+// Interleaved (wire id, alpha) pairs preserve u32 identity and binary64
+// values in one optional typed column. Old observations have no allocation.
+fn material_inputs(
+    input: Option<Vec<f64>>,
+    op: ProgramOperation,
+) -> Result<Vec<(u32, f64)>, JsValue> {
+    let input = input.unwrap_or_default();
+    let mut pairs = input.chunks_exact(2);
+    let invalid = || to_program_js_error(core_wire::ProgramRuntimeErrorV1::Update, op);
+    if !pairs.remainder().is_empty() {
+        return Err(invalid());
+    }
+    let mut values = Vec::new();
+    values.try_reserve_exact(pairs.len()).map_err(|_| {
+        to_program_js_error(core_wire::ProgramRuntimeErrorV1::ResourceExhausted, op)
+    })?;
+    for pair in &mut pairs {
+        let id = pair[0] as u32;
+        if f64::from(id) != pair[0] {
+            return Err(invalid());
+        }
+        values.push((id, pair[1]));
+    }
+    Ok(values)
 }
 
 fn accept_program_update(
@@ -2523,16 +2608,17 @@ mod browser_tests {
 
         let mut runtime =
             compile_program_wire(&reference_wire(), 7.into()).expect("canonical wire");
-        let update_error = match runtime.update_observed(1_u64.into(), &[], &[], 1.into()) {
+        let update_error = match runtime.update_observed(1_u64.into(), &[], &[], 1.into(), None) {
             Ok(_) => panic!("empty scenario set must fail"),
             Err(error) => error,
         };
         assert_program_error(update_error, "program_update", "updateObserved");
 
-        let shape_error = match runtime.update_observed(1_u64.into(), &[1], &[255, 255], 1.into()) {
-            Ok(_) => panic!("incomplete surface matrix must fail"),
-            Err(error) => error,
-        };
+        let shape_error =
+            match runtime.update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None) {
+                Ok(_) => panic!("incomplete surface matrix must fail"),
+                Err(error) => error,
+            };
         assert_program_error(shape_error, "program_update", "updateObserved");
     }
 
@@ -2541,7 +2627,7 @@ mod browser_tests {
         let mut runtime =
             compile_program_wire(&reference_wire(), 1.into()).expect("canonical wire");
         let snapshot = runtime
-            .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into())
+            .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into(), None)
             .expect("observed update");
 
         assert_eq!(snapshot.state(), "ready");
@@ -2560,12 +2646,12 @@ mod browser_tests {
             compile_program_wire(&reference_wire(), 7.into()).expect("canonical wire");
         assert!(
             runtime
-                .update_observed(1_u64.into(), &[1], &[255, 255], 1.into())
+                .update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None)
                 .is_err()
         );
 
         let snapshot = runtime
-            .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into())
+            .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into(), None)
             .expect("valid update after refusal");
         assert_eq!(snapshot.state(), "ready");
         assert_eq!(snapshot.output_count(), 1);

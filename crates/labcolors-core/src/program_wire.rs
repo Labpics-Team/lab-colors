@@ -1984,11 +1984,11 @@ pub(crate) struct ProgramPlacementV1 {
 /// retain their shared target. The ordinary owner has already validated the graph.
 fn compile_program_at_sites(
     bytes: &[u8],
-    original: &crate::program::OwnerV1,
+    shared_emissions: &[(u32, u32, u32)],
     placements: &[(u32, u32)],
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
     let mut draft = decode_program_wire(bytes).map_err(runtime_wire_error)?;
-    let mut placement = draft.place(placements, &original.shared_emission_relations()?)?;
+    let mut placement = draft.place(placements, shared_emissions)?;
     let inputs = &placement.inputs;
     let mut compiled = compile_draft(Ok(draft))?;
     let mut groups = Vec::<Vec<usize>>::new();
@@ -2108,6 +2108,39 @@ impl CompiledProgramV1 {
     }
 }
 
+struct MaterialScenario<'a> {
+    source: &'a dyn SchemaOrderedScenarioSourceV1,
+    materials: crate::observation::ObservedOpacitiesV1,
+}
+
+impl SchemaOrderedScenarioSourceV1 for MaterialScenario<'_> {
+    fn materials(&self) -> Option<&crate::observation::ObservedOpacitiesV1> {
+        Some(&self.materials)
+    }
+    fn pixel_capture(
+        &self,
+    ) -> Option<&crate::shared::Shared<crate::observation::pixels::PixelCapture>> {
+        self.source.pixel_capture()
+    }
+    fn verified_observation(&self) -> Option<&crate::observation::RevisionBoundObservationV1> {
+        self.source
+            .verified_observation()
+            .filter(|observation| observation.materials() == Some(&self.materials))
+    }
+    fn scenario_count(&self) -> usize {
+        self.source.scenario_count()
+    }
+    fn scenario_id(&self, row: usize) -> crate::observation::ScenarioId {
+        self.source.scenario_id(row)
+    }
+    fn value_count(&self, row: usize) -> usize {
+        self.source.value_count(row)
+    }
+    fn value(&self, row: usize, column: usize) -> crate::Srgb8 {
+        self.source.value(row, column)
+    }
+}
+
 impl ProgramSessionV1 {
     /// Атомарно применяет observed update и возвращает owned snapshot.
     ///
@@ -2155,7 +2188,68 @@ impl ProgramSessionV1 {
         self.prepare_observed_source(revision, &observation)
     }
 
+    /// Prepares one complete RGB and straight-alpha observation atomically.
+    pub fn prepare_observed_view_with_opacities(
+        &mut self,
+        revision: u64,
+        observation: ProgramObservationV1<'_>,
+        opacities: &[(u32, f64)],
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_material_source(revision, &observation, opacities)
+    }
+
+    fn admit_materials(
+        &self,
+        opacities: &[(u32, f64)],
+    ) -> Result<Option<crate::observation::ObservedOpacitiesV1>, ProgramRuntimeErrorV1> {
+        let ports = self.owner.material_ports();
+        if ports.len() != opacities.len() {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        if ports.is_empty() {
+            return Ok(None);
+        }
+        let mut admitted = Vec::new();
+        admitted
+            .try_reserve_exact(ports.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        for (&port, &(id, alpha)) in ports.iter().zip(opacities) {
+            if port.value() != id {
+                return Err(ProgramRuntimeErrorV1::Update);
+            }
+            admitted.push(
+                crate::composition::AdmittedOpacityV1::new(alpha)
+                    .map_err(|_| ProgramRuntimeErrorV1::Update)?,
+            );
+        }
+        Ok(Some(admitted.into()))
+    }
+
     fn prepare_observed_source(
+        &mut self,
+        revision: u64,
+        source: &dyn SchemaOrderedScenarioSourceV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_material_source(revision, source, &[])
+    }
+
+    fn prepare_material_source(
+        &mut self,
+        revision: u64,
+        source: &dyn SchemaOrderedScenarioSourceV1,
+        opacities: &[(u32, f64)],
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        let material;
+        let source = if let Some(materials) = self.admit_materials(opacities)? {
+            material = MaterialScenario { source, materials };
+            &material as &dyn SchemaOrderedScenarioSourceV1
+        } else {
+            source
+        };
+        self.prepare_admitted_source(revision, source)
+    }
+
+    fn prepare_admitted_source(
         &mut self,
         revision: u64,
         source: &dyn SchemaOrderedScenarioSourceV1,
