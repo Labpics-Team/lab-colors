@@ -105,6 +105,7 @@ PRODUCT_ARTIFACT_PATHS = {
     "observed_pixel_index_source": "crates/labcolors-core/src/observation/pixels/index.rs",
     "observed_pixel_storage_source": "crates/labcolors-core/src/observation/pixels/storage.rs",
     "observation_runtime_source": "crates/labcolors-core/src/observation.rs",
+    "output_slot_source": "crates/labcolors-core/src/output_slot.rs",
     "point_attachment_allocator_oracle": "crates/labcolors-core/src/test_support.rs",
     "point_attachment_source": "crates/labcolors-core/src/program/attachment.rs",
     "point_attachment_test_support": "crates/labcolors-core/src/program/attachment/support.rs",

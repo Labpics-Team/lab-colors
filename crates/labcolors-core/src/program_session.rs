@@ -75,6 +75,7 @@ use crate::observation::{
     ObservationArenaSlotV1, ObservationError, ObservationGroupId, ObservationSchemaMismatchV1,
     ObservationStreamId, RevisionBoundObservationV1, canonicalize_observation_schema,
 };
+pub use crate::output_slot::OutputSlotId;
 use crate::relation::DirectedRelationV1;
 use crate::selection_release::{MaterialisedSelectionV1, SelectionReleaseIdentityV1};
 use crate::session::{
@@ -478,20 +479,6 @@ impl Occurrence {
 pub struct ConstraintId(u32);
 
 impl ConstraintId {
-    pub const fn new(value: u32) -> Self {
-        Self(value)
-    }
-
-    pub const fn value(self) -> u32 {
-        self.0
-    }
-}
-
-/// Opaque authored terminal output identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct OutputSlotId(u32);
-
-impl OutputSlotId {
     pub const fn new(value: u32) -> Self {
         Self(value)
     }
@@ -2381,11 +2368,6 @@ where
         reason = "V7 field capability staged infrastructure; consumed by the C7e field-effect lowering in the next slice"
     )]
     field: CompiledFieldProgramV1,
-    #[expect(
-        dead_code,
-        reason = "V7 field capability staged infrastructure; consumed by the C7e field-effect lowering in the next slice"
-    )]
-    field_outputs: Box<[ProgramFieldOutputBindingV1]>,
     target_selection: CompiledTargetSelectionV1,
 }
 
@@ -6147,13 +6129,18 @@ where
     let occurrence_contexts =
         compact_constraint_contexts(&all_occurrence_contexts, &mut constraints)?;
     let outputs = compile_outputs(&graph, &mut program.outputs)?;
-    let field_outputs = compile_field_outputs(&program.outputs, &mut program.field_outputs)?;
-    let terminal_operators = field_outputs
-        .iter()
-        .map(|output| output.operator())
-        .collect::<Vec<_>>();
-    let field = compile_field_program_v1(&mut program.field, &terminal_operators)
-        .map_err(ProgramCompileError::Field)?;
+    admit_field_output_slots(&program.outputs, &mut program.field_outputs)?;
+    let field = compile_field_program_v1(
+        &mut program.field,
+        program
+            .field_outputs
+            .iter()
+            .map(|output| (output.output(), output.operator())),
+    )
+    .map_err(|error| match error {
+        FieldProgramCompileErrorV1::ResourceExhausted => ProgramCompileError::ResourceExhausted,
+        _ => ProgramCompileError::Field(error),
+    })?;
     let preferences = match (&target_selection, &partition) {
         (CompiledTargetSelectionV1::Computed(selection), Some(partition))
             if program
@@ -6211,7 +6198,6 @@ where
         point_presentations,
         outputs,
         field,
-        field_outputs,
         target_selection,
     };
     computed_assignment::prepare_point_anchors(&mut epoch)?;
@@ -7758,10 +7744,10 @@ fn compile_outputs(
     Ok(compiled.into_boxed_slice())
 }
 
-fn compile_field_outputs(
+fn admit_field_output_slots(
     point_outputs: &[OutputBinding],
     authored: &mut [ProgramFieldOutputBindingV1],
-) -> Result<Box<[ProgramFieldOutputBindingV1]>, ProgramCompileError> {
+) -> Result<(), ProgramCompileError> {
     authored.sort_unstable_by_key(|output| output.output());
     if let Some(duplicate) = authored
         .windows(2)
@@ -7780,7 +7766,7 @@ fn compile_field_outputs(
             });
         }
     }
-    Ok(authored.to_vec().into_boxed_slice())
+    Ok(())
 }
 
 pub(crate) fn check_render_node_count(
