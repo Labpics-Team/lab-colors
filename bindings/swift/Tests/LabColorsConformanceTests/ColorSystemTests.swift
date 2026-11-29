@@ -9,6 +9,30 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testExplicitToneReportsTheRolePreferenceAndObservedColors() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let dark = ProgramRgb8(red: 36, green: 37, blue: 36)
+        let anchor = ProgramRgb8(red: 110, green: 20, blue: 76)
+        let c = colors(reference: ["surface": white])
+        let ink = try c.role(name: "ink", anchor: anchor, prefer: .hueAndChroma)
+        let tone = ColorToneCurve(stops: [0.0, 1.0].map {
+            ColorToneStop(input: .lightness(value: $0), desired: .lightness(value: 0.9))
+        })
+        let use = try ink.on(surface: c.surface(name: "surface"), tone: tone)
+        let frame = try c.compile(outputs: [use]).resolve(surfaces: ["surface": dark])
+        let snapshot = frame.snapshot()
+        let selections = try XCTUnwrap(snapshot.referenceSelections())
+        XCTAssertEqual(selections.count, 1)
+        let report = try XCTUnwrap(selections.first)
+        XCTAssertEqual(snapshot.referencePrefersHueChroma(targetId: report.targetId), true)
+        XCTAssertEqual(report.preference, .explicitTone)
+        XCTAssertNil(report.capacity)
+        let observed = try XCTUnwrap(report.cases.first)
+        XCTAssertEqual(observed.referenceVisible, anchor)
+        XCTAssertEqual(observed.actualBackdrop, dark)
+        XCTAssertEqual(observed.actualVisible, try frame.paint(application: use)?.rgb)
+    }
+
     func testRoleKeepsItsHalfOpaquePaintAcrossLightAndDarkPaper() throws {
         func rgb(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> ProgramRgb8 {
             ProgramRgb8(red: r, green: g, blue: b)

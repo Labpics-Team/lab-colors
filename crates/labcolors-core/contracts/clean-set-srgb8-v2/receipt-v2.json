@@ -258,11 +258,11 @@
       "sha256": "2804dd46fa892d71d1ada308422eedcb72e5ee1e054d1fd56c9e9f40f498204b"
     },
     {
-      "bytes": 99624,
+      "bytes": 99589,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search.rs",
       "role": "program_computed_reference_search_source",
-      "sha256": "5af38bc7aa7ed16665391e4d021f7cb9b440aaef0618b5f688d9ae0c1fa7e27a"
+      "sha256": "dc632f83647438041ac45caa25b1e2fd67c5c8ebd7aed3ec639c5cf00bbc1ce9"
     },
     {
       "bytes": 9446,

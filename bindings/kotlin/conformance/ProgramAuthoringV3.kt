@@ -285,6 +285,7 @@ private fun verifyRasterReference() {
 /** The same external consumer checks run against installed Android and JVM packages. */
 private fun verifyLocalColorApplications() {
     verifyHalfOpaqueRolePreference()
+    verifyExplicitToneRoleReport()
     verifyUnavailableColorApplication()
     verifyRegisteredPixels()
     fun gray(v: UByte) = ProgramRgb8(v, v, v)
@@ -312,6 +313,31 @@ private fun verifyLocalColorApplications() {
                     val nextBody = requireNotNull(dark.paint(body))
                     check(firstBody.rgb != firstLabel.rgb && firstBody.rgb != nextBody.rgb)
                     check(light.paint(body) == firstBody)
+                }
+            }
+        }
+    }
+}
+
+private fun verifyExplicitToneRoleReport() {
+    val white = ProgramRgb8(255u, 255u, 255u)
+    val dark = ProgramRgb8(36u, 37u, 36u)
+    val anchor = ProgramRgb8(110u, 20u, 76u)
+    colors(reference = mapOf("surface" to white)).use { c ->
+        val ink = c.role("ink", anchor, prefer = ColorRolePreference.HUE_AND_CHROMA)
+        val tone = ColorToneCurve(listOf(0.0, 1.0).map {
+            ColorToneStop(ColorToneValue.Lightness(it), ColorToneValue.Lightness(0.9))
+        })
+        val use = ink.on(c.surface("surface"), tone = tone)
+        c.compile(listOf(use)).use { program ->
+            program.resolve(mapOf("surface" to dark)).use { frame ->
+                frame.snapshot().use { snapshot ->
+                    val report = requireNotNull(snapshot.referenceSelections()).single()
+                    check(snapshot.referencePrefersHueChroma(report.targetId) == true)
+                    check(report.preference == ProgramReferencePreference.EXPLICIT_TONE && report.capacity == null)
+                    val observed = report.cases.single()
+                    check(observed.referenceVisible == anchor && observed.actualBackdrop == dark)
+                    check(observed.actualVisible == requireNotNull(frame.paint(use)).rgb)
                 }
             }
         }

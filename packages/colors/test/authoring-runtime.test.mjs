@@ -552,3 +552,28 @@ test("an opaque role character alone does not couple its search to an adaptive b
     assert.deepEqual(frame.reference, []);
   } finally { program.dispose(); }
 });
+
+test("an explicit tone retains the selected role and physical scene in its reference report", async () => {
+  const c = colors({ reference: { surface: "#ffffff" } });
+  const ink = c.role("ink", "#6e144c", { prefer: "hue-and-chroma" }).on(c.surface("surface"), {
+    tone: { curve: [[0, 0.9], [1, 0.9]] },
+  });
+  const program = await c.compile({ ink });
+  try {
+    for (const surface of ["#242524", "#ffffff", "#242524"]) {
+      const frame = program.resolve({ surface });
+      assert.equal(frame.state, "ready");
+      assert.equal(frame.reference.length, 1);
+      const [selection] = frame.reference;
+      assert.equal(selection.use, ink);
+      assert.equal(selection.prefer, "hue-and-chroma");
+      assert.equal(selection.preference, "explicit-tone");
+      assert.equal(selection.capacity, null);
+      const [observed] = selection.cases;
+      assert.deepEqual(observed.referenceBackdrop, [255, 255, 255]);
+      assert.deepEqual(observed.referenceVisible, [110, 20, 76]);
+      assert.deepEqual(observed.actualBackdrop, surface === "#ffffff" ? [255, 255, 255] : [36, 37, 36]);
+      assert.deepEqual(observed.actualVisible, frame.values.ink.rgb);
+    }
+  } finally { program.dispose(); }
+});

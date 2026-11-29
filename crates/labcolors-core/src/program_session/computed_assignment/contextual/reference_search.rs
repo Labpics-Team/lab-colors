@@ -2384,7 +2384,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let reports = search
             .reference_reports(best, target_order)
             .map_err(allocation)?;
-        let reports = (component.mode != ProgramSelectionModeV1::JointPointV1).then_some(reports);
+        let reports = (!reports.is_empty()).then_some(reports);
         (Some(values), reports)
     } else {
         (None, None)
