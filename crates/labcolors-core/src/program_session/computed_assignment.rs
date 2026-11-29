@@ -149,11 +149,27 @@ impl AssignmentDomainV1 {
 }
 
 #[derive(Clone, Copy)]
+#[repr(u8)]
 pub(crate) enum ColorAppearanceV1 {
-    Authored,
-    Reference,
-    AuthoredHueChroma,
-    ReferenceHueChroma,
+    Authored = 1,
+    Reference = 2,
+    AuthoredHueChroma = 3,
+    ReferenceHueChroma = 4,
+}
+
+impl ColorAppearanceV1 {
+    pub(crate) fn new(
+        reference: bool,
+        prefer: Option<crate::program_wire::ColorRolePreference>,
+    ) -> Self {
+        use crate::program_wire::ColorRolePreference::HueAndChroma;
+        match (reference, prefer) {
+            (false, None) => Self::Authored,
+            (true, None) => Self::Reference,
+            (false, Some(HueAndChroma)) => Self::AuthoredHueChroma,
+            (true, Some(HueAndChroma)) => Self::ReferenceHueChroma,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

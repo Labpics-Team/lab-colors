@@ -284,6 +284,7 @@ private fun verifyRasterReference() {
 
 /** The same external consumer checks run against installed Android and JVM packages. */
 private fun verifyLocalColorApplications() {
+    verifyHalfOpaqueRolePreference()
     verifyUnavailableColorApplication()
     verifyRegisteredPixels()
     fun gray(v: UByte) = ProgramRgb8(v, v, v)
@@ -311,6 +312,26 @@ private fun verifyLocalColorApplications() {
                     val nextBody = requireNotNull(dark.paint(body))
                     check(firstBody.rgb != firstLabel.rgb && firstBody.rgb != nextBody.rgb)
                     check(light.paint(body) == firstBody)
+                }
+            }
+        }
+    }
+}
+
+private fun verifyHalfOpaqueRolePreference() {
+    fun rgb(r: UByte, g: UByte, b: UByte) = ProgramRgb8(r, g, b)
+    val white = rgb(255u, 255u, 255u)
+    val navy = rgb(31u, 45u, 92u)
+    colors(reference = mapOf("paper" to white)).use { c ->
+        val ink = c.role("ink", navy, prefer = ColorRolePreference.HUE_AND_CHROMA)
+        val film = ink.on(c.surface("paper"), opacity = 0.5)
+        c.compile(listOf(film)).use { program ->
+            for ((paper, expected) in listOf(rgb(248u, 244u, 240u) to rgb(28u, 42u, 89u),
+                    rgb(21u, 22u, 23u) to rgb(150u, 171u, 228u), white to navy)) {
+                program.resolve(mapOf("paper" to paper)).use { frame ->
+                    check(frame.state() == "ready")
+                    val paint = requireNotNull(frame.paint(film))
+                    check(paint.opacity == 0.5 && paint.rgb == expected)
                 }
             }
         }

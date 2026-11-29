@@ -17,7 +17,7 @@ sealed class ProgramWireDomainV3 {
 }
 
 enum class ProgramWireColorDomainV3(internal val tag: Int) { SRGB(0), NEUTRAL(1) }
-enum class ProgramWireColorPreferenceV3 { HUE_AND_CHROMA }
+typealias ProgramWireColorPreferenceV3 = ColorRolePreference
 data class ProgramWireColorIdentityV3(
     val maxHueDeviation: Double? = null,
     val chroma: Pair<Double, Double>? = null,

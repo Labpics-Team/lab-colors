@@ -4,10 +4,12 @@ use super::{
     KIND_TONAL_HIERARCHY, KIND_VISIBLE_PAIR_SEPARATION, MAX_SECTION_ENTRIES_V1,
     PROGRAM_WIRE_VERSION_V3, ProgramWireBuilderV1, push_f64_bits, push_u32,
 };
+use crate::program_session::computed_assignment::ColorAppearanceV1;
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
     AuthoredColorGraph, AuthoredColorNode, AuthoredColorOrigin, AuthoredColorRelation,
-    AuthoredColorRole, AuthoredToneCurve, ColorToneCoordinate, EncodedColorComposition,
+    AuthoredColorRole, AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate,
+    EncodedColorComposition,
 };
 use crate::wcag22::Wcag22CriterionV1;
 
@@ -102,6 +104,7 @@ impl AuthoredColorGraph {
         &self,
         outputs: &[usize],
         reference: bool,
+        preferences: Option<&std::collections::HashMap<usize, ColorRolePreference>>,
     ) -> Result<EncodedColorComposition, Error> {
         let reachable = self.reachable(outputs)?;
         let mut next_id = 0u32;
@@ -164,7 +167,10 @@ impl AuthoredColorGraph {
                             target,
                             source,
                             occurrence,
-                            reference,
+                            ColorAppearanceV1::new(
+                                reference,
+                                preferences.and_then(|p| p.get(role)).copied(),
+                            ),
                             tone.as_ref(),
                             &addresses,
                         )?;
@@ -281,7 +287,7 @@ impl ProgramWireBuilderV1 {
         target: u32,
         role: &AuthoredColorRole,
         occurrence: u32,
-        reference: bool,
+        appearance: ColorAppearanceV1,
         tone: Option<&AuthoredToneCurve>,
         addresses: &[Addresses],
     ) -> Result<(), Error> {
@@ -291,7 +297,7 @@ impl ProgramWireBuilderV1 {
         out.extend_from_slice(&role.anchor.bytes());
         out.extend_from_slice(&[u8::from(role.neutral), 0]); // identity is inferred by Core
         push_f64_bits(out, 2.0); // complete Oklab domain of the V3 colorTarget
-        out.push(if reference { 2 } else { 1 });
+        out.push(appearance as u8);
         push_u32(out, occurrence);
         if let Some(curve) = tone {
             if curve.stops.len() > MAX_SECTION_ENTRIES_V1 as usize {

@@ -297,7 +297,7 @@ public enum ProgramWireToneCoordinateV3 {
     }
 }
 
-public enum ProgramWireColorPreferenceV3 { case hueAndChroma }
+public typealias ProgramWireColorPreferenceV3 = ColorRolePreference
 
 public struct ProgramWireColorOptionsV3 {
     public let domain: ProgramWireColorDomainV3

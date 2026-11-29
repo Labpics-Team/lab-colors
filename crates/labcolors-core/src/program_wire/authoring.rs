@@ -2,6 +2,15 @@
 use super::ProgramRuntimeErrorV1;
 use crate::Srgb8;
 use crate::wcag22::Wcag22CriterionV1;
+use std::collections::HashMap;
+
+/// Предпочтение автора для всех применений роли после обязательных условий.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum ColorRolePreference {
+    /// Сохранять координаты Oklab a/b исходной краски до наложения.
+    HueAndChroma,
+}
 
 #[derive(Debug, Clone)]
 /// Исходный характер, общий для локальных применений одной роли.
@@ -117,6 +126,22 @@ impl AuthoredColorGraph {
         outputs: &[usize],
         reference: bool,
     ) -> Result<EncodedColorComposition, ProgramRuntimeErrorV1> {
-        self.encode_reachable(outputs, reference)
+        self.encode_reachable(outputs, reference, None)
+    }
+
+    /// Учитывает явные предпочтения по индексам адаптивных ролей этой декларации.
+    pub fn encode_with_role_preferences(
+        &self,
+        outputs: &[usize],
+        reference: bool,
+        preferences: &HashMap<usize, ColorRolePreference>,
+    ) -> Result<EncodedColorComposition, ProgramRuntimeErrorV1> {
+        if preferences
+            .keys()
+            .any(|&index| self.roles.get(index).is_none_or(|role| role.fixed))
+        {
+            return Err(ProgramRuntimeErrorV1::Compile);
+        }
+        self.encode_reachable(outputs, reference, Some(preferences))
     }
 }

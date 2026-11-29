@@ -9,6 +9,26 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testRoleKeepsItsHalfOpaquePaintAcrossLightAndDarkPaper() throws {
+        func rgb(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> ProgramRgb8 {
+            ProgramRgb8(red: r, green: g, blue: b)
+        }
+        let white = rgb(255, 255, 255)
+        let navy = rgb(31, 45, 92)
+        let c = colors(reference: ["paper": white])
+        let ink = try c.role(name: "ink", anchor: navy, prefer: .hueAndChroma)
+        let film = try ink.on(surface: c.surface(name: "paper"), opacity: 0.5)
+        let program = try c.compile(outputs: [film])
+        for (paper, expected) in [(rgb(248, 244, 240), rgb(28, 42, 89)),
+                                  (rgb(21, 22, 23), rgb(150, 171, 228)), (white, navy)] {
+            let frame = try program.resolve(surfaces: ["paper": paper])
+            XCTAssertEqual(frame.state(), "ready")
+            let paint = try XCTUnwrap(frame.paint(application: film))
+            XCTAssertEqual(paint.opacity, 0.5)
+            XCTAssertEqual(paint.rgb, expected)
+        }
+    }
+
     func testRegisteredPixelsSelectOnTheSameDeviceSample() throws {
         func rgba(_ values: [UInt8]) -> Data { Data(values.flatMap { [$0, $0, $0, 255] }) }
         let c = colors()
