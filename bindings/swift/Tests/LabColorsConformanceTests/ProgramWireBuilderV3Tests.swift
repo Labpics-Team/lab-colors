@@ -116,7 +116,7 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
     func testPreferredSourceCharacterOnObservedSurface() throws {
         let builder = try graph(ProgramWireBuilderV3().colorTarget(21, anchor: [13, 61, 56],
             options: .init(referenceAppearance: 61), prefer: .hueAndChroma))
-        let wire = try builder.compose([21], options: .init(reference: [.init(port: 31, rgb: [255, 255, 255])])).finish()
+        let wire = try builder.composeReference([21], reference: [.init(port: 31, rgb: [255, 255, 255])]).finish()
         let runtime = try compileProgramWire(bytes: wire, streamId: 1)
         let frame = try runtime.updateObserved(revision: 1, scenarioIds: [1], surfaces: Data([115, 127, 118]), surfaceCount: 1)
         XCTAssertEqual(try frame.outputRgb(index: 0), Data([0, 21, 16]))
