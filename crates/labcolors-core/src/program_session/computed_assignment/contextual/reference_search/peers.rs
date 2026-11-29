@@ -7,6 +7,7 @@ use super::super::reference_completion::{
 };
 use super::*;
 use crate::certified_numeric::{CertifiedScalarV1, sort_descending_profile};
+use crate::color_intent::character::HueChromaReferenceV1;
 use crate::composition::source_over_channel_srgb8;
 
 #[derive(Clone, Copy)]
@@ -187,6 +188,30 @@ impl Preference {
     }
 }
 
+#[derive(Clone, Copy)]
+enum CharacterReference {
+    Fixed(HueChromaReferenceV1),
+    Material(Srgb8),
+}
+
+impl CharacterReference {
+    fn at(self, point: AppearancePointV1) -> HueChromaReferenceV1 {
+        match self {
+            Self::Fixed(reference) => reference,
+            Self::Material(source) => {
+                let visible = std::array::from_fn(|axis| {
+                    source_over_channel_srgb8(
+                        source.bytes()[axis],
+                        point.alpha,
+                        point.backdrop.bytes()[axis],
+                    )
+                });
+                HueChromaReferenceV1::new(Srgb8::new(visible))
+            }
+        }
+    }
+}
+
 type EvaluationError<E> = ProgramSessionEvaluationError<ProgramEvaluatorError<E>>;
 type SourceBounds = ([u8; 3], [u8; 3]);
 
@@ -255,6 +280,7 @@ pub(super) struct PeerProfiles<'a, 'p, 'program, 'scratch, E: ProgramConstraintE
     continuous: ContinuousProfiles<'a, 'p, 'program, 'scratch, E>,
     preferences: Vec<(usize, Preference)>,
     backdrop_tones: Vec<usize>,
+    characters: Vec<(usize, CharacterReference)>,
     cases: Vec<UseCase>,
     // Machine lower scores rank traversal children only.
     current: Vec<f64>,
@@ -278,7 +304,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     ) -> Result<Self, EvaluationError<E>> {
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
         let count = context.targets.len();
-        let length = count.checked_mul(4).ok_or_else(|| allocation(()))?;
+        let mut characters = Vec::new();
         let mut preferences = Vec::new();
         preferences
             .try_reserve_exact(count)
@@ -288,6 +314,14 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         for (index, target) in context.targets.iter().enumerate() {
             if !context.represents_target(index) {
                 continue;
+            }
+            if target.declaration.prefer_hue_chroma {
+                let reference = if target.declaration.reference_appearance || target.opaque {
+                    CharacterReference::Fixed(HueChromaReferenceV1::new(target.effective_anchor()))
+                } else {
+                    CharacterReference::Material(target.declaration.anchor)
+                };
+                pushed(&mut characters, (index, reference)).map_err(allocation)?;
             }
             let preference = match target.preferred_intent() {
                 CompiledPreferredIntentV1::Point { tone: None, .. } => Preference::Point,
@@ -315,6 +349,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             };
             preferences.push((index, preference));
         }
+        let length = count
+            .checked_mul(4 + usize::from(!characters.is_empty()))
+            .ok_or_else(|| allocation(()))?;
         let mut cases = Vec::new();
         cases
             .try_reserve_exact(case_slots)
@@ -349,6 +386,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             },
             preferences,
             backdrop_tones,
+            characters,
             cases,
             current: buffer(length, 0.0).map_err(allocation)?,
             candidate: buffer(length, zero()).map_err(allocation)?,
@@ -399,6 +437,18 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         self.prepare(context, points);
         self.candidate.fill(zero());
         let mut authored_transport_minimum = true;
+        for &(target, reference) in &self.characters {
+            let worst = local_cases
+                .iter()
+                .map(|&case| {
+                    let point = points[case * count + target];
+                    reference.at(point).loss(point.visible, point.lab)
+                })
+                .fold(0.0_f64, f64::max);
+            self.candidate[4 * count + target] = CertifiedScalarV1::exact(worst)
+                .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
+            authored_transport_minimum &= worst == 0.0;
+        }
         for &(target, preference) in &self.preferences {
             let Preference::Transport { model, case_start } = preference else {
                 continue;
@@ -468,7 +518,12 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             let (lo, hi) = domain_at(index);
             lo == hi && lo == self.best_values[index].bytes()
         };
-        for tier in 0..4 {
+        let tiers: &[usize] = if self.characters.is_empty() {
+            &[0, 1, 2, 3]
+        } else {
+            &[0, 4, 1, 2, 3]
+        };
+        for &tier in tiers {
             let mut used = 0;
             for &(target, _) in &self.preferences {
                 let same = if tier == 3 {
@@ -556,10 +611,22 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         self.current.fill(0.0);
         self.candidate.fill(zero());
         let (explicit, remainder) = self.current.split_at_mut(count);
+        let (character, remainder) =
+            remainder.split_at_mut(if self.characters.is_empty() { 0 } else { count });
         let (shortfalls, distances) = remainder.split_at_mut(count);
         let (visible, source) = distances.split_at_mut(count);
         for &case in &refinement.cases {
             let row = refinement.ranks[case];
+            for &(target, reference) in &self.characters {
+                if let CharacterReference::Fixed(reference) = reference {
+                    let [low, high] = points[case * count + target];
+                    let lower = reference.lower_bound(low.visible, high.visible);
+                    character[target] = character[target].max(lower);
+                    self.candidate[4 * count + target] =
+                        CertifiedScalarV1::exact(character[target])
+                            .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
+                }
+            }
             for &(target, preference) in &self.preferences {
                 let [tone, shortfall, distance] = preference.lower_loss(
                     &mut self.cases,
@@ -632,7 +699,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         initial: &[Srgb8],
         mut remaining: u64,
     ) -> Result<Option<Vec<Srgb8>>, ()> {
-        if self.preferences.len() < 2
+        if !self.characters.is_empty()
+            || self.preferences.len() < 2
             || self.preferences.iter().any(|&(index, preference)| {
                 !matches!(preference, Preference::Transport { .. })
                     || !context.targets[index].independent_backdrop

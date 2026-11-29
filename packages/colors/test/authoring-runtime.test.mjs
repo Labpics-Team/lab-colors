@@ -478,3 +478,22 @@ test("output order, aliases and an unexported backdrop do not change graph prefe
   }
   assert.equal(frames[2].values.alias, frames[2].values.label);
 });
+
+test("one role can prefer its visible hue and chroma at several hard-checked uses", async () => {
+  const c = colors({ reference: { paper: "#ffffff", panel: "#ffffff" } });
+  const teal = c.role("teal", "#0d3d38", { prefer: "hue-and-chroma" });
+  const text = { contrast: "wcag22-text" };
+  const program = await c.compile({ first: teal.on(c.surface("paper"), text), second: teal.on(c.surface("panel"), text) });
+  try {
+    const changed = program.resolve({ paper: "#737f76", panel: "#151617" });
+    assert.equal(changed.state, "ready");
+    // Exhaustive single-use comparison under the published hard identity and WCAG.
+    assert.deepEqual(changed.values.first.rgb, [0, 21, 16]);
+    assert.deepEqual(changed.values.second.rgb, [172, 220, 213]);
+    assert.ok(textPasses(changed.values.first.rgb, [115, 127, 118]));
+    assert.ok(textPasses(changed.values.second.rgb, [21, 22, 23]));
+    const restored = program.resolve({ paper: "#ffffff", panel: "#ffffff" });
+    assert.deepEqual(restored.values.first.rgb, [13, 61, 56]);
+    assert.deepEqual(restored.values.second.rgb, [13, 61, 56]);
+  } finally { program.dispose(); }
+});

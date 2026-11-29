@@ -1,0 +1,110 @@
+//! Operational hue/chroma preference for an encoded visible color.
+//! The 2021 Oklab matrices and the sRGB8 encoder are those of the runtime.
+
+use super::{in_gamut, oklab, oklab_to_srgb_linear, srgb8_from_linear};
+use crate::Srgb8;
+use crate::spaces::oklab::{LMS_TO_SRGB, OKLAB_TO_LMS, srgb8_box_oklab_bounds};
+
+#[derive(Clone, Copy)]
+pub(crate) struct HueChromaReferenceV1 {
+    reference: Srgb8,
+    ab: [f64; 2],
+}
+
+impl HueChromaReferenceV1 {
+    pub(crate) fn new(reference: Srgb8) -> Self {
+        let [_, a, b] = oklab(reference);
+        Self {
+            reference,
+            ab: [a, b],
+        }
+    }
+
+    pub(crate) fn loss(self, visible: Srgb8, lab: [f64; 3]) -> f64 {
+        if visible == self.reference {
+            return 0.0;
+        }
+        let [a, b] = self.ab;
+        let same_character = oklab_to_srgb_linear([lab[0], a, b]);
+        if in_gamut(same_character) && srgb8_from_linear(same_character) == visible {
+            return 0.0;
+        }
+        let da = lab[1] - a;
+        let db = lab[2] - b;
+        da * da + db * db
+    }
+
+    pub(crate) fn lower_bound(self, lower: [u8; 3], upper: [u8; 3]) -> f64 {
+        if lower == upper {
+            let visible = Srgb8::new(lower);
+            return self.loss(visible, oklab(visible));
+        }
+        let reference = self.reference.bytes();
+        if (0..3).all(|axis| (lower[axis]..=upper[axis]).contains(&reference[axis])) {
+            return 0.0;
+        }
+        let (lo, hi) = srgb8_box_oklab_bounds(lower, upper);
+        let [a, b] = self.ab;
+        // Each root is monotone in L at fixed a/b. Cubing and projecting
+        // with the same ordered binary64 operations encloses every actual
+        // inverse. A feasible encoding witness must be in gamut first.
+        let cube =
+            |l: f64| OKLAB_TO_LMS.map(|row| ((row[0] * l + row[1] * a) + row[2] * b).powi(3));
+        let low = cube(lo[0]);
+        let high = cube(hi[0]);
+        let project = |row: [f64; 3], upper: bool| {
+            let point: [f64; 3] = std::array::from_fn(|i| {
+                if (row[i] >= 0.0) == upper {
+                    high[i]
+                } else {
+                    low[i]
+                }
+            });
+            (row[0] * point[0] + row[1] * point[1]) + row[2] * point[2]
+        };
+        if LMS_TO_SRGB
+            .iter()
+            .all(|&row| project(row, false) <= 1.0 && project(row, true) >= 0.0)
+        {
+            return 0.0;
+        }
+        let da = (lo[1] - a).max(a - hi[1]).max(0.0);
+        let db = (lo[2] - b).max(b - hi[2]).max(0.0);
+        da * da + db * db
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boxes_enclose_every_visible_loss_including_encoded_equivalents() {
+        let anchors = [[31, 45, 92], [13, 61, 56], [0, 0, 0], [255, 255, 255]];
+        for anchor in anchors {
+            let model = HueChromaReferenceV1::new(Srgb8::new(anchor));
+            assert_eq!(
+                model.loss(Srgb8::new(anchor), oklab(Srgb8::new(anchor))),
+                0.0
+            );
+            for lower in [
+                [0, 0, 30],
+                [0, 16, 12],
+                [170, 218, 211],
+                [247, 248, 246],
+                [200, 7, 33],
+            ] {
+                let upper = lower.map(|n| n + 5);
+                let bound = model.lower_bound(lower, upper);
+                for red in lower[0]..=upper[0] {
+                    for green in lower[1]..=upper[1] {
+                        for blue in lower[2]..=upper[2] {
+                            let rgb = Srgb8::new([red, green, blue]);
+                            assert!(bound <= model.loss(rgb, oklab(rgb)), "{anchor:?} {rgb:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

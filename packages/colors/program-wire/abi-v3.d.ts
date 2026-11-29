@@ -10,6 +10,8 @@ export type ProgramWireDomainV3 =
   | Readonly<{ kind: "gray"; lower: number; upper: number }>;
 
 export interface ProgramWireColorOptionsV3 {
+  /** После обязательных условий и явной tone сохраняет видимые координаты Oklab a/b. */
+  readonly prefer?: "hue-and-chroma";
   readonly domain?: "srgb" | "neutral";
   readonly identity?: Readonly<{
     maxHueDeviation?: number;

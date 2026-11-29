@@ -315,9 +315,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             );
         }
         let peers = match (component.mode, prepared) {
-            (ProgramSelectionModeV1::JointReferencePeersV1, Some(prepared)) => {
-                Some(PeerProfiles::new(&context, component, prepared)?)
-            }
+            (
+                ProgramSelectionModeV1::JointReferencePeersV1
+                | ProgramSelectionModeV1::JointPointV1,
+                Some(prepared),
+            ) => Some(PeerProfiles::new(&context, component, prepared)?),
             (ProgramSelectionModeV1::JointReferencePeersV1, None) | (_, Some(_)) => {
                 return Err(ProgramSessionEvaluationError::InternalInvariant);
             }
@@ -1235,8 +1237,15 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             .ok_or_else(|| allocation(()))?;
         let mut stack = Vec::<Split>::new();
         stack.try_reserve_exact(depth).map_err(|_| allocation(()))?;
-        let mut first_profile =
-            buffer(count.checked_mul(4).ok_or_else(|| allocation(()))?, 0.0).map_err(allocation)?;
+        let mut first_profile = buffer(
+            self.peers
+                .as_ref()
+                .expect("joint profiles")
+                .current_profile()
+                .len(),
+            0.0,
+        )
+        .map_err(allocation)?;
         let mut values = buffer(count, Srgb8::new([0; 3])).map_err(allocation)?;
         let maximum_polish_work = ((0..count)
             .filter(|&index| self.context.represents_target(index))
@@ -2315,7 +2324,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let reports = search
             .reference_reports(best, target_order)
             .map_err(allocation)?;
-        (Some(values), Some(reports))
+        (Some(values), (!reports.is_empty()).then_some(reports))
     } else {
         (None, None)
     };

@@ -8,6 +8,7 @@ use crate::Srgb8;
 use crate::spaces::oklab::{oklab_to_srgb_linear, srgb8_neutral_lightness, srgb8_to_oklab};
 use crate::spaces::srgb::srgb8_from_linear;
 
+pub(crate) mod character;
 pub(crate) mod reference_transport;
 
 /// Настройки геометрии в Oklch: градусы, абсолютная chroma и светлота [0, 1].

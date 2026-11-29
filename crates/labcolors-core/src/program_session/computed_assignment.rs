@@ -147,6 +147,14 @@ impl AssignmentDomainV1 {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ColorAppearanceV1 {
+    Authored,
+    Reference,
+    AuthoredHueChroma,
+    ReferenceHueChroma,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ComputedTargetV1 {
     domain: AssignmentDomainV1,
@@ -155,6 +163,7 @@ pub(crate) struct ComputedTargetV1 {
     preference: u64,
     intent: Option<ColorUseIntentV1>,
     reference_appearance: bool,
+    prefer_hue_chroma: bool,
 }
 
 /// Геометрия авторского характера без знания имён ролей. Explicit appearance
@@ -222,6 +231,7 @@ impl ComputedTargetV1 {
             preference: self.preference,
             intent,
             reference_appearance: self.reference_appearance,
+            prefer_hue_chroma: self.prefer_hue_chroma,
         })
     }
 
@@ -237,6 +247,7 @@ impl ComputedTargetV1 {
             preference: u64::MAX,
             intent: None,
             reference_appearance: false,
+            prefer_hue_chroma: false,
         }
     }
 
@@ -257,8 +268,18 @@ impl ComputedTargetV1 {
         value
     }
 
-    pub(crate) fn set_reference_appearance(&mut self) {
-        self.reference_appearance = true;
+    pub(crate) fn with_appearance(mut self, appearance: Option<ColorAppearanceV1>) -> Self {
+        if let Some(kind) = appearance {
+            self.reference_appearance = matches!(
+                kind,
+                ColorAppearanceV1::Reference | ColorAppearanceV1::ReferenceHueChroma
+            );
+            self.prefer_hue_chroma = matches!(
+                kind,
+                ColorAppearanceV1::AuthoredHueChroma | ColorAppearanceV1::ReferenceHueChroma
+            );
+        }
+        self
     }
 
     pub(crate) fn color_intent(&self) -> Option<&ColorUseIntentV1> {
@@ -289,11 +310,12 @@ impl ComputedTargetV1 {
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
         self.append_identity_bytes_for(&mut bytes, preference);
         bytes.extend_from_slice(&intent.identity.identity_bytes());
-        bytes.push(if self.reference_appearance {
+        let appearance = if self.reference_appearance {
             2
         } else {
             u8::from(intent.appearance.is_some())
-        });
+        };
+        bytes.push(appearance + 2 * u8::from(self.prefer_hue_chroma));
         if self.reference_appearance {
             bytes.push(u8::from(intent.identity.force_neutral()));
         }
@@ -337,6 +359,7 @@ impl ComputedTargetV1 {
             preference,
             intent: None,
             reference_appearance: false,
+            prefer_hue_chroma: false,
         })
     }
 
