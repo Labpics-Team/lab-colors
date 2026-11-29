@@ -1,7 +1,8 @@
 """Can single-colour ordinal ratings select a recolouring of a two-colour image?
 
-Run with the public You 2012 PDF, Python 3.11+, PyMuPDF and NumPy.
-The two public Jiang CSVs are read from the authors' repository at a fixed revision.
+Run with the You 2012 PDF, Python 3.11+, PyMuPDF and NumPy.
+The two Jiang CSVs are read from a fixed public repository revision. That repository
+has no declared data license. This script supports cited research analysis only.
 No participant records, images or source data are written.
 """
 
@@ -25,6 +26,8 @@ from compare_cleanliness_shapes import (
 )
 from extract_human_ratings import CAPSULE, load
 
+# The upstream repository exposes these files but declares no license. Do not treat
+# this exploratory analysis as clearance for product training or redistribution.
 JIANG = ("https://raw.githubusercontent.com/Easy-Shu/Color_Preference_Analysis/"
          "2142f703f97c86fd7747f18e6a9f0eaee9a2bedf/")
 JOIN = CAPSULE / "primary/colors-sato-input-identity-20261002/STIMULUS-JOIN.json"
