@@ -474,10 +474,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
                 .map_err(|_| ProgramCompileError::ResourceExhausted)?;
             inputs.extend_from_slice(&visible.inputs);
             target.appearance_inputs = inputs.into_boxed_slice();
-            if target.declaration.reference_appearance
-                || target.declaration.prefer_hue_chroma
-                || target.backdrop_curve().is_some()
-            {
+            if target.observes_backdrop() {
                 let mut independent = true;
                 visible.backdrop(index, appearance, &mut |source| {
                     independent &= selected[source].is_none();
@@ -693,10 +690,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                 .and_then(|v| v.appearance)
             {
                 visible.visible(index, appearance, &mut |_| {})?;
-                if target.declaration.reference_appearance
-                    || target.declaration.prefer_hue_chroma
-                    || target.backdrop_curve().is_some()
-                {
+                if target.observes_backdrop() {
                     visible.backdrop(index, appearance, &mut |_| {})?;
                 }
             }
@@ -911,6 +905,16 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     {
         selection.execution_profile =
             contextual::reference_peer_profile_identity(selection.execution_profile);
+    }
+    if selection
+        .targets
+        .iter()
+        .any(|target| target.declaration.prefer_hue_chroma)
+    {
+        selection.execution_profile = contextual::profile_with_policy(
+            selection.execution_profile,
+            b"labcolors.role-preference.hue-and-chroma.v1\0",
+        );
     }
     Ok(())
 }

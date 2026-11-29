@@ -169,7 +169,7 @@ export interface ColorIdentity {
 }
 
 export interface ColorRoleOptions {
-  /** После обязательных условий и явной tone сохраняет видимые координаты Oklab a/b. */
+  /** После обязательных условий и явной tone предпочитает оттенок и chroma исходной краски. */
   readonly prefer?: "hue-and-chroma";
   readonly domain?: "srgb" | "neutral";
   readonly identity?: ColorIdentity;

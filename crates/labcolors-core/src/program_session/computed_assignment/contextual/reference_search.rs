@@ -410,6 +410,10 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let Some(intent) = compiled.effective_intent() else {
             return Ok(anchor);
         };
+        let character = compiled
+            .character
+            .as_ref()
+            .map(|character| character.reference);
         let distance_to = |source: Srgb8| {
             let visible = Srgb8::new(std::array::from_fn(|channel| {
                 crate::composition::source_over_channel_srgb8(
@@ -423,9 +427,20 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     .identity
                     .contains(compiled.identity_point(source, visible))
             {
-                return f64::INFINITY;
+                return (f64::INFINITY, f64::INFINITY);
             }
-            squared_distance(lab(visible), preferred)
+            let visible_lab = lab(visible);
+            let hue_chroma = character.map_or(0.0, |reference| {
+                reference.loss(
+                    source,
+                    if source == visible {
+                        visible_lab
+                    } else {
+                        lab(source)
+                    },
+                )
+            });
+            (hue_chroma, squared_distance(visible_lab, preferred))
         };
         let mut best = anchor;
         let mut distance = distance_to(anchor);
@@ -776,6 +791,50 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             self.queue_point(index)?;
         }
         Ok(())
+    }
+
+    fn exact_character_minimum(
+        &mut self,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+        arena: &mut ProgramEvaluationArenaV1<E>,
+    ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        let remaining =
+            self.budget.saturating_sub(self.evidence.visited) / COORDINATE_BUDGET_DIVISOR;
+        if remaining <= 1 || self.context.targets.len() != 1 || self.authored_exact() {
+            return Ok(false);
+        }
+        let target = &self.context.targets[0];
+        let Some(character) = target
+            .character
+            .as_ref()
+            .filter(|_| target.tone_input.is_none())
+        else {
+            return Ok(false);
+        };
+        let character = Arc::clone(character);
+        let colors = character
+            .exact_sources()
+            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        if colors.len() as u64 >= remaining {
+            return Ok(false);
+        }
+        let authored = target.declaration.anchor;
+        let domain = self.context.domains[0];
+        let mut feasible = false;
+        for &source in colors {
+            if domain.contains(source) {
+                feasible |=
+                    self.assess_tuple(runtime, epoch, scenarios, &mut [source], arena)? == Some(0);
+            }
+        }
+        if feasible && !self.peers.as_ref().is_some_and(PeerProfiles::unresolved) {
+            return Ok(true);
+        }
+        // The ordinary search starts from the actual authored physical context.
+        self.assess_tuple(runtime, epoch, scenarios, &mut [authored], arena)?;
+        Ok(false)
     }
 
     fn admit_independent_minimum(
@@ -1709,6 +1768,7 @@ fn reports(
             } else {
                 ProgramReferencePreferenceV1::ExplicitTone
             },
+            prefer_hue_chroma: compiled.declaration.prefer_hue_chroma,
             capacity,
             cases: cases.into(),
         });
@@ -1840,8 +1900,8 @@ pub(in crate::program_session::computed_assignment) fn select_component<
     if let Some(peers) = &mut search.peers {
         peers.prepare(&search.context, &search.appearance);
     }
-    let finite_minimum =
-        search.admit_independent_minimum(runtime, epoch, scenarios, &working, arena)?;
+    let finite_minimum = search.exact_character_minimum(runtime, epoch, scenarios, arena)?
+        || search.admit_independent_minimum(runtime, epoch, scenarios, &working, arena)?;
     let mut current_scores = cloned(&search.legacy_scores).map_err(allocation)?;
     if !finite_minimum && !search.authored_exact() && search.evidence.visited < search.budget {
         let seed_limit = (search.budget / COORDINATE_BUDGET_DIVISOR).max(search.evidence.visited);
@@ -2324,7 +2384,8 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let reports = search
             .reference_reports(best, target_order)
             .map_err(allocation)?;
-        (Some(values), (!reports.is_empty()).then_some(reports))
+        let reports = (component.mode != ProgramSelectionModeV1::JointPointV1).then_some(reports);
+        (Some(values), reports)
     } else {
         (None, None)
     };

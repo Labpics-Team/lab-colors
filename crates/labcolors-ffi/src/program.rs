@@ -730,6 +730,16 @@ impl ProgramSnapshot {
             })
             .transpose()
     }
+    /// Дополнительное предпочтение применения в историческом reference-отчёте.
+    pub fn reference_prefers_hue_chroma(&self, target_id: u32) -> Option<bool> {
+        self.inner
+            .assessment_report()?
+            .reference_selections()
+            .iter()
+            .find(|selection| selection.target_id() == target_id)
+            .map(|selection| selection.prefers_hue_chroma())
+    }
+
     /// Core-selected component policies without copying all assessment cells.
     pub fn selection_components(
         &self,

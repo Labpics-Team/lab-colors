@@ -379,6 +379,16 @@ private fun verifyUnavailableColorApplication() {
 }
 
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    val character = graph(ProgramWireBuilderV3().colorTarget(21u, rgb(13, 61, 56),
+        ProgramWireColorOptionsV3(referenceAppearance = 61u), ProgramWireColorPreferenceV3.HUE_AND_CHROMA))
+        .compose(listOf(21u), ProgramWireComposeOptionsV3(listOf(ProgramWireReferenceInputV3(31u, rgb(255, 255, 255))))).finish()
+    compileProgramWire(character, 1u).use { runtime ->
+        runtime.updateObserved(1uL, listOf(1u), rgb(115, 127, 118), 1u).use { snapshot ->
+            bytesEqual(rgb(0, 21, 16), snapshot.outputRgb(0u))
+            check(snapshot.referencePrefersHueChroma(21u) == true)
+            check(snapshot.referencePrefersHueChroma(22u) == null)
+        }
+    }
     verifyLocalColorApplications()
     verifyRasterReference()
     verifyPublishedV03AuthoringAbi()

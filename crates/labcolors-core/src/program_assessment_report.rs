@@ -142,7 +142,7 @@ impl ProgramTonalHierarchyPairV1 {
     }
 }
 
-/// Which authored preference determined this reference use's objective.
+/// Which authored preference determined this reference use's tonal objective.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramReferencePreferenceV1 {
     ReferenceStrength,
@@ -273,6 +273,7 @@ pub struct ProgramReferenceSelectionV1 {
     pub(crate) target_id: u32,
     pub(crate) occurrence_id: u32,
     pub(crate) preference: ProgramReferencePreferenceV1,
+    pub(crate) prefer_hue_chroma: bool,
     pub(crate) capacity: Option<ProgramReferenceCapacityV1>,
     pub(crate) cases: std::sync::Arc<[ProgramReferenceCaseV1]>,
 }
@@ -288,6 +289,10 @@ impl ProgramReferenceSelectionV1 {
     #[must_use]
     pub const fn preference(&self) -> ProgramReferencePreferenceV1 {
         self.preference
+    }
+    #[must_use]
+    pub const fn prefers_hue_chroma(&self) -> bool {
+        self.prefer_hue_chroma
     }
     #[must_use]
     pub const fn capacity(&self) -> Option<ProgramReferenceCapacityV1> {

@@ -164,6 +164,7 @@ export interface ProgramReferenceSelectionV1 {
   readonly targetId: number;
   readonly occurrenceId: number;
   readonly preference: "reference-strength" | "explicit-tone";
+  readonly prefer?: "hue-and-chroma";
   readonly capacity: ProgramReferenceCapacityV1 | null;
   readonly cases: ReadonlyArray<ProgramReferenceCaseV1>;
 }
@@ -502,8 +503,8 @@ export function reportReferenceCase(caseIndex, colors, referenceContrast, actual
     actualBackdrop: reportFreeze([colors[9], colors[10], colors[11]]),
     referenceContrast, actualContrast, polarity, strengthLoss, virtualDistanceSquared});
 }
-export function reportReferenceSelection(targetId, occurrenceId, preference, capacity, cases) {
-  return reportFreeze({targetId, occurrenceId, preference, capacity, cases: reportFreeze(cases)});
+export function reportReferenceSelection(targetId, occurrenceId, preference, preferHueChroma, capacity, cases) {
+  return reportFreeze({targetId, occurrenceId, preference, ...(preferHueChroma && {prefer: "hue-and-chroma"}), capacity, cases: reportFreeze(cases)});
 }
 export function reportSelectionComponent(mode, targets) {
   const copy = [];
@@ -760,6 +761,7 @@ extern "C" {
         target_id: u32,
         occurrence_id: u32,
         preference: &str,
+        prefer_hue_chroma: bool,
         capacity: &JsValue,
         cases: &js_sys::Array,
     ) -> Result<JsValue, JsValue>;

@@ -479,7 +479,7 @@ test("output order, aliases and an unexported backdrop do not change graph prefe
   assert.equal(frames[2].values.alias, frames[2].values.label);
 });
 
-test("one role can prefer its visible hue and chroma at several hard-checked uses", async () => {
+test("one role can prefer its source hue and chroma at several hard-checked uses", async () => {
   const c = colors({ reference: { paper: "#ffffff", panel: "#ffffff" } });
   const teal = c.role("teal", "#0d3d38", { prefer: "hue-and-chroma" });
   const text = { contrast: "wcag22-text" };
@@ -487,6 +487,7 @@ test("one role can prefer its visible hue and chroma at several hard-checked use
   try {
     const changed = program.resolve({ paper: "#737f76", panel: "#151617" });
     assert.equal(changed.state, "ready");
+    assert.ok(changed.reference.every(use => use.prefer === "hue-and-chroma" && use.preference === "reference-strength"));
     // Exhaustive single-use comparison under the published hard identity and WCAG.
     assert.deepEqual(changed.values.first.rgb, [0, 21, 16]);
     assert.deepEqual(changed.values.second.rgb, [172, 220, 213]);
@@ -495,5 +496,59 @@ test("one role can prefer its visible hue and chroma at several hard-checked use
     const restored = program.resolve({ paper: "#ffffff", panel: "#ffffff" });
     assert.deepEqual(restored.values.first.rgb, [13, 61, 56]);
     assert.deepEqual(restored.values.second.rgb, [13, 61, 56]);
+  } finally { program.dispose(); }
+});
+
+test("a role preserves its paint through opacity while a nested ordinary caption follows the actual backdrop", async () => {
+  const c = colors({ reference: { paper: "#ffffff" } });
+  const panel = c.role("tint", "#0d3d38", { prefer: "hue-and-chroma" }).on(c.surface("paper"), { opacity: 0.18 });
+  const label = c.role("caption", "#1f2d5c").on(panel, { contrast: "wcag22-text" });
+  const program = await c.compile({ panel, label });
+  try {
+    const initial = program.resolve({ paper: "#ffffff" });
+    const changed = program.resolve({ paper: "#737f76" });
+    assert.equal(changed.state, "ready");
+    assert.equal(changed.values.panel.opacity, 0.18);
+    const surface = changed.reference.find(use => use.role === "tint");
+    const caption = changed.reference.find(use => use.role === "caption");
+    assert.equal(surface.prefer, "hue-and-chroma");
+    assert.equal(Object.hasOwn(caption, "prefer"), false);
+    assert.deepEqual(caption.cases[0].actualBackdrop, surface.cases[0].actualVisible);
+    assert.ok(textPasses(changed.values.label.rgb, caption.cases[0].actualBackdrop));
+    assert.deepEqual(program.resolve({ paper: "#ffffff" }).values, initial.values);
+  } finally { program.dispose(); }
+});
+
+test("a half-opaque paint keeps its character across a nearby surface and a polarity change", async () => {
+  const c = colors({ reference: { paper: "#ffffff" } });
+  const ink = c.role("ink", "#1f2d5c", { prefer: "hue-and-chroma" }).on(c.surface("paper"), { opacity: 0.5 });
+  const program = await c.compile({ ink });
+  try {
+    for (const [paper, rgb, visible, polarity] of [
+      ["#f8f4f0", [28, 42, 89], [138, 143, 165], "darker"],
+      ["#151617", [150, 171, 228], [86, 97, 126], "lighter"],
+      ["#ffffff", [31, 45, 92], [143, 150, 174], "darker"],
+    ]) {
+      const frame = program.resolve({ paper });
+      assert.equal(frame.state, "ready");
+      assert.equal(frame.values.ink.opacity, 0.5);
+      assert.deepEqual(frame.values.ink.rgb, rgb);
+      assert.deepEqual(frame.reference[0].cases[0].actualVisible, visible);
+      assert.equal(frame.reference[0].cases[0].polarity, polarity);
+    }
+  } finally { program.dispose(); }
+});
+
+test("an opaque role character alone does not couple its search to an adaptive backdrop", async () => {
+  const c = colors();
+  const backdrop = c.role("back", "#1f2d5c").on(c.surface("paper"), { contrast: "wcag22-text" });
+  const mark = c.role("mark", "#0d3d38", { prefer: "hue-and-chroma" }).on(backdrop);
+  const program = await c.compile({ backdrop, mark });
+  try {
+    const frame = program.resolve({ paper: "#151617" });
+    assert.equal(frame.state, "ready");
+    assert.deepEqual(frame.values.mark.rgb, [13, 61, 56]);
+    assert.deepEqual(frame.selection.map(group => group.uses.length), [1, 1]);
+    assert.deepEqual(frame.reference, []);
   } finally { program.dispose(); }
 });

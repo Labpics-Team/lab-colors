@@ -1,4 +1,4 @@
-//! Operational hue/chroma preference for an encoded visible color.
+//! Operational hue/chroma preference for an encoded source paint.
 //! The 2021 Oklab matrices and the sRGB8 encoder are those of the runtime.
 
 use super::{in_gamut, oklab, oklab_to_srgb_linear, srgb8_from_linear};
@@ -20,13 +20,13 @@ impl HueChromaReferenceV1 {
         }
     }
 
-    pub(crate) fn loss(self, visible: Srgb8, lab: [f64; 3]) -> f64 {
-        if visible == self.reference {
+    pub(crate) fn loss(self, source: Srgb8, lab: [f64; 3]) -> f64 {
+        if source == self.reference {
             return 0.0;
         }
         let [a, b] = self.ab;
         let same_character = oklab_to_srgb_linear([lab[0], a, b]);
-        if in_gamut(same_character) && srgb8_from_linear(same_character) == visible {
+        if in_gamut(same_character) && srgb8_from_linear(same_character) == source {
             return 0.0;
         }
         let da = lab[1] - a;
@@ -36,8 +36,8 @@ impl HueChromaReferenceV1 {
 
     pub(crate) fn lower_bound(self, lower: [u8; 3], upper: [u8; 3]) -> f64 {
         if lower == upper {
-            let visible = Srgb8::new(lower);
-            return self.loss(visible, oklab(visible));
+            let source = Srgb8::new(lower);
+            return self.loss(source, oklab(source));
         }
         let reference = self.reference.bytes();
         if (0..3).all(|axis| (lower[axis]..=upper[axis]).contains(&reference[axis])) {
@@ -62,10 +62,20 @@ impl HueChromaReferenceV1 {
             });
             (row[0] * point[0] + row[1] * point[1]) + row[2] * point[2]
         };
-        if LMS_TO_SRGB
-            .iter()
-            .all(|&row| project(row, false) <= 1.0 && project(row, true) >= 0.0)
-        {
+        // Bound the encoding cells conservatively by adjacent code *centres*.
+        // Every byte round trips through the shipped decoder and encoder;
+        // monotonicity then rules out an interval at or beyond either neighbour.
+        // This avoids treating an inverse gamma half-step as a live encoder wall.
+        if LMS_TO_SRGB.iter().enumerate().all(|(axis, &row)| {
+            let minimum = project(row, false);
+            let maximum = project(row, true);
+            let first = lower[axis];
+            let last = upper[axis];
+            minimum <= 1.0
+                && maximum >= 0.0
+                && (first == 0 || maximum > crate::spaces::srgb::decode_8bit(first - 1))
+                && (last == u8::MAX || minimum < crate::spaces::srgb::decode_8bit(last + 1))
+        }) {
             return 0.0;
         }
         let da = (lo[1] - a).max(a - hi[1]).max(0.0);
@@ -79,7 +89,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn boxes_enclose_every_visible_loss_including_encoded_equivalents() {
+    fn boxes_enclose_every_source_loss_including_encoded_equivalents() {
         let anchors = [[31, 45, 92], [13, 61, 56], [0, 0, 0], [255, 255, 255]];
         for anchor in anchors {
             let model = HueChromaReferenceV1::new(Srgb8::new(anchor));

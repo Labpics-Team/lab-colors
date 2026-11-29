@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::appearance::SourceOverCertificateV1;
+use crate::color_intent::character::HueChromaReferenceV1;
 use crate::color_intent::{ColorIdentityDomainV1, ToneCurveV1, ToneSourceV1};
 use crate::program_wire::{ProgramSelectionComponentV1, ProgramSelectionModeV1};
 use std::cmp::Ordering;
@@ -423,6 +424,7 @@ struct CompiledComputedTargetV1 {
     // Source recourse stays anchored before compositing. Reference compilation
     // updates only the effective appearance used by visible-space conditions.
     source_anchor_lab: [f64; 3],
+    character: Option<Arc<SourceCharacterV1>>,
     anchor_lab: [f64; 3],
     effective_anchor: Srgb8,
     reference_backdrop: Option<Srgb8>,
@@ -431,6 +433,48 @@ struct CompiledComputedTargetV1 {
     appearance_inputs: Box<[usize]>,
     tone_input: Option<ToneSourceV1<usize>>,
     opaque: bool,
+}
+
+struct SourceCharacterV1 {
+    reference: HueChromaReferenceV1,
+    exact: std::sync::OnceLock<Box<[Srgb8]>>,
+}
+
+impl SourceCharacterV1 {
+    // Reuse the same finite source set across applications of one color and
+    // across observations. Constant authored frames never need to build it.
+    fn exact_sources(&self) -> Result<&[Srgb8], ()> {
+        if let Some(colors) = self.exact.get() {
+            return Ok(colors);
+        }
+        fn collect(
+            reference: HueChromaReferenceV1,
+            domain: AssignmentDomainV1,
+            colors: &mut Vec<Srgb8>,
+        ) -> Result<(), ()> {
+            let (low, high) = domain.bounds();
+            if reference.lower_bound(low, high) > 0.0 {
+                return Ok(());
+            }
+            if low == high {
+                colors.try_reserve(1).map_err(|_| ())?;
+                colors.push(Srgb8::new(low));
+            } else {
+                let (left, right) = domain.split();
+                collect(reference, left, colors)?;
+                collect(reference, right, colors)?;
+            }
+            Ok(())
+        }
+        let mut colors = Vec::new();
+        let domain = AssignmentDomainV1::Cube {
+            lower: [0; 3],
+            upper: [255; 3],
+        };
+        collect(self.reference, domain, &mut colors)?;
+        let _ = self.exact.set(colors.into_boxed_slice());
+        Ok(self.exact.get().expect("initialized source set"))
+    }
 }
 
 /// The declared preference is separate from source identity and maxChange.
@@ -456,6 +500,10 @@ struct EffectiveColorIntentV1<'a> {
 }
 
 impl CompiledComputedTargetV1 {
+    fn observes_backdrop(&self) -> bool {
+        self.declaration.reference_appearance || self.backdrop_curve().is_some()
+    }
+
     fn backdrop_curve(&self) -> Option<&ToneCurveV1> {
         match self.preferred_intent() {
             CompiledPreferredIntentV1::Point {
@@ -977,6 +1025,7 @@ pub(super) fn compile_selection(
         return Err(invalid(ComputedAdmissionErrorV1::MixedSelection));
     }
     let mut compiled = Vec::new();
+    let mut characters = std::collections::HashMap::new();
     compiled
         .try_reserve_exact(targets.len())
         .map_err(|_| ProgramCompileError::ResourceExhausted)?;
@@ -1000,6 +1049,21 @@ pub(super) fn compile_selection(
             return Err(invalid(ComputedAdmissionErrorV1::InvalidColorIntent));
         }
         let source_anchor_lab = lab(declaration.anchor);
+        let character = if declaration.prefer_hue_chroma {
+            characters
+                .try_reserve(1)
+                .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+            Some(Arc::clone(
+                characters.entry(declaration.anchor).or_insert_with(|| {
+                    Arc::new(SourceCharacterV1 {
+                        reference: HueChromaReferenceV1::new(declaration.anchor),
+                        exact: std::sync::OnceLock::new(),
+                    })
+                }),
+            ))
+        } else {
+            None
+        };
         compiled.push(CompiledComputedTargetV1 {
             id: target.id,
             binding: graph
@@ -1011,6 +1075,7 @@ pub(super) fn compile_selection(
             independent_backdrop: false,
             appearance_inputs: Box::new([]),
             source_anchor_lab,
+            character,
             anchor_lab: source_anchor_lab,
             appearance: declaration
                 .intent

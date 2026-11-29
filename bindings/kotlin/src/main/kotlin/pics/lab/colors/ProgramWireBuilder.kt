@@ -17,6 +17,7 @@ sealed class ProgramWireDomainV3 {
 }
 
 enum class ProgramWireColorDomainV3(internal val tag: Int) { SRGB(0), NEUTRAL(1) }
+enum class ProgramWireColorPreferenceV3 { HUE_AND_CHROMA }
 data class ProgramWireColorIdentityV3(
     val maxHueDeviation: Double? = null,
     val chroma: Pair<Double, Double>? = null,
@@ -270,7 +271,7 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
     internal fun colorTargetV3(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
                                backdropTone: List<Pair<Double, Double>>?,
                                coordinates: List<Pair<ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3>>? = null,
-                               from: UInt? = null) = v3Entry(1) { out ->
+                               from: UInt? = null, prefer: ProgramWireColorPreferenceV3? = null) = v3Entry(1) { out ->
         val identity = options.identity
         val hue = identity?.maxHueDeviation
         val chroma = identity?.chroma
@@ -287,8 +288,12 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         if (appearance != null && referenceAppearance != null) {
             throw ProgramWireException.InvalidDeclaration("appearance and referenceAppearance are mutually exclusive")
         }
-        out.u8(if (referenceAppearance != null) 2 else if (appearance != null) 1 else 0)
         val visible = referenceAppearance ?: appearance
+        if (prefer != null && visible == null) {
+            throw ProgramWireException.InvalidDeclaration("hue-and-chroma requires an appearance")
+        }
+        val appearanceTag = if (referenceAppearance != null) 2 else if (appearance != null) 1 else 0
+        out.u8(appearanceTag + if (prefer == ProgramWireColorPreferenceV3.HUE_AND_CHROMA) 2 else 0)
         if (visible != null) out.u32(visible)
         val tone = options.tone
         if (coordinates != null) {
@@ -423,6 +428,17 @@ class ProgramWireBuilderV2 : ProgramWireBuilderV1(2) {
 
 /** LCPW v3 передаёт Core характер цвета и контекст; выбор и композиция принадлежат Core. */
 class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
+    fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                    prefer: ProgramWireColorPreferenceV3, backdropTone: List<Pair<Double, Double>>? = null): ProgramWireBuilderV3 {
+        colorTargetV3(id, anchor, options, backdropTone, prefer = prefer)
+        return this
+    }
+    fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                    prefer: ProgramWireColorPreferenceV3, tone: List<Pair<ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3>>,
+                    from: UInt? = null): ProgramWireBuilderV3 {
+        colorTargetV3(id, anchor, options, null, tone, from, prefer)
+        return this
+    }
     fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3()): ProgramWireBuilderV3 {
         colorTargetV3(id, anchor, options, null)
         return this
