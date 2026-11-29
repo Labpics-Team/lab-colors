@@ -1283,9 +1283,9 @@ impl CompiledFieldOperatorV1 {
 /// that graph. The empty point-only program owns no graph allocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledFieldProgramV1 {
-    inputs: Box<[FieldInputDeclarationV1]>,
-    operators: Box<[CompiledFieldOperatorV1]>,
-    outputs: Box<[CompiledFieldOutputBindingV1]>,
+    inputs: Vec<FieldInputDeclarationV1>,
+    operators: Vec<CompiledFieldOperatorV1>,
+    outputs: Vec<CompiledFieldOutputBindingV1>,
     dependency_plan: Option<CompiledDependencyPlanV1>,
 }
 
@@ -1321,7 +1321,7 @@ impl CompiledFieldProgramV1 {
         &self.outputs
     }
 
-    pub(crate) const fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.operators.is_empty()
     }
 
@@ -1383,9 +1383,9 @@ fn resolve_field_operand(
 fn field_dependency_error(error: CompileErrorV1) -> FieldProgramCompileErrorV1 {
     match error {
         CompileErrorV1::CycleDetected => FieldProgramCompileErrorV1::Cycle,
-        CompileErrorV1::InputTooLarge { .. } | CompileErrorV1::OffsetOverflow => {
-            FieldProgramCompileErrorV1::ResourceExhausted
-        }
+        CompileErrorV1::InputTooLarge { .. }
+        | CompileErrorV1::OffsetOverflow
+        | CompileErrorV1::ResourceExhausted => FieldProgramCompileErrorV1::ResourceExhausted,
         _ => FieldProgramCompileErrorV1::InternalInvariant,
     }
 }
@@ -1622,9 +1622,9 @@ pub(crate) fn compile_field_program_v1(
     inputs.extend_from_slice(&declarations.inputs);
 
     Ok(CompiledFieldProgramV1 {
-        inputs: inputs.into_boxed_slice(),
-        operators: ordered.into_boxed_slice(),
-        outputs: outputs.into_boxed_slice(),
+        inputs,
+        operators: ordered,
+        outputs,
         dependency_plan,
     })
 }
