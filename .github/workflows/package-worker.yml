@@ -197,6 +197,16 @@ jobs:
           echo "CHROMEDRIVER_PATH=$CHROMEDRIVER_BIN" >> "$GITHUB_ENV"
           echo "Chrome for Testing $CHROME_FOR_TESTING_VERSION installed"
 
+          # The runner may already provide the shared libraries required by
+          # these verified binaries. Exercise rendering before consulting APT.
+          if "$CHROMEDRIVER_BIN" --version &&
+             timeout 15s "$CHROME_BIN" --headless --no-sandbox --disable-gpu --disable-background-networking \
+               --user-data-dir="$CHROME_ROOT/probe-profile" --dump-dom 'data:text/html,<p>colors-ready</p>' \
+               > "$CHROME_ROOT/probe.html" && grep -Fq '<p>colors-ready</p>' "$CHROME_ROOT/probe.html"; then
+            echo "Verified Chrome rendered with the runner's installed libraries"
+            exit 0
+          fi
+
           # -- Extract Chrome shared-lib dependencies from distro .deb (no sudo needed) --
           DEPS_DIR="$RUNNER_TEMP/chrome-deps-$GITHUB_JOB"
           APT_LISTS="$DEPS_DIR/apt-lists"
@@ -277,9 +287,9 @@ jobs:
               DISTRO_KEYRING=/usr/share/keyrings/ubuntu-archive-keyring.gpg
               test -r "$DISTRO_KEYRING"
               printf '%s\n' \
-                "deb [signed-by=$DISTRO_KEYRING] https://archive.ubuntu.com/ubuntu $VERSION_CODENAME main" \
-                "deb [signed-by=$DISTRO_KEYRING] https://archive.ubuntu.com/ubuntu $VERSION_CODENAME-updates main" \
-                "deb [signed-by=$DISTRO_KEYRING] https://security.ubuntu.com/ubuntu $VERSION_CODENAME-security main" \
+                "deb [signed-by=$DISTRO_KEYRING] https://azure.archive.ubuntu.com/ubuntu $VERSION_CODENAME main" \
+                "deb [signed-by=$DISTRO_KEYRING] https://azure.archive.ubuntu.com/ubuntu $VERSION_CODENAME-updates main" \
+                "deb [signed-by=$DISTRO_KEYRING] https://azure.archive.ubuntu.com/ubuntu $VERSION_CODENAME-security main" \
                 > "$APT_SOURCES/sources.list"
               ;;
             *)
