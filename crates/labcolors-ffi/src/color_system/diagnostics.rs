@@ -38,6 +38,7 @@ struct Description {
 pub(super) struct CompiledApplications {
     pub(super) identity: Arc<()>,
     pub(super) slots: HashMap<usize, u32>,
+    occurrences: HashMap<usize, u32>,
     origins: HashMap<u32, Origin>,
     descriptions: HashMap<usize, Description>,
 }
@@ -81,9 +82,20 @@ impl CompiledApplications {
         Ok(Self {
             identity,
             slots: encoded.outputs.into_iter().collect(),
+            occurrences: encoded.occurrences.into_iter().collect(),
             origins: encoded.origins.into_iter().collect(),
             descriptions,
         })
+    }
+
+    pub(super) fn occurrence(&self, application: &ColorUse, op: &str) -> Result<u32> {
+        if !Arc::ptr_eq(&self.identity, &application.identity) {
+            return Err(LabColorsError::new("color_foreign_reference", op));
+        }
+        self.occurrences
+            .get(&application.node)
+            .copied()
+            .ok_or_else(|| LabColorsError::new("color_unreachable_use", op))
     }
 
     fn participant(&self, node: usize) -> Result<ColorViolationUse> {

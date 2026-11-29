@@ -1,10 +1,11 @@
 //! Совмещённые пиксельные наблюдения и их координаты в нативных SDK.
 use super::{
-    ColorFrame, ColorProgram, ColorUpdate, ColorUpdateHost, ColorUse, ColorViolation, Result,
+    ColorFrame, ColorProgram, ColorUpdate, ColorUpdateHost, ColorUse, ColorViolation,
+    CompiledApplications, Result,
 };
 use crate::{LabColorsError, ProgramRgb8};
 use labcolors_core::program_wire as core;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(uniffi::Object)]
@@ -43,6 +44,139 @@ impl ColorPixelGrid {
 #[derive(uniffi::Object)]
 pub struct ColorPixelPlane {
     pub(crate) plane: core::ProgramPixelPlaneV1,
+}
+
+/// Registered samples occupied by one use in the renderer.
+#[derive(uniffi::Object)]
+pub struct ColorPixelArea {
+    area: core::ProgramPixelAreaV1,
+}
+
+#[derive(uniffi::Object)]
+pub struct ColorPixelAxis {
+    axis: Arc<core::ProgramPixelAxisV1>,
+}
+
+#[derive(uniffi::Record)]
+pub struct ColorPixelPlacement {
+    pub application: Arc<ColorUse>,
+    pub area: Arc<ColorPixelArea>,
+}
+
+#[derive(uniffi::Object)]
+pub struct ColorPixelScene {
+    grid: Arc<core::ProgramPixelGridV1>,
+    placements: Vec<ColorPixelPlacement>,
+    planes: Planes,
+    surfaces: HashMap<String, ProgramRgb8>,
+}
+
+impl ColorPixelScene {
+    pub(super) fn occurrences<'a>(
+        &'a self,
+        applications: &CompiledApplications,
+        op: &str,
+    ) -> Result<Vec<(u32, &'a core::ProgramPixelAreaV1)>> {
+        self.placements
+            .iter()
+            .map(|p| Ok((applications.occurrence(&p.application, op)?, &p.area.area)))
+            .collect()
+    }
+}
+
+fn area_error(error: core::ProgramRuntimeErrorV1, op: &str) -> LabColorsError {
+    if matches!(error, core::ProgramRuntimeErrorV1::Update) {
+        LabColorsError::new("color_invalid_context", op)
+    } else {
+        crate::program::runtime_error(error, op)
+    }
+}
+
+impl ColorPixelArea {
+    fn wrap(
+        area: std::result::Result<core::ProgramPixelAreaV1, core::ProgramRuntimeErrorV1>,
+        op: &str,
+    ) -> Result<Arc<ColorPixelArea>> {
+        Ok(Arc::new(Self {
+            area: area.map_err(|e| area_error(e, op))?,
+        }))
+    }
+}
+
+#[uniffi::export]
+impl ColorPixelGrid {
+    pub fn rectangle(
+        &self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<Arc<ColorPixelArea>> {
+        ColorPixelArea::wrap(self.grid.rectangle(x, y, width, height), "rectangle")
+    }
+    /// One byte per device pixel. Nonzero samples belong to the footprint.
+    pub fn mask(&self, bytes: Vec<u8>) -> Result<Arc<ColorPixelArea>> {
+        ColorPixelArea::wrap(self.grid.mask(&bytes), "mask")
+    }
+    pub fn points(&self, points: Vec<ColorDevicePixel>) -> Result<Arc<ColorPixelArea>> {
+        let mut xy = Vec::new();
+        let size = points
+            .len()
+            .checked_mul(2)
+            .ok_or_else(|| LabColorsError::new("program_resource_exhausted", "points"))?;
+        xy.try_reserve_exact(size)
+            .map_err(|_| LabColorsError::new("program_resource_exhausted", "points"))?;
+        xy.extend(points.into_iter().flat_map(|p| [p.x, p.y]));
+        ColorPixelArea::wrap(self.grid.points(&xy), "points")
+    }
+    #[uniffi::method(default(surfaces = None))]
+    pub fn scene(
+        &self,
+        planes: HashMap<String, Arc<ColorPixelPlane>>,
+        placements: Vec<ColorPixelPlacement>,
+        surfaces: Option<HashMap<String, ProgramRgb8>>,
+    ) -> Result<Arc<ColorPixelScene>> {
+        let mut seen = HashSet::new();
+        if placements.is_empty()
+            || placements.iter().any(|p| {
+                !std::ptr::eq(p.area.area.grid(), self.grid.as_ref())
+                    || !seen.insert((Arc::as_ptr(&p.application.identity), p.application.node))
+            })
+            || planes
+                .values()
+                .any(|p| !std::ptr::eq(p.plane.grid(), self.grid.as_ref()))
+        {
+            return Err(LabColorsError::new("color_invalid_context", "scene"));
+        }
+        Ok(Arc::new(ColorPixelScene {
+            grid: self.grid.clone(),
+            planes,
+            placements,
+            surfaces: surfaces.unwrap_or_default(),
+        }))
+    }
+}
+
+#[uniffi::export]
+impl ColorPixelArea {
+    pub fn correspondence(&self) -> Arc<ColorPixelAxis> {
+        Arc::new(ColorPixelAxis {
+            axis: self.area.correspondence(),
+        })
+    }
+    pub fn on_axis(&self, axis: Arc<ColorPixelAxis>) -> Result<Arc<Self>> {
+        Self::wrap(self.area.on_axis(&axis.axis), "onAxis")
+    }
+}
+
+#[uniffi::export]
+impl ColorUse {
+    pub fn at(self: Arc<Self>, area: Arc<ColorPixelArea>) -> ColorPixelPlacement {
+        ColorPixelPlacement {
+            application: self,
+            area,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
@@ -92,8 +226,54 @@ pub struct ColorPixelViolation {
     pub pixel: Option<ColorDevicePixel>,
 }
 
+#[derive(uniffi::Record)]
+pub struct ColorUsePixel {
+    pub application: Arc<ColorUse>,
+    pub pixel: ColorDevicePixel,
+}
+
+#[derive(uniffi::Record)]
+pub struct ColorPlacedViolation {
+    pub violation: ColorViolation,
+    pub pixels: Vec<ColorUsePixel>,
+}
+
 #[uniffi::export]
 impl ColorFrame {
+    pub fn located_pixel_region(&self) -> Option<ColorObservedPixelRegion> {
+        self.snapshot.inner.located_pixel_region().map(Into::into)
+    }
+
+    /// Each endpoint is reported at its own device address.
+    #[uniffi::method(default(application = None))]
+    pub fn placed_pixel_violations(
+        &self,
+        application: Option<Arc<ColorUse>>,
+    ) -> Result<Vec<ColorPlacedViolation>> {
+        let issues = self.applications.violations(
+            self.snapshot.inner.diagnostics(),
+            application.as_deref(),
+            |index, issue| (index, issue),
+        )?;
+        issues
+            .into_iter()
+            .map(|(index, violation)| {
+                let mut pixels = Vec::new();
+                for participant in &violation.participants {
+                    let id = self
+                        .applications
+                        .occurrence(&participant.application, "placedPixelViolations")?;
+                    if let Some(pixel) = self.snapshot.inner.placed_pixel_witness(index, id) {
+                        pixels.push(ColorUsePixel {
+                            application: participant.application.clone(),
+                            pixel: pixel.into(),
+                        });
+                    }
+                }
+                Ok(ColorPlacedViolation { violation, pixels })
+            })
+            .collect()
+    }
     pub fn observed_pixel_region(&self) -> Option<ColorObservedPixelRegion> {
         self.snapshot.observed_pixel_region()
     }
@@ -120,6 +300,32 @@ impl ColorFrame {
 
 pub(super) type Planes = HashMap<String, Arc<ColorPixelPlane>>;
 
+#[derive(Clone, Copy)]
+pub(super) enum PixelContext<'a> {
+    Whole(&'a Planes),
+    Scene(&'a ColorPixelScene),
+}
+impl<'a> PixelContext<'a> {
+    pub(super) fn grid(self) -> Option<&'a core::ProgramPixelGridV1> {
+        match self {
+            Self::Whole(planes) => planes.values().next().map(|p| p.plane.grid()),
+            Self::Scene(scene) => Some(&scene.grid),
+        }
+    }
+    pub(super) fn planes(self) -> &'a Planes {
+        match self {
+            Self::Whole(p) => p,
+            Self::Scene(s) => &s.planes,
+        }
+    }
+    pub(super) fn scene(self) -> Option<&'a ColorPixelScene> {
+        match self {
+            Self::Whole(_) => None,
+            Self::Scene(s) => Some(s),
+        }
+    }
+}
+
 #[uniffi::export]
 impl ColorProgram {
     #[uniffi::method(default(surfaces = None))]
@@ -128,7 +334,11 @@ impl ColorProgram {
         planes: HashMap<String, Arc<ColorPixelPlane>>,
         surfaces: Option<HashMap<String, ProgramRgb8>>,
     ) -> Result<Arc<ColorFrame>> {
-        self.resolve_context(surfaces.unwrap_or_default(), Some(planes), "resolvePixels")
+        self.resolve_context(
+            &surfaces.unwrap_or_default(),
+            Some(PixelContext::Whole(&planes)),
+            "resolvePixels",
+        )
     }
 
     #[uniffi::method(default(surfaces = None))]
@@ -139,10 +349,31 @@ impl ColorProgram {
         surfaces: Option<HashMap<String, ProgramRgb8>>,
     ) -> Result<ColorUpdate> {
         self.resolve_context_with(
-            surfaces.unwrap_or_default(),
-            Some(planes),
+            &surfaces.unwrap_or_default(),
+            Some(PixelContext::Whole(&planes)),
             host,
             "resolvePixelsWith",
+        )
+    }
+
+    pub fn resolve_scene(&self, scene: Arc<ColorPixelScene>) -> Result<Arc<ColorFrame>> {
+        self.resolve_context(
+            &scene.surfaces,
+            Some(PixelContext::Scene(&scene)),
+            "resolveScene",
+        )
+    }
+
+    pub fn resolve_scene_with(
+        &self,
+        scene: Arc<ColorPixelScene>,
+        host: Box<dyn ColorUpdateHost>,
+    ) -> Result<ColorUpdate> {
+        self.resolve_context_with(
+            &scene.surfaces,
+            Some(PixelContext::Scene(&scene)),
+            host,
+            "resolveSceneWith",
         )
     }
 }

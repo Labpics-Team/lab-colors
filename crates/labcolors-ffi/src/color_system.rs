@@ -10,8 +10,9 @@ mod pixels;
 use diagnostics::CompiledApplications;
 pub use diagnostics::{ColorRequirement, ColorViolation, ColorViolationUse};
 pub use pixels::{
-    ColorDevicePixel, ColorObservedPixelRegion, ColorPixelGrid, ColorPixelPlane,
-    ColorPixelViolation,
+    ColorDevicePixel, ColorObservedPixelRegion, ColorPixelArea, ColorPixelAxis, ColorPixelGrid,
+    ColorPixelPlacement, ColorPixelPlane, ColorPixelScene, ColorPixelViolation,
+    ColorPlacedViolation, ColorUsePixel,
 };
 
 type Result<T> = std::result::Result<T, LabColorsError>;
@@ -259,7 +260,7 @@ impl ColorSystem {
             encoded,
         )?);
         drop(draft);
-        let owner = core::compile_program_wire(&bytes).map_err(|e| runtime_error(e, op))?;
+        let owner = core::compile_color_program(&bytes).map_err(|e| runtime_error(e, op))?;
         let session = owner.instantiate(1).map_err(|e| runtime_error(e, op))?;
         Ok(Arc::new(ColorProgram {
             session: Mutex::new((session, 0)),
@@ -430,8 +431,8 @@ pub trait ColorUpdateHost: Send + Sync {
 impl ColorProgram {
     fn with_proposal<T>(
         &self,
-        values: HashMap<String, ProgramRgb8>,
-        planes: Option<pixels::Planes>,
+        values: &HashMap<String, ProgramRgb8>,
+        pixels: Option<pixels::PixelContext<'_>>,
         op: &str,
         complete: impl FnOnce(core::PreparedProgramUpdateV1<'_>, Vec<String>) -> Result<(T, bool)>,
     ) -> Result<T> {
@@ -442,14 +443,15 @@ impl ColorProgram {
             .ok_or_else(|| LabColorsError::new("program_resource_exhausted", op))?;
         let invalid = || LabColorsError::new("color_invalid_context", op);
         let mut missing = Vec::new();
-        let plane_count = planes.as_ref().map_or(0, HashMap::len);
-        let grid = planes
-            .as_ref()
-            .and_then(|planes| planes.values().next())
-            .map(|plane| plane.plane.grid());
-        if planes.is_some() && grid.is_none() {
-            return Err(invalid());
-        }
+        let planes = pixels.map(|context| context.planes());
+        let plane_count = planes.map_or(0, HashMap::len);
+        let grid = pixels
+            .map(|context| context.grid().ok_or_else(invalid))
+            .transpose()?;
+        let placed = pixels
+            .and_then(|context| context.scene())
+            .map(|scene| scene.occurrences(&self.applications, op))
+            .transpose()?;
         let mut rgb = Vec::with_capacity(if grid.is_none() {
             self.inputs.len() * 3
         } else {
@@ -457,10 +459,7 @@ impl ColorProgram {
         });
         let mut sampled = Vec::with_capacity(if grid.is_some() { self.inputs.len() } else { 0 });
         for name in &self.inputs {
-            match (
-                values.get(name),
-                planes.as_ref().and_then(|planes| planes.get(name)),
-            ) {
+            match (values.get(name), planes.and_then(|planes| planes.get(name))) {
                 (None, None) => missing.push(name.clone()),
                 (Some(_), Some(_)) => return Err(invalid()),
                 (None, Some(plane)) => {
@@ -480,6 +479,8 @@ impl ColorProgram {
         }
         let proposed = if !missing.is_empty() {
             runtime.prepare_unknown(revision, 1)
+        } else if let (Some(grid), Some(placements)) = (grid, placed.as_deref()) {
+            runtime.prepare_placed_pixels(revision, grid, &sampled, placements)
         } else if let Some(grid) = grid {
             runtime.prepare_observed_pixels(revision, grid, &sampled)
         } else {
@@ -511,23 +512,23 @@ impl ColorProgram {
 impl ColorProgram {
     fn resolve_context(
         &self,
-        surfaces: HashMap<String, ProgramRgb8>,
-        planes: Option<pixels::Planes>,
+        surfaces: &HashMap<String, ProgramRgb8>,
+        pixels: Option<pixels::PixelContext<'_>>,
         op: &str,
     ) -> Result<Arc<ColorFrame>> {
-        self.with_proposal(surfaces, planes, op, |proposal, missing| {
+        self.with_proposal(surfaces, pixels, op, |proposal, missing| {
             Ok((self.frame(proposal.commit(), missing), true))
         })
     }
 
     fn resolve_context_with(
         &self,
-        surfaces: HashMap<String, ProgramRgb8>,
-        planes: Option<pixels::Planes>,
+        surfaces: &HashMap<String, ProgramRgb8>,
+        pixels: Option<pixels::PixelContext<'_>>,
         host: Box<dyn ColorUpdateHost>,
         op: &str,
     ) -> Result<ColorUpdate> {
-        self.with_proposal(surfaces, planes, op, |proposal, missing| {
+        self.with_proposal(surfaces, pixels, op, |proposal, missing| {
             proposal.commit_with_result(|snapshot| {
                 let ready = snapshot.state() == core::ProgramSnapshotStateV1::Ready;
                 let frame = self.frame(snapshot, missing);
@@ -551,7 +552,7 @@ impl ColorProgram {
 #[uniffi::export]
 impl ColorProgram {
     pub fn resolve(&self, surfaces: HashMap<String, ProgramRgb8>) -> Result<Arc<ColorFrame>> {
-        self.resolve_context(surfaces, None, "resolve")
+        self.resolve_context(&surfaces, None, "resolve")
     }
 
     pub fn resolve_with(
@@ -559,6 +560,6 @@ impl ColorProgram {
         surfaces: HashMap<String, ProgramRgb8>,
         host: Box<dyn ColorUpdateHost>,
     ) -> Result<ColorUpdate> {
-        self.resolve_context_with(surfaces, None, host, "resolveWith")
+        self.resolve_context_with(&surfaces, None, host, "resolveWith")
     }
 }
