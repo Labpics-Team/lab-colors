@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { oklabDistance } from "./helpers/oklab.mjs";
 import init, { colors, compileProgramWire, evaluateWcag22, pixelGrid } from "../index.js";
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
@@ -91,7 +90,7 @@ test("unchanged surfaces, gradients and registered pixels still observe the enti
   } finally { program.dispose(); }
 });
 
-test("an invisible first use can supply an adaptive source for a visible reapplication", async () => {
+test("a shared neutral paint keeps a readable gray as its first application fades", async () => {
   const c = colors(), paper = c.surface("paper"), dark = c.surface("dark");
   const main = c.role("ink", "#000000", {domain: "neutral"}).on(paper, {opacity: c.opacity("mainAlpha", 0)});
   const visible = c.reapply(main, dark, {opacity: c.opacity("markAlpha", 0), contrast: "wcag22-text"});
@@ -103,15 +102,34 @@ test("an invisible first use can supply an adaptive source for a visible reappli
     assert.equal(first.values.main.opacity, 0);
     assert.equal(first.values.visible.opacity, 1);
     assert.deepEqual(first.values.main.rgb, first.values.visible.rgb);
-    const hex = "#" + first.values.visible.rgb.map(value => value.toString(16).padStart(2, "0")).join("");
-    assert.equal(evaluateWcag22(hex, "#000000", "sc-1.4.3-text-default").decision, "pass");
-    const anchor = [0, 0, 0], nearestPassingGray = [117, 117, 117];
-    assert.ok(oklabDistance(first.values.visible.rgb, anchor) <= oklabDistance(nearestPassingGray, anchor),
-      "the shared source should be at least as close to the author's ink as the feasible gray");
+    // These adjacent grays bracket the requested text contrast on black.
+    assert.equal(evaluateWcag22("#757575", "#000000", "sc-1.4.3-text-default").decision, "pass");
+    assert.equal(evaluateWcag22("#747474", "#000000", "sc-1.4.3-text-default").decision, "fail");
+    assert.deepEqual(first.values.visible.rgb, [117, 117, 117]);
+    for (const mainAlpha of [1, 0.04, 1 / 255, 0.001]) {
+      const frame = program.resolve({...context, mainAlpha});
+      assert.equal(frame.state, "ready");
+      assert.deepEqual(frame.values.visible.rgb, first.values.visible.rgb);
+    }
     assert.equal(program.resolve({...context, mainAlpha:1, markAlpha:0}).state, "conflict");
     const next = program.resolve({...context, dark:"#ffffff"});
     assert.equal(next.state, "ready");
     assert.deepEqual(next.values.visible.rgb, [0,0,0]);
     assert.deepEqual(program.resolve(context).values, first.values);
+  } finally {program.dispose();}
+});
+
+test("a shared paint can compensate a colored backdrop to recreate a neutral appearance", async () => {
+  const c = colors(), page = c.surface("page"), panel = c.surface("panel");
+  const film = c.role("film", "#808080").on(page, {opacity: 0.5});
+  const label = c.reapply(film, panel, {opacity: 1, contrast: "wcag22-text"});
+  const program = await c.compile({film, label});
+  try {
+    const backdrop = [192, 96, 96];
+    const frame = program.resolve({page: backdrop, panel: "#000000"});
+    assert.equal(frame.state, "ready");
+    assert.deepEqual(frame.values.label.rgb, frame.values.film.rgb);
+    const composite = frame.values.film.rgb.map((channel, i) => Math.round((channel + backdrop[i]) / 2));
+    assert.deepEqual(composite, [128, 128, 128]);
   } finally {program.dispose();}
 });
