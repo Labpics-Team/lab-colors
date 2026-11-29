@@ -26,8 +26,8 @@ impl From<ProgramRgb8> for Srgb8 {
 #[derive(Default)]
 struct Declaration {
     graph: core::AuthoredColorGraph,
+    options: core::AuthoredColorOptions,
     roles: HashSet<String>,
-    preferences: HashMap<usize, core::ColorRolePreference>,
     inputs: HashSet<String>,
 }
 
@@ -81,6 +81,46 @@ pub fn role_with_preference(
 pub struct ColorUse {
     identity: Arc<()>,
     node: usize,
+}
+
+/// Повторяет выбранные RGB на новой подложке. Явная opacity заменяет исходную.
+#[uniffi::export(default(opacity = None, contrast = None))]
+pub fn reapply_color(
+    system: Arc<ColorSystem>,
+    application: Arc<ColorUse>,
+    surface: Arc<ColorSurface>,
+    opacity: Option<f64>,
+    contrast: Option<Wcag22Criterion>,
+) -> Result<Arc<ColorUse>> {
+    let op = "reapply";
+    system.local(&application.identity, op)?;
+    system.local(&surface.identity, op)?;
+    let mut draft = system.edit(op)?;
+    let core::AuthoredColorNode::Use {
+        role,
+        opacity: inherited,
+        ..
+    } = draft.graph.nodes[application.node]
+    else {
+        return Err(LabColorsError::new("program_internal_invariant", op));
+    };
+    let opacity = opacity.unwrap_or(inherited);
+    if !(0.0..=1.0).contains(&opacity) {
+        return Err(LabColorsError::new("color_invalid_definition", op));
+    }
+    let node = draft.graph.nodes.len();
+    draft.graph.nodes.push(core::AuthoredColorNode::Use {
+        role,
+        backdrop: surface.node,
+        opacity,
+        contrast: contrast.map(Wcag22Criterion::to_core),
+        tone: None,
+    });
+    draft.options.shared_paints.insert(node, application.node);
+    Ok(Arc::new(ColorUse {
+        identity: system.identity.clone(),
+        node,
+    }))
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
@@ -142,7 +182,7 @@ impl ColorSystem {
             let value = match prefer {
                 ColorRolePreference::HueAndChroma => core::ColorRolePreference::HueAndChroma,
             };
-            draft.preferences.insert(role, value);
+            draft.options.role_preferences.insert(role, value);
         }
         draft.graph.roles.push(core::AuthoredColorRole {
             name,
@@ -270,7 +310,7 @@ impl ColorSystem {
         }
         let mut encoded = draft
             .graph
-            .encode_with_role_preferences(&nodes, self.reference.is_some(), &draft.preferences)
+            .encode_with_options(&nodes, self.reference.is_some(), &draft.options)
             .map_err(|e| runtime_error(e, op))?;
         let mut inputs = Vec::with_capacity(encoded.composition.inputs.len());
         for &node in &encoded.composition.inputs {

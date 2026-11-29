@@ -95,6 +95,16 @@ pub struct AuthoredColorGraph {
     pub relations: Vec<AuthoredColorRelation>,
 }
 
+/// Параметры выбора краски, привязанные к ролям и применениям графа.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct AuthoredColorOptions {
+    /// Индекс повторного нанесения и индекс предыдущего применения той же роли.
+    pub shared_paints: HashMap<usize, usize>,
+    /// Явное предпочтение адаптивной роли.
+    pub role_preferences: HashMap<usize, ColorRolePreference>,
+}
+
 /// Node indices refer to the author's declaration; slots belong to these bytes.
 pub struct EncodedColorComposition {
     /// Полная программа LCPW V3.
@@ -136,7 +146,7 @@ impl AuthoredColorGraph {
         reference: bool,
     ) -> Result<EncodedColorComposition, ProgramRuntimeErrorV1> {
         Ok(self
-            .encode_reachable(outputs, reference, None, false)?
+            .encode_reachable(outputs, reference, None, None, false)?
             .composition)
     }
 
@@ -146,7 +156,7 @@ impl AuthoredColorGraph {
         outputs: &[usize],
         reference: bool,
     ) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
-        self.encode_reachable(outputs, reference, None, true)
+        self.encode_reachable(outputs, reference, None, None, true)
     }
 
     /// Учитывает явные предпочтения по индексам адаптивных ролей этой декларации.
@@ -156,12 +166,22 @@ impl AuthoredColorGraph {
         reference: bool,
         preferences: &HashMap<usize, ColorRolePreference>,
     ) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
-        if preferences
-            .keys()
-            .any(|&index| self.roles.get(index).is_none_or(|role| role.fixed))
-        {
-            return Err(ProgramRuntimeErrorV1::Compile);
-        }
-        self.encode_reachable(outputs, reference, Some(preferences), true)
+        self.encode_reachable(outputs, reference, Some(preferences), None, true)
+    }
+
+    /// Кодирует общие RGB, локальные материалы и предпочтения в едином графе.
+    pub fn encode_with_options(
+        &self,
+        outputs: &[usize],
+        reference: bool,
+        options: &AuthoredColorOptions,
+    ) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
+        self.encode_reachable(
+            outputs,
+            reference,
+            Some(&options.role_preferences),
+            Some(&options.shared_paints),
+            true,
+        )
     }
 }

@@ -74,6 +74,89 @@ fn gray(g: u8) -> ProgramRgb8 {
 fn context(page: u8, rail: u8) -> HashMap<String, ProgramRgb8> {
     HashMap::from([("page".into(), gray(page)), ("rail".into(), gray(rail))])
 }
+
+#[test]
+fn reused_paint_has_one_selected_rgb_and_a_local_material_and_witness() -> TestResult {
+    let c = colors(Some(context(255, 238)));
+    let page = c.clone().surface("page".into())?;
+    let rail = c.clone().surface("rail".into())?;
+    let text = Some(Wcag22Criterion::Sc143TextDefault);
+    let ink = c.clone().role("ink".into(), gray(32), true)?;
+    let body = ink.on(page.clone(), 0.9, text, None)?;
+    let strip = reapply_color(c.clone(), body.clone(), rail.clone(), Some(0.03), None)?;
+    let caption = reapply_color(c.clone(), strip.clone(), strip.surface(), Some(1.0), text)?;
+    let repeated = reapply_color(c.clone(), strip.clone(), page, None, None)?;
+    let p = c.compile(vec![
+        body.clone(),
+        strip.clone(),
+        caption.clone(),
+        repeated.clone(),
+    ])?;
+    let first = p.resolve(context(255, 238))?;
+    let dark = p.resolve(context(21, 56))?;
+    for frame in [&first, &dark] {
+        let selected = frame.paint(body.clone())?.ok_or("missing source")?;
+        assert_eq!(selected.opacity, 0.9);
+        for (material, alpha) in [(&strip, 0.03), (&caption, 1.0), (&repeated, 0.03)] {
+            let paint = frame.paint(material.clone())?.ok_or("missing material")?;
+            assert_eq!(paint.rgb, selected.rgb);
+            assert_eq!(paint.opacity, alpha);
+        }
+    }
+    assert_ne!(first.paint(body.clone())?, dark.paint(body.clone())?);
+    let invisible = reapply_color(c.clone(), body, rail, Some(0.0), text)?;
+    let refused = c
+        .compile(vec![invisible.clone()])?
+        .resolve(context(21, 56))?;
+    let issues = refused.violations(Some(invisible.clone()))?;
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].requirement, ColorRequirement::Contrast);
+    let participant = &issues[0].participants[0];
+    assert!(participant.application.same_as(invisible));
+    assert_eq!(participant.role, "ink");
+    assert_eq!(participant.backdrop, ["rail"]);
+    Ok(())
+}
+
+#[test]
+fn a_reapplied_material_keeps_the_original_roles_character_preference() -> TestResult {
+    let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
+    let c = colors(Some(context(255, 230)));
+    let page = c.clone().surface("page".into())?;
+    let rail = c.clone().surface("rail".into())?;
+    let ink = role_with_preference(
+        c.clone(),
+        "berry".into(),
+        rgb(110, 20, 76),
+        false,
+        ColorRolePreference::HueAndChroma,
+    )?;
+    let stop = |value| ColorToneStop {
+        input: ColorToneValue::Lightness { value },
+        desired: ColorToneValue::Lightness { value: 0.9 },
+    };
+    let text = ink.on(
+        page,
+        1.0,
+        None,
+        Some(ColorToneCurve {
+            from: None,
+            stops: vec![stop(0.0), stop(1.0)],
+        }),
+    )?;
+    let tint = reapply_color(c.clone(), text.clone(), rail, Some(0.03), None)?;
+    let f = c
+        .compile(vec![text.clone(), tint.clone()])?
+        .resolve(HashMap::from([
+            ("page".into(), rgb(36, 37, 36)),
+            ("rail".into(), gray(20)),
+        ]))?;
+    let selected = f.paint(text)?.ok_or("missing source")?.rgb;
+    assert_eq!(selected, rgb(255, 188, 241));
+    assert_eq!(f.paint(tint)?.ok_or("missing material")?.rgb, selected);
+    Ok(())
+}
+
 fn curve() -> ColorToneCurve {
     let stop = |a, b| ColorToneStop {
         input: ColorToneValue::Swatch { color: gray(a) },

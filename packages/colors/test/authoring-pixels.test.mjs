@@ -238,6 +238,47 @@ test("raw scene admission preserves the JS numeric domain before placement", asy
   } finally { inputs.free(); area.free(); grid.free(); }
 });
 
+test("two placements of one selected paint check their own physical footprints", async () => {
+  const c = colors(), paper = c.surface("paper");
+  const original = c.role("ink", "#000000", { maxChange: 0 }).on(paper, { contrast: "wcag22-text" });
+  const repeated = c.reapply(original, paper, { opacity: 0.9, contrast: "wcag22-text" });
+  const p = await c.compile({ repeated });
+  try {
+    const grid = pixelGrid({ width: 2, height: 1 }), captured = grid.surface(rgba([255, 0]));
+    const left = grid.points(Int32Array.of(0, 0)), right = grid.points(Int32Array.of(1, 0));
+    const scene = area => grid.scene({ paper: captured }, [[original, left], [repeated, area]]);
+    assert.equal(p.resolve(scene(left)).state, "ready");
+    const failed = p.resolve(scene(right));
+    assert.equal(failed.state, "conflict");
+    assert.ok(failed.diagnostics.some(d => d.use === repeated && d.requirement === "contrast" && d.pixelWitness.x === 1));
+  } finally { p.dispose(); }
+});
+
+test("patching a second surface rechecks the paint reapplied at that position", async () => {
+  const c = colors(), paper = c.surface("paper"), card = c.surface("card");
+  const title = c.role("ink", "#000000", {maxChange: 0}).on(paper, {contrast: "wcag22-text"});
+  const caption = c.reapply(title, card, {opacity: 0.9, contrast: "wcag22-text"});
+  const program = await c.compile({title, caption});
+  try {
+    const grid = pixelGrid({x: -1, y: 9, width: 3, height: 1});
+    const titleArea = grid.points(Int32Array.of(-1, 9)), captionArea = grid.points(Int32Array.of(0, 9));
+    const white = grid.surface(rgba([255, 255, 255]));
+    const scene = plane => grid.scene({paper: white, card: plane}, [[title, titleArea], [caption, captionArea]]);
+    const first = program.resolve(scene(white));
+    const outside = white.patch({x: 1, y: 9, width: 1, height: 1}, rgba([0]));
+    const current = program.resolve(scene(outside));
+    assert.equal(first.state, "ready");
+    assert.equal(current.state, "ready");
+    assert.deepEqual(current.values, first.values);
+    const failed = program.resolve(scene(outside.patch({x: 0, y: 9, width: 1, height: 1}, rgba([0]))));
+    assert.equal(failed.state, "conflict");
+    const diagnostic = failed.diagnostics.find(d => d.use === caption && d.requirement === "contrast");
+    assert.deepEqual(diagnostic.pixelWitness, {x: 0, y: 9});
+    assert.deepEqual(program.resolve(current.context).values, current.values);
+    assert.deepEqual(program.resolve(first.context).values, first.values);
+  } finally { program.dispose(); }
+});
+
 test("two independent overlapping material areas preserve shared and separate pixels on a flat plane", async () => {
   const c = colors(), base = c.surface("base");
   const layer = c.fixed("layer", "#000000").on(base, {opacity: 0.5});

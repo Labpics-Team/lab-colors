@@ -11,6 +11,10 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   const fixed: ColorFixedRole = c.fixed("paper", "#f4eadb");
   const fixedPolicy: ColorFixedUsePolicy = { opacity: 0.8, contrast: "wcag22-ui", separation: [0.02, 2] };
   const fixedUse = fixed.on(canvas, fixedPolicy);
+  const secondFixed: ColorUse<ColorFixedRole> = c.reapply(fixedUse, fill, { opacity: 0.2 });
+  c.reapply(label, secondFixed, { contrast: "wcag22-text" });
+  // @ts-expect-error the original application chooses the shared paint's preferred tone.
+  c.reapply(label, canvas, { tone: { curve: [[0, 0.2], [1, 0.8]] } });
   c.separate(fixedUse, pane, [0.08, 0.65]);
   // @ts-expect-error the author supplies both bounds of the distance.
   c.separate(fixedUse, pane);
