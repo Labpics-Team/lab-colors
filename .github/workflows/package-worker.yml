@@ -197,13 +197,19 @@ jobs:
           echo "CHROMEDRIVER_PATH=$CHROMEDRIVER_BIN" >> "$GITHUB_ENV"
           echo "Chrome for Testing $CHROME_FOR_TESTING_VERSION installed"
 
-          # The runner may already provide the shared libraries required by
-          # these verified binaries. Exercise rendering before consulting APT.
-          if "$CHROMEDRIVER_BIN" --version &&
-             timeout 15s "$CHROME_BIN" --headless --no-sandbox --disable-gpu --disable-background-networking \
-               --user-data-dir="$CHROME_ROOT/probe-profile" --dump-dom 'data:text/html,<p>colors-ready</p>' \
-               > "$CHROME_ROOT/probe.html" && grep -Fq '<p>colors-ready</p>' "$CHROME_ROOT/probe.html"; then
-            echo "Verified Chrome rendered with the runner's installed libraries"
+          # The next step renders through this exact browser and driver. APT
+          # is needed only when their runtime is missing from the runner.
+          check_chrome_runtime() {
+            local missing
+            missing="$(ldd "$CHROME_BIN" "$CHROMEDRIVER_BIN" | awk '/=> not found$/ { print $1 }')" || return 1
+            if [[ -n "$missing" ]]; then
+              printf 'missing Chrome runtime libraries:\n%s\n' "$missing" >&2
+              return 1
+            fi
+            "$CHROME_BIN" --version && "$CHROMEDRIVER_BIN" --version
+          }
+          if check_chrome_runtime; then
+            echo "Verified Chrome and ChromeDriver loaded with the runner's installed libraries"
             exit 0
           fi
 
@@ -332,24 +338,10 @@ jobs:
             dpkg --extract "$deb" "$DEPS_DIR"
           done
           DEPS_LIB="$(find "$DEPS_DIR/usr/lib" -maxdepth 2 -type d | tr '\n' ':' | sed 's/:$//')"
-          echo "LD_LIBRARY_PATH=${DEPS_LIB}:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          export LD_LIBRARY_PATH="${DEPS_LIB}:${LD_LIBRARY_PATH:-}"
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
           echo "Chrome deps: $DEPS_LIB"
-          assert_elf_closure() {
-            local executable="$1"
-            local missing
-            missing="$(
-              LD_LIBRARY_PATH="${DEPS_LIB}:${LD_LIBRARY_PATH:-}" ldd "$executable" \
-                | awk '/=> not found$/ { print $1 }'
-            )"
-            [[ -z "$missing" ]] || {
-              printf 'unresolved Chrome runtime closure for %s:\n%s\n' "$executable" "$missing" >&2
-              exit 1
-            }
-          }
-          assert_elf_closure "$CHROME_BIN"
-          assert_elf_closure "$CHROMEDRIVER_BIN"
-          LD_LIBRARY_PATH="${DEPS_LIB}:${LD_LIBRARY_PATH:-}" "$CHROME_BIN" --version
-          LD_LIBRARY_PATH="${DEPS_LIB}:${LD_LIBRARY_PATH:-}" "$CHROMEDRIVER_BIN" --version
+          check_chrome_runtime
 
       - name: terminal Program in real browser
         env:
