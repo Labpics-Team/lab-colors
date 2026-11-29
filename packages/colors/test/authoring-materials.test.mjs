@@ -86,8 +86,31 @@ test("unchanged surfaces, gradients and registered pixels still observe the enti
         assert.throws(() => runtime.updateObserved(revision, rows, rgb, 1, column(0)), {code: "program_update"});
         assert.equal(accepted.outputOpacity(0), 1);
       } finally { accepted.free(); }
+      assert.throws(() => runtime.updateObserved(revision + 1n, rows, rgb, 1, null), {code: "program_update"});
     } finally { runtime.free(); }
   } finally { program.dispose(); }
+});
+
+test("null optional material buffers behave like omitted buffers", async () => {
+  const c = colors(), page = c.surface("page");
+  const paint = c.fixed("ink", "#000000").on(page);
+  const encoded = c.encode({paint});
+  const runtime = compileProgramWire(encoded.bytes, 1);
+  const rows = new Uint32Array([1]), rgb = new Uint8Array([255,255,255]);
+  try {
+    const withNull = runtime.updateObserved(1n, rows, rgb, 1, null);
+    try { assert.equal(withNull.state, "ready"); }
+    finally { withNull.free(); }
+    const omitted = runtime.updateObserved(2n, rows, rgb, 1);
+    try { assert.equal(omitted.state, "ready"); }
+    finally { omitted.free(); }
+    let accepted = false;
+    runtime.updateObservedWith(3n, rows, rgb, 1, snapshot => {
+      accepted = snapshot.state === "ready";
+      return accepted;
+    }, null);
+    assert.equal(accepted, true);
+  } finally { runtime.free(); }
 });
 
 test("a shared neutral paint keeps a readable gray as its first application fades", async () => {
