@@ -324,6 +324,53 @@ encoded-sRGB. Растеризация может изменить значен�
 Если другого входа не хватает, `unknown`/`stale` сохраняет скопированный
 descriptor в `context`, но не получает `coverage`: поле ещё не оценено.
 
+### Совместные пиксели нескольких подложек
+
+`pixelGrid({x, y, width, height})` регистрирует общий прямоугольник в пикселях
+устройства. Передайте одной сетке все подложки, совмещённые в одном кадре.
+В каждой позиции Core проверяет цвета, которые действительно встретились вместе.
+Обычный RGB-вход действует на весь прямоугольник.
+
+```js
+import { pixelGrid } from "@labpics/colors";
+
+const grid = pixelGrid({ x: -3, y: 17, width, height });
+const update = view.set({
+  card: grid.surface(cardContext.getImageData(0, 0, width, height)),
+  panel: grid.surface(panelContext.getImageData(0, 0, width, height)),
+});
+if (update.state === "committed") {
+  drawTexturesAndPaints(update.frame.values);
+} else if (update.proposed.state === "conflict") {
+  const problem = update.proposed.diagnostics.find(item => item.pixelWitness);
+  if (problem) highlightPixel(problem.pixelWitness.x, problem.pixelWitness.y);
+}
+```
+
+Приложение готовит текстуры отдельно и показывает их вместе с выбранными
+красками после `committed`, в той же задаче браузера. `view.set` устанавливает
+CSS-переменные обычных входов и выходов. Растровые входы остаются в renderer
+приложения. При отказе предыдущий кадр остаётся в `view.current`.
+Для вычисления без DOM передайте тот же контекст в `program.resolve`.
+
+`grid.surface` сохраняет снимок `ImageData` в sRGB с форматом `rgba-unorm8`
+или плотно упакованного `Uint8Array` / `Uint8ClampedArray` в порядке строк.
+Каждый пиксель должен иметь alpha 255. Для прозрачной текстуры сначала
+скомпонуйте её с фактической подложкой. Нечитаемый буфер, неверный размер или
+alpha ниже 255 дают `color_invalid_context`. Другая цветовая модель, смешение
+разных сеток или незарегистрированного градиента и растра дают
+`color_unsupported_context`. Размеры положительны, площадь не превышает
+`2³² − 1` пикселей. Начало по умолчанию `(0, 0)`, все адреса помещаются в
+знаковое 32-битное целое.
+
+У оценённого кадра `scope === "observed-pixels"`, `region` содержит переданный
+прямоугольник, а `rendering === "unknown"`. Адрес `pixelWitness` относится к
+нарушенному условию и указывает первый пиксель с этим набором входов. Повторное
+использование снимка сохраняет цвета даже после изменения исходного буфера.
+После перемещения, изменения масштаба или независимой перерисовки подложек
+снимите их заново в общих фактических координатах.
+[Формат и координаты ImageData в HTML](https://html.spec.whatwg.org/multipage/canvas.html#pixel-manipulation).
+
 ### CSS-подключение
 
 `program.attach(element, context?, options?)` создаёт независимый `ColorView`

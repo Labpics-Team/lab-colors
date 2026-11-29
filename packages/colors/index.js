@@ -3,7 +3,8 @@
 // One numerical root: authoring lowers to canonical Program wire and ProgramRuntime.
 // Retired recipe engines remain absent.
 
-export { colors, ColorAuthoringError } from "./authoring.js";
+export { colors, ColorAuthoringError, pixelGrid } from "./authoring.js";
+import { ownsPixelBytes } from "./authoring-pixels.js";
 
 import initWasm, {
   initSync as initWasmSync,
@@ -263,17 +264,20 @@ function withRuntimeOperation(runtime, operation, callback) {
 
 const independentGradientBuffers = [byteStorage, scenarioStorage, scenarioStorage, positionStorage, byteStorage];
 const coordinateGradientBuffers = [byteStorage, scenarioStorage, scenarioStorage, scenarioStorage, positionStorage, byteStorage];
-const multiGradientBuffers = new Map([
+const pixelBuffers = [positionStorage, byteStorage, scenarioStorage, byteStorage];
+const fieldUpdateBuffers = new Map([
+  ["updateObservedPixels", pixelBuffers], ["updateObservedPixelsWith", pixelBuffers],
   ["updateIndependentGradients", independentGradientBuffers], ["updateIndependentGradientsWith", independentGradientBuffers],
   ["updateCoordinateGradients", coordinateGradientBuffers], ["updateCoordinateGradientsWith", coordinateGradientBuffers],
 ]);
 const transactionCallbackSlot = new Map([
+  ["updateObservedPixelsWith", pixelBuffers.length + 1],
   ["updateObservedWith", 4], ["updateDeclaredFieldWith", 5], ["updateGradientWith", 5],
   ["updateIndependentGradientsWith", independentGradientBuffers.length + 1],
   ["updateCoordinateGradientsWith", coordinateGradientBuffers.length + 1],
 ]);
 
-for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredField", "updateDeclaredFieldWith", "updateGradient", "updateGradientWith", ...multiGradientBuffers.keys(), "updateUnknown", "free"]) {
+for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredField", "updateDeclaredFieldWith", "updateGradient", "updateGradientWith", ...fieldUpdateBuffers.keys(), "updateUnknown", "free"]) {
   const original = ProgramRuntime.prototype[method];
   ProgramRuntime.prototype[method] = function guardedRuntimeOperation(...args) {
     const operation = method === "free" ? "runtimeFree" : method;
@@ -291,9 +295,12 @@ for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredFie
       if (method === "updateGradient" || method === "updateGradientWith") {
         [args[1], args[3], args[4]] = copyGradientInputs(args[1], args[2], args[3], args[4], operation);
       }
-      const buffers = multiGradientBuffers.get(method);
+      const buffers = fieldUpdateBuffers.get(method);
       if (buffers !== undefined) {
         for (const [ordinal, storage] of buffers.entries()) {
+          // The authoring layer privately captured these exact fixed RGBA bytes.
+          // wasm-bindgen copies them into linear memory during this synchronous call.
+          if (buffers === pixelBuffers && ordinal === 3 && ownsPixelBytes(args[4])) continue;
           args[ordinal + 1] = copyProgramInput(args[ordinal + 1], storage, operation, "program_update");
         }
       }
@@ -507,7 +514,7 @@ export function isProgramError(error) {
     const operation = error.operation;
     const code = error.code;
     if (operation === "compileProgramWire") return COMPILE_PROGRAM_ERROR_CODES.has(code);
-    if (multiGradientBuffers.has(operation)) {
+    if (fieldUpdateBuffers.has(operation)) {
       return UPDATE_PROGRAM_ERROR_CODES.has(code) || code === "program_field_correlation_required"
         || (transactionCallbackSlot.has(operation) && code === "program_host_protocol");
     }

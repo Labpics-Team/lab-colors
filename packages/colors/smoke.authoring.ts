@@ -1,4 +1,4 @@
-import { colors, type ColorProgram, type ColorView, type ColorUse, type ColorRole, type ColorAdaptiveRole, type ColorFixedRole, type ColorFixedUsePolicy, type ColorAttachOptions, type ColorCleanlinessAssessment } from "@labpics/colors";
+import { colors, pixelGrid, type ColorProgram, type ColorView, type ColorUse, type ColorRole, type ColorAdaptiveRole, type ColorFixedRole, type ColorFixedUsePolicy, type ColorAttachOptions, type ColorCleanlinessAssessment } from "@labpics/colors";
 
 async function contextualProgram(element: HTMLElement): Promise<void> {
   const c = colors(), canvas = c.surface("canvas");
@@ -35,6 +35,23 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   const outputName: "fill" | "label" | "pane" = encoded.outputs[0].name;
   void outputName;
   const frame = program.resolve({ canvas: "#e6ddd0" });
+  if (frame.state === "ready") {
+    const solid: number = frame.context.canvas[0];
+    void solid;
+  }
+  const observed = program.resolve({canvas: pixelGrid({x: -2, width: 1, height: 1}).surface(new Uint8Array(4))});
+  if (observed.state === "ready" && observed.scope === "observed-pixels") {
+    const x: number = observed.region.x;
+    const rendering: "unknown" = observed.rendering;
+    void x; void rendering;
+  } else if (observed.state === "conflict" && observed.scope === "observed-pixels") {
+    for (const item of observed.diagnostics) {
+      if (item.kind === "relation" && item.pixelWitness) {
+        const y: number = item.pixelWitness.y;
+        void y;
+      }
+    }
+  }
   if (frame.state === "ready" || frame.state === "modeled") {
     const rgb: readonly [number, number, number] = frame.values.fill.rgb;
     const completed: "exact" | "unfinished" = frame.optimality;
