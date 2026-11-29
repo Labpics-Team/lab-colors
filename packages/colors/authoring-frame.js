@@ -190,19 +190,20 @@ function copyFieldAssessment(snapshot, context) {
 function copySharedRegions(report, field, members) {
   const invalid = () => authoringError("resolution.field", "Core returned an invalid shared gradient region", "color_core_contract");
   if (field.descriptor.coordinate === undefined || report.coordinateInputIndex !== field.inputIndex ||
-      report.sharedRegions.length !== report.witnesses.length) invalid();
+      !Array.isArray(report.sharedRegions) || report.sharedRegions.length !== report.witnesses.length) invalid();
   const event = (value) => {
-    const member = members?.get(value?.inputIndex);
+    const member = members.get(value?.inputIndex);
     if (member === undefined || member.coordinateInputIndex !== field.inputIndex ||
         !Number.isSafeInteger(value.segmentIndex) || value.segmentIndex < 0 ||
-        value.segmentIndex >= (member.descriptor.stops?.length ?? 2) - 1) invalid();
+        value.segmentIndex >= (member.descriptor.stops?.length ?? 2) - 1 ||
+        !Array.isArray(value.coordinate) || value.coordinate.length !== 2) invalid();
     const [n, d] = value.coordinate;
     if (!Number.isSafeInteger(n) || !Number.isSafeInteger(d) || d <= 0 || n < 0 || n > d) invalid();
     return Object.freeze({ input: member.name, segmentIndex: value.segmentIndex, coordinate: Object.freeze([n, d]) });
   };
   return Object.freeze(report.sharedRegions.map(region => {
-    if (region.kind === "at") return Object.freeze({ kind: "at", at: event(region.at) });
-    if (region.kind === "between") return Object.freeze({ kind: "between", lower: event(region.lower), upper: event(region.upper) });
+    if (region?.kind === "at") return Object.freeze({ kind: "at", at: event(region.at) });
+    if (region?.kind === "between") return Object.freeze({ kind: "between", lower: event(region.lower), upper: event(region.upper) });
     return invalid();
   }));
 }

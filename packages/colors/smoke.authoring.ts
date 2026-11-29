@@ -71,6 +71,14 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
     const background: string = modeled.contextCss.canvas;
     const descriptor = modeled.context.canvas;
     const witness: readonly [number, number] | undefined = modeled.field?.witnesses[0]?.coordinate;
+    if (modeled.fields) {
+      const region = modeled.sharedRegions?.axis?.[0];
+      if (region) {
+        const event = region.kind === "at" ? region.at : region.lower;
+        const address: readonly [string, number, readonly [number, number]] = [event.input, event.segmentIndex, event.coordinate];
+        void address;
+      }
+    }
     void complete; void rendering; void background; void descriptor; void witness;
     // @ts-expect-error a modeled frame is not an attach-ready frame.
     const ready: Extract<typeof frame, { state: "ready" }> = modeled;
