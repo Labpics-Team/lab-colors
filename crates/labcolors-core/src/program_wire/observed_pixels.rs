@@ -124,6 +124,26 @@ impl ProgramSessionV1 {
         plane_slots: &[u32],
         rgba: &[u8],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_packed_observed_pixels_with_opacities(
+            revision,
+            grid,
+            solids,
+            plane_slots,
+            rgba,
+            &[],
+        )
+    }
+
+    /// Принимает RGBA8-плоскости и фактические доли материалов в одной ревизии.
+    pub fn prepare_packed_observed_pixels_with_opacities(
+        &mut self,
+        revision: u64,
+        grid: &ProgramPixelGridV1,
+        solids: &[u8],
+        plane_slots: &[u32],
+        rgba: &[u8],
+        opacities: &[(u32, f64)],
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         let plane_bytes = (grid.region().pixel_count() as usize)
             .checked_mul(4)
             .ok_or(ProgramRuntimeErrorV1::Update)?;
@@ -135,7 +155,7 @@ impl ProgramSessionV1 {
             grid,
             solids,
             plane_slots,
-            &[],
+            opacities,
             rgba.chunks_exact(plane_bytes)
                 .map(|bytes| grid.rgba8(bytes)),
         )

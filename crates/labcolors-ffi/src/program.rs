@@ -1,4 +1,5 @@
 //! Нативная проекция общего Program API. Состояние и решения принадлежат Core.
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use labcolors_core::program_wire as core;
@@ -144,6 +145,8 @@ fn observation<'a>(
     })
 }
 
+/// Методы с `opacities` принимают текущие значения всех управляемых материалов
+/// по их wire id в одной ревизии с поверхностями или пикселями.
 #[derive(uniffi::Object)]
 pub struct ProgramRuntime {
     inner: Mutex<core::ProgramSessionV1>,
@@ -226,6 +229,17 @@ impl RegisteredPixelInputs {
         revision: u64,
         accept: Option<Box<dyn ProgramUpdateHost>>,
     ) -> Result<Option<Arc<ProgramSnapshot>>, LabColorsError> {
+        self.update_with_opacities(runtime, revision, HashMap::new(), accept)
+    }
+
+    #[uniffi::method(default(accept = None))]
+    pub fn update_with_opacities(
+        &self,
+        runtime: Arc<ProgramRuntime>,
+        revision: u64,
+        opacities: HashMap<u32, f64>,
+        accept: Option<Box<dyn ProgramUpdateHost>>,
+    ) -> Result<Option<Arc<ProgramSnapshot>>, LabColorsError> {
         let operation = if accept.is_some() {
             "updateObservedPixelsWith"
         } else {
@@ -233,7 +247,11 @@ impl RegisteredPixelInputs {
         };
         let mut runtime = enter(&runtime.inner, operation, "program_busy")?;
         let prepared = enter(&self.bindings, operation, "program_busy")?
-            .prepare(&mut runtime, revision)
+            .prepare_with_opacities(
+                &mut runtime,
+                revision,
+                &ordered_opacities(opacities, operation)?,
+            )
             .map_err(|error| runtime_error(error, operation))?;
         if let Some(host) = accept {
             return prepared
@@ -248,14 +266,30 @@ impl RegisteredPixelInputs {
     }
 }
 
+// В wire значения идут по возрастанию id. Порядок обхода словаря SDK произволен.
+fn ordered_opacities(
+    opacities: HashMap<u32, f64>,
+    operation: &str,
+) -> Result<Vec<(u32, f64)>, LabColorsError> {
+    let mut values = storage(opacities.len(), operation)?;
+    values.extend(opacities);
+    values.sort_unstable_by_key(|&(id, _)| id);
+    Ok(values)
+}
+
 fn prepare_field<'s>(
     session: &'s mut core::ProgramSessionV1,
     revision: u64,
     field: core::ProgramDeclaredFieldV1<'_>,
+    opacities: HashMap<u32, f64>,
     operation: &str,
 ) -> Result<core::PreparedProgramUpdateV1<'s>, LabColorsError> {
     session
-        .prepare_declared_field(revision, field)
+        .prepare_declared_field_with_opacities(
+            revision,
+            field,
+            &ordered_opacities(opacities, operation)?,
+        )
         .map_err(|error| runtime_error(error, operation))
 }
 
@@ -315,6 +349,28 @@ impl ProgramRuntime {
         to: crate::ProgramRgb8,
         accept: Box<dyn ProgramUpdateHost>,
     ) -> Result<bool, LabColorsError> {
+        self.update_declared_field_with_opacities_and_host(
+            revision,
+            surfaces,
+            varying_input,
+            from,
+            to,
+            HashMap::new(),
+            accept,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_declared_field_with_opacities_and_host(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        varying_input: u32,
+        from: crate::ProgramRgb8,
+        to: crate::ProgramRgb8,
+        opacities: HashMap<u32, f64>,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
         let operation = "updateDeclaredFieldWith";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let rgb = |value: crate::ProgramRgb8| {
@@ -327,7 +383,7 @@ impl ProgramRuntime {
             rgb(to),
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        let prepared = prepare_field(&mut inner, revision, field, operation)?;
+        let prepared = prepare_field(&mut inner, revision, field, opacities, operation)?;
         commit_with_host(prepared, accept, operation)
     }
     /// Solves the entire declared nominal field. The snapshot retains unknown
@@ -339,6 +395,25 @@ impl ProgramRuntime {
         varying_input: u32,
         from: crate::ProgramRgb8,
         to: crate::ProgramRgb8,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        self.update_declared_field_with_opacities(
+            revision,
+            surfaces,
+            varying_input,
+            from,
+            to,
+            HashMap::new(),
+        )
+    }
+
+    pub fn update_declared_field_with_opacities(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        varying_input: u32,
+        from: crate::ProgramRgb8,
+        to: crate::ProgramRgb8,
+        opacities: HashMap<u32, f64>,
     ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
         let operation = "updateDeclaredField";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
@@ -352,7 +427,7 @@ impl ProgramRuntime {
             rgb(to),
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        prepare_field(&mut inner, revision, field, operation).map(commit_snapshot)
+        prepare_field(&mut inner, revision, field, opacities, operation).map(commit_snapshot)
     }
     /// Solves a single nominal composition for all segments in authored order.
     pub fn update_gradient(
@@ -363,6 +438,25 @@ impl ProgramRuntime {
         positions: Vec<f64>,
         colors: Vec<u8>,
     ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        self.update_gradient_with_opacities(
+            revision,
+            surfaces,
+            varying_input,
+            positions,
+            colors,
+            HashMap::new(),
+        )
+    }
+
+    pub fn update_gradient_with_opacities(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        varying_input: u32,
+        positions: Vec<f64>,
+        colors: Vec<u8>,
+        opacities: HashMap<u32, f64>,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
         let operation = "updateGradient";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let field = core::ProgramDeclaredFieldV1::from_gradient_rgb8(
@@ -372,7 +466,7 @@ impl ProgramRuntime {
             &colors,
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        prepare_field(&mut inner, revision, field, operation).map(commit_snapshot)
+        prepare_field(&mut inner, revision, field, opacities, operation).map(commit_snapshot)
     }
 
     /// The host accepts or rejects the whole proposed gradient and its paints.
@@ -385,6 +479,28 @@ impl ProgramRuntime {
         colors: Vec<u8>,
         accept: Box<dyn ProgramUpdateHost>,
     ) -> Result<bool, LabColorsError> {
+        self.update_gradient_with_opacities_and_host(
+            revision,
+            surfaces,
+            varying_input,
+            positions,
+            colors,
+            HashMap::new(),
+            accept,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_gradient_with_opacities_and_host(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        varying_input: u32,
+        positions: Vec<f64>,
+        colors: Vec<u8>,
+        opacities: HashMap<u32, f64>,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
         let operation = "updateGradientWith";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let field = core::ProgramDeclaredFieldV1::from_gradient_rgb8(
@@ -394,7 +510,7 @@ impl ProgramRuntime {
             &colors,
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        let prepared = prepare_field(&mut inner, revision, field, operation)?;
+        let prepared = prepare_field(&mut inner, revision, field, opacities, operation)?;
         commit_with_host(prepared, accept, operation)
     }
 
@@ -409,13 +525,35 @@ impl ProgramRuntime {
         positions: Vec<f64>,
         colors: Vec<u8>,
     ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        self.update_independent_gradients_with_opacities(
+            revision,
+            surfaces,
+            inputs,
+            offsets,
+            positions,
+            colors,
+            HashMap::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_independent_gradients_with_opacities(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        inputs: Vec<u32>,
+        offsets: Vec<u32>,
+        positions: Vec<f64>,
+        colors: Vec<u8>,
+        opacities: HashMap<u32, f64>,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
         let operation = "updateIndependentGradients";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let field = core::ProgramDeclaredFieldV1::from_independent_gradients_rgb8(
             &surfaces, &inputs, &offsets, &positions, &colors,
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        prepare_field(&mut inner, revision, field, operation).map(commit_snapshot)
+        prepare_field(&mut inner, revision, field, opacities, operation).map(commit_snapshot)
     }
 
     /// Host acceptance and Program publication cover every independent field together.
@@ -430,13 +568,37 @@ impl ProgramRuntime {
         colors: Vec<u8>,
         accept: Box<dyn ProgramUpdateHost>,
     ) -> Result<bool, LabColorsError> {
+        self.update_independent_gradients_with_opacities_and_host(
+            revision,
+            surfaces,
+            inputs,
+            offsets,
+            positions,
+            colors,
+            HashMap::new(),
+            accept,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_independent_gradients_with_opacities_and_host(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        inputs: Vec<u32>,
+        offsets: Vec<u32>,
+        positions: Vec<f64>,
+        colors: Vec<u8>,
+        opacities: HashMap<u32, f64>,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
         let operation = "updateIndependentGradientsWith";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let field = core::ProgramDeclaredFieldV1::from_independent_gradients_rgb8(
             &surfaces, &inputs, &offsets, &positions, &colors,
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        let prepared = prepare_field(&mut inner, revision, field, operation)?;
+        let prepared = prepare_field(&mut inner, revision, field, opacities, operation)?;
         commit_with_host(prepared, accept, operation)
     }
 
@@ -452,6 +614,30 @@ impl ProgramRuntime {
         positions: Vec<f64>,
         colors: Vec<u8>,
     ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        self.update_coordinate_gradients_with_opacities(
+            revision,
+            surfaces,
+            inputs,
+            coordinate_inputs,
+            offsets,
+            positions,
+            colors,
+            HashMap::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_coordinate_gradients_with_opacities(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        inputs: Vec<u32>,
+        coordinate_inputs: Vec<u32>,
+        offsets: Vec<u32>,
+        positions: Vec<f64>,
+        colors: Vec<u8>,
+        opacities: HashMap<u32, f64>,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
         let operation = "updateCoordinateGradients";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let field = core::ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
@@ -463,7 +649,7 @@ impl ProgramRuntime {
             &colors,
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        prepare_field(&mut inner, revision, field, operation).map(commit_snapshot)
+        prepare_field(&mut inner, revision, field, opacities, operation).map(commit_snapshot)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -478,6 +664,32 @@ impl ProgramRuntime {
         colors: Vec<u8>,
         accept: Box<dyn ProgramUpdateHost>,
     ) -> Result<bool, LabColorsError> {
+        self.update_coordinate_gradients_with_opacities_and_host(
+            revision,
+            surfaces,
+            inputs,
+            coordinate_inputs,
+            offsets,
+            positions,
+            colors,
+            HashMap::new(),
+            accept,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_coordinate_gradients_with_opacities_and_host(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        inputs: Vec<u32>,
+        coordinate_inputs: Vec<u32>,
+        offsets: Vec<u32>,
+        positions: Vec<f64>,
+        colors: Vec<u8>,
+        opacities: HashMap<u32, f64>,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
         let operation = "updateCoordinateGradientsWith";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let field = core::ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
@@ -489,7 +701,7 @@ impl ProgramRuntime {
             &colors,
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        let prepared = prepare_field(&mut inner, revision, field, operation)?;
+        let prepared = prepare_field(&mut inner, revision, field, opacities, operation)?;
         commit_with_host(prepared, accept, operation)
     }
 
@@ -500,10 +712,20 @@ impl ProgramRuntime {
         surfaces: Vec<u8>,
         fields: Vec<crate::ProgramGradientField>,
     ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        self.update_gradient_fields_with_opacities(revision, surfaces, fields, HashMap::new())
+    }
+
+    pub fn update_gradient_fields_with_opacities(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        fields: Vec<crate::ProgramGradientField>,
+        opacities: HashMap<u32, f64>,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
         let operation = "updateGradientFields";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         crate::program_gradients::with_coordinate_gradients(&surfaces, fields, operation, |field| {
-            prepare_field(&mut inner, revision, field, operation).map(commit_snapshot)
+            prepare_field(&mut inner, revision, field, opacities, operation).map(commit_snapshot)
         })
     }
 
@@ -515,10 +737,27 @@ impl ProgramRuntime {
         fields: Vec<crate::ProgramGradientField>,
         accept: Box<dyn ProgramUpdateHost>,
     ) -> Result<bool, LabColorsError> {
+        self.update_gradient_fields_with_opacities_and_host(
+            revision,
+            surfaces,
+            fields,
+            HashMap::new(),
+            accept,
+        )
+    }
+
+    pub fn update_gradient_fields_with_opacities_and_host(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        fields: Vec<crate::ProgramGradientField>,
+        opacities: HashMap<u32, f64>,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
         let operation = "updateGradientFieldsWith";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         crate::program_gradients::with_coordinate_gradients(&surfaces, fields, operation, |field| {
-            let prepared = prepare_field(&mut inner, revision, field, operation)?;
+            let prepared = prepare_field(&mut inner, revision, field, opacities, operation)?;
             commit_with_host(prepared, accept, operation)
         })
     }
@@ -530,12 +769,33 @@ impl ProgramRuntime {
         surfaces: Vec<u8>,
         surface_count: u32,
     ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        self.update_observed_with_opacities(
+            revision,
+            scenario_ids,
+            surfaces,
+            surface_count,
+            HashMap::new(),
+        )
+    }
+
+    pub fn update_observed_with_opacities(
+        &self,
+        revision: u64,
+        scenario_ids: Vec<u32>,
+        surfaces: Vec<u8>,
+        surface_count: u32,
+        opacities: HashMap<u32, f64>,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
         let operation = "updateObserved";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let values = observation(&scenario_ids, &surfaces, surface_count, operation)?;
         inner
-            .update_observed_view(revision, values)
-            .map(|inner| Arc::new(ProgramSnapshot { inner }))
+            .prepare_observed_view_with_opacities(
+                revision,
+                values,
+                &ordered_opacities(opacities, operation)?,
+            )
+            .map(commit_snapshot)
             .map_err(|e| runtime_error(e, operation))
     }
 
@@ -548,17 +808,41 @@ impl ProgramRuntime {
         plane_slots: Vec<u32>,
         rgba: Vec<u8>,
     ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        self.update_observed_pixels_with_opacities(
+            revision,
+            region,
+            solids,
+            plane_slots,
+            rgba,
+            HashMap::new(),
+        )
+    }
+
+    pub fn update_observed_pixels_with_opacities(
+        &self,
+        revision: u64,
+        region: crate::ColorObservedPixelRegion,
+        solids: Vec<u8>,
+        plane_slots: Vec<u32>,
+        rgba: Vec<u8>,
+        opacities: HashMap<u32, f64>,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
         let operation = "updateObservedPixels";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let grid = region
             .grid()
             .map_err(|error| runtime_error(error, operation))?;
         let proposal = inner
-            .prepare_packed_observed_pixels(revision, &grid, &solids, &plane_slots, &rgba)
+            .prepare_packed_observed_pixels_with_opacities(
+                revision,
+                &grid,
+                &solids,
+                &plane_slots,
+                &rgba,
+                &ordered_opacities(opacities, operation)?,
+            )
             .map_err(|error| runtime_error(error, operation))?;
-        Ok(Arc::new(ProgramSnapshot {
-            inner: proposal.commit(),
-        }))
+        Ok(commit_snapshot(proposal))
     }
 
     pub fn update_observed_pixels_with(
@@ -570,13 +854,42 @@ impl ProgramRuntime {
         rgba: Vec<u8>,
         accept: Box<dyn ProgramUpdateHost>,
     ) -> Result<bool, LabColorsError> {
+        self.update_observed_pixels_with_opacities_and_host(
+            revision,
+            region,
+            solids,
+            plane_slots,
+            rgba,
+            HashMap::new(),
+            accept,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_observed_pixels_with_opacities_and_host(
+        &self,
+        revision: u64,
+        region: crate::ColorObservedPixelRegion,
+        solids: Vec<u8>,
+        plane_slots: Vec<u32>,
+        rgba: Vec<u8>,
+        opacities: HashMap<u32, f64>,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
         let operation = "updateObservedPixelsWith";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let grid = region
             .grid()
             .map_err(|error| runtime_error(error, operation))?;
         let proposal = inner
-            .prepare_packed_observed_pixels(revision, &grid, &solids, &plane_slots, &rgba)
+            .prepare_packed_observed_pixels_with_opacities(
+                revision,
+                &grid,
+                &solids,
+                &plane_slots,
+                &rgba,
+                &ordered_opacities(opacities, operation)?,
+            )
             .map_err(|error| runtime_error(error, operation))?;
         commit_with_host(proposal, accept, operation)
     }
@@ -593,11 +906,34 @@ impl ProgramRuntime {
         surface_count: u32,
         accept: Box<dyn ProgramUpdateHost>,
     ) -> Result<bool, LabColorsError> {
+        self.update_observed_with_opacities_and_host(
+            revision,
+            scenario_ids,
+            surfaces,
+            surface_count,
+            HashMap::new(),
+            accept,
+        )
+    }
+
+    pub fn update_observed_with_opacities_and_host(
+        &self,
+        revision: u64,
+        scenario_ids: Vec<u32>,
+        surfaces: Vec<u8>,
+        surface_count: u32,
+        opacities: HashMap<u32, f64>,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
         let operation = "updateObservedWith";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let values = observation(&scenario_ids, &surfaces, surface_count, operation)?;
         let prepared = inner
-            .prepare_observed_view(revision, values)
+            .prepare_observed_view_with_opacities(
+                revision,
+                values,
+                &ordered_opacities(opacities, operation)?,
+            )
             .map_err(|error| runtime_error(error, operation))?;
         commit_with_host(prepared, accept, operation)
     }

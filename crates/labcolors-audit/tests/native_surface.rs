@@ -24,22 +24,63 @@ fn test_only(attributes: &[Attribute]) -> bool {
     })
 }
 
-fn insert(output: &mut Surface, owner: &str, signature: &Signature, primary_constructor: bool) {
+fn insert(output: &mut Surface, owner: &str, name: &str, arity: usize) {
+    let key = format!("{owner}::{name}");
+    assert!(
+        output.insert(key.clone(), arity).is_none(),
+        "ambiguous exported operation: {key}"
+    );
+}
+
+fn optional_opacities(argument: &FnArg) -> bool {
+    let FnArg::Typed(argument) = argument else {
+        return false;
+    };
+    let syn::Pat::Ident(name) = argument.pat.as_ref() else {
+        return false;
+    };
+    let Type::Path(ty) = argument.ty.as_ref() else {
+        return false;
+    };
+    name.ident == "opacities"
+        && ty
+            .path
+            .segments
+            .last()
+            .is_some_and(|part| part.ident == "Option")
+}
+
+fn operation(
+    output: &mut Surface,
+    binding: &str,
+    owner: &str,
+    signature: &Signature,
+    primary_constructor: bool,
+) {
     let name = if primary_constructor {
         "init".to_string()
     } else {
         signature.ident.to_string()
     };
-    let key = format!("{owner}::{name}");
     let arity = signature
         .inputs
         .iter()
         .filter(|arg| matches!(arg, FnArg::Typed(_)))
         .count();
-    assert!(
-        output.insert(key.clone(), arity).is_none(),
-        "ambiguous exported operation: {key}"
-    );
+    // JS принимает последний необязательный столбец тем же методом. UniFFI
+    // сохраняет бинарную сигнатуру прежнего вызова и добавляет второй экспорт.
+    let material_overload =
+        binding == "wasm_bindgen" && signature.inputs.last().is_some_and(optional_opacities);
+    if material_overload {
+        insert(output, owner, &name, arity - 1);
+        let extended = match name.strip_suffix("_with") {
+            Some(base) => format!("{base}_with_opacities_and_host"),
+            None => format!("{name}_with_opacities"),
+        };
+        insert(output, owner, &extended, arity);
+    } else {
+        insert(output, owner, &name, arity);
+    }
 }
 
 fn exported_items(items: &[Item], binding: &str, output: &mut Surface) {
@@ -50,7 +91,7 @@ fn exported_items(items: &[Item], binding: &str, output: &mut Surface) {
                     && !test_only(&function.attrs)
                     && matches!(function.vis, Visibility::Public(_)) =>
             {
-                insert(output, "fn", &function.sig, false);
+                operation(output, binding, "fn", &function.sig, false);
             }
             Item::Impl(implementation)
                 if attribute(&implementation.attrs, binding)
@@ -82,7 +123,7 @@ fn exported_items(items: &[Item], binding: &str, output: &mut Surface) {
                                                 .parse_args::<syn::Ident>()
                                                 .is_ok_and(|name| name == "constructor"))
                                 });
-                            insert(output, &owner, &method.sig, primary);
+                            operation(output, binding, &owner, &method.sig, primary);
                         }
                     }
                 }
@@ -156,6 +197,10 @@ fn native_surface_covers_every_exported_wasm_operation() {
         "canonical product root is missing"
     );
     assert_eq!(portable.get("ProgramRuntime::update_observed"), Some(&4));
+    assert_eq!(
+        portable.get("ProgramRuntime::update_observed_with_opacities"),
+        Some(&5)
+    );
     let missing = missing_operations(&portable, &native);
     assert!(
         missing.is_empty(),
@@ -175,6 +220,37 @@ fn native_surface_covers_every_exported_wasm_operation() {
             &serde_json::json!({"schemaVersion": 1, "operations": native}),
         )
         .expect("native operation inventory must be serializable");
+    }
+}
+
+#[test]
+fn optional_material_input_requires_both_native_signatures() {
+    let wasm = syn::parse_file(
+        r#"
+        #[wasm_bindgen] impl Runtime {
+            pub fn update_with(&self, accept: Function, opacities: Option<Vec<f64>>) {}
+        }
+    "#,
+    )
+    .unwrap();
+    let ffi = syn::parse_file(
+        r#"
+        #[uniffi::export] impl Runtime {
+            pub fn update_with(&self, accept: Host) {}
+            pub fn update_with_opacities_and_host(&self, opacities: Map, accept: Host) {}
+        }
+    "#,
+    )
+    .unwrap();
+    let mut portable = Surface::new();
+    let mut native = Surface::new();
+    exported_items(&wasm.items, "wasm_bindgen", &mut portable);
+    exported_items(&ffi.items, "export", &mut native);
+    assert_eq!(native, portable);
+    for (name, arity) in &portable {
+        let mut wrong = native.clone();
+        wrong.insert(name.clone(), arity + 1);
+        assert_eq!(missing_operations(&portable, &wrong), [name.as_str()]);
     }
 }
 
