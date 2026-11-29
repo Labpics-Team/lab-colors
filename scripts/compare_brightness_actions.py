@@ -7,7 +7,6 @@ from itertools import combinations
 import io
 import json
 from pathlib import Path
-import re
 from zipfile import ZipFile
 
 import colour
@@ -133,14 +132,22 @@ def sato_inputs():
     return hues, {"table_s1": main, "positional_xyz_sensitivity": colour.XYZ_to_xyY(xyz[:32])}
 
 
-def choose(scores, lab, hues):
+def choose(scores, lab, hues, budgets=None):
     decisions = []
     for a, hue in enumerate(hues):
         better = [(float(np.linalg.norm(lab[a]-lab[b])), b) for b in range(len(hues))
                   if hues[b] == hue and scores[b] > scores[a]]
-        better.sort()
+        if budgets is None:
+            better.sort()
+        else:
+            # Retrospective cost control: maximize physical Y within this
+            # specific method's actual per-anchor cost, breaking ties by cost.
+            better = [pair for pair in better if pair[0] <= budgets[a]]
+            better.sort(key=lambda pair: (-scores[pair[1]], pair[0]))
         # Leave equally cheap distinct changes unresolved.
-        choice = better[0] if better and (len(better) == 1 or better[0][0] < better[1][0]) else None
+        tied = (len(better) > 1 and better[0][0] == better[1][0]
+                and (budgets is None or scores[better[0][1]] == scores[better[1][1]]))
+        choice = better[0] if better and not tied else None
         decisions.append({"from": a, "to": choice[1] if choice else None,
                           "delta_e_ab": choice[0] if choice else None})
     return decisions
@@ -148,22 +155,34 @@ def choose(scores, lab, hues):
 
 def freeze_choices(koo_xyY, brightness):
     hues, versions = sato_inputs()
-    result = {}
+    result, cost_controls = {}, {}
     for label, xyY in versions.items():
         predicted = predict(koo_xyY, brightness, xyY, koo_xyY[12])
         lab = colour.XYZ_to_Lab(colour.xyY_to_XYZ(xyY) / SATO_WHITE[2], SATO_WHITE[:2])
         result[label] = {method: choose(scores, lab, hues) for method, scores in predicted.items()}
-    return result
+        cost_controls[label] = {
+            method: choose(xyY[:, 2], lab, hues, [r["delta_e_ab"] or 0 for r in choices])
+            for method, choices in result[label].items()
+        }
+    return result, cost_controls
 
 
-def evaluate_edges(frozen):
+def evaluate_edges(frozen, controls):
     # No outcome is read until every choice on both coordinate interpretations exists.
     ratings = {(r.cohort, r.observer, r.session, r.stimulus): r.centipoints
                for r in load() if r.scale == "cleanliness"}
-    edges = sorted({(choice["from"], choice["to"]) for methods in frozen.values()
-                    for choices in methods.values() for choice in choices if choice["to"] is not None})
+    edges = {(r["from"], r["to"]) for source in (frozen, controls) for methods in source.values()
+             for choices in methods.values() for r in choices if r["to"] is not None}
+    for version, methods in frozen.items():
+        for method, choices in methods.items():
+            for compare in (methods["luminance"], controls[version][method]):
+                for a, b in zip(compare, choices, strict=True):
+                    start = a["from"] if a["to"] is None else a["to"]
+                    end = b["from"] if b["to"] is None else b["to"]
+                    if start != end:
+                        edges.add((start, end))
     results = []
-    for a, b in edges:
+    for a, b in sorted(edges):
         groups = {}
         for group, n in COHORTS.items():
             diffs = np.array([[ratings[group, p, s, a] - ratings[group, p, s, b] for s in (1, 2)]
@@ -177,19 +196,41 @@ def evaluate_edges(frozen):
     return results
 
 
+def summarize_actions(choices, edges):
+    chosen = [r for r in choices if r["to"] is not None]
+    costs = [r["delta_e_ab"] for r in chosen]
+    all_positive = any_negative = 0
+    for r in chosen:
+        medians = [m for g in edges[r["from"], r["to"]].values()
+                   for m in g["session_median_gain_centipoints"]]
+        all_positive += min(medians) > 0
+        any_negative += min(medians) < 0
+    return {"chosen": len(chosen), "abstained": len(choices)-len(chosen),
+            "sum_delta_e_ab": sum(costs), "median_delta_e_ab": float(np.median(costs)) if costs else None,
+            "all_cohort_session_medians_positive": all_positive,
+            "any_cohort_session_median_negative": any_negative,
+            "zero_without_negative": len(chosen)-all_positive-any_negative}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("koo_pdf", type=Path)
     parser.add_argument("--appearance-only", action="store_true", help="do not open the Clean ratings")
     args = parser.parse_args()
     xyY, brightness = read_koo(args.koo_pdf)
-    frozen = freeze_choices(xyY, brightness)
+    frozen, controls = freeze_choices(xyY, brightness)
     digest = sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()
     report = {"koo_pdf_sha256": KOO_SHA, "sato_archive_sha256": SOURCE_SHA256,
               "colour_version": colour.__version__, "held_sectors": held_sectors(xyY, brightness),
-              "choices": frozen, "choices_sha256": digest}
+              "choices": frozen, "choices_sha256": digest, "retrospective_y_at_method_cost": controls}
     if not args.appearance_only:
-        report["observed_edges"] = evaluate_edges(frozen)
+        report["observed_edges"] = evaluate_edges(frozen, controls)
+        edges = {(r["from"], r["to"]): r["cohorts"] for r in report["observed_edges"]}
+        report["action_summaries"] = {
+            name: {version: {method: summarize_actions(rows, edges) for method, rows in methods.items()}
+                   for version, methods in selections.items()}
+            for name, selections in (("frozen", frozen), ("retrospective_y_at_method_cost", controls))
+        }
     print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2))
 
 
