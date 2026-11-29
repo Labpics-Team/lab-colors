@@ -109,6 +109,7 @@ fn hierarchy_then_unary_regions_allocate_the_complete_result_once() {
     }
     let owner = compile_assignment(p, EXECUTION_NODE_LIMIT_V1)
         .expect("ordered hierarchy followed by a unary constraint should compile");
+    assert_eq!(owner.tonal_hierarchy_pair_bound(3), Some(3 * 7));
     let (result, allocations) = crate::test_support::measured_allocator_events(|| {
         region_constraints(&owner.owner_generation, None)
     });

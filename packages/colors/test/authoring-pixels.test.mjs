@@ -97,11 +97,35 @@ test("a violation identifies the actual signed device pixel and solid inputs sha
   } finally { program.dispose(); }
 });
 
+test("a rectangle captures its own bytes and preserves the prior surface and witness", async () => {
+  const program = await checker(false);
+  try {
+    const grid = pixelGrid({x: -3, y: 17, width: 2, height: 2});
+    const a = grid.surface(rgba([0, 255, 255, 0])), b = grid.surface(rgba([255, 0, 0, 255]));
+    const source = rgba([0]), rect = {x: -2, y: 18, width: 1, height: 1};
+    const changed = b.patch(rect, source);
+    source.fill(255);
+    assert.equal(program.resolve({a, b}).state, "ready");
+    const failed = program.resolve({a, b: changed});
+    assert.deepEqual(failed.diagnostics[0].pixelWitness, {x: -2, y: 18});
+    // DOMRect and DOMRectReadOnly expose the four region coordinates on their prototype.
+    const inherited = Object.create(rect);
+    const fromPrototype = b.patch(inherited, rgba([0]));
+    assert.deepEqual(program.resolve({a, b: fromPrototype}).diagnostics[0].pixelWitness, {x: -2, y: 18});
+    assert.equal(program.resolve({a, b}).state, "ready");
+    assert.throws(() => b.patch({...rect, x: -4}, source), {code: "color_invalid_context"});
+    assert.throws(() => b.patch({width: 1, height: 1}, source), {code: "color_invalid_context"});
+  } finally { program.dispose(); }
+});
+
 test("mismatched registrations, transparency and invalid input cannot become a fresh frame", async () => {
   const program = await checker(false);
   try {
     const grid = pixelGrid({width: 1, height: 1}), a = grid.surface(rgba([0]));
     const b = grid.surface(rgba([255]));
+    for (const key of ["x", "y"]) {
+      assert.throws(() => b.patch({...grid.region, [key]: undefined}, rgba([0])), {code: "color_invalid_context"});
+    }
     const foreign = pixelGrid({...grid.region}).surface(rgba([255]));
     assert.throws(() => program.resolve({a, b: foreign}), {code: "color_unsupported_context"});
     assert.throws(() => program.resolve({a, b: {kind: "affine-srgb8", from: "#ffffff", to: "#000000"}}),
@@ -129,8 +153,8 @@ test("renderer areas preserve independent and ordered pairs through material and
     const b = grid.points(Int32Array.of(2, 9, 3, 9));
     const glyph = grid.mask(Uint8Array.of(64, 0, 0, 0, 0));
     const captured = grid.surface(rgba([255, 0, 255, 255, 0]));
-    const place = (left, right, title = glyph) =>
-      grid.scene({paper: captured}, [[text, title], [sheet, left], [mark, right]]);
+    const place = (left, right, title = glyph, surface = captured) =>
+      grid.scene({paper: surface}, [[text, title], [sheet, left], [mark, right]]);
 
     const independent = program.resolve(place(a, b));
     assert.equal(independent.state, "conflict");
@@ -149,6 +173,13 @@ test("renderer areas preserve independent and ordered pairs through material and
     assert.equal(replay.state, "ready");
     assert.equal(replay.scope, "observed-pixel-areas");
     assert.deepEqual(replay.placements, accepted.placements);
+    const changed = captured.patch({x: -1, y: 9, width: 1, height: 1}, rgba([0]));
+    const covered = program.resolve(place(left, right, glyph, changed));
+    assert.equal(covered.state, "conflict");
+    assert.deepEqual(covered.diagnostics.find(item => item.requirement === "contrast").pixelWitness, {x: -1, y: 9});
+    const shifted = grid.mask(Uint8Array.of(0, 0, 255, 0, 0));
+    assert.equal(program.resolve(place(left, right, shifted, changed)).state, "ready");
+    assert.equal(program.resolve(accepted.context).state, "ready");
     assert.throws(() => grid.scene({paper: captured}, null), {code: "color_invalid_context"});
     assert.throws(() => grid.correspond(null), {code: "color_invalid_context"});
 

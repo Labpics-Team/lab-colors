@@ -170,7 +170,7 @@ impl ProgramSessionV1 {
             if !std::ptr::eq(grid, placed[0].1.grid())
                 || inputs
                     .iter()
-                    .any(|&input| input.plane().is_some_and(|(g, _)| !std::ptr::eq(grid, g)))
+                    .any(|&input| input.grid().is_some_and(|g| !std::ptr::eq(grid, g)))
             {
                 return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
             }

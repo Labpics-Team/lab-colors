@@ -368,7 +368,7 @@ private fun verifyRegisteredPixels() {
     val grid = ColorPixelGrid(-4, 7, 2u, 2u)
     val a = grid.rgba8(rgba(0,255,255,0))
     val b = grid.rgba8(rgba(255,0,0,255))
-    val changed = grid.rgba8(rgba(255,0,0,0))
+    val changed = b.patchRgba8(-3, 8, 1u, 1u, rgba(0))
     c.compile(listOf(left, right)).use { program ->
         val context = mapOf("left" to a, "right" to b)
         program.resolvePixels(context).use { old ->

@@ -2199,7 +2199,7 @@ impl ProgramSessionV1 {
                 cells,
                 count,
                 owner
-                    .relation_member_bound(count)
+                    .tonal_hierarchy_pair_bound(count)
                     .ok_or(ProgramRuntimeErrorV1::ResourceExhausted)?,
             )
             .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;

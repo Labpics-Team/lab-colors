@@ -255,7 +255,7 @@ fn sample_coverage(
     }
     if inputs
         .iter()
-        .any(|&input| input.plane().is_some_and(|(g, _)| !std::ptr::eq(grid, g)))
+        .any(|&input| input.grid().is_some_and(|g| !std::ptr::eq(grid, g)))
     {
         return Err(Error::FieldCorrelationRequired);
     }
@@ -366,7 +366,7 @@ fn sample_coverage(
         if coincidences.is_empty()
             && members
                 .iter()
-                .all(|&i| uses[i].1.iter().all(|&slot| inputs[slot].plane().is_none()))
+                .all(|&i| uses[i].1.iter().all(|&slot| inputs[slot].grid().is_none()))
         {
             for &i in members {
                 sites[i].first_pixels.push(uses[i].0[0].start);

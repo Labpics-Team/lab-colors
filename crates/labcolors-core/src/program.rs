@@ -2125,6 +2125,10 @@ impl OwnerV1 {
         self.compiled.selection_release_identity()
     }
 
+    pub(crate) fn tonal_hierarchy_pair_bound(&self, scenarios: usize) -> Option<usize> {
+        self.compiled.tonal_hierarchy_pair_bound(scenarios)
+    }
+
     /// Вычисляет верхние границы клеток для prospective Observed-update.
     ///
     /// `scenario_count` — число объявленных клиентом сценариев до admission.
@@ -2132,10 +2136,6 @@ impl OwnerV1 {
     /// сертификат может быть короче. Нулевое значение разрешено только как
     /// чистый арифметический preflight; пустой Observed-update по-прежнему не
     /// допускается. Запрос не создаёт Session и не меняет состояние.
-    pub(crate) fn relation_member_bound(&self, scenarios: usize) -> Option<usize> {
-        self.compiled.relation_member_bound(scenarios)
-    }
-
     pub(crate) fn evidence_cell_bounds(
         &self,
         scenario_count: usize,

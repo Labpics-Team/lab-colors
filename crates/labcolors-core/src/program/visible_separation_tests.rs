@@ -56,7 +56,13 @@ fn pair_separation_wire_rejects_invalid_members_bounds_modes_and_versions() -> R
         section.extend(maximum.to_le_bytes());
         wire(builder, &[2])
     };
-    assert!(compile_program_wire(&bytes(9, 0.0, 2.0, true)?).is_ok());
+    let pair_bytes = bytes(9, 0.0, 2.0, true)?;
+    assert!(compile_program_wire(&pair_bytes).is_ok());
+    let pair = decode_program_wire(&pair_bytes)
+        .map_err(|error| format!("pair wire: {error:?}"))?
+        .compile()
+        .map_err(|error| format!("pair compile: {error:?}"))?;
+    assert_eq!(pair.tonal_hierarchy_pair_bound(usize::MAX), Some(0));
     for wire in [
         bytes(8, 0.0, 2.0, true)?,
         bytes(9, f64::NAN, 2.0, true)?,
