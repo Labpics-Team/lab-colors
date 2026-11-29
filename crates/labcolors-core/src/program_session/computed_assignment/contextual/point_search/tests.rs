@@ -846,7 +846,7 @@ fn shared_paint_preserves_a_feasible_neutral_and_allows_compensation() -> Result
                 (v.max(b) + 0.05) / (v.min(b) + 0.05) >= 4.5
             })
             .min_by_key(|&v| v.abs_diff(bg))
-            .unwrap()
+            .expect("pure black and white each have a readable neutral counterpart")
     };
     let neutral = cube([115; 3], [120; 3]);
     let mut cases = Vec::new();
@@ -877,7 +877,8 @@ fn shared_paint_preserves_a_feasible_neutral_and_allows_compensation() -> Result
     ));
     // One unit of red offsets the reddish-channel deficit of the primary
     // backdrop. Only a fully opaque repeat exposes the material itself.
-    for repeat in [0.0, 0.5, 1.0_f64.next_down(), 1.0] {
+    let below_opaque = f64::from_bits(1.0_f64.to_bits() - 1);
+    for repeat in [0.0, 0.5, below_opaque, 1.0] {
         cases.push((
             64,
             [128, 129, 129],

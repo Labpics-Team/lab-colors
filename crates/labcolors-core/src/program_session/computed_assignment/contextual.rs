@@ -506,13 +506,15 @@ impl<'a> ContextV1<'a> {
         let mut shared_characters = Vec::new();
         for (local, target) in targets.iter().enumerate() {
             let global = targets.indices.map_or(local, |indices| indices[local]);
-            if (target.shared_paint == SharedPaintExposureV1::Opaque
-                || shared_paints.get(global) == Some(&true))
-                && target_representatives
-                    .as_ref()
-                    .is_none_or(|reps| reps[local] == local)
-                && let Some(family) = target.shared_chromatic_family()
-            {
+            let exposed = target.shared_paint == SharedPaintExposureV1::Opaque
+                || shared_paints.get(global) == Some(&true);
+            let representative = target_representatives
+                .as_ref()
+                .is_none_or(|reps| reps[local] == local);
+            if !exposed || !representative {
+                continue;
+            }
+            if let Some(family) = target.shared_chromatic_family() {
                 shared_characters
                     .try_reserve(1)
                     .map_err(|_| allocation(()))?;

@@ -244,11 +244,11 @@
       "sha256": "43e68f298d53230ee7514aee87e514db4154b488d2b78c53d983e761f07eaa28"
     },
     {
-      "bytes": 72595,
+      "bytes": 72681,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment/contextual.rs",
       "role": "program_computed_contextual_source",
-      "sha256": "170abdbd1c332986a84c61f8170267c21f7474c879fd804c3bf254db6bd65e74"
+      "sha256": "238a9620232706cde9022a774bc37f30d759fecd1a5d223490df6f4edd6d9307"
     },
     {
       "bytes": 9261,
