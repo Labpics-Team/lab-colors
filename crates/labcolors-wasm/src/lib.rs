@@ -1317,12 +1317,17 @@ pub fn compile_color_program(bytes: &[u8], stream_id: JsValue) -> Result<Program
     compile_runtime(stream_id, || core_wire::compile_color_program(bytes))
 }
 
-#[wasm_bindgen(js_name = compileColorProgram)]
-pub fn compile_color_program_owned(
-    bytes: Vec<u8>,
-    #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
-) -> Result<ProgramRuntime, JsValue> {
-    compile_runtime(stream_id, || core_wire::compile_color_program_owned(bytes))
+// wasm-bindgen owns the transferred buffer. Rust callers above can borrow one.
+mod color_program_ingress {
+    use super::*;
+
+    #[wasm_bindgen(js_name = compileColorProgram)]
+    pub fn compile_color_program(
+        bytes: Vec<u8>,
+        #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
+    ) -> Result<ProgramRuntime, JsValue> {
+        compile_runtime(stream_id, || core_wire::compile_color_program_owned(bytes))
+    }
 }
 
 /// Компилирует canonical Program wire bytes и создаёт одну runtime Session.

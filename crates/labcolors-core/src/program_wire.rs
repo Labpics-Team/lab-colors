@@ -2476,14 +2476,16 @@ mod runtime_tests {
     }
 
     #[test]
-    fn owned_color_program_keeps_its_wire_buffer_for_scene_compilation() {
+    fn owned_color_program_keeps_its_wire_buffer_for_scene_compilation()
+    -> Result<(), ProgramRuntimeErrorV1> {
         let wire = runtime_wire(crate::Srgb8::new([0x60; 3]));
         let address = wire.as_ptr();
-        let session = compile_color_program_owned(wire)
-            .unwrap()
-            .instantiate(1)
-            .unwrap();
-        assert_eq!(session.scenes.as_ref().unwrap().bytes.as_ptr(), address);
+        let session = compile_color_program_owned(wire)?.instantiate(1)?;
+        assert_eq!(
+            session.scenes.as_ref().map(|scene| scene.bytes.as_ptr()),
+            Some(address)
+        );
+        Ok(())
     }
 
     #[test]
