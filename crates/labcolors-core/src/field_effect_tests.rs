@@ -1430,6 +1430,101 @@ fn field_program_compile_canonicalizes_dependency_order_and_rejects_duplicate_na
 }
 
 #[test]
+fn field_program_retains_operand_multiplicity_and_derives_exact_dependency_cones() {
+    use crate::compiled_dependency_plan::NodeIndexV1;
+
+    let first_input = FieldInputPortIdV1::new(1);
+    let second_input = FieldInputPortIdV1::new(2);
+    let blur = FieldOperatorInstanceIdV1::new(30);
+    let blend = FieldOperatorInstanceIdV1::new(10);
+    let lighter = FieldOperatorInstanceIdV1::new(5);
+    let independent = FieldOperatorInstanceIdV1::new(20);
+    let mut declarations = FieldDeclarationsV1::new();
+    for input in [second_input, first_input] {
+        declarations.push_input(FieldInputDeclarationV1::new(
+            input,
+            FieldInputKindV1::PremultipliedRgba8V1,
+        ));
+    }
+    for (id, execution) in [
+        (
+            lighter,
+            FieldExecutionProfileV1::PorterDuffLighter {
+                source: FieldValueRefV1::Operator(blend),
+                destination: FieldValueRefV1::Operator(blend),
+            },
+        ),
+        (
+            blend,
+            FieldExecutionProfileV1::PremultipliedSourceOver {
+                source: FieldValueRefV1::Operator(blur),
+                destination: FieldValueRefV1::Operator(blur),
+            },
+        ),
+        (
+            independent,
+            FieldExecutionProfileV1::PorterDuffLighter {
+                source: FieldValueRefV1::Input(second_input),
+                destination: FieldValueRefV1::Input(second_input),
+            },
+        ),
+    ] {
+        declarations.push_operator(FieldOperatorDeclarationV1::new(
+            id,
+            execution,
+            FieldWorkingSpaceV1::EncodedSrgb8PremultipliedV1,
+            FieldPrecisionV1::FixedQ32V1,
+            FieldQuantizationV1::RoundHalfUpSrgb8V1,
+            CarrierIntentV1::Contributes,
+        ));
+    }
+    declarations.push_operator(declared_gaussian(
+        30,
+        FieldValueRefV1::Input(first_input),
+        1,
+    ));
+
+    let compiled = compile_field_program_v1(&mut declarations, &[lighter, independent]).unwrap();
+    let instructions = compiled.operators();
+    assert_eq!(
+        instructions
+            .iter()
+            .map(|instruction| instruction.id())
+            .collect::<Vec<_>>(),
+        [independent, blur, blend, lighter],
+    );
+    let plan = compiled.dependency_plan().unwrap();
+    assert_eq!(plan.node_count(), 6);
+    let slot = NodeIndexV1::new;
+    // The slot IDs follow canonical input/operator declaration order, while the
+    // execution order follows the dependencies. Each duplicate remains two
+    // operands but contributes exactly one unique physical dependency.
+    assert_eq!(instructions[0].operands(), [Some(slot(1)); 2]);
+    assert_eq!(instructions[1].operands(), [Some(slot(0)), None]);
+    assert_eq!(instructions[2].operands(), [Some(slot(5)); 2]);
+    assert_eq!(instructions[3].operands(), [Some(slot(3)); 2]);
+    for instruction in instructions {
+        let mut unique = instruction
+            .operands()
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(plan.dependencies_of(instruction.output()).unwrap(), unique);
+    }
+    assert_eq!(
+        plan.affected_nodes(&[slot(0)]),
+        [slot(0), slot(2), slot(3), slot(5)]
+    );
+    assert_eq!(plan.affected_nodes(&[slot(1)]), [slot(1), slot(4)]);
+    assert_eq!(
+        compile_field_program_v1(&mut declarations, &[independent, lighter]).unwrap(),
+        compiled,
+    );
+}
+
+#[test]
 fn field_program_compile_rejects_every_invalid_reference_and_reachability_class() {
     let input = FieldInputPortIdV1::new(1);
     let other_input = FieldInputPortIdV1::new(2);
