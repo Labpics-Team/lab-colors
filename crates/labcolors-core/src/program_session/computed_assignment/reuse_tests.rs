@@ -272,7 +272,10 @@ fn material_history_reuses_independent_nested_paints_and_rechecks_the_frame() {
     // This complete combination has never occurred. A's original solution
     // is historical, while B is reused from the preceding committed frame.
     let (mixed, work) = resolve(4, [0.8, 1.0, 1.0]);
-    assert_eq!(mixed.expect("verified combination").as_ref(), &[first[0], b[1]]);
+    assert_eq!(
+        mixed.expect("verified combination").as_ref(),
+        &[first[0], b[1]]
+    );
     assert_eq!(work, 2, "only the two final physical checks");
     assert!(resolve(5, [0.8, 1.0, 0.0]).0.is_none());
     let (recovered, work) = resolve(6, [1.0, 0.8, 1.0]);
