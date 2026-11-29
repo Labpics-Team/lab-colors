@@ -19,14 +19,13 @@ fn permutation_invariance_rejects_declaration_order_dependence() {
 }
 
 #[test]
-fn dense_lowering_uses_the_same_dependency_first_schedule_and_csr() {
+fn dense_lowering_uses_the_same_dependency_first_schedule_and_csr() -> Result<(), CompileErrorV1> {
     let edges = [(2, 0), (3, 0), (3, 1), (4, 2), (4, 3)];
-    let dense = CompiledDependencyPlanV1::compile_canonical(6, &edges).unwrap();
+    let dense = CompiledDependencyPlanV1::compile_canonical(6, &edges)?;
     let authored = CompiledDependencyPlanV1::compile(
         &[60, 30, 50, 20, 40, 10],
         &[(50, 40), (40, 20), (30, 10), (50, 30), (40, 10)],
-    )
-    .unwrap();
+    )?;
     assert_eq!(dense, authored);
     let slot = NodeIndexV1::new;
     assert_eq!(
@@ -46,6 +45,7 @@ fn dense_lowering_uses_the_same_dependency_first_schedule_and_csr() {
         [slot(1), slot(3), slot(4)]
     );
     assert_eq!(dense.terminal_outputs(), [slot(4), slot(5)]);
+    Ok(())
 }
 
 #[test]
