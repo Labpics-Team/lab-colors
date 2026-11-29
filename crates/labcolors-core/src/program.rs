@@ -2039,6 +2039,16 @@ impl DraftV1 {
     }
 
     /// Атомарно проверяет и компилирует весь граф.
+    pub(crate) fn place(
+        &mut self,
+        placements: &[(u32, u32)],
+    ) -> Result<
+        Vec<crate::program_wire::ProgramPlacementInputV1>,
+        crate::program_wire::ProgramRuntimeErrorV1,
+    > {
+        self.inner.place(placements)
+    }
+
     pub(crate) fn compile(self) -> Result<OwnerV1, CompileErrorV1> {
         let compiled = self.inner.compile().map_err(map_program_compile_error)?;
         Ok(OwnerV1::from_compiled(compiled))
@@ -2145,6 +2155,10 @@ impl OwnerV1 {
         coordinate: impl Fn(usize) -> Option<usize>,
     ) -> bool {
         self.compiled.accepts_field_coordinates(coordinate)
+    }
+
+    pub(crate) fn sampling_dependencies(&self, visit: impl FnMut(&[usize])) {
+        self.compiled.sampling_dependencies(visit);
     }
 
     /// Число значений Surface в каждом schema-ordered сценарии.

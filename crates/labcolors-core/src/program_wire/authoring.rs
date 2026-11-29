@@ -92,6 +92,8 @@ pub struct EncodedColorComposition {
     pub bytes: Vec<u8>,
     /// Индексы входных узлов в порядке схемы наблюдения.
     pub inputs: Vec<usize>,
+    /// Пары (индекс авторского применения, идентификатор его occurrence).
+    pub occurrences: Vec<(usize, u32)>,
     /// Пары из индекса применения и уникального слота программы.
     pub outputs: Vec<(usize, u32)>,
     /// Происхождение внутренних адресов, на которые ссылается диагностика.

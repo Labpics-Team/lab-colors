@@ -270,6 +270,11 @@ impl AuthoredColorGraph {
             bytes,
             inputs,
             outputs: output_slots,
+            occurrences: addresses
+                .iter()
+                .enumerate()
+                .filter_map(|(i, entry)| entry.occurrence.map(|id| (i, id)))
+                .collect(),
             origins,
         })
     }

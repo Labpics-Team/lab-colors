@@ -261,6 +261,10 @@ impl ComputedTargetV1 {
         self.reference_appearance = true;
     }
 
+    pub(crate) fn color_intent_mut(&mut self) -> Option<&mut ColorUseIntentV1> {
+        self.intent.as_mut()
+    }
+
     pub(crate) fn color_intent(&self) -> Option<&ColorUseIntentV1> {
         self.intent.as_ref()
     }
@@ -774,14 +778,16 @@ impl ComputedSelectionV1 {
             let first = varying.next();
             varying.all(|axis| Some(axis) == first)
         };
-        self.components
-            .iter()
-            .all(|component| one_axis(&component.inputs))
-            && self
-                .factors
+        self.sampling_dependencies().all(one_axis)
+    }
+
+    pub(super) fn sampling_dependencies(&self) -> impl Iterator<Item = &[usize]> {
+        self.components.iter().map(|c| c.inputs.as_ref()).chain(
+            self.factors
                 .iter()
                 .chain(&*self.report_only_factors)
-                .all(|factor| one_axis(&factor.inputs))
+                .map(|f| f.inputs.as_ref()),
+        )
     }
 }
 

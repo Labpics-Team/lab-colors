@@ -87,6 +87,7 @@ use crate::wcag22::Wcag22CriterionV1;
 pub(crate) mod computed_assignment;
 mod search_probe;
 use search_probe::{SearchCell, SearchProbe};
+mod placement;
 mod reference;
 
 #[path = "program_identity.rs"]
@@ -2421,6 +2422,14 @@ where
                 selection.accepts_field_coordinates(coordinate)
             }
             _ => false,
+        }
+    }
+
+    pub(crate) fn sampling_dependencies(&self, mut visit: impl FnMut(&[usize])) {
+        if let CompiledTargetSelectionV1::Computed(selection) =
+            &self.owner_generation.target_selection
+        {
+            selection.sampling_dependencies().for_each(&mut visit);
         }
     }
 

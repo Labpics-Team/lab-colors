@@ -92,7 +92,7 @@ impl<'a> ProgramPixelInputV1<'a> {
         Self(Input::Solid(value))
     }
 
-    fn plane(self) -> Option<(&'a ProgramPixelGridV1, &'a [u8])> {
+    pub(crate) fn plane(self) -> Option<(&'a ProgramPixelGridV1, &'a [u8])> {
         match self.0 {
             Input::Solid(_) => None,
             Input::Rgba8(grid, bytes) => Some((grid, bytes)),
@@ -100,7 +100,7 @@ impl<'a> ProgramPixelInputV1<'a> {
         }
     }
 
-    fn at(self, ordinal: u32) -> Srgb8 {
+    pub(crate) fn at(self, ordinal: u32) -> Srgb8 {
         match self.0 {
             Input::Solid(value) => value,
             Input::Rgba8(_, bytes) => color_at(bytes, ordinal),
