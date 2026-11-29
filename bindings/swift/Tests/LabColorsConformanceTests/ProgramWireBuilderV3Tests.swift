@@ -330,6 +330,40 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         XCTAssertLessThanOrEqual(upper, maximum)
         let same = try runtime.updateObserved(revision: 2, scenarioIds: [1], surfaces: Data(repeating: 0, count: 6), surfaceCount: 2)
         XCTAssertEqual(same.state(), "unsatisfied")
+        func failure(_ snapshot: ProgramSnapshot) throws -> ProgramFieldCase? {
+            let witness = try XCTUnwrap(try snapshot.diagnostics()?.witness)
+            for violation in witness.violations {
+                if case let .hardConstraint(_, _, fieldCase, _) = violation { return fieldCase }
+            }
+            XCTFail("expected a hard constraint violation")
+            return nil
+        }
+        XCTAssertNil(try failure(same))
+
+        func field(_ input: UInt32, _ from: UInt8, _ to: UInt8) -> ProgramGradientField {
+            ProgramGradientField(inputIndex: input, stops: [
+                ProgramGradientStop(at: 0, color: ProgramRgb8(red: from, green: from, blue: from)),
+                ProgramGradientStop(at: 1, color: ProgramRgb8(red: to, green: to, blue: to))
+            ], coordinate: "time")
+        }
+        let modeled = try runtime.updateGradientFields(revision: 3, surfaces: Data(repeating: 0, count: 6),
+            fields: [field(1, 240, 239), field(0, 0, 1)])
+        XCTAssertEqual(modeled.state(), "ready")
+        let reports = try modeled.coordinateFieldAssessments()
+        XCTAssertEqual(reports.map { $0.field.inputIndex }, [0, 1])
+        XCTAssertEqual(reports.map { $0.coordinateInputIndex }, [0, 0])
+        XCTAssertEqual(reports.map { $0.caseOffset }, [0, 0])
+        XCTAssertEqual(reports[0].field.witnesses.map { $0.local.nominal.red }, [0, 1, 1])
+        XCTAssertEqual(reports[1].field.witnesses.map { $0.local.nominal.red }, [240, 240, 239])
+        let conflict = try runtime.updateGradientFields(revision: 4, surfaces: Data(repeating: 0, count: 6),
+            fields: [field(0, 64, 65), field(1, 65, 64)])
+        XCTAssertEqual(conflict.state(), "unsatisfied")
+        let origin = try XCTUnwrap(try failure(conflict))
+        let group = try conflict.coordinateFieldAssessments().filter { UInt64($0.coordinateInputIndex) == origin.inputIndex }
+        XCTAssertEqual(group.count, 2)
+        let witnesses = group.map { $0.field.witnesses[Int(origin.caseIndex)].local }
+        XCTAssertEqual(witnesses.first?.numerator, witnesses.last?.numerator)
+        XCTAssertEqual(witnesses.first?.denominator, witnesses.last?.denominator)
     }
 
     func testFixedOnlyV3ChecksTheAuthoredTupleAndReportsARealConflict() throws {

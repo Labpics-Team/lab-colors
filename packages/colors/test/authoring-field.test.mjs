@@ -10,7 +10,7 @@ const graph = {
   outputNames: new Map([[node, Object.freeze(["ink"])]])
 };
 const descriptor = () => ({ kind: "affine-srgb8", from: [0, 0, 0], to: [1, 0, 0] });
-const assessment = () => ({ inputIndex: 0, from: [0, 0, 0], to: [1, 0, 0],
+const assessment = () => ({ inputIndex: 0, coordinateInputIndex: 0, from: [0, 0, 0], to: [1, 0, 0],
   sourceModel: "opaque-affine-encoded-srgb8-half-up-v1", domain: "whole-field", rendering: "unknown",
   regionCount: 5, witnesses: [
     { coordinate: [0, 1], nominal: [0, 0, 0] },
@@ -32,12 +32,12 @@ test("affine admission copies one descriptor and constants without expanding use
   field.from[0] = 99;
   field.to[0] = 255;
   field.kind = "changed";
-  assert.deepEqual(context.field, { inputIndex: 0, name: "canvas", descriptor: descriptor() });
+  assert.deepEqual(context.fields, [{ inputIndex: 0, name: "canvas", descriptor: descriptor() }]);
   assert.deepEqual([...context.rgb], [0, 0, 0, 255, 255, 255]);
   assert.equal(context.rgb.length, graph.inputs.length * 3);
-  assert.equal(Object.isFrozen(context.field.descriptor), true);
-  assert.equal(Object.isFrozen(context.field.descriptor.from), true);
-  assert.equal(Object.isFrozen(context.field.descriptor.to), true);
+  assert.equal(Object.isFrozen(context.fields[0].descriptor), true);
+  assert.equal(Object.isFrozen(context.fields[0].descriptor.from), true);
+  assert.equal(Object.isFrozen(context.fields[0].descriptor.to), true);
   assert.deepEqual(context.unknown, []);
 });
 
@@ -46,6 +46,7 @@ test("affine descriptors reject unsupported and malformed declarations with type
     {}, { kind: "affine-oklab", from: "#000000", to: "#ffffff" },
     { ...descriptor(), samples: [[0, 0, 0]] }, { ...descriptor(), opacity: 0.5 },
     { ...descriptor(), from: "#00000000" }, { ...descriptor(), to: [256, 0, 0] },
+    { ...descriptor(), coordinate: "" }, { ...descriptor(), coordinate: 0 },
     Object.create({ kind: "affine-srgb8", from: "#000000", to: "#ffffff" }),
     { ...descriptor(), get from() { throw new Error("caller getter"); } },
   ]) {
@@ -98,7 +99,7 @@ test("field conflict and budget limit keep nominal scope and exact Core witness 
 test("independent diagnostics project Core dependency origin and preserve fixed requirements", () => {
   const context = parseColorContext(graph, { canvas: descriptor(), paper: { ...descriptor(), to: [2, 0, 0] } });
   const makeReport = (inputIndex, caseOffset, witnesses) => ({
-    inputIndex, caseOffset, from: [0, 0, 0], to: witnesses.at(-1).nominal,
+    inputIndex, coordinateInputIndex: inputIndex, caseOffset, from: [0, 0, 0], to: witnesses.at(-1).nominal,
     sourceModel: "opaque-affine-encoded-srgb8-half-up-v1", domain: "whole-field",
     rendering: "unknown", regionCount: witnesses.length, witnesses,
   });

@@ -5,9 +5,9 @@ use crate::field_context::{FieldStops, ProgramGradientStopV1};
 use crate::gradient_domain::OpaqueSrgb8AffineSegment;
 use crate::observation::SchemaOrderedFieldSourceV1;
 
-/// One opaque encoded-sRGB input, affine between stops over the entire real interval [0, 1].
+/// Opaque encoded-sRGB fields, affine between stops on each coordinate in [0, 1].
 ///
-/// Other inputs are constant. Root RGB8 uses nearest half-up rounding; each
+/// Undeclared inputs are constant. Root RGB8 uses nearest half-up rounding; each
 /// material uses the Program's existing composition law. This declaration
 /// does not assert that a browser rasterizer has the same output support.
 #[derive(Debug, Clone, Copy)]
@@ -22,8 +22,9 @@ enum FieldSources<'a> {
         input: usize,
         stops: FieldStops<'a>,
     },
-    Independent {
+    Multiple {
         inputs: &'a [u32],
+        coordinate_inputs: &'a [u32],
         offsets: &'a [u32],
         positions: &'a [f64],
         colors: &'a [u8],
@@ -96,9 +97,34 @@ impl<'a> ProgramDeclaredFieldV1<'a> {
         positions: &'a [f64],
         colors: &'a [u8],
     ) -> Result<Self, ProgramDeclaredFieldShapeErrorV1> {
+        Self::from_coordinate_gradients_rgb8(rgb8, inputs, inputs, offsets, positions, colors)
+    }
+
+    /// Each coordinate names the first schema input that reads it. Fields with
+    /// that same coordinate vary at the same normalized position. Other axes
+    /// vary independently. Independent declarations name each input itself.
+    pub fn from_coordinate_gradients_rgb8(
+        rgb8: &'a [u8],
+        inputs: &'a [u32],
+        coordinate_inputs: &'a [u32],
+        offsets: &'a [u32],
+        positions: &'a [f64],
+        colors: &'a [u8],
+    ) -> Result<Self, ProgramDeclaredFieldShapeErrorV1> {
         if rgb8.len() % 3 != 0
             || inputs.len() < 2
+            || inputs.len() != coordinate_inputs.len()
             || inputs.windows(2).any(|pair| pair[0] >= pair[1])
+            || coordinate_inputs
+                .iter()
+                .zip(inputs)
+                .any(|(&coordinate, &input)| {
+                    coordinate != input
+                        && (coordinate > input
+                            || inputs
+                                .binary_search(&coordinate)
+                                .map_or(true, |i| coordinate_inputs[i] != coordinate))
+                })
             || inputs.last().is_some_and(|&i| i as usize >= rgb8.len() / 3)
             || inputs.len().checked_add(1) != Some(offsets.len())
             || offsets.first() != Some(&0)
@@ -114,8 +140,9 @@ impl<'a> ProgramDeclaredFieldV1<'a> {
         }
         Ok(Self {
             rgb8,
-            sources: FieldSources::Independent {
+            sources: FieldSources::Multiple {
                 inputs,
+                coordinate_inputs,
                 offsets,
                 positions,
                 colors,
@@ -141,21 +168,30 @@ impl SchemaOrderedFieldSourceV1 for ProgramDeclaredFieldV1<'_> {
     fn field_count(&self) -> usize {
         match self.sources {
             FieldSources::One { .. } => 1,
-            FieldSources::Independent { inputs, .. } => inputs.len(),
+            FieldSources::Multiple { inputs, .. } => inputs.len(),
         }
     }
 
     fn field_input(&self, ordinal: usize) -> usize {
         match self.sources {
             FieldSources::One { input, .. } => input,
-            FieldSources::Independent { inputs, .. } => inputs[ordinal] as usize,
+            FieldSources::Multiple { inputs, .. } => inputs[ordinal] as usize,
+        }
+    }
+
+    fn field_coordinate_input(&self, ordinal: usize) -> usize {
+        match self.sources {
+            FieldSources::One { input, .. } => input,
+            FieldSources::Multiple {
+                coordinate_inputs, ..
+            } => coordinate_inputs[ordinal] as usize,
         }
     }
 
     fn field_stops(&self, ordinal: usize) -> FieldStops<'_> {
         match self.sources {
             FieldSources::One { stops, .. } => stops,
-            FieldSources::Independent {
+            FieldSources::Multiple {
                 offsets,
                 positions,
                 colors,
@@ -207,6 +243,7 @@ impl ProgramFieldWitnessV1 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramFieldAssessmentV1 {
     varying_input: usize,
+    coordinate_input: usize,
     case_offset: usize,
     stops: Box<[ProgramGradientStopV1]>,
     region_count: usize,
@@ -219,7 +256,13 @@ impl ProgramFieldAssessmentV1 {
         self.varying_input
     }
 
-    /// First global marginal case occupied by this independent field.
+    /// First schema input on the same normalized coordinate. Witnesses with
+    /// the same local case index in this group describe one reachable tuple.
+    pub const fn coordinate_input_index(&self) -> usize {
+        self.coordinate_input
+    }
+
+    /// First global case occupied by this field's coordinate group.
     pub const fn case_offset(&self) -> usize {
         self.case_offset
     }
@@ -313,6 +356,7 @@ fn copy_input_field(
     stops.extend_from_slice(field.stops());
     Ok(ProgramFieldAssessmentV1 {
         varying_input: field.varying_input_index(),
+        coordinate_input: field.coordinate_input_index(),
         case_offset: field.case_offset(),
         stops: stops.into_boxed_slice(),
         region_count: field.cell_count(),
@@ -340,9 +384,18 @@ impl ProgramSessionV1 {
         field: ProgramDeclaredFieldV1<'_>,
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         // Existing legacy point certificates do not describe continuous fields.
-        if matches!(field.sources, FieldSources::Independent { inputs, .. } if !self.owner.accepts_independent_fields(inputs))
+        if let FieldSources::Multiple {
+            inputs,
+            coordinate_inputs,
+            ..
+        } = field.sources
         {
-            return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
+            if !self.owner.accepts_field_coordinates(|input| {
+                let ordinal = inputs.binary_search(&u32::try_from(input).ok()?).ok()?;
+                Some(coordinate_inputs[ordinal] as usize)
+            }) {
+                return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
+            }
         }
         if self.owner.snapshot_version() != 2 {
             return Err(ProgramRuntimeErrorV1::Update);
