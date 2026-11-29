@@ -3,9 +3,11 @@ use super::ProgramRuntimeErrorV1;
 use crate::Srgb8;
 use crate::wcag22::Wcag22CriterionV1;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 /// Исходный характер, общий для локальных применений одной роли.
 pub struct AuthoredColorRole {
+    /// Имя роли, выбранное приложением.
+    pub name: String,
     /// Опорный цвет в encoded sRGB8.
     pub anchor: Srgb8,
     /// Закрепляет физическую краску роли.
@@ -92,6 +94,20 @@ pub struct EncodedColorComposition {
     pub inputs: Vec<usize>,
     /// Пары из индекса применения и уникального слота программы.
     pub outputs: Vec<(usize, u32)>,
+    /// Происхождение внутренних адресов, на которые ссылается диагностика.
+    pub origins: Vec<(u32, AuthoredColorOrigin)>,
+}
+
+/// Исходное применение или правило, для которого компилятор назначил адрес.
+pub enum AuthoredColorOrigin {
+    /// Target или occurrence локального применения.
+    Use(usize),
+    /// Правило WCAG локального применения.
+    Contrast(usize),
+    /// Два участника правила видимой различимости.
+    Separation([usize; 2]),
+    /// Участники правила исходной тональной иерархии.
+    Hierarchy(Vec<usize>),
 }
 
 impl AuthoredColorGraph {

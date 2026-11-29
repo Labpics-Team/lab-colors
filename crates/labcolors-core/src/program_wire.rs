@@ -20,8 +20,8 @@ pub use crate::program_diagnostics::{
     ProgramDiagnosticV1, ProgramDiagnosticsV1, ProgramFieldCaseV1,
 };
 pub use authoring::{
-    AuthoredColorGraph, AuthoredColorNode, AuthoredColorRelation, AuthoredColorRole,
-    AuthoredToneCurve, ColorToneCoordinate, EncodedColorComposition,
+    AuthoredColorGraph, AuthoredColorNode, AuthoredColorOrigin, AuthoredColorRelation,
+    AuthoredColorRole, AuthoredToneCurve, ColorToneCoordinate, EncodedColorComposition,
 };
 
 /// Имя wire-секции в публичной диагностике.
@@ -645,16 +645,25 @@ impl PreparedProgramUpdateV1<'_> {
         self,
         accept: impl FnOnce(ProgramSnapshotV1) -> Result<bool, E>,
     ) -> Result<bool, E> {
+        self.commit_with_result(|snapshot| accept(snapshot).map(|accepted| ((), accepted)))
+            .map(|(_, accepted)| accepted)
+    }
+
+    /// Возвращает прочитанный результат предложения также при отказе.
+    /// Передаёт единственный снимок callback; решение о переходе принимается после его ответа.
+    pub fn commit_with_result<T, E>(
+        self,
+        decide: impl FnOnce(ProgramSnapshotV1) -> Result<(T, bool), E>,
+    ) -> Result<(T, bool), E> {
         let Self {
             transition,
             snapshot,
         } = self;
-        if accept(snapshot)? {
+        let (value, accepted) = decide(snapshot)?;
+        if accepted {
             transition.commit();
-            Ok(true)
-        } else {
-            Ok(false)
         }
+        Ok((value, accepted))
     }
 }
 
@@ -2072,6 +2081,16 @@ impl ProgramSessionV1 {
         revision: u64,
         reason_id: u32,
     ) -> Result<ProgramSnapshotV1, ProgramRuntimeErrorV1> {
+        self.prepare_unknown(revision, reason_id)
+            .map(PreparedProgramUpdateV1::commit)
+    }
+
+    /// Готовит потерю наблюдения для той же атомарной установки, что и новый RGB.
+    pub fn prepare_unknown(
+        &mut self,
+        revision: u64,
+        reason_id: u32,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         reserve_snapshot_outputs(&mut self.outputs_scratch, self.owner.output_slots().count())
             .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
         let transition = self
@@ -2095,8 +2114,10 @@ impl ProgramSessionV1 {
             snapshot_from_evidence_into(evidence, &mut self.outputs_scratch)
                 .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)
         }?;
-        transition.commit();
-        Ok(snapshot)
+        Ok(PreparedProgramUpdateV1 {
+            transition,
+            snapshot,
+        })
     }
 }
 

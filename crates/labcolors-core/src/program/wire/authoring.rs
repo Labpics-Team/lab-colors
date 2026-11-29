@@ -6,8 +6,8 @@ use super::{
 };
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
-    AuthoredColorGraph, AuthoredColorNode, AuthoredColorRelation, AuthoredColorRole,
-    AuthoredToneCurve, ColorToneCoordinate, EncodedColorComposition,
+    AuthoredColorGraph, AuthoredColorNode, AuthoredColorOrigin, AuthoredColorRelation,
+    AuthoredColorRole, AuthoredToneCurve, ColorToneCoordinate, EncodedColorComposition,
 };
 use crate::wcag22::Wcag22CriterionV1;
 
@@ -115,6 +115,7 @@ impl AuthoredColorGraph {
         let mut inputs = Vec::new();
         let mut references = Vec::new();
         let mut targets = Vec::new();
+        let mut origins = Vec::new();
         for (node, declaration) in self
             .nodes
             .iter()
@@ -149,6 +150,8 @@ impl AuthoredColorGraph {
                     let target = id();
                     let base = id();
                     let occurrence = id();
+                    origins.push((target, AuthoredColorOrigin::Use(node)));
+                    origins.push((occurrence, AuthoredColorOrigin::Use(node)));
                     if source.fixed {
                         let anchor = *sources[*role].get_or_insert_with(|| {
                             let anchor = id();
@@ -195,7 +198,9 @@ impl AuthoredColorGraph {
                             .position(|c| c == criterion)
                             .ok_or(Error::Compile)? as u8
                             + 1;
-                        wire.wcag22_visible_unary(true, id(), occurrence, tag);
+                        let constraint = id();
+                        wire.wcag22_visible_unary(true, constraint, occurrence, tag);
+                        origins.push((constraint, AuthoredColorOrigin::Contrast(node)));
                     }
                 }
             }
@@ -207,13 +212,15 @@ impl AuthoredColorGraph {
             .filter(|(i, _)| reachable.relations[*i])
         {
             let section = wire.constraint_section(true);
-            push_u32(section, id());
+            let constraint = id();
+            push_u32(section, constraint);
             match relation {
                 AuthoredColorRelation::Separate {
                     members,
                     minimum,
                     maximum,
                 } => {
+                    origins.push((constraint, AuthoredColorOrigin::Separation(*members)));
                     section.push(KIND_VISIBLE_PAIR_SEPARATION);
                     for &member in members {
                         push_u32(section, addresses[member].occurrence.ok_or(Error::Compile)?);
@@ -226,6 +233,7 @@ impl AuthoredColorGraph {
                         return Err(Error::ResourceExhausted);
                     }
                     section.push(KIND_TONAL_HIERARCHY);
+                    origins.push((constraint, AuthoredColorOrigin::Hierarchy(members.clone())));
                     push_u32(section, members.len() as u32);
                     for &member in members {
                         push_u32(section, addresses[member].occurrence.ok_or(Error::Compile)?);
@@ -262,6 +270,7 @@ impl AuthoredColorGraph {
             bytes,
             inputs,
             outputs: output_slots,
+            origins,
         })
     }
 }

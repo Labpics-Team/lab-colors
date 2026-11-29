@@ -1,7 +1,42 @@
 import LabColors
 import XCTest
 
+private final class UnexpectedColorInstall: ColorUpdateHost {
+    func accept(frame: ColorFrame) throws -> Bool {
+        XCTFail("An unusable frame reached the installer")
+        return true
+    }
+}
+
 final class ColorSystemTests: XCTestCase {
+    func testConflictNamesOneApplicationAndMissingInputRevokesTheExternalFrame() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let black = ProgramRgb8(red: 0, green: 0, blue: 0)
+        let c = colors()
+        let page = try c.surface(name: "page")
+        let tray = try c.surface(name: "tray")
+        let ink = try c.fixed(name: "legend", anchor: black)
+        let body = try ink.on(surface: page, contrast: .sc143TextDefault)
+        let label = try ink.on(surface: tray, contrast: .sc143TextLargeScale)
+        let program = try c.compile(outputs: [body, label])
+        let first = try program.resolve(surfaces: ["page": white, "tray": white])
+        let attempt = try program.resolveWith(surfaces: ["page": white, "tray": black], host: UnexpectedColorInstall())
+        XCTAssertFalse(attempt.accepted)
+        let issue = try XCTUnwrap(attempt.frame.violations().first)
+        let use = try XCTUnwrap(issue.participants.first)
+        XCTAssertEqual(issue.requirement, .contrast)
+        XCTAssertEqual(use.role, "legend")
+        XCTAssertEqual(use.backdrop, ["tray"])
+        XCTAssertTrue(use.application.sameAs(other: label))
+        XCTAssertTrue(try attempt.frame.violations(application: body).isEmpty)
+        let lost = try program.resolve(surfaces: ["page": white])
+        XCTAssertEqual(lost.state(), "stale")
+        XCTAssertEqual(lost.missingInputs(), ["tray"])
+        XCTAssertEqual(lost.snapshot().revision(), attempt.frame.snapshot().revision())
+        XCTAssertNotNil(try first.paint(application: label))
+        XCTAssertNil(try lost.paint(application: label))
+    }
+
     func testLocalApplicationsFollowTheirVisibleSurface() throws {
         func gray(_ v: UInt8) -> ProgramRgb8 { ProgramRgb8(red: v, green: v, blue: v) }
         let day = ["page": gray(255), "rail": gray(0)]

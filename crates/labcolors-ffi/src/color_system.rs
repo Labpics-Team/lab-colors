@@ -5,6 +5,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::program::{enter, runtime_error};
 use crate::{LabColorsError, ProgramRgb8, ProgramSnapshot, Wcag22Criterion};
 use labcolors_core::{Srgb8, program_wire as core};
+mod diagnostics;
+use diagnostics::CompiledApplications;
+pub use diagnostics::{ColorRequirement, ColorViolation, ColorViolationUse};
 
 type Result<T> = std::result::Result<T, LabColorsError>;
 
@@ -39,7 +42,7 @@ pub fn colors(reference: Option<HashMap<String, ProgramRgb8>>) -> Arc<ColorSyste
 
 #[derive(uniffi::Object)]
 pub struct ColorSurface {
-    system: Arc<ColorSystem>,
+    identity: Arc<()>,
     node: usize,
 }
 
@@ -51,7 +54,7 @@ pub struct ColorRole {
 
 #[derive(uniffi::Object)]
 pub struct ColorUse {
-    system: Arc<ColorSystem>,
+    identity: Arc<()>,
     node: usize,
 }
 
@@ -88,8 +91,8 @@ impl ColorSystem {
         enter(&self.declaration, op, "color_busy")
     }
 
-    fn local(&self, other: &ColorSystem, op: &str) -> Result<()> {
-        if Arc::ptr_eq(&self.identity, &other.identity) {
+    fn local(&self, identity: &Arc<()>, op: &str) -> Result<()> {
+        if Arc::ptr_eq(&self.identity, identity) {
             Ok(())
         } else {
             Err(LabColorsError::new("color_foreign_reference", op))
@@ -105,11 +108,12 @@ impl ColorSystem {
         op: &str,
     ) -> Result<Arc<ColorRole>> {
         let mut draft = self.edit(op)?;
-        if name.is_empty() || !draft.roles.insert(name) {
+        if name.is_empty() || !draft.roles.insert(name.clone()) {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
         let role = draft.graph.roles.len();
         draft.graph.roles.push(core::AuthoredColorRole {
+            name,
             anchor: anchor.into(),
             fixed,
             neutral,
@@ -141,7 +145,10 @@ impl ColorSystem {
             .nodes
             .push(core::AuthoredColorNode::Input { name, reference });
         drop(draft);
-        Ok(Arc::new(ColorSurface { system: self, node }))
+        Ok(Arc::new(ColorSurface {
+            identity: self.identity.clone(),
+            node,
+        }))
     }
 
     #[uniffi::method(default(neutral = false))]
@@ -165,8 +172,8 @@ impl ColorSystem {
         maximum: f64,
     ) -> Result<()> {
         let op = "separate";
-        self.local(&left.system, op)?;
-        self.local(&right.system, op)?;
+        self.local(&left.identity, op)?;
+        self.local(&right.identity, op)?;
         if left.node == right.node
             || !(0.0..=maximum).contains(&minimum)
             || !(0.0..=2.0).contains(&maximum)
@@ -187,7 +194,7 @@ impl ColorSystem {
     pub fn preserve_tonal_hierarchy(&self, uses: Vec<Arc<ColorUse>>) -> Result<()> {
         let op = "preserveTonalHierarchy";
         for u in &uses {
-            self.local(&u.system, op)?;
+            self.local(&u.identity, op)?;
         }
         let mut draft = self.edit(op)?;
         let mut members = Vec::with_capacity(uses.len());
@@ -217,7 +224,7 @@ impl ColorSystem {
         let nodes = outputs
             .iter()
             .map(|u| {
-                self.local(&u.system, op)?;
+                self.local(&u.identity, op)?;
                 Ok(u.node)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -229,27 +236,30 @@ impl ColorSystem {
         {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
-        let encoded = draft
+        let mut encoded = draft
             .graph
             .encode(&nodes, self.reference.is_some())
             .map_err(|e| runtime_error(e, op))?;
         let mut inputs = Vec::with_capacity(encoded.inputs.len());
-        for node in encoded.inputs {
+        for &node in &encoded.inputs {
             let core::AuthoredColorNode::Input { name, .. } = &draft.graph.nodes[node] else {
                 return Err(LabColorsError::new("program_internal_invariant", op));
             };
             inputs.push(name.clone());
         }
+        let bytes = std::mem::take(&mut encoded.bytes);
+        let applications = Arc::new(CompiledApplications::new(
+            self.identity.clone(),
+            &draft.graph,
+            encoded,
+        )?);
         drop(draft);
-        let owner = core::compile_program_wire(&encoded.bytes).map_err(|e| runtime_error(e, op))?;
+        let owner = core::compile_program_wire(&bytes).map_err(|e| runtime_error(e, op))?;
         let session = owner.instantiate(1).map_err(|e| runtime_error(e, op))?;
         Ok(Arc::new(ColorProgram {
             session: Mutex::new((session, 0)),
             inputs,
-            outputs: Arc::new(OutputMap {
-                identity: self.identity.clone(),
-                slots: encoded.outputs.into_iter().collect(),
-            }),
+            applications,
         }))
     }
 }
@@ -265,7 +275,7 @@ impl ColorRole {
         tone: Option<ColorToneCurve>,
     ) -> Result<Arc<ColorUse>> {
         let op = "on";
-        self.system.local(&surface.system, op)?;
+        self.system.local(&surface.identity, op)?;
         let mut draft = self.system.edit(op)?;
         if !(0.0..=1.0).contains(&opacity) || (tone.is_some() && draft.graph.roles[self.role].fixed)
         {
@@ -274,7 +284,7 @@ impl ColorRole {
         let curve = tone
             .map(|curve| {
                 if let Some(input) = curve.from.as_ref() {
-                    self.system.local(&input.system, op)?;
+                    self.system.local(&input.identity, op)?;
                     if !matches!(
                         draft.graph.nodes[input.node],
                         core::AuthoredColorNode::Input { .. }
@@ -301,7 +311,7 @@ impl ColorRole {
             tone: curve,
         });
         Ok(Arc::new(ColorUse {
-            system: self.system.clone(),
+            identity: self.system.identity.clone(),
             node,
         }))
     }
@@ -312,34 +322,41 @@ impl ColorUse {
     /// The visible result of this use can be the backdrop of another application.
     pub fn surface(&self) -> Arc<ColorSurface> {
         Arc::new(ColorSurface {
-            system: self.system.clone(),
+            identity: self.identity.clone(),
             node: self.node,
         })
     }
-}
-
-struct OutputMap {
-    identity: Arc<()>,
-    slots: HashMap<usize, u32>,
+    /// Compares the declaration even across independently returned SDK handles.
+    pub fn same_as(&self, other: Arc<ColorUse>) -> bool {
+        Arc::ptr_eq(&self.identity, &other.identity) && self.node == other.node
+    }
 }
 
 #[derive(uniffi::Object)]
 pub struct ColorProgram {
     session: Mutex<(core::ProgramSessionV1, u64)>,
     inputs: Vec<String>,
-    outputs: Arc<OutputMap>,
+    applications: Arc<CompiledApplications>,
 }
 
 #[derive(uniffi::Object)]
 pub struct ColorFrame {
     snapshot: Arc<ProgramSnapshot>,
-    outputs: Arc<OutputMap>,
+    applications: Arc<CompiledApplications>,
+    missing_inputs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct ColorPaint {
     pub rgb: ProgramRgb8,
     pub opacity: f64,
+}
+
+#[derive(uniffi::Record)]
+pub struct ColorUpdate {
+    pub accepted: bool,
+    /// Снимок предложения, включая свидетельство отказа. Только accepted означает установку.
+    pub frame: Arc<ColorFrame>,
 }
 
 #[uniffi::export]
@@ -350,13 +367,21 @@ impl ColorFrame {
     pub fn state(&self) -> String {
         self.snapshot.state()
     }
+    pub fn missing_inputs(&self) -> Vec<String> {
+        self.missing_inputs.clone()
+    }
+    #[uniffi::method(default(application = None))]
+    pub fn violations(&self, application: Option<Arc<ColorUse>>) -> Result<Vec<ColorViolation>> {
+        self.applications
+            .violations(self.snapshot.inner.diagnostics(), application.as_deref())
+    }
     pub fn paint(&self, application: Arc<ColorUse>) -> Result<Option<ColorPaint>> {
         let op = "paint";
-        if !Arc::ptr_eq(&self.outputs.identity, &application.system.identity) {
+        if !Arc::ptr_eq(&self.applications.identity, &application.identity) {
             return Err(LabColorsError::new("color_foreign_reference", op));
         }
         let slot = self
-            .outputs
+            .applications
             .slots
             .get(&application.node)
             .ok_or_else(|| LabColorsError::new("color_unexported_use", op))?;
@@ -397,9 +422,9 @@ pub trait ColorUpdateHost: Send + Sync {
 impl ColorProgram {
     fn with_proposal<T>(
         &self,
-        values: HashMap<String, ProgramRgb8>,
+        mut values: HashMap<String, ProgramRgb8>,
         op: &str,
-        complete: impl FnOnce(core::PreparedProgramUpdateV1<'_>) -> Result<(T, bool)>,
+        complete: impl FnOnce(core::PreparedProgramUpdateV1<'_>, Vec<String>) -> Result<(T, bool)>,
     ) -> Result<T> {
         let mut session = enter(&self.session, op, "color_busy")?;
         let (runtime, accepted_revision) = &mut *session;
@@ -407,30 +432,42 @@ impl ColorProgram {
             .checked_add(1)
             .ok_or_else(|| LabColorsError::new("program_resource_exhausted", op))?;
         let invalid = || LabColorsError::new("color_invalid_context", op);
-        if values.len() != self.inputs.len() {
+        let mut rgb = Vec::with_capacity(self.inputs.len() * 3);
+        let mut missing = Vec::new();
+        for name in &self.inputs {
+            match values.remove(name) {
+                Some(value) => rgb.extend_from_slice(&[value.red, value.green, value.blue]),
+                None => missing.push(name.clone()),
+            }
+        }
+        if !values.is_empty() {
             return Err(invalid());
         }
-        let mut rgb = Vec::with_capacity(self.inputs.len() * 3);
-        for name in &self.inputs {
-            let value = values.get(name).ok_or_else(invalid)?;
-            rgb.extend_from_slice(&[value.red, value.green, value.blue]);
+        let proposed = if missing.is_empty() {
+            let context = core::ProgramObservationV1::from_rgb8(&[1], &rgb, self.inputs.len())
+                .map_err(|_| invalid())?;
+            runtime.prepare_observed_view(revision, context)
+        } else {
+            // A point program has one observation. The frame retains the missing input names.
+            runtime.prepare_unknown(revision, 1)
         }
-        let context = core::ProgramObservationV1::from_rgb8(&[1], &rgb, self.inputs.len())
-            .map_err(|_| invalid())?;
-        let proposed = runtime
-            .prepare_observed_view(revision, context)
-            .map_err(|e| runtime_error(e, op))?;
-        let (out, accepted) = complete(proposed)?;
+        .map_err(|e| runtime_error(e, op))?;
+        let (out, accepted) = complete(proposed, missing)?;
         if accepted {
             *accepted_revision = revision;
         }
         Ok(out)
     }
 
-    fn frame(&self, inner: core::ProgramSnapshotV1) -> Arc<ColorFrame> {
+    fn frame(
+        &self,
+        inner: core::ProgramSnapshotV1,
+        missing_inputs: Vec<String>,
+    ) -> Arc<ColorFrame> {
         Arc::new(ColorFrame {
             snapshot: Arc::new(ProgramSnapshot { inner }),
-            outputs: self.outputs.clone(),
+            applications: self.applications.clone(),
+            missing_inputs,
         })
     }
 }
@@ -438,8 +475,8 @@ impl ColorProgram {
 #[uniffi::export]
 impl ColorProgram {
     pub fn resolve(&self, surfaces: HashMap<String, ProgramRgb8>) -> Result<Arc<ColorFrame>> {
-        self.with_proposal(surfaces, "resolve", |proposal| {
-            Ok((self.frame(proposal.commit()), true))
+        self.with_proposal(surfaces, "resolve", |proposal, missing| {
+            Ok((self.frame(proposal.commit(), missing), true))
         })
     }
 
@@ -447,16 +484,24 @@ impl ColorProgram {
         &self,
         surfaces: HashMap<String, ProgramRgb8>,
         host: Box<dyn ColorUpdateHost>,
-    ) -> Result<bool> {
-        self.with_proposal(surfaces, "resolveWith", |proposal| {
-            let accepted = proposal.commit_with(|snapshot| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    host.accept(self.frame(snapshot))
-                }))
-                .unwrap_or(Err(ColorUpdateError::Failed))
-                .map_err(|_| LabColorsError::new("program_host_protocol", "ColorUpdateHost.accept"))
-            })?;
-            Ok((accepted, accepted))
+    ) -> Result<ColorUpdate> {
+        self.with_proposal(surfaces, "resolveWith", |proposal, missing| {
+            proposal.commit_with_result(|snapshot| {
+                let ready = snapshot.state() == core::ProgramSnapshotStateV1::Ready;
+                let frame = self.frame(snapshot, missing);
+                let accepted = if ready {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        host.accept(frame.clone())
+                    }))
+                    .unwrap_or(Err(ColorUpdateError::Failed))
+                    .map_err(|_| {
+                        LabColorsError::new("program_host_protocol", "ColorUpdateHost.accept")
+                    })?
+                } else {
+                    false
+                };
+                Ok((ColorUpdate { frame, accepted }, accepted))
+            })
         })
     }
 }
