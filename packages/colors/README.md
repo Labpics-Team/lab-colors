@@ -60,7 +60,9 @@ handle `fill` означает одну общую заливку, в том ч�
 
 `compile` проверяет граф и инициализирует WASM. Core совместно выбирает цвета
 связанных применений, включая применения с неявным предпочтением из `reference`.
-Прежний порядок можно запросить явно через низкоуровневый API.
+В низкоуровневом API `composeReference(targetIds, reference)` выбирает такие
+цвета совместно (`joint-reference-peers-v1`). Для программы, которой нужен
+прежний порядок, используйте `compose(targetIds, { reference })` (`ordered-reference-v1`).
 `frame.selection` показывает правило для каждого компонента.
 [Политика выбора и её область](https://github.com/Labpics-Team/lab-colors/blob/main/docs/explanation/color-system.md#выбор-результата).
 Порядок outputs и дополнительные aliases не меняют выбор.
