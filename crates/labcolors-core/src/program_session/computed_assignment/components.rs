@@ -5,7 +5,10 @@ use super::*;
 use crate::program_wire::ProgramReferenceSelectionV1;
 use std::collections::VecDeque;
 
+mod material_visibility;
 mod point_equivalence;
+pub(super) use material_visibility::{MaterialLayerV1, VisibleMaterialsV1};
+use material_visibility::{MaterialProjectionV1, MaterialRootsV1};
 
 fn physical_cone<Invocation>(
     selection: &ComputedSelectionV1,
@@ -72,6 +75,8 @@ struct VisibleDependenciesV1 {
     material_by_paint: Vec<Option<usize>>,
     material_seen: Vec<bool>,
     materials: Vec<usize>,
+    directly_read: Vec<bool>,
+    material_roots: MaterialRootsV1,
 }
 
 impl VisibleDependenciesV1 {
@@ -155,7 +160,10 @@ impl VisibleDependenciesV1 {
         materials
             .try_reserve_exact(material_ports.len())
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+        let material_roots = MaterialRootsV1::compile(graph, &layers, &program.occurrences)?;
         Ok(Self {
+            directly_read: false_slots(material_ports.len())?,
+            material_roots,
             material_by_paint,
             material_seen: false_slots(material_ports.len())?,
             materials,
@@ -169,8 +177,10 @@ impl VisibleDependenciesV1 {
     }
 
     fn clear_inputs(&mut self) {
+        self.material_roots.clear();
         for material in self.materials.drain(..) {
             self.material_seen[material] = false;
+            self.directly_read[material] = false;
         }
         for input in self.inputs.drain(..) {
             self.input_seen[input] = false;
@@ -184,8 +194,9 @@ impl VisibleDependenciesV1 {
         }
     }
 
-    fn material(&mut self, paint: usize) {
+    fn material(&mut self, paint: usize, direct: bool) {
         if let Some(&Some(input)) = self.material_by_paint.get(paint) {
+            self.directly_read[input] |= direct;
             if !self.material_seen[input] {
                 self.material_seen[input] = true;
                 self.materials.push(input);
@@ -193,9 +204,14 @@ impl VisibleDependenciesV1 {
         }
     }
 
-    fn paint_materials(&mut self, index: &IndexedProgramDependenciesV1, mut paint: usize) {
+    fn paint_materials(
+        &mut self,
+        index: &IndexedProgramDependenciesV1,
+        mut paint: usize,
+        direct: bool,
+    ) {
         while let IndexedPaintDependencyV1::Paint(source) = index.paint_dependencies[paint] {
-            self.material(paint);
+            self.material(paint, direct);
             paint = source;
         }
     }
@@ -203,7 +219,7 @@ impl VisibleDependenciesV1 {
     fn declared_inputs(&mut self, scratch: &ProgramDependencyScratchV1) {
         for node in &scratch.queue {
             if let IndexedDependencyNodeV1::Paint(paint) = node {
-                self.material(*paint);
+                self.material(*paint, true);
             }
             if let IndexedDependencyNodeV1::Surface(surface) = node {
                 if let Some(input) = self.surface_inputs[*surface] {
@@ -225,11 +241,13 @@ impl VisibleDependenciesV1 {
         self.seen[root] = true;
         self.queue.push(root);
         let mut cursor = 0;
+        let mut preceding_layer = None;
         while let Some(&occurrence) = self.queue.get(cursor) {
             cursor += 1;
             let layer = self.layers[occurrence];
             if layer.fixed_opacity.is_none() {
-                self.paint_materials(index, index.occurrence_paints[occurrence]);
+                self.material_roots.visit(occurrence, &mut preceding_layer);
+                self.paint_materials(index, index.occurrence_paints[occurrence], false);
             }
             if layer.source {
                 mark_target(index.occurrence_target(occurrence));
@@ -842,7 +860,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                         let paint = index
                             .paint(slot.id())
                             .ok_or(ProgramCompileError::InternalInvariant)?;
-                        visible.paint_materials(index, paint);
+                        visible.paint_materials(index, paint, true);
                     }
                 }
             }
@@ -859,6 +877,9 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                 &mut |_| {},
             )?;
         }
+        let visible_materials = visible
+            .material_roots
+            .reads(&visible.materials, &visible.directly_read)?;
         let material_inputs = Arc::from(visible.materials.as_slice());
         for &input in &visible.inputs {
             required_inputs[input] = true;
@@ -902,6 +923,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
             }
         }
         components.push(ComputedComponentV1 {
+            visible_materials,
             material_inputs,
             peer_graph: None,
             point_equivalence: None,
@@ -1018,6 +1040,12 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
         inputs.sort_unstable();
         inputs.dedup();
         factor.inputs = inputs.into_boxed_slice();
+    }
+    if components
+        .iter()
+        .any(|component| component.visible_materials.is_some())
+    {
+        selection.material_layers = visible.material_roots.layers.into_boxed_slice();
     }
     selection.components = components.into_boxed_slice();
     selection.factors = factors.into_boxed_slice();
@@ -1204,6 +1232,7 @@ pub(super) fn conditioned<E: ProgramConstraintEvaluatorSetV1>(
             seen_inputs[input] = false;
         }
         components.push(ComputedComponentV1 {
+            visible_materials: component.visible_materials.clone(),
             material_inputs: component.material_inputs.clone(),
             peer_graph: None,
             point_equivalence: None,
@@ -1270,6 +1299,7 @@ pub(super) fn leading<E: ProgramConstraintEvaluatorSetV1>(
         }
     }
     Ok(Some(ComputedComponentV1 {
+        visible_materials: component.visible_materials.clone(),
         material_inputs: component.material_inputs.clone(),
         peer_graph: None,
         point_equivalence: None,
@@ -1496,17 +1526,23 @@ fn reveals_pigment(
     false
 }
 
-fn exposed_shared_paints<E: ProgramConstraintEvaluatorSetV1>(
+#[derive(Default)]
+struct ObservedPaintStateV1 {
+    exposed: Vec<bool>,
+    opacities: Vec<AdmittedOpacityV1>,
+}
+
+fn observed_paints<E: ProgramConstraintEvaluatorSetV1>(
     selection: &ComputedSelectionV1,
     runtime: &mut ProgramEvaluationRuntimeV1<'_>,
     epoch: &ProgramEpochV1<E>,
-) -> Result<Vec<bool>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-    if selection
+) -> Result<ObservedPaintStateV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let has_exposure = selection
         .targets
         .iter()
-        .all(|target| target.shared_paint.observed().is_empty())
-    {
-        return Ok(Vec::new());
+        .any(|target| !target.shared_paint.observed().is_empty());
+    if !has_exposure && selection.material_layers.is_empty() {
+        return Ok(ObservedPaintStateV1::default());
     }
     // Each material's opacity is independent of the chosen RGB and surface
     // cases. Evaluate the physical paint graph once for the whole observation.
@@ -1518,8 +1554,24 @@ fn exposed_shared_paints<E: ProgramConstraintEvaluatorSetV1>(
         runtime.workspace,
     )
     .map_err(map_program_execution_binding_error)?;
-    let mut exposed = buffer(selection.targets.len(), false)
+    let mut opacities = Vec::new();
+    opacities
+        .try_reserve_exact(selection.material_layers.len())
         .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+    for layer in &selection.material_layers {
+        opacities.push(
+            paints
+                .paint_opacity(layer.paint)
+                .ok_or(ProgramSessionEvaluationError::InternalInvariant)?,
+        );
+    }
+    let count = if has_exposure {
+        selection.targets.len()
+    } else {
+        0
+    };
+    let mut exposed =
+        buffer(count, false).map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
     for (active, target) in exposed.iter_mut().zip(&selection.targets) {
         for comparison in target.shared_paint.observed() {
             let read = |opacity: ExposureOpacityV1| {
@@ -1534,7 +1586,7 @@ fn exposed_shared_paints<E: ProgramConstraintEvaluatorSetV1>(
             }
         }
     }
-    Ok(exposed)
+    Ok(ObservedPaintStateV1 { exposed, opacities })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1613,7 +1665,9 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             ));
         }
     }
-    let shared_paints = exposed_shared_paints(selection, runtime, epoch)?;
+    let paints = observed_paints(selection, runtime, epoch)?;
+    let mut projection = MaterialProjectionV1::new(selection.material_layers.len())
+        .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
     let observed = observation
         .materials()
         .map(AsRef::as_ref)
@@ -1621,28 +1675,27 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
     for (index, component) in selection.components.iter().enumerate() {
         let mut local_observation =
             contextual::LocalObservationV1::prepare::<E>(component, scenarios)?;
-        local_observation.shared_paints = &shared_paints;
+        local_observation.shared_paints = &paints.exposed;
         let colors = local_observation.support::<E>()?;
-        let materials = component
-            .material_inputs
-            .iter()
-            .map(|&input| observed[input]);
+        let materials = projection
+            .for_component(
+                index,
+                component,
+                observed,
+                &selection.material_layers,
+                &paints.opacities,
+            )
+            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
         let reusable = previous.filter(|previous| {
             let support = &previous.components[index].support;
-            support.colors.as_ref() == colors
-                && materials.clone().eq(support.materials.iter().copied())
+            support.colors.as_ref() == colors && support.materials.as_ref() == materials
         });
         let support = if let Some(previous) = reusable {
             previous.components[index].support.clone()
         } else {
-            let mut projected = Vec::new();
-            projected
-                .try_reserve_exact(materials.len())
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-            projected.extend(materials);
             ComponentSupportV1 {
                 colors: colors.into(),
-                materials: projected.into(),
+                materials: materials.into(),
             }
         };
         let mut recorded = true;
