@@ -49,13 +49,13 @@ fn renderer_coverage_keeps_one_material_and_reports_both_device_sites()
             maximum: 2.0,
         }],
     };
-    let encoded = graph.encode(&[1, 2, 3], false)?;
+    let encoded = graph.encode_with_occurrences(&[1, 2, 3], false)?;
     let placements: Vec<_> = encoded
         .occurrences
         .iter()
         .map(|&(node, id)| (id, node as u32))
         .collect();
-    let mut runtime = compile_color_program(&encoded.bytes)?.instantiate(1)?;
+    let mut runtime = compile_color_program(&encoded.composition.bytes)?.instantiate(1)?;
     let occurrence = |node| {
         placements
             .iter()
@@ -175,8 +175,8 @@ fn disjoint_correspondences_keep_order_and_never_infer_a_pair_from_equal_area_si
             maximum: 2.,
         }],
     };
-    let encoded = graph.encode(&[1, 2], false)?;
-    let mut runtime = compile_color_program(&encoded.bytes)?.instantiate(1)?;
+    let encoded = graph.encode_with_occurrences(&[1, 2], false)?;
+    let mut runtime = compile_color_program(&encoded.composition.bytes)?.instantiate(1)?;
     let [(_, left), (_, right)] = encoded.occurrences[..] else {
         panic!("two uses expected")
     };
@@ -227,11 +227,11 @@ fn hierarchy_compares_each_occurrence_to_its_actual_part_of_the_authored_surface
         ],
         relations: vec![AuthoredColorRelation::Hierarchy(vec![1, 2])],
     };
-    let encoded = graph.encode(&[1, 2], true)?;
+    let encoded = graph.encode_with_occurrences(&[1, 2], true)?;
     let [(_, strong), (_, weak)] = encoded.occurrences[..] else {
         panic!("two uses")
     };
-    let mut session = compile_color_program(&encoded.bytes)?.instantiate(1)?;
+    let mut session = compile_color_program(&encoded.composition.bytes)?.instantiate(1)?;
     let grid = Arc::new(ProgramPixelGridV1::new(0, 0, 2, 1)?);
     let a = grid.rectangle(0, 0, 1, 1)?;
     let b = grid.rectangle(1, 0, 1, 1)?;
@@ -283,11 +283,11 @@ fn a_transparent_child_shares_raster_uncertainty_only_where_it_repeats_the_same_
             maximum: 0.15,
         }],
     };
-    let encoded = graph.encode(&[1, 2], false)?;
+    let encoded = graph.encode_with_occurrences(&[1, 2], false)?;
     let [(_, layer), (_, child)] = encoded.occurrences[..] else {
         panic!("two uses")
     };
-    let mut session = compile_color_program(&encoded.bytes)?.instantiate(1)?;
+    let mut session = compile_color_program(&encoded.composition.bytes)?.instantiate(1)?;
     let grid = Arc::new(ProgramPixelGridV1::new(0, 0, 3, 1)?);
     let plane = grid.own_rgba8(
         [0, 255, 255]

@@ -102,6 +102,7 @@ impl AuthoredColorGraph {
         &self,
         outputs: &[usize],
         reference: bool,
+        occurrences: Option<&mut Vec<(usize, u32)>>,
     ) -> Result<EncodedColorComposition, Error> {
         let reachable = self.reachable(outputs)?;
         let mut next_id = 0u32;
@@ -266,15 +267,18 @@ impl AuthoredColorGraph {
         let bytes = wire
             .finish_with_selection(PROGRAM_WIRE_VERSION_V3, 1, &selection)
             .map_err(|_| Error::ResourceExhausted)?;
+        if let Some(occurrences) = occurrences {
+            occurrences.extend(
+                addresses
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(node, address)| address.occurrence.map(|id| (node, id))),
+            );
+        }
         Ok(EncodedColorComposition {
             bytes,
             inputs,
             outputs: output_slots,
-            occurrences: addresses
-                .iter()
-                .enumerate()
-                .filter_map(|(i, entry)| entry.occurrence.map(|id| (i, id)))
-                .collect(),
             origins,
         })
     }

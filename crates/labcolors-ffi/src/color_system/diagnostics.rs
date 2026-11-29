@@ -51,8 +51,9 @@ impl CompiledApplications {
     pub(super) fn new(
         identity: Arc<()>,
         graph: &core::AuthoredColorGraph,
-        encoded: core::EncodedColorComposition,
+        graph_encoding: core::EncodedColorGraph,
     ) -> Result<Self> {
+        let encoded = graph_encoding.composition;
         let mut descriptions = HashMap::new();
         for node in encoded
             .inputs
@@ -82,7 +83,7 @@ impl CompiledApplications {
         Ok(Self {
             identity,
             slots: encoded.outputs.into_iter().collect(),
-            occurrences: encoded.occurrences.into_iter().collect(),
+            occurrences: graph_encoding.occurrences.into_iter().collect(),
             origins: encoded.origins.into_iter().collect(),
             descriptions,
         })

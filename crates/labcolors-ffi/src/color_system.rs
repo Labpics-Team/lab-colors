@@ -244,16 +244,16 @@ impl ColorSystem {
         }
         let mut encoded = draft
             .graph
-            .encode(&nodes, self.reference.is_some())
+            .encode_with_occurrences(&nodes, self.reference.is_some())
             .map_err(|e| runtime_error(e, op))?;
-        let mut inputs = Vec::with_capacity(encoded.inputs.len());
-        for &node in &encoded.inputs {
+        let mut inputs = Vec::with_capacity(encoded.composition.inputs.len());
+        for &node in &encoded.composition.inputs {
             let core::AuthoredColorNode::Input { name, .. } = &draft.graph.nodes[node] else {
                 return Err(LabColorsError::new("program_internal_invariant", op));
             };
             inputs.push(name.clone());
         }
-        let bytes = std::mem::take(&mut encoded.bytes);
+        let bytes = std::mem::take(&mut encoded.composition.bytes);
         let applications = Arc::new(CompiledApplications::new(
             self.identity.clone(),
             &draft.graph,

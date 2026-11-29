@@ -92,12 +92,19 @@ pub struct EncodedColorComposition {
     pub bytes: Vec<u8>,
     /// Индексы входных узлов в порядке схемы наблюдения.
     pub inputs: Vec<usize>,
-    /// Пары (индекс авторского применения, идентификатор его occurrence).
-    pub occurrences: Vec<(usize, u32)>,
     /// Пары из индекса применения и уникального слота программы.
     pub outputs: Vec<(usize, u32)>,
     /// Происхождение внутренних адресов, на которые ссылается диагностика.
     pub origins: Vec<(u32, AuthoredColorOrigin)>,
+}
+
+/// Байты программы и адреса её применений для размещения на пиксельной сетке.
+#[non_exhaustive]
+pub struct EncodedColorGraph {
+    /// Программа и обычные метаданные её кодирования.
+    pub composition: EncodedColorComposition,
+    /// Пары (индекс достижимого авторского применения, occurrence в этой программе).
+    pub occurrences: Vec<(usize, u32)>,
 }
 
 /// Исходное применение или правило, для которого компилятор назначил адрес.
@@ -119,6 +126,20 @@ impl AuthoredColorGraph {
         outputs: &[usize],
         reference: bool,
     ) -> Result<EncodedColorComposition, ProgramRuntimeErrorV1> {
-        self.encode_reachable(outputs, reference)
+        self.encode_reachable(outputs, reference, None)
+    }
+
+    /// Дополнительно возвращает адреса применений, включая вложенные и неэкспортированные.
+    pub fn encode_with_occurrences(
+        &self,
+        outputs: &[usize],
+        reference: bool,
+    ) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
+        let mut occurrences = Vec::new();
+        let composition = self.encode_reachable(outputs, reference, Some(&mut occurrences))?;
+        Ok(EncodedColorGraph {
+            composition,
+            occurrences,
+        })
     }
 }
