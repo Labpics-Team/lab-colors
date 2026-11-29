@@ -97,6 +97,11 @@ fn renderer_coverage_keeps_one_material_and_reports_both_device_sites()
         runtime.prepare_placed_pixels(1, &grid, &[normal.input()], &moved_sites),
         Err(ProgramRuntimeErrorV1::Update)
     ));
+    let other_grid = Arc::new(ProgramPixelGridV1::new(-1, 9, 4, 1)?);
+    assert!(matches!(
+        runtime.prepare_placed_pixels(2, &other_grid, &[normal.input()], &sites),
+        Err(ProgramRuntimeErrorV1::FieldCorrelationRequired)
+    ));
     let under = capture(&[0, 0, 255, 255])?;
     let update = runtime.prepare_placed_pixels(2, &grid, &[under.input()], &sites)?;
     assert_eq!(

@@ -2161,7 +2161,7 @@ impl OwnerV1 {
     ) -> Result<Vec<(u32, u32, u32)>, crate::program_wire::ProgramRuntimeErrorV1> {
         self.compiled.shared_emission_relations()
     }
-    pub(crate) fn sampling_dependencies(&self, visit: impl FnMut(&[usize])) {
+    pub(crate) fn sampling_dependencies(&self, visit: impl FnMut(&[usize], Option<[u32; 2]>)) {
         self.compiled.sampling_dependencies(visit);
     }
 

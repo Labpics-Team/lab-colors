@@ -160,11 +160,11 @@
       "sha256": "d3e976611d93553679373f6b633dd8ad77df6fff92880950f1a4611e5016eb4d"
     },
     {
-      "bytes": 12626,
+      "bytes": 13002,
       "license": "MIT",
       "path": "crates/labcolors-core/src/observation/pixels.rs",
       "role": "observed_pixel_capture_source",
-      "sha256": "ad244cc885302859703a0ce65cc361815a61bf674222c2fd03ccc6a3afd915e1"
+      "sha256": "d155e3200467c60e864ef222d838cf50d02956766f11153f0c39ee8a830f9ce2"
     },
     {
       "bytes": 320,
@@ -209,11 +209,11 @@
       "sha256": "ea7e3e489f8fe54745e6693654dcc91a478b4017b597d1c9a4ed58f5c2404a9b"
     },
     {
-      "bytes": 78649,
+      "bytes": 79669,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment.rs",
       "role": "program_computed_assignment_source",
-      "sha256": "f79372fe37508ee45dfb880c160442284388c4c766ab390838797e2cfc403870"
+      "sha256": "5425ec0cd182fd57a9b41ab0e053ed583662eeb67a905efa90467b66cd5866dc"
     },
     {
       "bytes": 58317,
@@ -265,11 +265,11 @@
       "sha256": "120b925ee8c3dbce38d329d1fd5198a9b6beb422bea561333fb527cd5a6f2c0d"
     },
     {
-      "bytes": 235334,
+      "bytes": 235352,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program.rs",
       "role": "program_facade_source",
-      "sha256": "2fe5ba652c217a3505155bf6f63c3973b38db243e5841d7a5e6d36b42cb79fad"
+      "sha256": "239f2066a37c030ae4bf38751d60801d3b44a3931549d9a5e9cd5b9d28fc3ec5"
     },
     {
       "bytes": 95507,
@@ -293,11 +293,11 @@
       "sha256": "d5166500e285391353443089b0ac5d42281d53121cdd8c1fb2e582a760df1607"
     },
     {
-      "bytes": 5887,
+      "bytes": 6921,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_wire/scene_session.rs",
       "role": "program_pixel_scene_session_source",
-      "sha256": "121993112f7126bf2464e40a982e7dba8ffd24be8141e1a91c514cd56d25d390"
+      "sha256": "5348385de74c361210a96abe1caf02da1814f70532275b2ad6f20ee998b03bcb"
     },
     {
       "bytes": 13833,
@@ -307,11 +307,11 @@
       "sha256": "424e25edaf4777a1cdba8cc47680f65e6e895bc7e5807986674faf858089bacf"
     },
     {
-      "bytes": 18728,
+      "bytes": 24823,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_wire/located_pixels.rs",
       "role": "program_placed_pixels_source",
-      "sha256": "7c9c244e91a435f5b2276441e2c75290bf1876c09f5d1d0cb312a98a98baf264"
+      "sha256": "0887713e5da10ebf1bd0e669640aaf313a079cc0c61d93c44fb9f1fbde6b7058"
     },
     {
       "bytes": 8930,
@@ -356,11 +356,11 @@
       "sha256": "4a7669893b6af0fa7db9ca73379094347fd1fa651dc40f587f98f966a3edb425"
     },
     {
-      "bytes": 288161,
+      "bytes": 288193,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session.rs",
       "role": "program_source",
-      "sha256": "9b3db7d06f6060837a34b63fe5e35f6d4ce793ee7a575a9c7bcce86f8eb97947"
+      "sha256": "45a5239a033ef812724ed3a1a3e582eb69c81dfac7a78661508e0c440ea1ad58"
     },
     {
       "bytes": 21892,
@@ -370,11 +370,11 @@
       "sha256": "16dc63743c9d2e822c83203233a75960621c426c1f6863610f5195be7072e067"
     },
     {
-      "bytes": 19992,
+      "bytes": 20820,
       "license": "MIT",
       "path": "crates/labcolors-core/src/constraints/computed_relation.rs",
       "role": "program_tonal_hierarchy_source",
-      "sha256": "26671fc62a8532c0c24a95ac1bd922341838d8f8caf4db249c0e757616ff7c77"
+      "sha256": "443bc807a38e22b232bb686db1cc04399342d078982840dd155a12cf13fac415"
     },
     {
       "bytes": 94272,
@@ -384,11 +384,11 @@
       "sha256": "d7ef822039bc6bdb32cd4ade9148be3095d47165b89e7808e583587418a44022"
     },
     {
-      "bytes": 104653,
+      "bytes": 105122,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_wire.rs",
       "role": "program_wire_facade_source",
-      "sha256": "d77bc61a4efc7cce74340bc539cd54dccdb07ba121f570bb08ecf3cdf3d0ae1e"
+      "sha256": "d2afda92d20c698fd47af4c3988a6ff9b04b3043a87ce306789f50c4e9ac30ae"
     },
     {
       "bytes": 22354,

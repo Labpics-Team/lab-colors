@@ -33,7 +33,7 @@ export async function verifyRasterRestoration(api) {
     }
     return pixels;
   };
-  let reference, limited, protectedReference, layered, layeredReference;
+  let reference, limited, protectedReference, layered, layeredReference, placedProgram, placedReference;
   const sameView = { sameViewingContext: true };
   try {
     reference = program.captureRaster(draw);
@@ -97,6 +97,36 @@ export async function verifyRasterRestoration(api) {
       throw new Error("an unreachable, covered paint blocked restoration of the actual bitmap");
     }
 
+    const placedSystem = api.colors({ reference: { base: "#a0a0a0" } });
+    const placedBase = placedSystem.surface("base");
+    const placedFilm = placedSystem.role("film", "#505050", { domain: "neutral", maxChange: 0.25 })
+      .on(placedBase, { opacity: 0.5 });
+    const dot = placedSystem.fixed("dot", "#fafafa").on(placedBase);
+    placedProgram = await placedSystem.compile({ film: placedFilm, dot });
+    const grid = api.pixelGrid({ width: 2, height: 1 });
+    const left = grid.points(new Int32Array([0, 0])), right = grid.points(new Int32Array([1, 0]));
+    const placements = [[placedFilm, left], [dot, right]];
+    const texture = new ImageData(new Uint8ClampedArray([140, 140, 140, 255, 0, 0, 0, 255]), 2, 1);
+    placedReference = placedProgram.captureRaster(frame => {
+      if (Array.isArray(frame.context.base)) {
+        context.fillStyle = `rgb(${frame.context.base.join(" ")})`;
+        context.fillRect(0, 0, 2, 1);
+      } else context.putImageData(texture, 0, 0);
+      for (const [x, paint] of [frame.values.film, frame.values.dot].entries()) {
+        context.fillStyle = paint.css;
+        context.fillRect(x, 0, 1, 1);
+      }
+      return context.getImageData(0, 0, 2, 1);
+    });
+    const placedResult = placedReference.resolve(grid.scene({ base: grid.surface(texture) }, placements));
+    if (placedResult.relation !== "restored" || placedResult.frame.scope !== "observed-pixel-areas"
+      || placedResult.frame.placements.length !== placements.length
+      || !placements.every(([use, area], i) => placedResult.frame.placements[i].use === use
+        && placedResult.frame.placements[i].area === area)
+      || placedResult.image.data[0] !== 120 || placedResult.image.data[4] !== 250) {
+      throw new Error("raster restoration lost a placed use in the constrained graph");
+    }
+
     const protectedSystem = api.colors({ reference: { base: "#c8c8c8" } });
     const protectedBase = protectedSystem.surface("base");
     limited = await protectedSystem.compile({ film: protectedSystem.role("film", "#000000", { domain: "neutral" })
@@ -119,6 +149,8 @@ export async function verifyRasterRestoration(api) {
       || result.opacity !== 0.5) throw new Error(JSON.stringify(result));
     return result;
   } finally {
+    placedReference?.dispose();
+    placedProgram?.dispose();
     layeredReference?.dispose();
     layered?.dispose();
     protectedReference?.dispose();

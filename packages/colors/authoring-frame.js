@@ -44,6 +44,19 @@ function contextValue(value, path) {
   }
 }
 
+function placedUses(graph, placed) {
+  return placed.proposed.map(({use, area, data}) => {
+    const occurrence = graph.occurrenceByUse.get(use);
+    if (occurrence === undefined) authoringError("context.scene", "expected a reachable use of this program", "color_foreign_reference");
+    return {use, occurrence, area, data};
+  });
+}
+
+export function rebindColorContext(graph, context) {
+  if (!context.scene) return context;
+  return {...context, scene: {...context.scene, placements: placedUses(graph, context.scene.definition)}};
+}
+
 export function parseColorContext(graph, values) {
   if (values === null || typeof values !== "object") authoringError("context", "expected an input map", "color_invalid_context");
   let keys;
@@ -58,11 +71,7 @@ export function parseColorContext(graph, values) {
   let namedCoordinates, scene;
   const placed = pixelScene(values);
   if (placed) {
-    const placements = placed.proposed.map(({use, area, data}) => {
-      const occurrence = graph.occurrenceByUse.get(use);
-      if (occurrence === undefined) authoringError("context.scene", "expected a reachable use of this program", "color_foreign_reference");
-      return {use, occurrence, area, data};
-    });
+    const placements = placedUses(graph, placed);
     scene = {definition: placed, region: placed.region, storage: placed.storage, placements,
       readout: Object.freeze(placements.map(({use, area}) => Object.freeze({use, area})))};
   }

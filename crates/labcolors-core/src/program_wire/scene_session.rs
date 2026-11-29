@@ -8,11 +8,13 @@ use crate::observation::pixels::CapturedInput;
 // revision. The solver can deduplicate colors, but two physical frames with the
 // same representatives can have different geometry.
 pub(super) struct PhysicalFrame {
+    coverage: Arc<located_pixels::LocatedPixels>,
     inputs: Vec<CapturedInput>,
     areas: Vec<(u32, ProgramPixelAreaV1)>,
 }
 impl PhysicalFrame {
     fn capture(
+        coverage: Arc<located_pixels::LocatedPixels>,
         inputs: &[ProgramPixelInputV1<'_>],
         areas: &[(u32, &ProgramPixelAreaV1)],
     ) -> Result<Self, ProgramRuntimeErrorV1> {
@@ -29,6 +31,7 @@ impl PhysicalFrame {
         }
         placed.extend(areas.iter().map(|&(id, area)| (id, area.clone())));
         Ok(Self {
+            coverage,
             inputs: recorded,
             areas: placed,
         })
@@ -36,6 +39,7 @@ impl PhysicalFrame {
 
     fn matches(
         &self,
+        exact: bool,
         inputs: &[ProgramPixelInputV1<'_>],
         areas: &[(u32, &ProgramPixelAreaV1)],
     ) -> bool {
@@ -45,7 +49,7 @@ impl PhysicalFrame {
                 .inputs
                 .iter()
                 .zip(inputs)
-                .all(|(old, new)| new.matches(old))
+                .all(|(old, new)| new.shares_storage(old) || exact && new.matches(old))
             && self
                 .areas
                 .iter()
@@ -144,16 +148,16 @@ impl ProgramSessionV1 {
             }
         });
         self.scene_head.check(revision, Some(slot))?;
-        let frame = if self.scene_head.revision == Some(revision) {
-            self.scene_head
-                .frame
-                .as_ref()
-                .filter(|frame| frame.matches(inputs, &placed))
-                .ok_or(ProgramRuntimeErrorV1::Update)?
-                .clone()
-        } else {
-            Arc::new(PhysicalFrame::capture(inputs, &placed)?)
-        };
+        let repeated = self.scene_head.revision == Some(revision);
+        let previous = self
+            .scene_head
+            .frame
+            .as_ref()
+            .filter(|frame| frame.matches(repeated, inputs, &placed))
+            .cloned();
+        if repeated && previous.is_none() {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
         if found.is_none() {
             let owner = compile_program_at_sites(&programs.bytes, &self.owner, &shape)?;
             programs.sessions[slot] =
@@ -162,7 +166,29 @@ impl ProgramSessionV1 {
         let (_, session) = programs.sessions[slot]
             .as_mut()
             .ok_or(ProgramRuntimeErrorV1::InternalInvariant)?;
-        let mut update = session.prepare_located_pixels(revision, grid, inputs, &areas)?;
+        let (mut update, frame) = if let Some(previous) = previous {
+            if !std::ptr::eq(grid, placed[0].1.grid())
+                || inputs
+                    .iter()
+                    .any(|&input| input.plane().is_some_and(|(g, _)| !std::ptr::eq(grid, g)))
+            {
+                return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
+            }
+            let update =
+                session.prepare_pixel_coverage(revision, inputs, previous.coverage.clone())?;
+            (update, previous)
+        } else {
+            let update = session.prepare_located_pixels(revision, grid, inputs, &areas)?;
+            let coverage = update
+                .snapshot
+                .located_pixels
+                .clone()
+                .ok_or(ProgramRuntimeErrorV1::InternalInvariant)?;
+            (
+                update,
+                Arc::new(PhysicalFrame::capture(coverage, inputs, &placed)?),
+            )
+        };
         update.scene_head = Some((&mut self.scene_head, Some(slot), Some(frame)));
         Ok(update)
     }

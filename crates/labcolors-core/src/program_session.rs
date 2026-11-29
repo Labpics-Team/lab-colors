@@ -2431,11 +2431,11 @@ where
         }
     }
 
-    pub(crate) fn sampling_dependencies(&self, mut visit: impl FnMut(&[usize])) {
+    pub(crate) fn sampling_dependencies(&self, visit: impl FnMut(&[usize], Option<[u32; 2]>)) {
         if let CompiledTargetSelectionV1::Computed(selection) =
             &self.owner_generation.target_selection
         {
-            selection.sampling_dependencies().for_each(&mut visit);
+            selection.placed_dependencies(&self.owner_generation.constraints, visit);
         }
     }
 

@@ -1962,7 +1962,7 @@ pub(crate) struct ProgramPlacementV1 {
     pub(crate) inputs: Vec<ProgramPlacementInputV1>,
     pub(crate) source_count: usize,
     pub(crate) occurrences: std::sync::Arc<[(u32, u32)]>,
-    pub(crate) groups: Vec<Vec<u32>>,
+    pub(crate) groups: Vec<Vec<usize>>,
 }
 
 /// Specialize occurrence backdrops for renderer-owned sampling sites.
@@ -1973,30 +1973,42 @@ fn compile_program_at_sites(
     original: &crate::program::OwnerV1,
     placements: &[(u32, u32)],
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    let mut draft = decode_program_wire(bytes).map_err(|_| ProgramRuntimeErrorV1::Wire)?;
+    let mut draft = decode_program_wire(bytes).map_err(runtime_wire_error)?;
     let mut placement = draft.place(placements, &original.shared_emission_relations()?)?;
     let inputs = &placement.inputs;
     let mut compiled = compile_draft(Ok(draft))?;
-    let mut groups = Vec::<Vec<u32>>::new();
-    compiled.owner.sampling_dependencies(|indices| {
-        let mut sites = Vec::new();
-        for &slot in indices {
-            match inputs[slot] {
-                ProgramPlacementInputV1::Surface { site, .. } => sites.push(site),
-                ProgramPlacementInputV1::SamePixel { left, right } => sites.extend([left, right]),
-            }
-        }
-        sites.sort_unstable();
-        sites.dedup();
-        if !sites.is_empty() {
-            groups.push(sites);
+    let mut groups = Vec::<Vec<usize>>::new();
+    compiled.owner.sampling_dependencies(|indices, endpoints| {
+        let sites = endpoints.map(|pair| {
+            pair.map(|id| {
+                placement
+                    .occurrences
+                    .binary_search_by_key(&id, |&(o, _)| o)
+                    .ok()
+                    .map(|i| placement.occurrences[i].1)
+            })
+        });
+        let mut group: Vec<_> = indices
+            .iter()
+            .copied()
+            .filter(|&slot| match (sites, inputs[slot]) {
+                (Some(sites), ProgramPlacementInputV1::Surface { site, .. }) => {
+                    sites.contains(&Some(site))
+                }
+                _ => true,
+            })
+            .collect();
+        group.sort_unstable();
+        group.dedup();
+        if !group.is_empty() {
+            groups.push(group);
         }
     });
     groups.sort_unstable();
     groups.dedup();
     // A component, an objective, or a reported constraint sees every combination
     // of its actual input sites. Unrelated graph components need no cross product.
-    let mut maximal = Vec::<Vec<u32>>::new();
+    let mut maximal = Vec::<Vec<usize>>::new();
     groups.sort_by_key(|group| std::cmp::Reverse(group.len()));
     for group in groups {
         if !maximal
@@ -2011,15 +2023,19 @@ fn compile_program_at_sites(
     Ok(compiled)
 }
 
-fn compile_draft(
-    decoded: Result<crate::program::DraftV1, ProgramWireErrorV1>,
-) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    let draft = decoded.map_err(|error| match error {
+fn runtime_wire_error(error: ProgramWireErrorV1) -> ProgramRuntimeErrorV1 {
+    match error {
         ProgramWireErrorV1::AssignmentResourceExhausted { .. } => {
             ProgramRuntimeErrorV1::ResourceExhausted
         }
         _ => ProgramRuntimeErrorV1::Wire,
-    })?;
+    }
+}
+
+fn compile_draft(
+    decoded: Result<crate::program::DraftV1, ProgramWireErrorV1>,
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let draft = decoded.map_err(runtime_wire_error)?;
     let owner = draft.compile().map_err(|error| match error {
         crate::program::CompileErrorV1::ResourceExhausted => {
             ProgramRuntimeErrorV1::ResourceExhausted

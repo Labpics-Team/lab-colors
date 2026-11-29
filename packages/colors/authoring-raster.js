@@ -1,7 +1,7 @@
 import { captureRasterReference as captureReferenceBitmap, rasterPaintProposal } from "./pkg/labcolors.js";
 import { ProgramWireError, PROGRAM_WIRE_TOO_MANY_ENTRIES } from "./program-wire/encoding.js";
 import { authoringError } from "./authoring.js";
-import { copyColorFrame, parseColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
+import { copyColorFrame, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
 
 function readBitmap(draw, frame) {
   const image = draw(frame);
@@ -135,13 +135,14 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
             choice.proposalLimit();
             continue;
           }
-          const proposal = updateColorSnapshot(session.runtime, session.graph, current, revision);
+          const placed = rebindColorContext(session.graph, current);
+          const proposal = updateColorSnapshot(session.runtime, session.graph, placed, revision);
           try {
             if (proposal.state !== "ready") {
               choice.refused(proposal.state === "incomplete");
               continue;
             }
-            candidate = copyColorFrame(proposal, session.graph, current);
+            candidate = copyColorFrame(proposal, session.graph, placed);
             // Preserve the ordinary result before the renderer may reuse its storage.
             retainedNormal ??= retain(normal);
             image = readBitmap(draw, candidate);

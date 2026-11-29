@@ -108,6 +108,16 @@ impl<'a> ProgramPixelInputV1<'a> {
         }
     }
 
+    pub(crate) fn shares_storage(self, accepted: &CapturedInput) -> bool {
+        match (self.0, accepted) {
+            (Input::Solid(value), CapturedInput::Solid(previous)) => value == *previous,
+            (Input::Registered(plane), CapturedInput::Plane(bytes)) => {
+                Arc::ptr_eq(&plane.bytes, bytes)
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn matches(self, accepted: &CapturedInput) -> bool {
         match (self.0, accepted) {
             (Input::Solid(value), CapturedInput::Solid(previous)) => value == *previous,

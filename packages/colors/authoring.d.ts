@@ -268,6 +268,7 @@ type FieldDiagnostic = (Readonly<{
   fieldWitness?: never;
   fieldWitnesses?: never;
   pixelWitness?: never;
+  sharedRegion?: never;
   pixelWitnesses: readonly Readonly<{use: ColorUse; x: number; y: number}>[];
 }>;
 

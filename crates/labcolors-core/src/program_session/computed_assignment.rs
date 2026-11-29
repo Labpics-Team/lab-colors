@@ -781,6 +781,34 @@ impl ComputedSelectionV1 {
         self.sampling_dependencies().all(one_axis)
     }
 
+    pub(super) fn placed_dependencies<Invocation>(
+        &self,
+        constraints: &[CompiledPointConstraint<Invocation>],
+        mut visit: impl FnMut(&[usize], Option<[u32; 2]>),
+    ) {
+        for component in &*self.components {
+            visit(&component.inputs, None);
+        }
+        for factor in self.factors.iter().chain(&*self.report_only_factors) {
+            if let Some(index) = factor.constraint() {
+                if let CompiledProgramConstraintBodyV1::ComputedVisibleRelation {
+                    occurrences,
+                    ..
+                } = &constraints[index].body
+                {
+                    for pair in occurrences.windows(2) {
+                        visit(
+                            &factor.inputs,
+                            Some([pair[0].occurrence.value(), pair[1].occurrence.value()]),
+                        );
+                    }
+                    continue;
+                }
+            }
+            visit(&factor.inputs, None);
+        }
+    }
+
     pub(super) fn sampling_dependencies(&self) -> impl Iterator<Item = &[usize]> {
         self.components.iter().map(|c| c.inputs.as_ref()).chain(
             self.factors

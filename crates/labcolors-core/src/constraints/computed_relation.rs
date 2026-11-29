@@ -67,12 +67,12 @@ impl TonalHierarchyPairMeasurementV1 {
     pub fn actual_gap(self) -> f64 {
         self.actual_ratio().ln()
     }
-    /// Сторона общего фона, на которой находится сильнейший endpoint пары.
+    /// Положение сильнейшего участника относительно его собственной подложки.
     #[must_use]
     pub const fn stronger_polarity(self) -> TonalPolarityV1 {
         self.stronger_polarity
     }
-    /// Сторона общего фона, на которой находится слабейший endpoint пары.
+    /// Положение слабейшего участника относительно его собственной подложки.
     #[must_use]
     pub const fn weaker_polarity(self) -> TonalPolarityV1 {
         self.weaker_polarity
@@ -162,6 +162,10 @@ impl CompiledTonalHierarchyV1 {
             [stronger, weaker, stronger_backdrop, weaker_backdrop].map(luminance);
         let actual_ratio = if strong_bg == weak_bg {
             contrast_multiplier(stronger, weaker, strong_bg)
+        } else if stronger == weaker {
+            // Contrast is symmetric: a common visible luminance cancels by
+            // the same direct-f64 law as a common backdrop.
+            contrast_multiplier(strong_bg, weak_bg, stronger)
         } else {
             relative_luminance_ratio(stronger, strong_bg)
                 / relative_luminance_ratio(weaker, weak_bg)
@@ -268,6 +272,20 @@ mod tests {
     use crate::color_intent::reference_transport::luminance;
     fn gray(value: u8) -> Srgb8 {
         Srgb8::new([value; 3])
+    }
+
+    #[test]
+    fn shared_visible_luminance_preserves_the_exact_reference_multiplier() {
+        for weaker in 1..255 {
+            let hierarchy = CompiledTonalHierarchyV1::compile(&[gray(0), gray(weaker)], gray(255))
+                .expect("ordered reference");
+            let pair = hierarchy.measure_local_pair(0, gray(255), gray(255), gray(0), gray(weaker));
+            assert_eq!(
+                pair.actual_ratio().to_bits(),
+                pair.required_ratio().to_bits()
+            );
+            assert!(pair.satisfied());
+        }
     }
 
     #[test]
