@@ -2793,9 +2793,8 @@ impl<'a> SnapshotEvidenceV1<'a> {
     pub(crate) fn verified_observation(
         self,
     ) -> Option<crate::observation::RevisionBoundObservationV1> {
-        self.current_verified?;
-        self.observation
-            .map(|observation| observation.inner.clone())
+        self.current_verified
+            .map(|verified| verified.observation().inner.clone())
     }
     pub(crate) const fn current_verified(self) -> Option<VerifiedOutputV1<'a>> {
         self.current_verified
