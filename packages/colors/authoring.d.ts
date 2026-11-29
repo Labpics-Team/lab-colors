@@ -142,7 +142,7 @@ export type ColorFieldModelScope<Model extends "complete" | "violated" | "incomp
     readonly fields: readonly ColorFieldAssessment[];
     readonly field?: never;
     /** Общие координаты только для осей с различающимися сетками остановок, в порядке field.witnesses. */
-    readonly sharedRegions?: Readonly<Record<string, readonly ColorGradientRegion[]>>;
+    readonly sharedRegions?: Readonly<Partial<Record<string, readonly ColorGradientRegion[]>>>;
   }>);
 
 export type ColorAuthoringErrorCode =

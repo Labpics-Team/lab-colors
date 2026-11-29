@@ -89,6 +89,10 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
     const descriptor = modeled.context.canvas;
     const witness: readonly [number, number] | undefined = modeled.field?.witnesses[0]?.coordinate;
     const region = modeled.sharedRegions?.axis?.[0];
+    if (modeled.sharedRegions) {
+      // @ts-expect-error a shared axis may be absent even when other axes have regions.
+      modeled.sharedRegions["missing"].length;
+    }
     if (region) {
       const event = region.kind === "at" ? region.at : region.lower;
       const address: readonly [string, number, readonly [number, number]] = [event.input, event.segmentIndex, event.coordinate];
