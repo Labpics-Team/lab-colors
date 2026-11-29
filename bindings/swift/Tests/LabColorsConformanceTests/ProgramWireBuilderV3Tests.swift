@@ -17,6 +17,8 @@ private struct AuthoringV3Fixture: Decodable {
     let referenceEmpty: String
     let compose: String
     let composeReference: String
+    let composeMaterials: String
+    let composeMaterialsReference: String
     let composeEmpty: String
     let composeReferenceEmpty: String
     let visiblePairSeparation: String
@@ -170,6 +172,17 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         let targets: [UInt32] = [0x01020304, 0xffffffff, 0]
         let reference = [ProgramWireReferenceInputV3(port: 0x10203040, rgb: [1, 128, 255]),
             ProgramWireReferenceInputV3(port: 0xffffffff, rgb: [254, 129, 0])]
+        let materials: [UInt32] = [.max, 3]
+        let builder = ProgramWireBuilderV3()
+        XCTAssertThrowsError(try builder.composeReference(targets, reference: reference, opacities: [3, 3]))
+        var materialPeers = try builder.composeReference(targets, reference: reference, opacities: materials).finish()
+        XCTAssertEqual(materialPeers[26], 23)
+        materialPeers[26] = 22
+        XCTAssertEqual(materialPeers, try bytes(expected.composeMaterialsReference))
+        XCTAssertEqual(try ProgramWireBuilderV3().compose(targets, options: .init(reference: reference), opacities: materials).finish(),
+            try bytes(expected.composeMaterialsReference))
+        XCTAssertEqual(try ProgramWireBuilderV3().compose(targets, opacities: materials).finish(), try bytes(expected.composeMaterials))
+        XCTAssertEqual(try ProgramWireBuilderV3().compose(targets, opacities: []).finish(), try bytes(expected.compose))
         var peers = try ProgramWireBuilderV3().composeReference(targets, reference: reference).finish()
         XCTAssertEqual(peers[26], 7)
         peers[26] = 6

@@ -378,16 +378,22 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
     internal fun assignmentV3(targets: List<UInt>, options: ProgramWireAssignmentOptionsV3) {
         selectionV3(targets, options.reference, 3, "assignment")
     }
-    internal fun composeV3(targets: List<UInt>, options: ProgramWireComposeOptionsV3) {
-        selectionV3(targets, options.reference, 5, "compose")
-    }
-    internal fun selectionV3(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>?, tag: Int, operation: String) {
+    internal fun selectionV3(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>?,
+                             tag: Int, operation: String, opacities: List<UInt> = emptyList()) {
         if (sections[3].count != 0) throw ProgramWireException.InvalidDeclaration("$operation is already declared")
         v3Entry(3) { out ->
             val size = targets.size
             if (size < 0) throw ProgramWireException.InvalidDeclaration("invalid $operation length")
             if (size > 4096) throw ProgramWireException.TooManyEntries()
-            out.u8(if (reference != null) tag + 1 else tag); out.u8(0); out.u32(size.toUInt())
+            val materialSize = opacities.size
+            if (materialSize !in 0..4096) throw ProgramWireException.TooManyEntries()
+            val materials = if (materialSize == 0) emptyList() else List(materialSize) { opacities[it] }.sorted()
+            for (index in 1 until materials.size) {
+                if (materials[index] == materials[index - 1]) throw ProgramWireException.InvalidDeclaration("duplicate material port")
+            }
+            val selectionTag = if (reference != null) tag + 1 else tag
+            out.u8(if (materials.isEmpty()) selectionTag else selectionTag or 0x10)
+            out.u8(0); out.u32(size.toUInt())
             for (index in 0 until size) out.u32(targets[index])
             if (reference != null) {
                 val referenceSize = reference.size
@@ -400,6 +406,10 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
                     if (!ports.add(input.port)) throw ProgramWireException.InvalidDeclaration("reference input ports must be distinct")
                     out.u32(input.port); out.rgb(input.rgb)
                 }
+            }
+            if (materials.isNotEmpty()) {
+                out.u32(materials.size.toUInt())
+                materials.forEach(out::u32)
             }
         }
     }
@@ -486,14 +496,22 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
 
     /** Every computed target appears once. Core composes whole physical components;
      * declaration order only preserves compatibility for implicit-reference components. */
-    fun compose(targets: List<UInt>, options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3()): ProgramWireBuilderV3 {
-        composeV3(targets, options)
+    fun compose(targets: List<UInt>, options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3()): ProgramWireBuilderV3 =
+        compose(targets, options, emptyList())
+
+    fun compose(targets: List<UInt>, options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3(),
+                opacities: List<UInt>): ProgramWireBuilderV3 {
+        selectionV3(targets, options.reference, 5, "compose", opacities)
         return this
     }
 
     /** Balances reference uses on physically independent backdrops. */
-    fun composeReference(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>): ProgramWireBuilderV3 {
-        selectionV3(targets, reference, 6, "composeReference")
+    fun composeReference(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>): ProgramWireBuilderV3 =
+        composeReference(targets, reference, emptyList())
+
+    fun composeReference(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>,
+                         opacities: List<UInt>): ProgramWireBuilderV3 {
+        selectionV3(targets, reference, 6, "composeReference", opacities)
         return this
     }
 }

@@ -18,6 +18,8 @@
 `pointOccurrence`, `visibleSeparationHard` и `assignment` с порядком
 предпочтений. Неуказанные настройки идентичности сохраняют дефолты Core.
 Пустой `assignment` допустим для графа из фиксированных цветов.
+В `compose` и `composeReference` аргумент `opacities:` принимает идентификаторы
+управляемых `opacityInput`. Передавайте значения при обновлении словарём `[UInt32: Double]` по этим идентификаторам.
 
 `visiblePairSeparationHard(_:left:right:minimum:maximum:)` задаёт включённый
 диапазон расстояния Oklab между итоговыми цветами двух разных `pointOccurrence`.
