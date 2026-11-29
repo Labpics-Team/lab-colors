@@ -489,5 +489,11 @@ export interface ColorSystem {
   ): Promise<ColorProgram<Extract<keyof Outputs, string>>>;
 }
 
+/** Исходная композиция позволяет сохранить заданное автором различие двух применений. */
+export type ReferencedColorSystem = ColorSystem & {
+  separate(left: ColorUse, right: ColorUse): void;
+};
+
+export function colors(options: ColorSystemOptions & Required<Pick<ColorSystemOptions, "reference">>): ReferencedColorSystem;
 /** Краткая декларация Program; вычисления, constraints и selection выполняет Core. */
 export function colors(options?: ColorSystemOptions): ColorSystem;

@@ -117,14 +117,16 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     const first = u32Value(left, "left occurrence");
     const second = u32Value(right, "right occurrence");
     if (first === second) invalid("visible separation occurrences must be distinct");
-    const [lower, upper] = separationBounds(minimum, maximum);
+    const bounds = arguments.length === 3 ? undefined : separationBounds(minimum, maximum);
     const sink = this.constraintEntry(true);
     sink.u32(checkedId);
-    sink.u8(14);
+    sink.u8(bounds === undefined ? 15 : 14);
     sink.u32(first);
     sink.u32(second);
-    sink.f64Bits(lower);
-    sink.f64Bits(upper);
+    if (bounds !== undefined) {
+      sink.f64Bits(bounds[0]);
+      sink.f64Bits(bounds[1]);
+    }
     return this;
   }
 

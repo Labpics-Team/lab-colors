@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ColorAuthoringError, colors } from "../authoring.js";
 
-test("pair separation takes two distinct local applications and an explicit finite range", () => {
+test("pair separation takes distinct local applications and needs a range without a reference", () => {
   const c = colors(), role = c.fixed("слой", "#ffffff");
   const left = role.on(c.surface("one")), right = role.on(c.surface("two"));
   const foreign = colors(), other = foreign.role("слой", "#ffffff").on(foreign.surface("other"));
   assert.doesNotThrow(() => c.separate(left, right, [0, 0]));
   assert.doesNotThrow(() => c.separate(left, right, [2, 2]));
+  assert.throws(() => c.separate(left, right), { code: "color_invalid_definition", path: "separate.range" });
   assert.throws(() => c.separate(left, left, [0, 2]), { code: "color_invalid_definition", path: "separate" });
   for (const member of [role, left.against, { ...left }, other]) {
     assert.throws(() => c.separate(member, right, [0, 2]), { code: "color_foreign_reference", path: "separate.left" });

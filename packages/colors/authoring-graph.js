@@ -150,7 +150,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     const constraint = id();
     const members = relation.nodes.map((node) => nodes.get(node).occurrence);
     if (relation.requirement === "tonal-hierarchy") builder.preserveTonalHierarchy(constraint, members);
-    else builder.visiblePairSeparationHard(constraint, members[0], members[1], ...relation.bounds);
+    else builder.visiblePairSeparationHard(constraint, members[0], members[1], ...(relation.bounds ?? []));
     constraints.set(constraint, relation);
   }
   const reference = options.reference === undefined ? undefined : inputs.map((input) => {

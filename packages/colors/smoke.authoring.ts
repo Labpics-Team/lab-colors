@@ -16,7 +16,7 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   // @ts-expect-error the original application chooses the shared paint's preferred tone.
   c.reapply(label, canvas, { tone: { curve: [[0, 0.2], [1, 0.8]] } });
   c.separate(fixedUse, pane, [0.08, 0.65]);
-  // @ts-expect-error the author supplies both bounds of the distance.
+  // @ts-expect-error without a reference composition the distance needs explicit bounds.
   c.separate(fixedUse, pane);
   // @ts-expect-error relations compare applied colors.
   c.separate(accent, fixedUse, [0, 1]);
@@ -175,6 +175,8 @@ async function authoredHierarchy(): Promise<void> {
   const opacity = c.opacity("secondary", 0.9);
   const description = c.role("description", "#666666").on(canvas, { contrast: "wcag22-text", opacity });
   c.preserveTonalHierarchy([heading, description]);
+  c.separate(heading, description);
+  c.separate(heading, description, [0.1, 0.5]);
   // @ts-expect-error relations connect physical applications, not source roles.
   c.preserveTonalHierarchy([heading.role, description.role]);
   const program = await c.compile({ heading, description });

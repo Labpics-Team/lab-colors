@@ -180,10 +180,25 @@ Core проверяет порядок их светлот. Ошибочная �
 
 ### Исходная композиция и отношения
 
-Чтобы два цвета сохраняли нужное различие на своих подложках, передайте их
-применения и включённый диапазон расстояния в `separate(left, right, [min, max])`.
-Подложкой каждого применения может служить входная поверхность или другое
-применение. Декларация работает без `reference`.
+Чтобы сохранить исходное различие двух цветов, передайте их применения в
+`separate(left, right)`. Например, у двух серий графика уже есть свои краски
+на белой бумаге. Та же декларация подбирает обе краски при смене бумаги.
+
+```js
+const c = colors({ reference: { paper: "#ffffff" } });
+const paper = c.surface("paper");
+const retail = c.role("retail", "#002d9c").on(paper, { opacity: 0.5 });
+const wholesale = c.role("wholesale", "#ee538b").on(paper, { opacity: 0.5 });
+c.separate(retail, wholesale);
+const chart = await c.compile({ retail, wholesale });
+const dark = chart.resolve({ paper: "#393939" });
+```
+
+Core вычисляет нижнюю границу расстояния Oklab в исходной композиции с учётом
+обеих подложек, прозрачности и точности вывода. Каждый новый кадр должен
+сохранять как минимум эту границу. Более сильное различие допустимо.
+Если нужны определённые пределы близости или различия, используйте явный
+диапазон. Для этой формы исходное окружение необязательно.
 
 ```js
 const c = colors();
@@ -1146,6 +1161,8 @@ RGB8 её статус остаётся `unfinished`. Для всей компо
 с окружением из `assignment(order, { reference: [[portId, rgb], ...] })`.
 `visiblePairSeparationHard(id, left, right, minimum, maximum)` задаёт обязательный
 диапазон расстояния между конечными цветами двух разных occurrence по их ID.
+В форме `visiblePairSeparationHard(id, left, right)` Core выводит минимум
+из исходной композиции этих применений.
 `preserveTonalHierarchy(id, occurrenceIds)` передаёт Core только участников;
 порог отношения клиент не рассчитывает. `assessmentReport().referenceSelections`
 и `snapshot.referenceSelections()` содержат одинаковые данные выбора. Отдельный

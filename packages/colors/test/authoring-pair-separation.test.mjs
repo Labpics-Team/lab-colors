@@ -8,6 +8,29 @@ await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", im
 // On the sRGB gray axis Oklab distance is the difference of cube-root linear luminances.
 const grayL = (gray) => Math.cbrt(gray <= 10 ? gray / (255 * 12.92) : ((gray / 255 + 0.055) / 1.055) ** 2.4);
 
+test("the authored visible pair sets the minimum across different backdrops and material changes", async () => {
+  const reference = { sheet: "#ffffff", card: "#000000" };
+  const c = colors({ reference }), alpha = c.opacity("film", 0);
+  const print = c.fixed("print", "#777777");
+  const left = print.on(c.surface("sheet"), { opacity: alpha });
+  const right = print.on(c.surface("card"), { opacity: alpha });
+  c.separate(left, right);
+  const program = await c.compile({ left, right });
+  try {
+    const initial = program.resolve({ ...reference, film: 0 });
+    assert.equal(initial.state, "ready");
+    const concealed = program.resolve({ ...reference, film: 1 });
+    assert.equal(concealed.state, "conflict");
+    const relation = concealed.diagnostics.find(item => item.requirement === "visible-pair-separation");
+    assert.equal(relation.left.use, left);
+    assert.equal(relation.right.use, right);
+    assert.ok(relation.range[0] > 0.99);
+    assert.equal(relation.range[1], 2);
+    assert.ok(Object.isFrozen(relation.range));
+    assert.deepEqual(program.resolve({ ...reference, film: 0 }).values, initial.values);
+  } finally { program.dispose(); }
+});
+
 test("two applications of one role move together within their respective identity bounds", async () => {
   const c = colors(), role = c.role("шкала", "#808080", { maxChange: 0.1 });
   const low = role.on(c.surface("sheet")), high = role.on(c.surface("card"));
