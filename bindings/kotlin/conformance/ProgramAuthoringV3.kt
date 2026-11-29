@@ -247,7 +247,40 @@ private fun verifyRasterReference() {
 }
 
 /** The same external consumer checks run against installed Android and JVM packages. */
+private fun verifyLocalColorApplications() {
+    fun gray(v: UByte) = ProgramRgb8(v, v, v)
+    val day = mapOf("page" to gray(255u), "rail" to gray(0u))
+    val night = mapOf("page" to gray(0u), "rail" to gray(255u))
+    colors(reference = day).use { c ->
+        val page = c.surface("page")
+        val rail = c.surface("rail")
+        val panel = c.fixed("glass", gray(32u)).on(rail, opacity = 0.5)
+        val ink = c.role("lettering", gray(102u), neutral = true)
+        val body = ink.on(page, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        fun stop(input: UByte, desired: UByte) =
+            ColorToneStop(ColorToneValue.Swatch(gray(input)), ColorToneValue.Swatch(gray(desired)))
+        val label = ink.on(panel.surface(), contrast = Wcag22Criterion.SC143_TEXT_DEFAULT,
+            tone = ColorToneCurve(listOf(stop(0u, 240u), stop(255u, 32u))))
+        c.separate(body, label, minimum = 0.05, maximum = 2.0)
+        c.compile(listOf(panel, body, label, label)).use { program ->
+            program.resolve(day).use { light ->
+                program.resolve(night).use { dark ->
+                    check(light.state() == "ready" && dark.state() == "ready")
+                    check(light.paint(panel)?.opacity == 0.5)
+                    light.snapshot().use { check(it.outputCount() == 3uL) }
+                    val firstBody = requireNotNull(light.paint(body))
+                    val firstLabel = requireNotNull(light.paint(label))
+                    val nextBody = requireNotNull(dark.paint(body))
+                    check(firstBody.rgb != firstLabel.rgb && firstBody.rgb != nextBody.rgb)
+                    check(light.paint(body) == firstBody)
+                }
+            }
+        }
+    }
+}
+
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    verifyLocalColorApplications()
     verifyRasterReference()
     verifyPublishedV03AuthoringAbi()
     verifyAuthoredComposition()

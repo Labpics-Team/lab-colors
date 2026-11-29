@@ -13,6 +13,10 @@ pub use crate::constraints::{
     ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
 };
 use crate::observation::{ScenarioId, SchemaOrderedScenarioSourceV1};
+pub use crate::program::wire::authoring::{
+    AuthoredColorGraph, AuthoredColorNode, AuthoredColorRelation, AuthoredColorRole,
+    AuthoredToneCurve, ColorToneCoordinate, EncodedColorComposition,
+};
 use crate::program::wire::{ProgramWireErrorV1, decode_program_wire, decode_program_wire_v1};
 pub use crate::program_diagnostics::{
     ProgramAttemptTargetV1, ProgramAttemptWitnessV1, ProgramDiagnosticSubjectV1,

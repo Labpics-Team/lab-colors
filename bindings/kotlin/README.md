@@ -1,9 +1,8 @@
 # Lab Colors для Android
 
-Kotlin вызывает общий Rust Core через сгенерированный UniFFI API. Описание
-характера цвета, связей с поверхностями и предпочтений передаётся через
-`ProgramWireBuilderV3`. Core вычисляет связанные значения заново при изменении
-контекста. Builder кодирует декларации без собственной цветовой математики.
+Kotlin вызывает общий Rust Core через UniFFI. В `colors()` вы объявляете
+цветовые опоры и их применения на поверхностях. Core подбирает краски при
+изменении контекста.
 
 ## Подключение
 
@@ -52,6 +51,32 @@ CI исполняет внешний debug-потребитель и прило�
 конечного APK проверяются на выравнивание; проверяется и упаковка ZIP.
 
 ## Использование
+
+Объявите краску для текста на поверхности страницы. При смене фона приложение
+передаёт наблюдаемый цвет и читает краску по сохранённому применению `title`.
+
+```kotlin
+import pics.lab.colors.*
+
+val c = colors()
+val page = c.surface("page")
+val ink = c.role("ink", ProgramRgb8(80u, 80u, 80u))
+val title = ink.on(page, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+c.compile(listOf(title)).use { program ->
+    for (paper in listOf<UByte>(255u, 0u)) {
+        program.resolve(mapOf("page" to ProgramRgb8(paper, paper, paper))).use { frame ->
+            frame.paint(title)?.let { paint -> println("${paint.rgb} @ ${paint.opacity}") }
+        }
+    }
+}
+```
+
+Для вложенного текста укажите `ink.on(panel.surface())`, где `panel` — применение
+со своей `opacity`. Повторный вызов `on` создаёт отдельную краску. Если два
+элемента используют `title`, оба читают один результат. Причина отсутствия
+краски доступна через `frame.state()` и `frame.snapshot()`.
+
+## Работать с явной wire-программой
 
 ```kotlin
 import pics.lab.colors.*

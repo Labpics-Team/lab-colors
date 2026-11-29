@@ -26,7 +26,7 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for LabColorsError {
     }
 }
 
-fn enter<'a, T>(
+pub(crate) fn enter<'a, T>(
     owner: &'a Mutex<T>,
     operation: &str,
     busy_code: &str,
@@ -42,7 +42,7 @@ fn enter<'a, T>(
     })
 }
 
-fn runtime_error(error: core::ProgramRuntimeErrorV1, operation: &str) -> LabColorsError {
+pub(crate) fn runtime_error(error: core::ProgramRuntimeErrorV1, operation: &str) -> LabColorsError {
     use core::ProgramRuntimeErrorV1 as E;
     LabColorsError::new(
         match error {
@@ -386,7 +386,7 @@ impl ProgramRuntime {
 
 #[derive(uniffi::Object)]
 pub struct ProgramSnapshot {
-    inner: core::ProgramSnapshotV1,
+    pub(crate) inner: core::ProgramSnapshotV1,
 }
 
 fn output(
