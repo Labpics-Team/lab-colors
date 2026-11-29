@@ -13,6 +13,8 @@
 
 use crate::Srgb8;
 
+pub(crate) mod authoring;
+
 use super::{
     AppearanceContextErrorV1, AppearanceContextV1, ConstraintIdV1, DirectedRelationV1, DraftV1,
     FamilyIdV1, FamilySemanticReleaseV2, FinitePaintDomainErrorV1, FinitePaintDomainV1,
@@ -702,6 +704,7 @@ const KIND_WCAG22_VISIBLE_UNARY: u8 = 9;
 const KIND_CLEAN_SET: u8 = 10;
 const KIND_VISIBLE_SEPARATION: u8 = 11;
 const KIND_NOMINAL_SRGB8_VISIBLE: u8 = 12;
+const KIND_TONAL_HIERARCHY: u8 = 13;
 const KIND_VISIBLE_PAIR_SEPARATION: u8 = 14;
 
 fn decode_constraint(
@@ -734,7 +737,7 @@ fn decode_constraint(
                 .map_err(|_| reader.declaration_error(entry_offset))?;
             draft.separate_visible_pair(id, relation, bounds);
         }
-        13 if hard && version == PROGRAM_WIRE_VERSION_V3 => {
+        KIND_TONAL_HIERARCHY if hard && version == PROGRAM_WIRE_VERSION_V3 => {
             let count = reader.read_count()?;
             let mut occurrences = Vec::new();
             occurrences.try_reserve_exact(count as usize).map_err(|_| {
@@ -1692,16 +1695,25 @@ impl ProgramWireBuilderV1 {
 
     /// Эмитирует единственные канонические байты объявленного графа.
     pub(crate) fn finish(self) -> Result<Vec<u8>, ProgramWireEncodeErrorV1> {
+        self.finish_with_selection(PROGRAM_WIRE_VERSION_V1, 0, &[])
+    }
+
+    fn finish_with_selection(
+        self,
+        version: u16,
+        selection_count: usize,
+        selection: &[u8],
+    ) -> Result<Vec<u8>, ProgramWireEncodeErrorV1> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&PROGRAM_WIRE_MAGIC_V1);
-        bytes.extend_from_slice(&PROGRAM_WIRE_VERSION_V1.to_le_bytes());
+        bytes.extend_from_slice(&version.to_le_bytes());
         bytes.extend_from_slice(&0_u32.to_le_bytes());
 
         let sections: [(usize, &[u8]); 14] = [
             (self.sources_count, &self.sources),
             (self.targets_count, &self.targets),
             (self.families_count, &self.families),
-            (0, &[]), // joint selection: РЅРµРїСЂРµРґСЃС‚Р°РІРёРј РЅР° wire v1 by design
+            (selection_count, selection),
             (self.surface_input_ports_count, &self.surface_input_ports),
             (self.opacity_inputs_count, &self.opacity_inputs),
             (self.paints_count, &self.paints),

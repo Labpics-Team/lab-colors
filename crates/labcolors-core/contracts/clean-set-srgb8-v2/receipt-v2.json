@@ -314,18 +314,18 @@
       "sha256": "16dc63743c9d2e822c83203233a75960621c426c1f6863610f5195be7072e067"
     },
     {
-      "bytes": 94031,
+      "bytes": 94272,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program/wire.rs",
       "role": "program_wire_decoder_source",
-      "sha256": "300297df3dc9bca3a3af272de076ddd0350b49859f09f074cbabf8fe1530b42e"
+      "sha256": "d7ef822039bc6bdb32cd4ade9148be3095d47165b89e7808e583587418a44022"
     },
     {
-      "bytes": 97345,
+      "bytes": 98613,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_wire.rs",
       "role": "program_wire_facade_source",
-      "sha256": "73093dc0e56b8cfae4b21d68e9053d2397e1bef2ae903ac446c6c4fbb47ab4b0"
+      "sha256": "d5d87c7140a783d0b4186ae42056171ae5a4919a7b93d192a3eb15d88782d44f"
     },
     {
       "bytes": 21563,

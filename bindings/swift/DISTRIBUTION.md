@@ -21,7 +21,37 @@ Rust-ядро, уже включённое в XCFramework. Rust, Cargo и Node.j
 `build-metadata.json`. История исходников определяется `sourceCommit`,
 а `coreTree` относится только к исходникам математического ядра.
 
-## Подбирать цвет при смене фона
+## Объявить краску и обновить её при смене фона
+
+Объявите входную поверхность, опору роли и место, где будет нарисован текст.
+Сохраните применение `title` для чтения при каждом обновлении.
+
+```swift
+import LabColors
+
+let c = colors()
+let page = try c.surface(name: "page")
+let ink = try c.role(name: "ink", anchor: ProgramRgb8(red: 80, green: 80, blue: 80))
+let title = try ink.on(surface: page, contrast: .sc143TextDefault)
+let program = try c.compile(outputs: [title])
+
+for paper in [UInt8(255), UInt8(0)] {
+    let frame = try program.resolve(surfaces: ["page": ProgramRgb8(red: paper, green: paper, blue: paper)])
+    if let paint = try frame.paint(application: title) {
+        print(paint.rgb, paint.opacity)
+    }
+}
+```
+
+Для вложенного текста передайте `panel.surface()` в `ink.on(surface:)`,
+где `panel` — применение с заданной `opacity`. Каждый вызов `on` создаёт
+локальную краску. Если два элемента используют `title`, оба читают одну краску.
+При конфликте `try frame.violations()` возвращает роли и пути подложек всех
+затронутых применений. Для конкретной надписи вызовите
+`try frame.violations(application: title)`. При потере наблюдения
+`frame.missingInputs()` содержит имена отсутствующих поверхностей.
+
+## Работать с явной wire-программой
 
 ```swift
 import Foundation

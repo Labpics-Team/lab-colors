@@ -271,7 +271,73 @@ private fun verifyRasterReference() {
 }
 
 /** The same external consumer checks run against installed Android and JVM packages. */
+private fun verifyLocalColorApplications() {
+    verifyUnavailableColorApplication()
+    fun gray(v: UByte) = ProgramRgb8(v, v, v)
+    val day = mapOf("page" to gray(255u), "rail" to gray(0u))
+    val night = mapOf("page" to gray(0u), "rail" to gray(255u))
+    colors(reference = day).use { c ->
+        val page = c.surface("page")
+        val rail = c.surface("rail")
+        val panel = c.fixed("glass", gray(32u)).on(rail, opacity = 0.5)
+        val ink = c.role("lettering", gray(102u), neutral = true)
+        val body = ink.on(page, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        fun stop(input: UByte, desired: UByte) =
+            ColorToneStop(ColorToneValue.Swatch(gray(input)), ColorToneValue.Swatch(gray(desired)))
+        val label = ink.on(panel.surface(), contrast = Wcag22Criterion.SC143_TEXT_DEFAULT,
+            tone = ColorToneCurve(listOf(stop(0u, 240u), stop(255u, 32u))))
+        c.separate(body, label, minimum = 0.05, maximum = 2.0)
+        c.compile(listOf(panel, body, label, label)).use { program ->
+            program.resolve(day).use { light ->
+                program.resolve(night).use { dark ->
+                    check(light.state() == "ready" && dark.state() == "ready")
+                    check(light.paint(panel)?.opacity == 0.5)
+                    light.snapshot().use { check(it.outputCount() == 3uL) }
+                    val firstBody = requireNotNull(light.paint(body))
+                    val firstLabel = requireNotNull(light.paint(label))
+                    val nextBody = requireNotNull(dark.paint(body))
+                    check(firstBody.rgb != firstLabel.rgb && firstBody.rgb != nextBody.rgb)
+                    check(light.paint(body) == firstBody)
+                }
+            }
+        }
+    }
+}
+
+private fun verifyUnavailableColorApplication() {
+    val white = ProgramRgb8(255u, 255u, 255u)
+    val black = ProgramRgb8(0u, 0u, 0u)
+    val c = colors()
+    val page = c.surface("page")
+    val tray = c.surface("tray")
+    val ink = c.fixed("legend", black)
+    val body = ink.on(page, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+    val label = ink.on(tray, contrast = Wcag22Criterion.SC143_TEXT_LARGE_SCALE)
+    c.compile(listOf(body, label)).use { program ->
+        program.resolve(mapOf("page" to white, "tray" to white)).use { first ->
+            val host = object : ColorUpdateHost {
+                override fun accept(frame: ColorFrame): Boolean = error("An unusable frame reached the installer")
+            }
+            val rejected = program.resolveWith(mapOf("page" to white, "tray" to black), host)
+            check(!rejected.accepted)
+            rejected.frame.use { frame ->
+                val issue = frame.violations().single()
+                val participant = issue.participants.single()
+                check(issue.requirement == ColorRequirement.CONTRAST && participant.role == "legend")
+                check(participant.backdrop == listOf("tray") && participant.application.sameAs(label))
+                check(frame.violations(body).isEmpty())
+                program.resolve(mapOf("page" to white)).use { lost ->
+                    check(lost.state() == "stale" && lost.missingInputs() == listOf("tray"))
+                    lost.snapshot().use { actual -> frame.snapshot().use { check(actual.revision() == it.revision()) } }
+                    check(first.paint(label) != null && lost.paint(label) == null)
+                }
+            }
+        }
+    }
+}
+
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    verifyLocalColorApplications()
     verifyRasterReference()
     verifyPublishedV03AuthoringAbi()
     verifyAuthoredComposition()

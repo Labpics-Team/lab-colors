@@ -1,0 +1,70 @@
+import LabColors
+import XCTest
+
+private final class UnexpectedColorInstall: ColorUpdateHost {
+    func accept(frame: ColorFrame) throws -> Bool {
+        XCTFail("An unusable frame reached the installer")
+        return true
+    }
+}
+
+final class ColorSystemTests: XCTestCase {
+    func testConflictNamesOneApplicationAndMissingInputRevokesTheExternalFrame() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let black = ProgramRgb8(red: 0, green: 0, blue: 0)
+        let c = colors()
+        let page = try c.surface(name: "page")
+        let tray = try c.surface(name: "tray")
+        let ink = try c.fixed(name: "legend", anchor: black)
+        let body = try ink.on(surface: page, contrast: .sc143TextDefault)
+        let label = try ink.on(surface: tray, contrast: .sc143TextLargeScale)
+        let program = try c.compile(outputs: [body, label])
+        let first = try program.resolve(surfaces: ["page": white, "tray": white])
+        let attempt = try program.resolveWith(surfaces: ["page": white, "tray": black], host: UnexpectedColorInstall())
+        XCTAssertFalse(attempt.accepted)
+        let issue = try XCTUnwrap(attempt.frame.violations().first)
+        let use = try XCTUnwrap(issue.participants.first)
+        XCTAssertEqual(issue.requirement, .contrast)
+        XCTAssertEqual(use.role, "legend")
+        XCTAssertEqual(use.backdrop, ["tray"])
+        XCTAssertTrue(use.application.sameAs(other: label))
+        XCTAssertTrue(try attempt.frame.violations(application: body).isEmpty)
+        let lost = try program.resolve(surfaces: ["page": white])
+        XCTAssertEqual(lost.state(), "stale")
+        XCTAssertEqual(lost.missingInputs(), ["tray"])
+        XCTAssertEqual(lost.snapshot().revision(), attempt.frame.snapshot().revision())
+        XCTAssertNotNil(try first.paint(application: label))
+        XCTAssertNil(try lost.paint(application: label))
+    }
+
+    func testLocalApplicationsFollowTheirVisibleSurface() throws {
+        func gray(_ v: UInt8) -> ProgramRgb8 { ProgramRgb8(red: v, green: v, blue: v) }
+        let day = ["page": gray(255), "rail": gray(0)]
+        let night = ["page": gray(0), "rail": gray(255)]
+        let c = colors(reference: day)
+        let page = try c.surface(name: "page")
+        let rail = try c.surface(name: "rail")
+        let panel = try c.fixed(name: "glass", anchor: gray(32)).on(surface: rail, opacity: 0.5)
+        let ink = try c.role(name: "lettering", anchor: gray(102), neutral: true)
+        let body = try ink.on(surface: page, contrast: .sc143TextDefault)
+        let tone = ColorToneCurve(stops: [
+            ColorToneStop(input: .swatch(color: gray(0)), desired: .swatch(color: gray(240))),
+            ColorToneStop(input: .swatch(color: gray(255)), desired: .swatch(color: gray(32)))
+        ])
+        let label = try ink.on(surface: panel.surface(), contrast: .sc143TextDefault, tone: tone)
+        try c.separate(left: body, right: label, minimum: 0.05, maximum: 2)
+        let program = try c.compile(outputs: [panel, body, label, label])
+        let light = try program.resolve(surfaces: day)
+        let dark = try program.resolve(surfaces: night)
+        XCTAssertEqual(light.state(), "ready")
+        XCTAssertEqual(dark.state(), "ready")
+        XCTAssertEqual(try light.paint(application: panel)?.opacity, 0.5)
+        XCTAssertEqual(light.snapshot().outputCount(), 3)
+        let firstBody = try XCTUnwrap(light.paint(application: body))
+        let firstLabel = try XCTUnwrap(light.paint(application: label))
+        let nextBody = try XCTUnwrap(dark.paint(application: body))
+        XCTAssertNotEqual(firstBody.rgb, firstLabel.rgb)
+        XCTAssertNotEqual(firstBody.rgb, nextBody.rgb)
+        XCTAssertEqual(try light.paint(application: body), firstBody)
+    }
+}
