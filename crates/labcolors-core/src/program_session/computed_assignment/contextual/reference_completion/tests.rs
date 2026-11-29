@@ -1942,27 +1942,47 @@ fn local_tone_reuses_only_certified_evidence_for_the_actual_ground() -> Result<(
         vec![[0.0, 0.1], [0.5, 0.9], [1.0, 0.2]],
     )
     .map_err(fixture_error)?;
-    let resolve = |tone: &mut LocalToneV1, precision, light: f64, visits: &mut usize| {
-        tone.preferred_lightness::<Wcag22Srgb8V1>(precision, Some(&curve), || {
-            *visits += 1;
-            CertifiedScalarV1::exact(light)
-        })
-        .map(|value| value.bounds())
-        .map_err(fixture_error)
-    };
+    let resolve =
+        |tone: &mut LocalToneV1, precision, light: CertifiedScalarV1, visits: &mut usize| {
+            tone.preferred_lightness::<Wcag22Srgb8V1>(precision, Some(&curve), || {
+                *visits += 1;
+                Ok(light)
+            })
+            .map(|value| value.bounds())
+            .map_err(fixture_error)
+        };
     let mut fixed = LocalToneV1::IndependentBackdrop(None);
     let mut visits = 0;
-    let first = resolve(&mut fixed, Screened, 0.25, &mut visits)?;
-    assert_eq!(resolve(&mut fixed, Screened, 0.25, &mut visits)?, first);
+    let screened_ground = CertifiedRgbV1::from_encoded_bounds([40.0; 3], [42.0; 3])
+        .and_then(CertifiedRgbV1::oklab)
+        .map_err(fixture_error)?[0];
+    let refined_ground = CertifiedRgbV1::from_encoded([41.0; 3])
+        .and_then(CertifiedRgbV1::oklab)
+        .map_err(fixture_error)?[0];
+    let first = resolve(&mut fixed, Screened, screened_ground, &mut visits)?;
+    assert_eq!(
+        resolve(&mut fixed, Screened, screened_ground, &mut visits)?,
+        first
+    );
     assert_eq!(visits, 1);
-    let refined = resolve(&mut fixed, Refined, 0.25, &mut visits)?;
-    assert_eq!(resolve(&mut fixed, Screened, 0.25, &mut visits)?, refined);
+    let refined = refined_ground
+        .map_tone(&curve)
+        .map_err(fixture_error)?
+        .bounds();
+    assert!(first[0] < refined[0] && refined[1] < first[1]);
+    assert_eq!(
+        resolve(&mut fixed, Refined, refined_ground, &mut visits)?,
+        refined
+    );
+    assert_eq!(
+        resolve(&mut fixed, Screened, screened_ground, &mut visits)?,
+        refined
+    );
     assert_eq!(visits, 2);
     let mut parent = LocalToneV1::TupleBackdrop(None);
     for light in [0.25, 0.75, 0.75, 0.5, 0.25] {
-        let expected = CertifiedScalarV1::exact(light)
-            .and_then(|v| v.map_tone(&curve))
-            .map_err(fixture_error)?;
+        let light = CertifiedScalarV1::exact(light).map_err(fixture_error)?;
+        let expected = light.map_tone(&curve).map_err(fixture_error)?;
         assert_eq!(
             resolve(&mut parent, Screened, light, &mut visits)?,
             expected.bounds()
