@@ -859,6 +859,7 @@ fn shared_paint_preserves_a_feasible_neutral_and_allows_compensation() -> Result
                 background,
                 neutral,
                 [neutral_boundary(background); 3],
+                None,
             ));
         }
     }
@@ -872,8 +873,22 @@ fn shared_paint_preserves_a_feasible_neutral_and_allows_compensation() -> Result
         0,
         cube([63, 159, 159], [65, 161, 161]),
         [64, 160, 160],
+        None,
     ));
-    for (anchor, primary_bg, alpha, other_bg, domain, expected) in cases {
+    // One unit of red offsets the reddish-channel deficit of the primary
+    // backdrop. Only a fully opaque repeat exposes the material itself.
+    for repeat in [0.0, 0.5, 1.0_f64.next_down(), 1.0] {
+        cases.push((
+            64,
+            [128, 129, 129],
+            0.5,
+            0,
+            cube([0; 3], [2; 3]),
+            if repeat == 1.0 { [1; 3] } else { [1, 0, 0] },
+            Some(repeat),
+        ));
+    }
+    for (anchor, primary_bg, alpha, other_bg, domain, expected, repeat) in cases {
         let mut p = program(
             target(10, anchor, 0, 255, 0),
             Wcag22CriterionV1::Sc143TextDefault,
@@ -913,6 +928,18 @@ fn shared_paint_preserves_a_feasible_neutral_and_allows_compensation() -> Result
             CompositionProfile::EncodedSrgb8SourceOverV1,
             p.occurrences[0].context,
         ));
+        if let Some(alpha) = repeat {
+            let input = OpacityInputId::new(2);
+            let material = PaintId::new(23);
+            p.opacities.push(OpacityInput::new(input, alpha));
+            p.paints.push(Paint::Opacity {
+                id: material,
+                source: PaintId::new(3),
+                opacity: input,
+            });
+            p.occurrences[0].subject = material;
+            p.constraints = ConstraintSet::new(vec![], vec![]);
+        }
         let compiled = compile(p, 4096, false);
         let mut session = compiled
             .instantiate(ObservationStreamId::new(8))

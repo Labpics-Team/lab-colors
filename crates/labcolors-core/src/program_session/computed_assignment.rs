@@ -449,18 +449,26 @@ struct CompiledComputedTargetV1 {
     effective_anchor: Srgb8,
     reference_backdrop: Option<Srgb8>,
     independent_backdrop: bool,
-    reapplications: Vec<ReappliedPaintV1>,
+    shared_paint: SharedPaintExposureV1,
     appearance: Option<CompiledOccurrenceSlotV1>,
     appearance_inputs: Box<[usize]>,
     tone_input: Option<ToneSourceV1<usize>>,
     opaque: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ReappliedPaintV1 {
-    primary: CompiledPaintSlotV1,
-    repeat: CompiledPaintSlotV1,
-    same_backdrop: bool,
+#[derive(PartialEq, Eq)]
+enum SharedPaintExposureV1 {
+    Opaque,
+    Observed(Vec<CompiledPaintSlotV1>),
+}
+
+impl SharedPaintExposureV1 {
+    fn observed(&self) -> &[CompiledPaintSlotV1] {
+        match self {
+            Self::Opaque => &[],
+            Self::Observed(slots) => slots,
+        }
+    }
 }
 
 struct SourceCharacterV1 {
@@ -575,7 +583,8 @@ impl CompiledComputedTargetV1 {
     }
 
     fn shared_chromatic_family(&self) -> Option<ColorIdentityDomainV1> {
-        if self.reapplications.is_empty() {
+        if matches!(&self.shared_paint, SharedPaintExposureV1::Observed(slots) if slots.is_empty())
+        {
             return None;
         }
         Some(
@@ -1144,7 +1153,7 @@ pub(super) fn compile_selection(
             effective_anchor: declaration.anchor,
             reference_backdrop: None,
             independent_backdrop: false,
-            reapplications: Vec::new(),
+            shared_paint: SharedPaintExposureV1::Observed(Vec::new()),
             appearance_inputs: Box::new([]),
             source_anchor_lab,
             character,

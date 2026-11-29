@@ -10,7 +10,7 @@ fn same_intent(a: &CompiledComputedTargetV1, b: &CompiledComputedTargetV1) -> bo
     let a_decl = &a.declaration;
     let b_decl = &b.declaration;
     a_decl.domain == b_decl.domain
-        && a.reapplications == b.reapplications
+        && a.shared_paint == b.shared_paint
         && a_decl.anchor == b_decl.anchor
         && a_decl.max_delta_bits == b_decl.max_delta_bits
         && a_decl.reference_appearance == b_decl.reference_appearance
@@ -34,7 +34,7 @@ fn own_occurrence<E: ProgramConstraintEvaluatorSetV1>(
     (program.targets[index.occurrence_target(occurrence)].id == target.id).then_some(occurrence)
 }
 
-pub(super) fn same_backdrop(a: Surface, b: Surface) -> bool {
+fn same_backdrop(a: Surface, b: Surface) -> bool {
     match (a, b) {
         (Surface::Input { input: a, .. }, Surface::Input { input: b, .. }) => a == b,
         (
@@ -45,7 +45,7 @@ pub(super) fn same_backdrop(a: Surface, b: Surface) -> bool {
     }
 }
 
-pub(super) fn same_paint_operations<E: ProgramConstraintEvaluatorSetV1>(
+fn same_paint_operations<E: ProgramConstraintEvaluatorSetV1>(
     program: &Program<E>,
     index: &IndexedProgramDependenciesV1,
     mut a: usize,

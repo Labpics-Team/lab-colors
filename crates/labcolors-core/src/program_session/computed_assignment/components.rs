@@ -59,6 +59,7 @@ fn physical_cone<Invocation>(
 struct LayerDependencies {
     source: bool,
     backdrop: bool,
+    can_be_opaque: bool,
 }
 
 struct VisibleDependenciesV1 {
@@ -85,7 +86,7 @@ impl VisibleDependenciesV1 {
             values.try_reserve_exact(program.occurrences.len()).map_err(|_| ProgramCompileError::ResourceExhausted)?;
             for occurrence in &program.occurrences {
                 let alpha = evaluation.paint(occurrence.subject).ok_or(ProgramCompileError::InternalInvariant)?.opacity().value();
-                values.push(LayerDependencies { source: alpha > 0.0, backdrop: alpha < 1.0 });
+                values.push(LayerDependencies { source: alpha > 0.0, backdrop: alpha < 1.0, can_be_opaque: alpha == 1.0 });
             }
             Ok(values)
         };
@@ -105,6 +106,7 @@ impl VisibleDependenciesV1 {
             let maximum = at(crate::composition::AdmittedOpacityV1::OPAQUE)?;
             for (lo, hi) in minimum.iter_mut().zip(maximum) {
                 lo.source = hi.source;
+                lo.can_be_opaque = hi.can_be_opaque;
             }
             minimum
         } else {
@@ -416,10 +418,10 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     }
     let mut marked = FactorTargetsV1::new(program.targets.len())?;
     let mut visible = VisibleDependenciesV1::new(program, graph, bindings)?;
-    // A distinct application may expose the very same RGB even when the
-    // primary one transmits its backdrop. Aliases add no occurrences.
+    // An opaque reapplication exposes the pigment independently of every
+    // backdrop. At any lower opacity the composite can still need compensation.
     for (occurrence, layer) in visible.layers.iter().enumerate() {
-        if !layer.source {
+        if !layer.can_be_opaque {
             continue;
         }
         let Some(local) = selected[index.occurrence_target(occurrence)] else {
@@ -442,34 +444,17 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         {
             continue;
         }
-        let same_backdrop = point_equivalence::same_backdrop(
-            program.surfaces[index.occurrence_surfaces[own]],
-            program.surfaces[index.occurrence_surfaces[occurrence]],
-        );
-        if same_backdrop
-            && point_equivalence::same_paint_operations(
-                program,
-                index,
-                index.occurrence_paints[own],
-                index.occurrence_paints[occurrence],
-            )
-        {
-            continue;
+        if !layer.backdrop {
+            target.shared_paint = SharedPaintExposureV1::Opaque;
+        } else if let SharedPaintExposureV1::Observed(slots) = &mut target.shared_paint {
+            let slot = graph
+                .bind_paint(program.occurrences[occurrence].subject)
+                .ok_or(ProgramCompileError::InternalInvariant)?;
+            slots
+                .try_reserve(1)
+                .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+            slots.push(slot);
         }
-        let slot = |i: usize| {
-            graph
-                .bind_paint(program.occurrences[i].subject)
-                .ok_or(ProgramCompileError::InternalInvariant)
-        };
-        target
-            .reapplications
-            .try_reserve(1)
-            .map_err(|_| ProgramCompileError::ResourceExhausted)?;
-        target.reapplications.push(ReappliedPaintV1 {
-            primary: slot(own)?,
-            repeat: slot(occurrence)?,
-            same_backdrop,
-        });
     }
     for target in &mut selection.targets {
         if let Some(appearance) = target
@@ -1000,7 +985,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     }) {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
-            b"labcolors.shared-paint.chromatic-family.v1\0",
+            b"labcolors.shared-paint.opaque-chromatic-family.v1\0",
         );
     }
     Ok(())
@@ -1377,7 +1362,7 @@ fn exposed_shared_paints<E: ProgramConstraintEvaluatorSetV1>(
     if selection
         .targets
         .iter()
-        .all(|target| target.reapplications.is_empty())
+        .all(|target| target.shared_paint.observed().is_empty())
     {
         return Ok(Vec::new());
     }
@@ -1394,14 +1379,12 @@ fn exposed_shared_paints<E: ProgramConstraintEvaluatorSetV1>(
     let mut exposed = buffer(selection.targets.len(), false)
         .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
     for (active, target) in exposed.iter_mut().zip(&selection.targets) {
-        for usage in &target.reapplications {
-            let opacity = |slot| {
-                paints
-                    .paint_opacity(slot)
-                    .ok_or(ProgramSessionEvaluationError::InternalInvariant)
-            };
-            let repeat = opacity(usage.repeat)?;
-            if repeat.value() > 0.0 && (!usage.same_backdrop || repeat != opacity(usage.primary)?) {
+        for &slot in target.shared_paint.observed() {
+            if paints
+                .paint_opacity(slot)
+                .ok_or(ProgramSessionEvaluationError::InternalInvariant)?
+                == crate::composition::AdmittedOpacityV1::OPAQUE
+            {
                 *active = true;
                 break;
             }
