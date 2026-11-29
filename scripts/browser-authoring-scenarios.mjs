@@ -1,11 +1,12 @@
 import { verifyRasterRestoration } from "./browser-raster-reference.mjs";
+import { verifyObservedPixels } from "./browser-observed-pixels.mjs";
 
 const NONCE = "Y29sb3JzLWF1dGhvcmluZy1wcm9vZg==";
 const CHECKS = {
   ownership: ["independent-modules", "independent-roots", "independent-dispose",
     "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery"],
   csp: ["csp-refusal"],
-  nonce: ["nonce-acceptance", "field-preview", "positioned-preview", "preview-solid-update", "raster-reference"],
+  nonce: ["nonce-acceptance", "field-preview", "positioned-preview", "preview-solid-update", "raster-reference", "observed-pixels"],
 };
 
 /** The same installed tarball is served under two complete module URL trees. */
@@ -25,13 +26,13 @@ export function authoringBrowserCases(browserCleanup) {
     scenario(origin) {
       return `const done=arguments[arguments.length-1];
         const browserCleanup=${browserCleanup.toString()};
-        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()})
+        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()})
           .then(proof=>done({proof}),error=>done({proof:browserCleanup(error,[])}));`;
     },
   }));
 }
 
-async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster) {
+async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels) {
   const resources = [];
   const evidence = { acquired: [], released: [], readback: {} };
   const result = { mode, checks: [] };
@@ -144,6 +145,8 @@ async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRast
         && computed.backgroundColor === "rgb(255, 255, 255)", read(second));
       const raster = await verifyRaster(api);
       check("raster-reference", raster.restored === "restored", raster);
+      const pixels = await verifyPixels(api, host, nonce);
+      check("observed-pixels", pixels.scope === "observed-pixels", pixels);
     }
   } catch (error) { primary = error; }
   const outcome = cleanup(primary, resources.toReversed());

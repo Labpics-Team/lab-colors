@@ -2807,6 +2807,15 @@ pub(crate) struct VerifiedOutputV1<'a> {
 }
 
 impl<'a> VerifiedOutputV1<'a> {
+    pub(crate) fn pixel_report_cache(
+        self,
+    ) -> Option<&'a std::sync::OnceLock<crate::program_wire::ProgramAssessmentReportV1>> {
+        match self.inner {
+            ProgramVerifiedOutcomeV1::Computed(value) => value.pixel_report_cache(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn selection_components(
         self,
     ) -> Option<&'a std::sync::Arc<[crate::program_wire::ProgramSelectionComponentV1]>> {
@@ -3024,6 +3033,12 @@ pub(crate) struct ObservationV1<'a> {
 }
 
 impl<'a> ObservationV1<'a> {
+    pub(crate) fn pixel_capture(
+        self,
+    ) -> Option<&'a crate::shared::Shared<crate::observation::pixels::PixelCapture>> {
+        self.inner.pixel_capture()
+    }
+
     /// Возвращает направленный descriptor и точные области координаты для
     /// объявленного поля; конечное наблюдение не имеет такого descriptor.
     pub(crate) fn declared_field(self) -> Option<crate::observation::DeclaredFieldViewV1<'a>> {

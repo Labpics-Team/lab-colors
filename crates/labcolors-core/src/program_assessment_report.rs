@@ -306,12 +306,17 @@ pub struct ProgramAssessmentReportV1 {
     content_identity: [u8; 32],
     stream_id: u32,
     revision: u64,
+    measurements: std::sync::Arc<ProgramAssessmentMeasurementsV1>,
+    cleanliness: ProgramCleanlinessAssessmentV1,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ProgramAssessmentMeasurementsV1 {
     scenario_provenance: Vec<ProgramScenarioProvenanceV1>,
     cells: Vec<ProgramAssessmentCellV1>,
     tonal_hierarchy: Vec<ProgramTonalHierarchyPairV1>,
     reference_selections: Option<std::sync::Arc<[ProgramReferenceSelectionV1]>>,
     selection_components: Option<std::sync::Arc<[ProgramSelectionComponentV1]>>,
-    cleanliness: ProgramCleanlinessAssessmentV1,
 }
 
 impl ProgramAssessmentReportV1 {
@@ -319,17 +324,23 @@ impl ProgramAssessmentReportV1 {
     /// inference from reference declarations or currently emitted values.
     #[must_use]
     pub fn selection_components(&self) -> &[ProgramSelectionComponentV1] {
-        self.selection_components.as_deref().unwrap_or(&[])
+        self.measurements
+            .selection_components
+            .as_deref()
+            .unwrap_or(&[])
     }
 
     #[must_use]
     pub fn reference_selections(&self) -> &[ProgramReferenceSelectionV1] {
-        self.reference_selections.as_deref().unwrap_or(&[])
+        self.measurements
+            .reference_selections
+            .as_deref()
+            .unwrap_or(&[])
     }
     /// Measured adjacent pairs from the same final physical recheck.
     #[must_use]
     pub fn tonal_hierarchy(&self) -> &[ProgramTonalHierarchyPairV1] {
-        &self.tonal_hierarchy
+        &self.measurements.tonal_hierarchy
     }
     #[must_use]
     pub const fn content_identity(&self) -> [u8; 32] {
@@ -348,12 +359,12 @@ impl ProgramAssessmentReportV1 {
 
     #[must_use]
     pub fn scenario_provenance(&self) -> &[ProgramScenarioProvenanceV1] {
-        &self.scenario_provenance
+        &self.measurements.scenario_provenance
     }
 
     #[must_use]
     pub fn cells(&self) -> &[ProgramAssessmentCellV1] {
-        &self.cells
+        &self.measurements.cells
     }
 
     /// Сводка тех же конечных оценок, без повторного обхода или классификации.
@@ -401,6 +412,12 @@ impl ProgramAssessmentReportScratchV1 {
         verified: VerifiedOutputV1<'_>,
     ) -> ProgramAssessmentReportV1 {
         let observation = verified.observation();
+        if let Some(previous) = verified.pixel_report_cache().and_then(|cache| cache.get()) {
+            return ProgramAssessmentReportV1 {
+                revision: observation.revision(),
+                ..previous.clone()
+            };
+        }
         for (case_index, case) in observation.physical_cases().enumerate() {
             self.scenario_provenance
                 .extend(
@@ -463,17 +480,23 @@ impl ProgramAssessmentReportScratchV1 {
                 assessment,
             }
         }));
-        ProgramAssessmentReportV1 {
+        let report = ProgramAssessmentReportV1 {
             content_identity: *verified.content_identity().as_bytes(),
             stream_id: observation.stream().value(),
             revision: observation.revision(),
-            scenario_provenance: std::mem::take(&mut self.scenario_provenance),
-            cells: std::mem::take(&mut self.cells),
-            tonal_hierarchy: std::mem::take(&mut self.tonal_hierarchy),
-            reference_selections: verified.reference_selections().cloned(),
-            selection_components: verified.selection_components().cloned(),
+            measurements: std::sync::Arc::new(ProgramAssessmentMeasurementsV1 {
+                scenario_provenance: std::mem::take(&mut self.scenario_provenance),
+                cells: std::mem::take(&mut self.cells),
+                tonal_hierarchy: std::mem::take(&mut self.tonal_hierarchy),
+                reference_selections: verified.reference_selections().cloned(),
+                selection_components: verified.selection_components().cloned(),
+            }),
             cleanliness,
+        };
+        if let Some(cache) = verified.pixel_report_cache() {
+            let _ = cache.set(report.clone());
         }
+        report
     }
 }
 

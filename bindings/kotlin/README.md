@@ -78,6 +78,28 @@ c.compile(listOf(title)).use { program ->
 Для конкретной надписи вызовите `frame.violations(title)`. При потере наблюдения
 `frame.missingInputs()` содержит имена отсутствующих поверхностей.
 
+### Сравнить две текстуры в одном кадре
+
+Снимите обе видимые подложки в одной системе координат устройства, с одинаковой
+пиксельной фазой. Зарегистрируйте их на одной сетке. В примере `leftRgba` и
+`rightRgba` содержат построчные непрозрачные пиксели RGBA8 sRGB этого прямоугольника.
+
+```kotlin
+val grid = ColorPixelGrid(x, y, width, height)
+val planes = mapOf("left" to grid.rgba8(leftRgba), "right" to grid.rgba8(rightRgba))
+program.resolvePixels(planes).use { frame ->
+    frame.paint(label)?.let { drawLabel(it) }
+    for (issue in frame.pixelViolations(label)) issue.pixel?.let { highlight(it.x, it.y) }
+}
+```
+
+Для однотонных подложек передайте дополнительную карту `surfaces`. При
+управляемой замене используйте `resolvePixelsWith(planes, host)`. Установщик
+принимает краски вместе с подготовленным кадром. `observedPixelRegion()`
+возвращает проверенный набор дискретных мест. Координата в нарушении указывает
+на первое наблюдавшееся место этого сочетания цветов. Новая позиция, фаза
+или кадр требуют актуальных наблюдений.
+
 ## Работать с явной wire-программой
 
 ```kotlin

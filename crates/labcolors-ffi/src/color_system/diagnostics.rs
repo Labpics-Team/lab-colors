@@ -167,11 +167,12 @@ impl CompiledApplications {
         }))
     }
 
-    pub(super) fn violations(
+    pub(super) fn violations<T>(
         &self,
         diagnostics: Option<&core::ProgramDiagnosticsV1>,
         application: Option<&ColorUse>,
-    ) -> Result<Vec<ColorViolation>> {
+        map: impl Fn(usize, ColorViolation) -> T,
+    ) -> Result<Vec<T>> {
         if let Some(application) = application {
             if !Arc::ptr_eq(&self.identity, &application.identity) {
                 return Err(LabColorsError::new("color_foreign_reference", "violations"));
@@ -185,7 +186,12 @@ impl CompiledApplications {
             .and_then(|d| d.witness())
             .into_iter()
             .flat_map(|w| w.violations())
-            .filter_map(|&v| self.describe(v, filter).transpose())
+            .enumerate()
+            .filter_map(|(index, &violation)| {
+                self.describe(violation, filter)
+                    .transpose()
+                    .map(|result| result.map(|v| map(index, v)))
+            })
             .collect()
     }
 }

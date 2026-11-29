@@ -4,9 +4,11 @@
 //! The F2 Session is the sole production owner of the current payload and the
 //! only code allowed to bind an admitted observation to evaluator evidence.
 
+pub(crate) mod pixels;
 use crate::shared::Shared;
 use core::cmp::Ordering;
 use core::ops::{Index, Range};
+use pixels::PixelCapture;
 use std::iter::FusedIterator;
 use std::num::NonZeroUsize;
 
@@ -249,6 +251,11 @@ pub(crate) struct ObservationUpdateInput {
 /// value per compiled schema ordinal; no port IDs, transport words, or
 /// intermediate keyed binding collections enter Core admission.
 pub(crate) trait SchemaOrderedScenarioSourceV1 {
+    /// Registered input has its own physical identity and a checked finite projection.
+    fn pixel_capture(&self) -> Option<(&Shared<PixelCapture>, bool)> {
+        None
+    }
+
     fn scenario_count(&self) -> usize;
     fn scenario_id(&self, scenario_index: usize) -> ScenarioId;
     fn value_count(&self, scenario_index: usize) -> usize;
@@ -313,6 +320,7 @@ impl ObservationSchemaMismatchV1 {
 /// лежат в плоских буферах.
 #[derive(Debug, PartialEq, Eq)]
 struct ObservedScenarioSet {
+    pixel_capture: Option<Shared<PixelCapture>>,
     cases: Vec<PhysicalScenario>,
     values: Vec<ColorSignal>,
     provenance: Vec<ScenarioId>,
@@ -321,6 +329,7 @@ struct ObservedScenarioSet {
 impl ObservedScenarioSet {
     const fn empty() -> Self {
         Self {
+            pixel_capture: None,
             cases: Vec::new(),
             values: Vec::new(),
             provenance: Vec::new(),
@@ -598,6 +607,14 @@ impl RevisionBoundObservationV1 {
         }
     }
 
+    pub(crate) fn pixel_capture(&self) -> Option<&Shared<PixelCapture>> {
+        self.backing.set()?.pixel_capture.as_ref()
+    }
+
+    pub(crate) fn shares_observation_backing(&self, other: &Self) -> bool {
+        self.stream == other.stream && Shared::ptr_eq(&self.backing, &other.backing)
+    }
+
     pub(crate) fn validate_surface_schema(
         &self,
         expected: &[SurfaceInputPortId],
@@ -638,10 +655,9 @@ impl RevisionBoundObservationV1 {
         scenarios: &[ScenarioInput],
     ) -> bool {
         self.backing.schema() == schema
-            && self
-                .backing
-                .set()
-                .is_some_and(|set| canonical_input_matches_set(set, scenarios))
+            && self.backing.set().is_some_and(|set| {
+                set.pixel_capture.is_none() && canonical_input_matches_set(set, scenarios)
+            })
     }
 
     fn has_schema_ordered_input<Source: SchemaOrderedScenarioSourceV1 + ?Sized>(
@@ -652,7 +668,8 @@ impl RevisionBoundObservationV1 {
     ) -> bool {
         self.backing.schema() == schema
             && self.backing.set().is_some_and(|set| {
-                schema_ordered_input_matches_set(set, source, order, schema.as_slice().len())
+                set.pixel_capture.is_none()
+                    && schema_ordered_input_matches_set(set, source, order, schema.as_slice().len())
             })
     }
 
@@ -965,6 +982,7 @@ pub(crate) fn prepare_observation<'owner, Owner: ObservationOwnerV1>(
             }
 
             let backing = arenas.materialize_into(|set| {
+                set.pixel_capture = None;
                 materialize_scenarios_into(set, schema.as_slice(), scenarios)
             })?;
             Ok(PreparedObservationUpdateV1::Observed(PreparedObservedV1 {
@@ -1002,6 +1020,47 @@ pub(crate) fn prepare_schema_ordered_observation<
 ) -> Result<PreparedObservationUpdateV1<'owner, Owner>, ObservationError> {
     if !arenas.shares_schema_backing_with(schema) {
         return Err(ObservationError::InternalInvariant);
+    }
+    if let Some((capture, share_verified)) = source.pixel_capture() {
+        let head = owner.observation_head();
+        if let Some(current) = head.revision() {
+            if revision < current {
+                return Err(ObservationError::RevisionOutOfOrder {
+                    current,
+                    incoming: revision,
+                });
+            }
+            let matching = match head {
+                ObservationHeadViewV1::Observed(observation)
+                    if observation
+                        .pixel_capture()
+                        .is_some_and(|accepted| Shared::ptr_eq(capture, accepted)) =>
+                {
+                    Some(observation)
+                }
+                _ => None,
+            };
+            if revision == current {
+                return if matching.is_some() {
+                    Ok(PreparedObservationUpdateV1::Idempotent(
+                        PreparedIdempotentV1 { owner },
+                    ))
+                } else {
+                    Err(ObservationError::RevisionConflict { revision })
+                };
+            }
+            if let Some(observation) = matching.filter(|_| share_verified) {
+                let observation = RevisionBoundObservationV1 {
+                    stream,
+                    revision,
+                    backing: Shared::clone(&observation.backing),
+                };
+                return Ok(PreparedObservationUpdateV1::Observed(PreparedObservedV1 {
+                    owner,
+                    observation,
+                }));
+            }
+        }
     }
     let scenario_count = source.scenario_count();
     if scenario_count == 0 {
@@ -1069,6 +1128,7 @@ pub(crate) fn prepare_schema_ordered_observation<
     }
 
     let backing = arenas.materialize_into(|set| {
+        set.pixel_capture = source.pixel_capture().map(|(capture, _)| capture.clone());
         materialize_schema_ordered_scenarios_into(set, schema.as_slice(), source, order_scratch)
     })?;
     Ok(PreparedObservationUpdateV1::Observed(PreparedObservedV1 {

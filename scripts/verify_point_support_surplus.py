@@ -23,6 +23,7 @@ if not __debug__:
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POINT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/point_support.rs"
 OBSERVATION_SOURCE = REPO_ROOT / "crates/labcolors-core/src/observation.rs"
+PIXEL_CAPTURE_SOURCE = REPO_ROOT / "crates/labcolors-core/src/observation/pixels.rs"
 FIELD_CONTEXT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context.rs"
 FIELD_JOINT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context/joint.rs"
 FIELD_DISTINCT_GRID_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context/joint/distinct.rs"
@@ -99,6 +100,7 @@ EXPECTED_WOLFRAM_RESULT_SHA256 = (
 SOURCE_CONE_PATHS = (
     POINT_SOURCE,
     OBSERVATION_SOURCE,
+    PIXEL_CAPTURE_SOURCE,
     FIELD_CONTEXT_SOURCE,
     FIELD_JOINT_SOURCE,
     FIELD_DISTINCT_GRID_SOURCE,
@@ -193,6 +195,7 @@ def mutate_source(
 
 def source_mutations() -> tuple[tuple[Path, bytes, bytes], ...]:
     return (
+        (PIXEL_CAPTURE_SOURCE, b"color_at(bytes, self.capture.first_pixels[row])", b"color_at(bytes, 0)"),
         (POINT_SOURCE, b"matches!(self.decision, PointSupportStabilityDecisionV1::NotRetained)", b"false"),
         (POINT_SOURCE, b"matches!(self, Self::RequiredFailure(_))", b"false"),
         (POINT_SOURCE, b"matches!(self, Self::Failure(_))", b"false"),

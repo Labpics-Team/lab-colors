@@ -1852,10 +1852,17 @@ pub(super) fn prepare_point_anchors<E: ProgramConstraintEvaluatorSetV1>(
 
 pub(crate) struct ComputedVerifiedV1<Evaluation: ProgramConstraintEvaluatorSetV1> {
     pub(super) identity: ComputedIdentityV1,
+    execution_profile: [u8; 32],
     pub(super) observation: RevisionBoundObservationV1,
+    pub(super) proof: crate::shared::Shared<ComputedProofV1<Evaluation>>,
+}
+
+/// Exact evidence of one physical input, assignment and execution profile.
+/// Several admitted revisions may share this proof and its evaluation arena.
+pub(crate) struct ComputedProofV1<Evaluation: ProgramConstraintEvaluatorSetV1> {
+    pub(super) pixel_report: std::sync::OnceLock<crate::program_wire::ProgramAssessmentReportV1>,
     values: Box<[Srgb8]>,
     search: SearchEvidenceV1,
-    execution_profile: [u8; 32],
     reference_selections:
         Option<std::sync::Arc<[crate::program_wire::ProgramReferenceSelectionV1]>>,
     components: std::sync::Arc<[components::VerifiedComponentV1]>,
@@ -1863,7 +1870,19 @@ pub(crate) struct ComputedVerifiedV1<Evaluation: ProgramConstraintEvaluatorSetV1
     pub(super) arena: ProgramEvaluationArenaLeaseV1<Evaluation>,
 }
 
+impl<E: ProgramConstraintEvaluatorSetV1> std::ops::Deref for ComputedVerifiedV1<E> {
+    type Target = ComputedProofV1<E>;
+    fn deref(&self) -> &Self::Target {
+        &self.proof
+    }
+}
+
 impl<Evaluation: ProgramConstraintEvaluatorSetV1> ComputedVerifiedV1<Evaluation> {
+    pub(crate) fn pixel_report_cache(
+        &self,
+    ) -> Option<&std::sync::OnceLock<crate::program_wire::ProgramAssessmentReportV1>> {
+        self.observation.pixel_capture().map(|_| &self.pixel_report)
+    }
     pub(crate) fn selection_components(&self) -> &Arc<[ProgramSelectionComponentV1]> {
         &self.selection_components
     }
@@ -1916,6 +1935,22 @@ where
     else {
         return Err(ProgramSessionEvaluationError::InternalInvariant);
     };
+    if let Some(accepted) = previous.filter(|accepted| {
+        accepted.identity == identity
+            && accepted.execution_profile == selection.execution_profile
+            && accepted
+                .observation
+                .shares_observation_backing(&observation)
+    }) {
+        return Ok(SessionDecision::Verified(
+            ProgramVerifiedOutcomeV1::Computed(ComputedVerifiedV1 {
+                identity,
+                execution_profile: selection.execution_profile,
+                observation,
+                proof: accepted.proof.clone(),
+            }),
+        ));
+    }
     let mut arena = plan
         .evaluation_arenas
         .guard(observation.arena_slot())
@@ -2040,12 +2075,15 @@ where
                     identity,
                     execution_profile: selection.execution_profile,
                     observation,
-                    values,
-                    search: selected.evidence,
-                    reference_selections: selected.reference_selections,
-                    components,
-                    selection_components: selection.selection_components.clone(),
-                    arena: arena.into_lease(),
+                    proof: crate::shared::Shared::new(ComputedProofV1 {
+                        pixel_report: std::sync::OnceLock::new(),
+                        values,
+                        search: selected.evidence,
+                        reference_selections: selected.reference_selections,
+                        components,
+                        selection_components: selection.selection_components.clone(),
+                        arena: arena.into_lease(),
+                    }),
                 }),
             ))
         }

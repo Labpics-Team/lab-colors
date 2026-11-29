@@ -61,8 +61,40 @@ export interface ResolvedColorLinearSrgb8Field {
   readonly stops: readonly Readonly<{at: number; color: readonly [number, number, number]}>[];
 }
 
-export type ResolvedColorContext = Readonly<Record<string,
+/** Прямоугольник в целых координатах пикселей устройства. Начало может быть отрицательным. */
+export interface ColorPixelRegion {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface ColorPixelSurface {
+  readonly [colorHandle]: "pixel-surface";
+  readonly kind: "observed-pixels";
+  readonly region: ColorPixelRegion;
+}
+
+export interface ColorPixelGrid {
+  readonly region: ColorPixelRegion;
+  /** Сохраняет плоскость encoded sRGB RGBA8 в порядке строк. Все пиксели должны быть непрозрачными. */
+  surface(source: ImageData | Uint8Array | Uint8ClampedArray): ColorPixelSurface;
+}
+
+/** Совместная регистрация входов в одной системе координат. По умолчанию начало (0, 0). */
+export function pixelGrid(region: Pick<ColorPixelRegion, "width" | "height"> & Partial<Pick<ColorPixelRegion, "x" | "y">>): ColorPixelGrid;
+
+type ResolvedFieldContext = Readonly<Record<string,
   readonly [number, number, number] | ResolvedColorAffineSrgb8Field | ResolvedColorLinearSrgb8Field>>;
+type ResolvedPixelContext = Readonly<Record<string, readonly [number, number, number] | ColorPixelSurface>>;
+export type ResolvedColorContext = ResolvedFieldContext | ResolvedPixelContext;
+
+type ObservedPixelScope = Readonly<{
+  scope: "observed-pixels";
+  region: ColorPixelRegion;
+  rendering: "unknown";
+  context: ResolvedPixelContext;
+}>;
 
 /** Адрес в исходном сегменте именованного входа. */
 export interface ColorGradientEvent {
@@ -204,12 +236,20 @@ type FieldDiagnostic = Readonly<{
   fieldWitness?: NamedFieldWitness;
   fieldWitnesses?: never;
   sharedRegion?: never;
+  pixelWitness?: never;
 }> | Readonly<{
   fieldWitness?: never;
+  pixelWitness?: never;
   /** Input colors at one shared coordinate in the failing case. */
   fieldWitnesses: readonly NamedFieldWitness[];
   /** Точная общая позиция у полей с разными остановками. */
   sharedRegion?: ColorGradientRegion;
+}> | Readonly<{
+  fieldWitness?: never;
+  fieldWitnesses?: never;
+  sharedRegion?: never;
+  /** Первый пиксель с этим совместным набором входов, в зарегистрированных координатах. */
+  pixelWitness: Readonly<{x: number; y: number}>;
 }>;
 
 export type ColorDiagnostic =
@@ -256,12 +296,14 @@ export type ColorDiagnostic =
   | Readonly<{ kind: "stale-context"; revision: bigint }>;
 
 export type UnresolvedColorFrame =
-  | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[] }>
+  | Readonly<{ state: "conflict"; scope?: never; revision: bigint; diagnostics: readonly ColorDiagnostic[] }>
+  | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[] } & ObservedPixelScope>
   | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[];
-      context: ResolvedColorContext } & ColorFieldModelScope<"violated">>
-  | Readonly<{ state: "unresolved"; reason: "search-limit"; revision: bigint; diagnostics: readonly ColorDiagnostic[] }>
+      context: ResolvedFieldContext } & ColorFieldModelScope<"violated">>
+  | Readonly<{ state: "unresolved"; scope?: never; reason: "search-limit"; revision: bigint; diagnostics: readonly ColorDiagnostic[] }>
+  | Readonly<{ state: "unresolved"; reason: "search-limit"; revision: bigint; diagnostics: readonly ColorDiagnostic[] } & ObservedPixelScope>
   | Readonly<{ state: "unresolved"; reason: "search-limit"; revision: bigint; diagnostics: readonly ColorDiagnostic[];
-      context: ResolvedColorContext } & ColorFieldModelScope<"incomplete">>
+      context: ResolvedFieldContext } & ColorFieldModelScope<"incomplete">>
   | Readonly<{ state: "unknown"; revision: bigint; diagnostics: readonly ColorDiagnostic[]; context?: ResolvedColorContext }>
   | Readonly<{ state: "stale"; revision: bigint; diagnostics: readonly ColorDiagnostic[]; context?: ResolvedColorContext }>;
 
@@ -273,24 +315,33 @@ export type ModeledColorFrame<Name extends string = string> = Readonly<{
   cleanliness: ColorCleanlinessAssessment;
   reference: readonly ColorReferenceSelection[];
   selection: readonly ColorSelectionComponent[];
-  context: ResolvedColorContext;
+  context: ResolvedFieldContext;
   /** Целые входы для явного preview: affine поле сериализовано с `in srgb` от 0% до 100%. */
   contextCss: Readonly<Record<string, string>>;
   values: Readonly<Record<Name, ResolvedColor>>;
 } & ColorFieldModelScope<"complete">>;
 
+type ReadyColorFrame<Name extends string> = Readonly<{
+  state: "ready";
+  revision: bigint;
+  optimality: "exact" | "unfinished";
+  cleanliness: ColorCleanlinessAssessment;
+  /** Исходный вид и результат адаптации; пусто без reference и для fixed uses. */
+  reference: readonly ColorReferenceSelection[];
+  selection: readonly ColorSelectionComponent[];
+  values: Readonly<Record<Name, ResolvedColor>>;
+}>;
+
+type SolidColorFrame<Name extends string> = ReadyColorFrame<Name> & Readonly<{
+  scope?: never;
+  context: Readonly<Record<string, readonly [number, number, number]>>;
+}>;
+/** Условия выполнены на всех переданных пикселях области. */
+export type ObservedPixelColorFrame<Name extends string = string> = ReadyColorFrame<Name> & ObservedPixelScope;
+
 export type ColorResolution<Name extends string = string> =
-  | Readonly<{
-      state: "ready";
-      revision: bigint;
-      optimality: "exact" | "unfinished";
-      readonly cleanliness: ColorCleanlinessAssessment;
-      /** Исходный вид и результат адаптации; пусто без reference и для fixed uses. */
-      readonly reference: readonly ColorReferenceSelection[];
-      readonly selection: readonly ColorSelectionComponent[];
-      context: Readonly<Record<string, readonly [number, number, number]>>;
-      values: Readonly<Record<Name, ResolvedColor>>;
-    }>
+  | SolidColorFrame<Name>
+  | ObservedPixelColorFrame<Name>
   | ModeledColorFrame<Name>
   | UnresolvedColorFrame;
 
@@ -303,7 +354,7 @@ export type ColorViewUpdate<Name extends string = string, State extends Displaya
   | Readonly<{ state: "rejected"; proposed: UnresolvedColorFrame | ModeledColorFrame<Name> }>;
 
 /** Каждая выбираемая компонента и каждое условие могут читать несколько полей на одной координате с общими позициями остановок. */
-export type ColorContext = Readonly<Record<string, AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | null | undefined>>;
+export type ColorContext = Readonly<Record<string, AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | ColorPixelSurface | null | undefined>>;
 
 export interface ColorAttachOptions {
   /** Доверенный nonce приложения для принадлежащего view stylesheet при CSP. */
@@ -358,6 +409,7 @@ export interface ColorProgram<Name extends string = string> {
   readonly inputs: readonly string[];
   readonly outputs: readonly Name[];
   /** Явные данные контекста; поле возвращает modeled, недоступный результат не выдаёт старые outputs за свежие. */
+  resolve(surfaces: Readonly<Record<string, AuthoredColor | null | undefined>>): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
   resolve(surfaces: ColorContext): ColorResolution<Name>;
   /** Владеет CSS custom properties; modeled остаётся lastUpdate.proposed, автоматически не применяется. */
   attach(element: HTMLElement, surfaces?: ColorContext, options?: ColorAttachOptions): ColorView<Name>;
