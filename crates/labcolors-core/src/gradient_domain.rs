@@ -22,6 +22,9 @@
 use std::cmp::Ordering;
 use std::iter::FusedIterator;
 
+mod position;
+pub(crate) use position::GradientPosition;
+
 /// Точный рациональный адрес границы в общей нормированной координате сегмента.
 ///
 /// Координаты выдаёт разбиение; это не ограничение вещественной области поля.

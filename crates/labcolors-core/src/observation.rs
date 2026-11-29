@@ -785,7 +785,6 @@ pub(crate) enum ObservationError {
         expected: usize,
         actual: usize,
     },
-    FieldCoordinatePartitionUnsupported,
     DeclaredFieldInputOutOfBounds {
         input_index: usize,
         input_count: usize,

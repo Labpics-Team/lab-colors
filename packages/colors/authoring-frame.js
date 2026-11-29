@@ -124,7 +124,7 @@ export function updateColorField(runtime, revision, context, accept) {
     try {
       return accept === undefined ? runtime.updateCoordinateGradients(...args) : runtime.updateCoordinateGradientsWith(...args, accept);
     } catch (error) {
-      if (error?.code === "program_field_correlation_required") authoringError("context", "related gradients require a shared coordinate and matching stop positions", "color_unsupported_context");
+      if (error?.code === "program_field_correlation_required") authoringError("context", "related gradients require a shared coordinate", "color_unsupported_context");
       throw error;
     }
   }
@@ -184,8 +184,41 @@ function copyFieldAssessment(snapshot, context) {
   const reports = snapshot.fieldAssessments();
   if (reports.length !== context.fields.length) authoringError("resolution.field", "Core omitted a declared field", "color_core_contract");
   const fields = Object.freeze(context.fields.map((field, i) => copyInputField(reports[i], field)));
+  let sharedRegions;
+  if (reports.some(report => report.sharedRegions !== undefined)) {
+    const members = new Map(context.fields.map(field => [field.inputIndex, field]));
+    sharedRegions = Object.create(null);
+    for (const [i, report] of reports.entries()) {
+      if (report.sharedRegions !== undefined) {
+        const field = context.fields[i];
+        sharedRegions[field.descriptor.coordinate] = copySharedRegions(report, field, members);
+      }
+    }
+    Object.freeze(sharedRegions);
+  }
   const shared = reports.some(report => report.coordinateInputIndex !== report.inputIndex);
-  return Object.freeze({ fields, sourceModel: shared ? "coordinate-opaque-srgb8-fields-v1" : "independent-opaque-srgb8-fields-v1" });
+  return Object.freeze({ fields, ...(sharedRegions === undefined ? {} : { sharedRegions }), sourceModel: shared ? "coordinate-opaque-srgb8-fields-v1" : "independent-opaque-srgb8-fields-v1" });
+}
+
+function copySharedRegions(report, field, members) {
+  const invalid = () => authoringError("resolution.field", "Core returned an invalid shared gradient region", "color_core_contract");
+  if (field.descriptor.coordinate === undefined || report.coordinateInputIndex !== field.inputIndex ||
+      !Array.isArray(report.sharedRegions) || report.sharedRegions.length !== report.witnesses.length) invalid();
+  const event = (value) => {
+    const member = members.get(value?.inputIndex);
+    if (member === undefined || member.coordinateInputIndex !== field.inputIndex ||
+        !Number.isSafeInteger(value.segmentIndex) || value.segmentIndex < 0 ||
+        value.segmentIndex >= (member.descriptor.stops?.length ?? 2) - 1 ||
+        !Array.isArray(value.coordinate) || value.coordinate.length !== 2) invalid();
+    const [n, d] = value.coordinate;
+    if (!Number.isSafeInteger(n) || !Number.isSafeInteger(d) || d <= 0 || n < 0 || n > d) invalid();
+    return Object.freeze({ input: member.name, segmentIndex: value.segmentIndex, coordinate: Object.freeze([n, d]) });
+  };
+  return Object.freeze(report.sharedRegions.map(region => {
+    if (region?.kind === "at") return Object.freeze({ kind: "at", at: event(region.at) });
+    if (region?.kind === "between") return Object.freeze({ kind: "between", lower: event(region.lower), upper: event(region.upper) });
+    return invalid();
+  }));
 }
 
 function copyInputField(report, field) {
@@ -214,6 +247,7 @@ function copyInputField(report, field) {
 
 function fieldScope(field, model) {
   if (field?.fields) return { scope: "nominal-model", fields: field.fields,
+    ...(field.sharedRegions === undefined ? {} : { sharedRegions: field.sharedRegions }),
     coverage: Object.freeze({ model, rendering: "unknown", sourceModel: field.sourceModel }) };
   return field === undefined ? {} : { scope: "nominal-model", field,
     coverage: Object.freeze({ model, rendering: field.rendering, sourceModel: field.sourceModel }) };
@@ -338,10 +372,11 @@ function copyDiagnostics(snapshot, graph, field, pixelRegion) {
       if (witness === undefined) authoringError("resolution.diagnostics", "Core witness refers to an unknown field coordinate", "color_core_contract");
       const group = source.coordinate === undefined ? undefined : field.fields?.filter(entry => entry.coordinate === source.coordinate);
       if (group?.length > 1) {
-        coordinates = { fieldWitnesses: Object.freeze(group.map(entry => {
+        const sharedRegion = field.sharedRegions?.[source.coordinate]?.[caseIndex];
+        coordinates = { ...(sharedRegion === undefined ? {} : { sharedRegion }), fieldWitnesses: Object.freeze(group.map(entry => {
           const peer = entry.witnesses[caseIndex];
-          if (peer === undefined || peer.segmentIndex !== witness.segmentIndex ||
-              peer.coordinate[0] !== witness.coordinate[0] || peer.coordinate[1] !== witness.coordinate[1]) {
+          if (peer === undefined || (sharedRegion === undefined && (peer.segmentIndex !== witness.segmentIndex ||
+              peer.coordinate[0] !== witness.coordinate[0] || peer.coordinate[1] !== witness.coordinate[1]))) {
             authoringError("resolution.diagnostics", "Core returned inconsistent shared coordinates", "color_core_contract");
           }
           return Object.freeze({ input: entry.input, ...peer });

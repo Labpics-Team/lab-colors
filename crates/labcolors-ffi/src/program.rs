@@ -651,6 +651,23 @@ impl ProgramSnapshot {
         crate::program_reports::coordinate_field_assessments(self.inner.field_assessments())
     }
 
+    /// Joint region per physical case for an axis with different authored grids.
+    /// Use its first schema input. Other inputs and equal grids have no separate region list.
+    pub fn shared_gradient_regions(
+        &self,
+        coordinate_input_index: u32,
+    ) -> Result<Option<Vec<crate::ProgramGradientRegion>>, LabColorsError> {
+        self.inner
+            .field_assessments()
+            .iter()
+            .find(|field| {
+                field.input_index() == coordinate_input_index as usize
+                    && !field.shared_regions().is_empty()
+            })
+            .map(|field| crate::program_reports::shared_gradient_regions(field.shared_regions()))
+            .transpose()
+    }
+
     /// Scope and exact diagnostic coordinates for positive or negative model results.
     pub fn field_assessment(
         &self,

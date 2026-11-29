@@ -208,8 +208,8 @@ impl SchemaOrderedFieldSourceV1 for ProgramDeclaredFieldV1<'_> {
     }
 }
 
-/// An exact reachable coordinate for a canonical physical case in a report.
-/// It is a diagnostic witness, not the definition or extent of the field.
+/// A local coordinate that reproduces this field's nominal color. For a group
+/// with different stops, the common parameter is in the first field's shared regions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramFieldWitnessV1 {
     segment_index: usize,
@@ -248,6 +248,7 @@ pub struct ProgramFieldAssessmentV1 {
     stops: Box<[ProgramGradientStopV1]>,
     region_count: usize,
     witnesses: Vec<ProgramFieldWitnessV1>,
+    shared_regions: Vec<ProgramGradientRegionV1>,
 }
 
 impl ProgramFieldAssessmentV1 {
@@ -304,7 +305,14 @@ impl ProgramFieldAssessmentV1 {
         self.region_count
     }
 
-    /// One exact reachable coordinate per canonical case, in report order.
+    /// Exact shared point or open interval per case on an axis with unequal
+    /// stop grids. Only the first input of the axis stores these addresses.
+    /// When all grids agree, the local coordinates already identify a joint point.
+    pub fn shared_regions(&self) -> &[ProgramGradientRegionV1] {
+        &self.shared_regions
+    }
+
+    /// One coordinate per canonical case that reproduces this field's own color.
     pub fn witnesses(&self) -> &[ProgramFieldWitnessV1] {
         &self.witnesses
     }
@@ -354,6 +362,11 @@ fn copy_input_field(
         .try_reserve_exact(field.stops().len())
         .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
     stops.extend_from_slice(field.stops());
+    let mut shared_regions = Vec::new();
+    shared_regions
+        .try_reserve_exact(field.shared_regions().len())
+        .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+    shared_regions.extend_from_slice(field.shared_regions());
     Ok(ProgramFieldAssessmentV1 {
         varying_input: field.varying_input_index(),
         coordinate_input: field.coordinate_input_index(),
@@ -361,6 +374,7 @@ fn copy_input_field(
         stops: stops.into_boxed_slice(),
         region_count: field.cell_count(),
         witnesses,
+        shared_regions,
     })
 }
 

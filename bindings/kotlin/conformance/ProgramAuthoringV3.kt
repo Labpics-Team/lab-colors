@@ -126,6 +126,18 @@ private fun verifyVisiblePairComparesFinalColorsOnTheirOwnSurfaces() {
             check(group.size == 2)
             val witnesses = group.map { row -> row.field.witnesses[origin.caseIndex.toInt()].local }
             check(witnesses[0].numerator == witnesses[1].numerator && witnesses[0].denominator == witnesses[1].denominator)
+            check(it.sharedGradientRegions(0u) == null)
+        }
+        val descending = ProgramGradientField(inputIndex = 1u, coordinate = "time", stops = listOf(
+            ProgramGradientStop(0.0, ProgramRgb8(64u, 64u, 64u)),
+            ProgramGradientStop(0.5, ProgramRgb8(63u, 63u, 63u)),
+            ProgramGradientStop(1.0, ProgramRgb8(63u, 63u, 63u))))
+        runtime.updateGradientFields(5uL, ByteArray(6), listOf(descending, field(0u, 63u, 65u))).use {
+            val regions = requireNotNull(it.sharedGradientRegions(0u))
+            val event = (regions[1] as ProgramGradientRegion.At).at
+            check(event.inputIndex == 0u && event.segmentIndex == 0u)
+            check(event.numerator.toInt() == 1 && event.denominator.toInt() == 4)
+            check(it.sharedGradientRegions(1u) == null)
         }
     }
 }
