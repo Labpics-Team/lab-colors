@@ -12,9 +12,6 @@
     reason = "V7 field capability staged infrastructure; consumed by C7e Glow lowering in the next slice"
 )]
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
-
 use crate::Srgb8;
 use crate::compiled_dependency_plan::{
     CompileErrorV1, CompiledDependencyPlanV1, NodeIndexV1, check_compile_bounds,
@@ -1482,16 +1479,23 @@ pub(crate) fn compile_field_program_v1(
                     value,
                     expected,
                 )?;
-                // Only the scheduling relation is deduplicated. Both semantic
-                // operand positions remain available to execute the instruction.
-                if !operands.contains(&Some(slot)) {
-                    edges.push((output.raw(), slot.raw()));
-                }
                 operands[position] = Some(slot);
                 if let Some(used) = used_inputs.get_mut(slot.raw() as usize) {
                     *used = true;
                 }
             }
+        }
+        // Canonicalize only the scheduling relation. Both semantic operand
+        // positions remain available to execute the instruction.
+        let [mut first, mut second] = operands;
+        if first > second {
+            std::mem::swap(&mut first, &mut second);
+        }
+        if let Some(slot) = first {
+            edges.push((output.raw(), slot.raw()));
+        }
+        if let Some(slot) = second.filter(|slot| Some(*slot) != first) {
+            edges.push((output.raw(), slot.raw()));
         }
         instructions.push(CompiledFieldOperatorV1 {
             declaration: operator,
@@ -1508,14 +1512,10 @@ pub(crate) fn compile_field_program_v1(
     let dependency_plan = if node_count == 0 {
         None
     } else {
-        let node_count_u32 =
-            u32::try_from(node_count).map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
-        let mut node_ids = Vec::new();
-        node_ids
-            .try_reserve_exact(node_count)
-            .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
-        node_ids.extend(0..node_count_u32);
-        Some(CompiledDependencyPlanV1::compile(&node_ids, &edges).map_err(field_dependency_error)?)
+        Some(
+            CompiledDependencyPlanV1::compile_canonical(node_count, &edges)
+                .map_err(field_dependency_error)?,
+        )
     };
 
     let output_count = authored_outputs.len();
@@ -1546,24 +1546,20 @@ pub(crate) fn compile_field_program_v1(
             .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
         reachable.resize(node_count, false);
 
-        // Every operator is visited once and contributes at most two unique
-        // dependency edges. Duplicate published slots are counted separately.
-        let pending_capacity = output_count
-            .checked_add(edge_capacity)
-            .ok_or(FieldProgramCompileErrorV1::ResourceExhausted)?;
-        let mut pending = Vec::new();
-        pending
-            .try_reserve_exact(pending_capacity)
-            .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
-        pending.extend(outputs.iter().map(|output| output.slot()));
-        while let Some(node) = pending.pop() {
-            if std::mem::replace(&mut reachable[node.raw() as usize], true) {
-                continue;
+        for output in &outputs {
+            reachable[output.slot().raw() as usize] = true;
+        }
+        // In reverse execution order every reachable dependent has already
+        // marked its dependencies. No second graph traversal or work queue.
+        for &node in plan.execution_order().iter().rev() {
+            if reachable[node.raw() as usize] {
+                for dependency in plan
+                    .dependencies_of(node)
+                    .ok_or(FieldProgramCompileErrorV1::InternalInvariant)?
+                {
+                    reachable[dependency.raw() as usize] = true;
+                }
             }
-            pending.extend_from_slice(
-                plan.dependencies_of(node)
-                    .ok_or(FieldProgramCompileErrorV1::InternalInvariant)?,
-            );
         }
         if let Some(index) = reachable[input_count..].iter().position(|reached| !reached) {
             return Err(FieldProgramCompileErrorV1::UnroutedOperator {
@@ -1571,43 +1567,10 @@ pub(crate) fn compile_field_program_v1(
             });
         }
 
-        // All external inputs are available before the first instruction.
-        // A min-heap preserves canonical ID order among executable operators.
-        let mut remaining = Vec::new();
-        remaining
-            .try_reserve_exact(node_count)
-            .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
-        let mut ready = BinaryHeap::new();
-        ready
-            .try_reserve_exact(node_count)
-            .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
-        for index in 0..node_count {
-            let node = NodeIndexV1::new(index as u32);
-            let count = plan
-                .dependencies_of(node)
-                .ok_or(FieldProgramCompileErrorV1::InternalInvariant)?
-                .len();
-            remaining.push(count);
-            if count == 0 {
-                ready.push(Reverse(node));
-            }
-        }
-        while let Some(Reverse(node)) = ready.pop() {
+        for &node in plan.execution_order() {
             let index = node.raw() as usize;
             if index >= input_count {
                 ordered.push(instructions[index - input_count]);
-            }
-            for dependent in plan
-                .dependents_of(node)
-                .ok_or(FieldProgramCompileErrorV1::InternalInvariant)?
-            {
-                let count = &mut remaining[dependent.raw() as usize];
-                *count = count
-                    .checked_sub(1)
-                    .ok_or(FieldProgramCompileErrorV1::InternalInvariant)?;
-                if *count == 0 {
-                    ready.push(Reverse(*dependent));
-                }
             }
         }
         if ordered.len() != operator_count {

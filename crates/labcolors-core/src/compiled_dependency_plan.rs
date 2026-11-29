@@ -1,3 +1,6 @@
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 /// Opaque node index into compiled plan arrays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeIndexV1(u32);
@@ -41,6 +44,8 @@ pub enum CompileErrorV1 {
     ResourceExhausted,
     /// Duplicate node ID in input.
     DuplicateNode(u32),
+    /// Canonical indexed edges were supplied out of order.
+    NonCanonicalEdges,
     /// Scratch buffer provided to `affected_nodes_with_scratch` is too small.
     ScratchBufferTooSmall { needed: usize, got: usize },
     /// Reverse edge index points outside the node array (data corruption).
@@ -61,12 +66,12 @@ pub fn check_compile_bounds(node_count: usize, edge_count: usize) -> Result<(), 
 /// Immutable compiled dependency plan with CSR forward edges and packed reverse cone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledDependencyPlanV1 {
-    nodes: Vec<CompiledNodeV1>,
     forward_offsets: Vec<usize>,
     forward_edges: Vec<NodeIndexV1>,
     reverse_offsets: Vec<usize>,
     reverse_edges: Vec<NodeIndexV1>,
     terminal_outputs: Vec<NodeIndexV1>,
+    execution_order: Vec<NodeIndexV1>,
 }
 
 fn graph_buffer<T>(capacity: usize) -> Result<Vec<T>, CompileErrorV1> {
@@ -80,7 +85,13 @@ fn graph_buffer<T>(capacity: usize) -> Result<Vec<T>, CompileErrorV1> {
 impl CompiledDependencyPlanV1 {
     /// Total number of nodes in the plan.
     pub fn node_count(&self) -> usize {
-        self.nodes.len()
+        self.forward_offsets.len() - 1
+    }
+
+    /// Canonical dependency-first order. Among ready nodes, the lowest
+    /// canonical index executes first.
+    pub fn execution_order(&self) -> &[NodeIndexV1] {
+        &self.execution_order
     }
 
     /// Terminal output nodes: nodes with zero in-degree (no dependents).
@@ -145,25 +156,49 @@ impl CompiledDependencyPlanV1 {
         for &(from, to) in edges {
             let fi = id_to_index(from).ok_or(CompileErrorV1::UnknownNode(from))?;
             let ti = id_to_index(to).ok_or(CompileErrorV1::UnknownNode(to))?;
-            edge_pairs.push((fi, ti));
+            edge_pairs.push((fi as u32, ti as u32));
         }
         edge_pairs.sort_unstable();
         for w in edge_pairs.windows(2) {
             if w[0] == w[1] {
                 return Err(CompileErrorV1::DuplicateEdge {
-                    from: sorted_ids[w[0].0],
-                    to: sorted_ids[w[0].1],
+                    from: sorted_ids[w[0].0 as usize],
+                    to: sorted_ids[w[0].1 as usize],
                 });
             }
         }
 
-        let n = sorted_ids.len();
+        Self::compile_canonical(sorted_ids.len(), &edge_pairs)
+    }
+
+    /// Lower already canonical physical slots without remapping or sorting.
+    /// Validate the complete edge sequence before using it as CSR.
+    pub(crate) fn compile_canonical(
+        n: usize,
+        edge_pairs: &[(u32, u32)],
+    ) -> Result<Self, CompileErrorV1> {
+        check_compile_bounds(n, edge_pairs.len())?;
 
         // Build forward CSR: for each node, list of dependencies (successors in edge direction).
         let mut fwd_offsets = graph_buffer(n + 1)?;
         fwd_offsets.resize(n + 1, 0_usize);
-        for &(fi, _ti) in &edge_pairs {
-            fwd_offsets[fi + 1] += 1;
+        let mut previous = None;
+        for &(fi, ti) in edge_pairs {
+            if fi as usize >= n {
+                return Err(CompileErrorV1::UnknownNode(fi));
+            }
+            if ti as usize >= n {
+                return Err(CompileErrorV1::UnknownNode(ti));
+            }
+            match previous {
+                Some(pair) if pair == (fi, ti) => {
+                    return Err(CompileErrorV1::DuplicateEdge { from: fi, to: ti });
+                }
+                Some(pair) if pair > (fi, ti) => return Err(CompileErrorV1::NonCanonicalEdges),
+                _ => {}
+            }
+            previous = Some((fi, ti));
+            fwd_offsets[fi as usize + 1] += 1;
         }
         for i in 1..=n {
             fwd_offsets[i] = fwd_offsets[i]
@@ -174,9 +209,9 @@ impl CompiledDependencyPlanV1 {
         let mut in_degree = graph_buffer(n)?;
         in_degree.resize(n, 0_u32);
         // The pairs are already ordered by source and target. CSR needs no cursor.
-        for &(_, ti) in &edge_pairs {
-            forward_edges.push(NodeIndexV1::new(ti as u32));
-            in_degree[ti] += 1;
+        for &(_, ti) in edge_pairs {
+            forward_edges.push(NodeIndexV1::new(ti));
+            in_degree[ti as usize] += 1;
         }
 
         // Preserve the reverse counts in the final CSR offsets before Kahn mutates them.
@@ -188,39 +223,15 @@ impl CompiledDependencyPlanV1 {
                 .ok_or(CompileErrorV1::OffsetOverflow)?;
             reverse_offsets.push(offset);
         }
-        // Each node enters Kahn's queue once. The same buffer retains the order.
-        let mut topo_order = graph_buffer(n)?;
-        for (i, &deg) in in_degree.iter().enumerate() {
-            if deg == 0 {
-                topo_order.push(i);
-            }
-        }
-        let mut next = 0;
-        while let Some(&node) = topo_order.get(next) {
-            next += 1;
-            let start = fwd_offsets[node];
-            let end = fwd_offsets[node + 1];
-            for edge in &forward_edges[start..end] {
-                let succ = edge.raw() as usize;
-                in_degree[succ] -= 1;
-                if in_degree[succ] == 0 {
-                    topo_order.push(succ);
-                }
-            }
-        }
-        if topo_order.len() != n {
-            return Err(CompileErrorV1::CycleDetected);
-        }
-
-        // Reuse the consumed indegrees as ranks; all are zero after a successful sort.
-        for (rank, &node) in topo_order.iter().enumerate() {
-            in_degree[node] = rank as u32;
-        }
-        // Group by canonical target; predecessor order remains topological.
-        edge_pairs.sort_unstable_by_key(|&(fi, ti)| (ti, in_degree[fi]));
+        // Scatter in reverse source order using the counts as cursors. Within
+        // each reverse CSR slice, dependents are in canonical index order.
         let mut reverse_edges = graph_buffer(edge_pairs.len())?;
-        for (fi, _) in edge_pairs {
-            reverse_edges.push(NodeIndexV1::new(fi as u32));
+        reverse_edges.resize(edge_pairs.len(), NodeIndexV1::new(0));
+        for &(fi, ti) in edge_pairs.iter().rev() {
+            let target = ti as usize;
+            in_degree[target] -= 1;
+            reverse_edges[reverse_offsets[target] + in_degree[target] as usize] =
+                NodeIndexV1::new(fi);
         }
 
         let terminal_count = reverse_offsets
@@ -228,25 +239,44 @@ impl CompiledDependencyPlanV1 {
             .filter(|pair| pair[0] == pair[1])
             .count();
         let mut terminal_outputs = graph_buffer(terminal_count)?;
-        let mut nodes = graph_buffer(n)?;
+        let mut ready = BinaryHeap::new();
+        ready
+            .try_reserve_exact(n)
+            .map_err(|_| CompileErrorV1::ResourceExhausted)?;
         for i in 0..n {
             if reverse_offsets[i] == reverse_offsets[i + 1] {
                 terminal_outputs.push(NodeIndexV1::new(i as u32));
             }
-            nodes.push(CompiledNodeV1 {
-                dependency_count: (fwd_offsets[i + 1] - fwd_offsets[i]) as u32,
-            });
+            in_degree[i] = (fwd_offsets[i + 1] - fwd_offsets[i]) as u32;
+            if in_degree[i] == 0 {
+                ready.push(Reverse(NodeIndexV1::new(i as u32)));
+            }
+        }
+        let mut execution_order = graph_buffer(n)?;
+        while let Some(Reverse(node)) = ready.pop() {
+            execution_order.push(node);
+            let i = node.raw() as usize;
+            for dependent in &reverse_edges[reverse_offsets[i]..reverse_offsets[i + 1]] {
+                let count = &mut in_degree[dependent.raw() as usize];
+                *count -= 1;
+                if *count == 0 {
+                    ready.push(Reverse(*dependent));
+                }
+            }
+        }
+        if execution_order.len() != n {
+            return Err(CompileErrorV1::CycleDetected);
         }
 
         // Keep reserved vectors private and immutable. into_boxed_slice could
         // perform an additional infallible allocation to shrink excess capacity.
         Ok(Self {
-            nodes,
             forward_offsets: fwd_offsets,
             forward_edges,
             reverse_offsets,
             reverse_edges,
             terminal_outputs,
+            execution_order,
         })
     }
 
@@ -261,7 +291,7 @@ impl CompiledDependencyPlanV1 {
     /// Panics only if internal data is corrupt (reverse edge index out of range),
     /// which indicates a bug in plan compilation.
     pub fn affected_nodes(&self, changed: &[NodeIndexV1]) -> Vec<NodeIndexV1> {
-        let n = self.nodes.len();
+        let n = self.node_count();
         let mut visited = vec![false; n];
         let mut stack: Vec<NodeIndexV1> = Vec::new();
         self.affected_nodes_with_scratch(changed, &mut visited, &mut stack)
@@ -286,7 +316,7 @@ impl CompiledDependencyPlanV1 {
         visited: &mut [bool],
         stack: &mut Vec<NodeIndexV1>,
     ) -> Result<Vec<NodeIndexV1>, CompileErrorV1> {
-        let n = self.nodes.len();
+        let n = self.node_count();
         if visited.len() < n {
             return Err(CompileErrorV1::ScratchBufferTooSmall {
                 needed: n,
