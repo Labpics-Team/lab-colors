@@ -1,4 +1,4 @@
-import { colors, type ColorProgram, type ColorView, type ColorUse, type ColorRole, type ColorAdaptiveRole, type ColorFixedRole, type ColorFixedUsePolicy, type ColorAttachOptions, type ColorCleanlinessAssessment } from "@labpics/colors";
+import { colors, pixelGrid, type ColorProgram, type ColorView, type ColorUse, type ColorRole, type ColorAdaptiveRole, type ColorFixedRole, type ColorFixedUsePolicy, type ColorAttachOptions, type ColorCleanlinessAssessment } from "@labpics/colors";
 
 async function contextualProgram(element: HTMLElement): Promise<void> {
   const c = colors(), canvas = c.surface("canvas");
@@ -11,6 +11,10 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   const fixed: ColorFixedRole = c.fixed("paper", "#f4eadb");
   const fixedPolicy: ColorFixedUsePolicy = { opacity: 0.8, contrast: "wcag22-ui", separation: [0.02, 2] };
   const fixedUse = fixed.on(canvas, fixedPolicy);
+  const secondFixed: ColorUse<ColorFixedRole> = c.reapply(fixedUse, fill, { opacity: 0.2 });
+  c.reapply(label, secondFixed, { contrast: "wcag22-text" });
+  // @ts-expect-error the original application chooses the shared paint's preferred tone.
+  c.reapply(label, canvas, { tone: { curve: [[0, 0.2], [1, 0.8]] } });
   c.separate(fixedUse, pane, [0.08, 0.65]);
   // @ts-expect-error the author supplies both bounds of the distance.
   c.separate(fixedUse, pane);
@@ -35,6 +39,23 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   const outputName: "fill" | "label" | "pane" = encoded.outputs[0].name;
   void outputName;
   const frame = program.resolve({ canvas: "#e6ddd0" });
+  if (frame.state === "ready") {
+    const solid: number = frame.context.canvas[0];
+    void solid;
+  }
+  const observed = program.resolve({canvas: pixelGrid({x: -2, width: 1, height: 1}).surface(new Uint8Array(4))});
+  if (observed.state === "ready" && observed.scope === "observed-pixels") {
+    const x: number = observed.region.x;
+    const rendering: "unknown" = observed.rendering;
+    void x; void rendering;
+  } else if (observed.state === "conflict" && observed.scope === "observed-pixels") {
+    for (const item of observed.diagnostics) {
+      if (item.kind === "relation" && item.pixelWitness) {
+        const y: number = item.pixelWitness.y;
+        void y;
+      }
+    }
+  }
   if (frame.state === "ready" || frame.state === "modeled") {
     const rgb: readonly [number, number, number] = frame.values.fill.rgb;
     const completed: "exact" | "unfinished" = frame.optimality;
@@ -71,6 +92,16 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
     const background: string = modeled.contextCss.canvas;
     const descriptor = modeled.context.canvas;
     const witness: readonly [number, number] | undefined = modeled.field?.witnesses[0]?.coordinate;
+    const region = modeled.sharedRegions?.axis?.[0];
+    if (modeled.sharedRegions) {
+      // @ts-expect-error a shared axis may be absent even when other axes have regions.
+      modeled.sharedRegions["missing"].length;
+    }
+    if (region) {
+      const event = region.kind === "at" ? region.at : region.lower;
+      const address: readonly [string, number, readonly [number, number]] = [event.input, event.segmentIndex, event.coordinate];
+      void address;
+    }
     void complete; void rendering; void background; void descriptor; void witness;
     // @ts-expect-error a modeled frame is not an attach-ready frame.
     const ready: Extract<typeof frame, { state: "ready" }> = modeled;

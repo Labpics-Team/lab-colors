@@ -5,6 +5,7 @@
 //! effects принадлежат npm-приложению, не WASM.
 
 mod error;
+mod observed_pixels;
 mod program_diagnostics_projection;
 mod program_report_projection;
 mod raster_reference;
@@ -12,6 +13,7 @@ mod terminal_projection;
 
 use std::cell::{Cell, RefCell};
 
+use labcolors_core::program_wire as core_wire;
 use wasm_bindgen::prelude::*;
 
 use crate::error::BindingError;
@@ -163,6 +165,7 @@ export interface ProgramReferenceSelectionV1 {
   readonly targetId: number;
   readonly occurrenceId: number;
   readonly preference: "reference-strength" | "explicit-tone";
+  readonly prefer?: "hue-and-chroma";
   readonly capacity: ProgramReferenceCapacityV1 | null;
   readonly cases: ReadonlyArray<ProgramReferenceCaseV1>;
 }
@@ -172,9 +175,20 @@ export interface ProgramSelectionComponentV1 {
   readonly targets: ReadonlyArray<number>;
 }
 
+export interface ProgramGradientEventV1 {
+  readonly inputIndex: number;
+  readonly segmentIndex: number;
+  readonly coordinate: readonly [number, number];
+}
+export type ProgramGradientRegionV1 =
+  | Readonly<{kind: "at"; at: ProgramGradientEventV1}>
+  | Readonly<{kind: "between"; lower: ProgramGradientEventV1; upper: ProgramGradientEventV1}>;
+
 /** Scope of a declared model; unknown rendering is not a pixel guarantee. */
 export interface ProgramFieldAssessmentV1 {
   readonly inputIndex: number;
+  /** First schema input observed at the same normalized coordinate. */
+  readonly coordinateInputIndex: number;
   readonly caseOffset: number;
   readonly from: readonly [number, number, number];
   readonly to: readonly [number, number, number];
@@ -183,6 +197,8 @@ export interface ProgramFieldAssessmentV1 {
   readonly domain: "whole-field";
   readonly rendering: "unknown";
   readonly regionCount: number;
+  /** One original-segment address per joint tuple, on the first input of unequal grids. */
+  readonly sharedRegions?: ReadonlyArray<ProgramGradientRegionV1>;
   readonly witnesses: ReadonlyArray<{
     readonly segmentIndex?: number;
     readonly coordinate: readonly [number, number];
@@ -458,13 +474,26 @@ export function reportFieldWitness(segmentIndex, numerator, denominator, red, gr
   return reportFreeze({...(segmentIndex === undefined ? {} : {segmentIndex}), coordinate: reportFreeze([numerator, denominator]),
     nominal: reportFreeze([red, green, blue])});
 }
-export function reportField(inputIndex, caseOffset, colors, sourceModel, domain, rendering, regionCount, witnesses, stops) {
-  return reportFreeze({inputIndex,
+export function reportGradientEvent(inputIndex, segmentIndex, numerator, denominator) {
+  return reportFreeze({inputIndex, segmentIndex, coordinate: reportFreeze([numerator, denominator])});
+}
+export function reportGradientRegion(lower, upper) {
+  return reportFreeze(upper === undefined ? {kind: "at", at: lower} : {kind: "between", lower, upper});
+}
+export function reportPixelRegion(x, y, width, height) {
+  return reportFreeze({x, y, width, height});
+}
+export function reportPixel(x, y) {
+  return reportFreeze({x, y});
+}
+export function reportField(inputIndex, coordinateInputIndex, caseOffset, colors, sourceModel, domain, rendering, regionCount, witnesses, stops, sharedRegions) {
+  return reportFreeze({inputIndex, coordinateInputIndex,
     caseOffset,
     from: reportFreeze([colors[0], colors[1], colors[2]]),
     to: reportFreeze([colors[3], colors[4], colors[5]]),
     sourceModel, domain, rendering, regionCount, witnesses: reportFreeze(witnesses),
-    ...(stops === undefined ? {} : {stops: reportFreeze(stops)})});
+    ...(stops === undefined ? {} : {stops: reportFreeze(stops)}),
+    ...(sharedRegions === undefined ? {} : {sharedRegions: reportFreeze(sharedRegions)})});
 }
 export function reportReferenceCase(caseIndex, colors, referenceContrast, actualContrast,
     polarity, strengthLoss, virtualDistanceSquared) {
@@ -475,8 +504,8 @@ export function reportReferenceCase(caseIndex, colors, referenceContrast, actual
     actualBackdrop: reportFreeze([colors[9], colors[10], colors[11]]),
     referenceContrast, actualContrast, polarity, strengthLoss, virtualDistanceSquared});
 }
-export function reportReferenceSelection(targetId, occurrenceId, preference, capacity, cases) {
-  return reportFreeze({targetId, occurrenceId, preference, capacity, cases: reportFreeze(cases)});
+export function reportReferenceSelection(targetId, occurrenceId, preference, preferHueChroma, capacity, cases) {
+  return reportFreeze({targetId, occurrenceId, preference, ...(preferHueChroma && {prefer: "hue-and-chroma"}), capacity, cases: reportFreeze(cases)});
 }
 export function reportSelectionComponent(mode, targets) {
   const copy = [];
@@ -550,9 +579,23 @@ extern "C" {
         green: u8,
         blue: u8,
     ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = reportGradientEvent)]
+    fn report_gradient_event(
+        input_index: usize,
+        segment_index: usize,
+        numerator: u16,
+        denominator: u16,
+    ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = reportGradientRegion)]
+    fn report_gradient_region(lower: &JsValue, upper: &JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = reportPixelRegion)]
+    fn report_pixel_region(x: i32, y: i32, width: u32, height: u32) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = reportPixel)]
+    fn report_pixel(x: i32, y: i32) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = reportField)]
     fn report_field(
         input_index: usize,
+        coordinate_input_index: usize,
         case_offset: usize,
         colors: &[u8],
         source_model: &str,
@@ -561,6 +604,7 @@ extern "C" {
         region_count: usize,
         witnesses: &js_sys::Array,
         stops: Option<js_sys::Array>,
+        shared_regions: Option<js_sys::Array>,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = reportScenario)]
     fn report_scenario(case_index: usize, scenario_id: u32) -> Result<JsValue, JsValue>;
@@ -718,6 +762,7 @@ extern "C" {
         target_id: u32,
         occurrence_id: u32,
         preference: &str,
+        prefer_hue_chroma: bool,
         capacity: &JsValue,
         cases: &js_sys::Array,
     ) -> Result<JsValue, JsValue>;
@@ -803,12 +848,16 @@ enum ProgramOperation {
     Diagnostics,
     CompileProgramWire,
     UpdateObserved,
+    UpdateObservedPixels,
+    UpdateObservedPixelsWith,
     UpdateDeclaredField,
     UpdateDeclaredFieldWith,
     UpdateGradient,
     UpdateGradientWith,
     UpdateIndependentGradients,
     UpdateIndependentGradientsWith,
+    UpdateCoordinateGradients,
+    UpdateCoordinateGradientsWith,
     UpdateObservedWith,
     UpdateUnknown,
     CopyOutputTable,
@@ -830,12 +879,16 @@ impl ProgramOperation {
             Self::Diagnostics => "diagnostics",
             Self::CompileProgramWire => "compileProgramWire",
             Self::UpdateObserved => "updateObserved",
+            Self::UpdateObservedPixels => "updateObservedPixels",
+            Self::UpdateObservedPixelsWith => "updateObservedPixelsWith",
             Self::UpdateDeclaredField => "updateDeclaredField",
             Self::UpdateDeclaredFieldWith => "updateDeclaredFieldWith",
             Self::UpdateGradient => "updateGradient",
             Self::UpdateGradientWith => "updateGradientWith",
             Self::UpdateIndependentGradients => "updateIndependentGradients",
             Self::UpdateIndependentGradientsWith => "updateIndependentGradientsWith",
+            Self::UpdateCoordinateGradients => "updateCoordinateGradients",
+            Self::UpdateCoordinateGradientsWith => "updateCoordinateGradientsWith",
             Self::UpdateObservedWith => "updateObservedWith",
             Self::UpdateUnknown => "updateUnknown",
             Self::CopyOutputTable => "copyOutputTable",
@@ -1262,21 +1315,43 @@ impl ProgramSnapshot {
     }
 }
 
+pub fn compile_color_program(bytes: &[u8], stream_id: JsValue) -> Result<ProgramRuntime, JsValue> {
+    compile_runtime(stream_id, || core_wire::compile_color_program(bytes))
+}
+
+// wasm-bindgen owns the transferred buffer. Rust callers above can borrow one.
+mod color_program_ingress {
+    use super::*;
+
+    #[wasm_bindgen(js_name = compileColorProgram)]
+    pub fn compile_color_program(
+        bytes: Vec<u8>,
+        #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
+    ) -> Result<ProgramRuntime, JsValue> {
+        compile_runtime(stream_id, || core_wire::compile_color_program_owned(bytes))
+    }
+}
+
 /// Компилирует canonical Program wire bytes и создаёт одну runtime Session.
 #[wasm_bindgen(js_name = compileProgramWire)]
 pub fn compile_program_wire(
     bytes: &[u8],
     #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
 ) -> Result<ProgramRuntime, JsValue> {
+    compile_runtime(stream_id, || core_wire::compile_program_wire(bytes))
+}
+
+fn compile_runtime(
+    stream_id: JsValue,
+    compile: impl FnOnce() -> Result<core_wire::CompiledProgramV1, core_wire::ProgramRuntimeErrorV1>,
+) -> Result<ProgramRuntime, JsValue> {
     use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
     let stream_id = checked_u32(stream_id)
         .ok_or_else(|| to_program_js_error(E::Instantiate, ProgramOperation::CompileProgramWire))?;
-    let compiled = labcolors_core::program_wire::compile_program_wire(bytes)
-        .map_err(|error| to_program_js_error(error, ProgramOperation::CompileProgramWire))?;
-    let session = compiled
-        .instantiate(stream_id)
-        .map_err(|error| to_program_js_error(error, ProgramOperation::CompileProgramWire))?;
-    Ok(ProgramRuntime { inner: session })
+    compile()
+        .and_then(|program| program.instantiate(stream_id))
+        .map(|inner| ProgramRuntime { inner })
+        .map_err(|e| to_program_js_error(e, ProgramOperation::CompileProgramWire))
 }
 
 #[wasm_bindgen]
@@ -1390,8 +1465,8 @@ impl ProgramRuntime {
         colors: &[u8],
     ) -> Result<ProgramSnapshot, JsValue> {
         let op = ProgramOperation::UpdateIndependentGradients;
-        let (revision, field) = checked_independent_gradients(
-            revision, surfaces, inputs, offsets, positions, colors, op,
+        let (revision, field) = checked_coordinate_gradients(
+            revision, surfaces, inputs, inputs, offsets, positions, colors, op,
         )?;
         self.inner
             .update_declared_field(revision, field)
@@ -1414,8 +1489,71 @@ impl ProgramRuntime {
         accept: &js_sys::Function,
     ) -> Result<JsValue, JsValue> {
         let op = ProgramOperation::UpdateIndependentGradientsWith;
-        let (revision, field) = checked_independent_gradients(
-            revision, surfaces, inputs, offsets, positions, colors, op,
+        let (revision, field) = checked_coordinate_gradients(
+            revision, surfaces, inputs, inputs, offsets, positions, colors, op,
+        )?;
+        let prepared = self
+            .inner
+            .prepare_declared_field(revision, field)
+            .map_err(|err| to_program_js_error(err, op))?;
+        accept_program_update(prepared, accept, op)
+    }
+
+    /// Evaluate all declared gradient inputs with the coordinate grouping of this observation.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = updateCoordinateGradients)]
+    pub fn update_coordinate_gradients(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
+        surfaces: &[u8],
+        inputs: &[u32],
+        coordinate_inputs: &[u32],
+        offsets: &[u32],
+        positions: &[f64],
+        colors: &[u8],
+    ) -> Result<ProgramSnapshot, JsValue> {
+        let op = ProgramOperation::UpdateCoordinateGradients;
+        let (revision, field) = checked_coordinate_gradients(
+            revision,
+            surfaces,
+            inputs,
+            coordinate_inputs,
+            offsets,
+            positions,
+            colors,
+            op,
+        )?;
+        self.inner
+            .update_declared_field(revision, field)
+            .map(|inner| ProgramSnapshot { inner })
+            .map_err(|err| to_program_js_error(err, op))
+    }
+
+    /// Ask the host to accept the whole composition at once.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = updateCoordinateGradientsWith, unchecked_return_type = "ProgramSnapshot | undefined")]
+    pub fn update_coordinate_gradients_with(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
+        surfaces: &[u8],
+        inputs: &[u32],
+        coordinate_inputs: &[u32],
+        offsets: &[u32],
+        positions: &[f64],
+        colors: &[u8],
+        #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
+        accept: &js_sys::Function,
+    ) -> Result<JsValue, JsValue> {
+        let op = ProgramOperation::UpdateCoordinateGradientsWith;
+        let (revision, field) = checked_coordinate_gradients(
+            revision,
+            surfaces,
+            inputs,
+            coordinate_inputs,
+            offsets,
+            positions,
+            colors,
+            op,
         )?;
         let prepared = self
             .inner
@@ -1504,10 +1642,12 @@ impl ProgramRuntime {
     }
 }
 
-fn checked_independent_gradients<'a>(
+#[allow(clippy::too_many_arguments)]
+fn checked_coordinate_gradients<'a>(
     revision: JsValue,
     surfaces: &'a [u8],
     inputs: &'a [u32],
+    coordinate_inputs: &'a [u32],
     offsets: &'a [u32],
     positions: &'a [f64],
     colors: &'a [u8],
@@ -1522,8 +1662,13 @@ fn checked_independent_gradients<'a>(
     use labcolors_core::program_wire::{ProgramDeclaredFieldV1, ProgramRuntimeErrorV1};
     let invalid = || to_program_js_error(ProgramRuntimeErrorV1::Update, op);
     let revision = u64::try_from(revision).map_err(|_| invalid())?;
-    let field = ProgramDeclaredFieldV1::from_independent_gradients_rgb8(
-        surfaces, inputs, offsets, positions, colors,
+    let field = ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
+        surfaces,
+        inputs,
+        coordinate_inputs,
+        offsets,
+        positions,
+        colors,
     )
     .map_err(|_| invalid())?;
     Ok((revision, field))

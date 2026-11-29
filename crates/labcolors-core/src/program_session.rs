@@ -75,6 +75,7 @@ use crate::observation::{
     ObservationArenaSlotV1, ObservationError, ObservationGroupId, ObservationSchemaMismatchV1,
     ObservationStreamId, RevisionBoundObservationV1, canonicalize_observation_schema,
 };
+pub use crate::output_slot::OutputSlotId;
 use crate::relation::DirectedRelationV1;
 use crate::selection_release::{MaterialisedSelectionV1, SelectionReleaseIdentityV1};
 use crate::session::{
@@ -86,6 +87,7 @@ use crate::wcag22::Wcag22CriterionV1;
 pub(crate) mod computed_assignment;
 mod search_probe;
 use search_probe::{SearchCell, SearchProbe};
+mod placement;
 mod reference;
 
 #[path = "program_identity.rs"]
@@ -478,20 +480,6 @@ impl Occurrence {
 pub struct ConstraintId(u32);
 
 impl ConstraintId {
-    pub const fn new(value: u32) -> Self {
-        Self(value)
-    }
-
-    pub const fn value(self) -> u32 {
-        self.0
-    }
-}
-
-/// Opaque authored terminal output identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct OutputSlotId(u32);
-
-impl OutputSlotId {
     pub const fn new(value: u32) -> Self {
         Self(value)
     }
@@ -1227,6 +1215,9 @@ where
     joint_selection: Option<MaterialisedSelectionV1>,
     assignment: Option<ComputedSelectionPolicyV1>,
     reference_inputs: Option<Vec<(SurfaceInputPortId, Srgb8)>>,
+    /// For a renderer projection, each backdrop still belongs to one authored surface.
+    authored_surfaces: Vec<SurfaceId>,
+    placed_coincidences: Vec<(ConstraintId, usize)>,
     #[cfg(test)]
     computed_budget: Option<u64>,
     observation_group: ObservationGroup,
@@ -1268,6 +1259,8 @@ where
             joint_selection: None,
             assignment: None,
             reference_inputs: None,
+            authored_surfaces: Vec::new(),
+            placed_coincidences: Vec::new(),
             #[cfg(test)]
             computed_budget: None,
             observation_group,
@@ -1423,20 +1416,6 @@ impl CoreProgramDraftV1 {
         self.program.assignment = Some(ComputedSelectionPolicyV1::AuthoredComposition {
             legacy_reference_order,
         });
-    }
-
-    pub(crate) fn set_reference_appearance(&mut self, id: TargetId) {
-        if let Some(Target {
-            intent: TargetIntentV1::Computed(target),
-            ..
-        }) = self
-            .program
-            .targets
-            .iter_mut()
-            .find(|target| target.id == id)
-        {
-            target.set_reference_appearance();
-        }
     }
 
     pub(crate) fn push_family(&mut self, family: FamilyDeclarationV2) {
@@ -2023,6 +2002,7 @@ enum CompiledProgramConstraintBodyV1<Invocation> {
 }
 
 struct CompiledPointConstraint<Invocation> {
+    same_pixel_input: Option<usize>,
     id: ConstraintId,
     mode: CompiledConstraintModeV1,
     body: CompiledProgramConstraintBodyV1<Invocation>,
@@ -2373,6 +2353,7 @@ where
     constraints: Box<[CompiledPointConstraint<ProgramConstraintInvocationOf<Evaluation>>]>,
     constraint_phases: CompiledConstraintPhasesV1,
     relation_members_per_case: usize,
+    tonal_hierarchy_pairs_per_case: usize,
     point_presentations: CompiledPointPresentationsV1,
     outputs: Box<[CompiledOutputBinding]>,
     #[expect(
@@ -2380,11 +2361,6 @@ where
         reason = "V7 field capability staged infrastructure; consumed by the C7e field-effect lowering in the next slice"
     )]
     field: CompiledFieldProgramV1,
-    #[expect(
-        dead_code,
-        reason = "V7 field capability staged infrastructure; consumed by the C7e field-effect lowering in the next slice"
-    )]
-    field_outputs: Box<[ProgramFieldOutputBindingV1]>,
     target_selection: CompiledTargetSelectionV1,
 }
 
@@ -2430,12 +2406,23 @@ where
         self.owner_generation.target_selection.release_identity()
     }
 
-    pub(crate) fn accepts_independent_fields(&self, inputs: &[u32]) -> bool {
+    pub(crate) fn accepts_field_coordinates(
+        &self,
+        coordinate: impl Fn(usize) -> Option<usize>,
+    ) -> bool {
         match &self.owner_generation.target_selection {
             CompiledTargetSelectionV1::Computed(selection) => {
-                selection.accepts_independent_fields(inputs)
+                selection.accepts_field_coordinates(coordinate)
             }
             _ => false,
+        }
+    }
+
+    pub(crate) fn sampling_dependencies(&self, visit: impl FnMut(&[usize], Option<[u32; 2]>)) {
+        if let CompiledTargetSelectionV1::Computed(selection) =
+            &self.owner_generation.target_selection
+        {
+            selection.placed_dependencies(&self.owner_generation.constraints, visit);
         }
     }
 
@@ -2588,8 +2575,8 @@ where
         &self.owner_generation.required_family_releases
     }
 
-    pub(crate) fn relation_member_bound(&self, scenario_count: usize) -> Option<usize> {
-        scenario_count.checked_mul(self.owner_generation.relation_members_per_case)
+    pub(crate) fn tonal_hierarchy_pair_bound(&self, scenario_count: usize) -> Option<usize> {
+        scenario_count.checked_mul(self.owner_generation.tonal_hierarchy_pairs_per_case)
     }
 
     pub(crate) fn evidence_cell_bounds(&self, scenario_count: usize) -> Option<(usize, usize)> {
@@ -3555,13 +3542,15 @@ impl<E: ProgramConstraintEvaluatorSetV1> ProgramVerifiedOutcomeV1<E> {
         }
     }
 
-    fn into_arena(self) -> ProgramEvaluationArenaReturnV1<E> {
+    fn into_arena(self) -> Option<ProgramEvaluationArenaReturnV1<E>> {
         match self {
-            Self::Legacy(value) => value.into_arena(),
-            Self::Computed(value) => ProgramEvaluationArenaReturnV1 {
-                slot: value.observation.arena_slot(),
-                storage: value.arena.storage,
-            },
+            Self::Legacy(value) => Some(value.into_arena()),
+            Self::Computed(value) => crate::shared::Shared::into_inner(value.proof).map(|proof| {
+                ProgramEvaluationArenaReturnV1 {
+                    slot: value.observation.arena_slot(),
+                    storage: proof.arena.storage,
+                }
+            }),
         }
     }
 }
@@ -4620,7 +4609,9 @@ where
     }
 
     fn retire_verified(&mut self, evidence: Self::Verified) {
-        self.evaluation_arenas.restore(evidence.into_arena());
+        if let Some(arena) = evidence.into_arena() {
+            self.evaluation_arenas.restore(arena);
+        }
     }
 
     fn retire_violation(&mut self, evidence: Self::Violation) {
@@ -4732,7 +4723,15 @@ where
                 1,
                 arena,
                 counts,
-                previous,
+                previous
+                    .filter(|verified| {
+                        matches!(verified.origin, CandidateOriginV1::Fixed)
+                            && ProgramOwnerIdentityV1::Legacy(verified.report().content_identity())
+                                == epoch.content_identity
+                            && verified.report().selection_release_identity()
+                                == epoch.target_selection.release_identity()
+                    })
+                    .map(|verified| (&verified.report.observation, &verified.report.arena.storage)),
             );
         }
         CompiledTargetSelectionV1::Finite { space, .. } => space,
@@ -4903,6 +4902,12 @@ where
     Ok(())
 }
 
+// Both paths establish the same selected physical assignment before providing these rows.
+type ProgramPreviousRowsV1<'a, E> = (
+    &'a RevisionBoundObservationV1,
+    &'a ProgramEvaluationArenaV1<E>,
+);
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the terminal candidate transaction carries one typed coordinate per bounded arena and baseline"
@@ -4915,7 +4920,7 @@ fn collect_program_candidate_into<Evaluation>(
     considered_state_count: usize,
     arena: &mut ProgramEvaluationArenaV1<Evaluation>,
     counts: ProgramEvaluationCardinalityV1,
-    previous: Option<&ProgramVerifiedV1<Evaluation>>,
+    previous: Option<ProgramPreviousRowsV1<'_, Evaluation>>,
 ) -> Result<
     ProgramEvaluationOutcomeV1,
     ProgramSessionEvaluationError<ProgramEvaluatorError<Evaluation>>,
@@ -5131,7 +5136,7 @@ fn scan_program_candidate<Evaluation>(
     candidate_state_index: usize,
     phase: ProgramEvaluationPhaseV1,
     collection: ProgramCandidateCollectionV1<'_, Evaluation>,
-    previous: Option<&ProgramVerifiedV1<Evaluation>>,
+    previous: Option<ProgramPreviousRowsV1<'_, Evaluation>>,
 ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<Evaluation>>>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -5150,7 +5155,7 @@ where
 
 enum ProgramCandidateScanV1<'a, Evaluation: ProgramConstraintEvaluatorSetV1> {
     Full {
-        previous: Option<&'a ProgramVerifiedV1<Evaluation>>,
+        previous: Option<ProgramPreviousRowsV1<'a, Evaluation>>,
     },
     // A component search cannot reuse a previous full-frame certificate.
     Constraints {
@@ -5224,34 +5229,21 @@ where
     }
 
     let case_count = scenario_set.len().get();
-    let previous_storage = previous
-        .filter(|verified| {
-            // Saved constraint evidence cannot replace a physical view needed
-            // by the observer. Ordinary fixed updates keep their reuse path.
-            physical_case.is_none()
-                && Evaluation::supports_evidence_copy()
-                && matches!(verified.origin, CandidateOriginV1::Fixed)
-                && !epoch
-                    .constraint_phases
-                    .contains(ProgramEvaluationPhaseV1::ReportOnly)
-                && ProgramOwnerIdentityV1::Legacy(verified.report().content_identity())
-                    == epoch.content_identity
-                && verified.report().selection_release_identity()
-                    == epoch.target_selection.release_identity()
-                && verified
-                    .report()
+    let previous_storage = previous.filter(|(observation, _)| {
+        physical_case.is_none()
+            && Evaluation::supports_evidence_copy()
+            && !epoch
+                .constraint_phases
+                .contains(ProgramEvaluationPhaseV1::ReportOnly)
+            && observation.shares_schema_backing_with(schema)
+            && (observation.physical_case_count() == case_count
+                || scenario_set
                     .observation()
-                    .shares_schema_backing_with(schema)
-                && verified.report().observation().physical_case_count() == case_count
-        })
-        .map(|verified| {
-            (
-                &verified.report().observation,
-                &verified.report().arena.storage,
-            )
-        });
+                    .added_pixel_cases_since(observation)
+                    .is_some())
+    });
     let previous_strides = previous_storage
-        .map(|(_, storage)| {
+        .map(|(previous_observation, storage)| {
             // Размер строки уже задан неизменяемой программой. Не выводим его
             // заново делением длины отчёта на число физических сценариев.
             let strides = [
@@ -5266,11 +5258,9 @@ where
                 storage.point_causal_records.len(),
                 storage.point_causal_steps.len(),
             ];
-            if lengths
-                .into_iter()
-                .zip(strides)
-                .any(|(length, stride)| stride.checked_mul(case_count) != Some(length))
-            {
+            if lengths.into_iter().zip(strides).any(|(length, stride)| {
+                stride.checked_mul(previous_observation.physical_case_count()) != Some(length)
+            }) {
                 return Err(ProgramSessionEvaluationError::InternalInvariant);
             }
             Ok(strides)
@@ -5281,6 +5271,9 @@ where
             outputs.extend_from_slice(&storage.outputs);
         }
     }
+    let remap_pixels = previous_storage
+        .is_some_and(|(accepted, _)| observation.added_pixel_cases_since(accepted).is_some());
+    let mut previous_cursor = 0;
     let mut has_hard_violation = false;
     let mut output_mismatch = None;
     // Paint/opacity stay fixed throughout this candidate and phase. Borrow
@@ -5314,17 +5307,35 @@ where
         if let (Some((previous_observation, storage)), Some(strides)) =
             (previous_storage, previous_strides)
         {
-            let previous_values = previous_observation
-                .physical_values(case_index)
-                .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-            if previous_values == values {
+            // Cases in related registered frames have a strict shared tuple order.
+            // Advance both sorted projections once, even when insertion shifts every later rank.
+            let previous_index = if remap_pixels {
+                loop {
+                    let Some(prior) = previous_observation.physical_values(previous_cursor) else {
+                        break None;
+                    };
+                    match prior.iter().cmp(values.iter()) {
+                        std::cmp::Ordering::Less => previous_cursor += 1,
+                        std::cmp::Ordering::Equal => {
+                            let matched = previous_cursor;
+                            previous_cursor += 1;
+                            break Some(matched);
+                        }
+                        std::cmp::Ordering::Greater => break None,
+                    }
+                }
+            } else {
+                (previous_observation.physical_values(case_index) == Some(values))
+                    .then_some(case_index)
+            };
+            if let Some(previous_index) = previous_index {
                 if let ProgramConstraintEvidenceCaptureV1::Report {
                     cells,
                     relation_members,
                 } = &mut evidence
                 {
-                    let cell_start = case_index * strides[0];
-                    let relation_start = case_index * strides[1];
+                    let cell_start = previous_index * strides[0];
+                    let relation_start = previous_index * strides[1];
                     let previous_cells = storage
                         .cells
                         .get(cell_start..cell_start + strides[0])
@@ -5344,16 +5355,32 @@ where
                         .iter()
                         .any(|cell| cell.result().is_violation());
                     for cell in previous_cells {
-                        cells.push(
-                            cell.try_copy()
-                                .ok_or(ProgramSessionEvaluationError::InternalInvariant)?,
-                        );
+                        let mut copied = cell
+                            .try_copy()
+                            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                        copied.case_index = case_index;
+                        match &mut copied.result {
+                            ProgramConstraintResultV1::Pass(
+                                ProgramConstraintPassEvidenceV1::Relation(span),
+                            )
+                            | ProgramConstraintResultV1::Violation(
+                                ProgramConstraintViolationEvidenceV1::Relation(span),
+                            ) => {
+                                let within_row = span
+                                    .start
+                                    .checked_sub(relation_start)
+                                    .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                                span.start = relation_members.len() + within_row;
+                            }
+                            _ => {}
+                        }
+                        cells.push(copied);
                     }
                     relation_members.extend_from_slice(previous_relations);
                 }
                 if let Some(point_causal) = point_causal.as_mut() {
-                    let record_start = case_index * strides[2];
-                    let step_start = case_index * strides[3];
+                    let record_start = previous_index * strides[2];
+                    let step_start = previous_index * strides[3];
                     let previous_records = storage
                         .point_causal_records
                         .get(record_start..record_start + strides[2])
@@ -5372,7 +5399,17 @@ where
                     ) {
                         return Err(ProgramSessionEvaluationError::InternalInvariant);
                     }
-                    point_causal.records.extend_from_slice(previous_records);
+                    for record in previous_records {
+                        let mut record = *record;
+                        record.case_index = case_index;
+                        let within_row = record
+                            .replay
+                            .start
+                            .checked_sub(step_start)
+                            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                        record.replay.start = point_causal.steps.len() + within_row;
+                        point_causal.records.push(record);
+                    }
                     point_causal.steps.extend_from_slice(previous_steps);
                 }
                 continue;
@@ -5676,7 +5713,14 @@ where
                             .assess(
                                 Srgb8::new(reference_pixel.visible()),
                                 Srgb8::new(candidate_pixel.visible()),
-                                reference_pixel.distance_radii(candidate_pixel),
+                                if constraint
+                                    .same_pixel_input
+                                    .is_some_and(|slot| values[slot].srgb8() == Srgb8::new([1; 3]))
+                                {
+                                    [0; 2]
+                                } else {
+                                    reference_pixel.distance_radii(candidate_pixel)
+                                },
                                 runtime.family_artifacts,
                             )
                             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
@@ -5729,11 +5773,12 @@ where
                             pair[1],
                         )
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-                        let measurement = hierarchy.measure_pair(
+                        let measurement = hierarchy.measure_local_pair(
                             index,
                             Srgb8::new(stronger.visible()),
                             Srgb8::new(weaker.visible()),
                             Srgb8::new(stronger.certificate().backdrop_rgb()),
+                            Srgb8::new(weaker.certificate().backdrop_rgb()),
                         );
                         let decision = if measurement.satisfied() {
                             ProgramRelationMemberDecisionV1::Pass(
@@ -6075,21 +6120,36 @@ where
     )?;
     let constraint_phases = CompiledConstraintPhasesV1::from_authored(&program.constraints);
     // Арены каждой ревизии имеют ту же неизменяемую структуру отношений.
-    let relation_members_per_case = constraints
-        .iter()
-        .map(compiled_relation_member_count)
-        .try_fold(0_usize, usize::checked_add)
-        .ok_or(ProgramCompileError::ResourceExhausted)?;
+    let mut relation_members_per_case = 0_usize;
+    let mut tonal_hierarchy_pairs_per_case = 0;
+    for constraint in &constraints {
+        let members = compiled_relation_member_count(constraint);
+        relation_members_per_case = relation_members_per_case
+            .checked_add(members)
+            .ok_or(ProgramCompileError::ResourceExhausted)?;
+        if matches!(
+            constraint.body,
+            CompiledProgramConstraintBodyV1::ComputedVisibleRelation { .. }
+        ) {
+            // В отдельную таблицу отчёта попадают только соседние пары иерархии.
+            tonal_hierarchy_pairs_per_case += members;
+        }
+    }
     let occurrence_contexts =
         compact_constraint_contexts(&all_occurrence_contexts, &mut constraints)?;
     let outputs = compile_outputs(&graph, &mut program.outputs)?;
-    let field_outputs = compile_field_outputs(&program.outputs, &mut program.field_outputs)?;
-    let terminal_operators = field_outputs
-        .iter()
-        .map(|output| output.operator())
-        .collect::<Vec<_>>();
-    let field = compile_field_program_v1(&mut program.field, &terminal_operators)
-        .map_err(ProgramCompileError::Field)?;
+    admit_field_output_slots(&program.outputs, &mut program.field_outputs)?;
+    let field = compile_field_program_v1(
+        &mut program.field,
+        program
+            .field_outputs
+            .iter()
+            .map(|output| (output.output(), output.operator())),
+    )
+    .map_err(|error| match error {
+        FieldProgramCompileErrorV1::ResourceExhausted => ProgramCompileError::ResourceExhausted,
+        _ => ProgramCompileError::Field(error),
+    })?;
     let preferences = match (&target_selection, &partition) {
         (CompiledTargetSelectionV1::Computed(selection), Some(partition))
             if program
@@ -6143,10 +6203,10 @@ where
         constraints,
         constraint_phases,
         relation_members_per_case,
+        tonal_hierarchy_pairs_per_case,
         point_presentations,
         outputs,
         field,
-        field_outputs,
         target_selection,
     };
     computed_assignment::prepare_point_anchors(&mut epoch)?;
@@ -7167,10 +7227,15 @@ where
                             constraint: constraint.id,
                             occurrence,
                         })?;
-                    if common_surface.is_some_and(|surface| surface != declared.against) {
+                    let authored = program
+                        .authored_surfaces
+                        .get(declared.against.value() as usize)
+                        .copied()
+                        .unwrap_or(declared.against);
+                    if common_surface.is_some_and(|surface| surface != authored) {
                         return Err(invalid());
                     }
-                    common_surface = Some(declared.against);
+                    common_surface = Some(authored);
                     let (visible, background) =
                         reference.occurrence(occurrence).ok_or_else(invalid)?;
                     backdrop = Some(background);
@@ -7419,6 +7484,10 @@ where
             }
         };
         compiled.push(CompiledPointConstraint {
+            same_pixel_input: program
+                .placed_coincidences
+                .iter()
+                .find_map(|&(id, slot)| (id == constraint.id).then_some(slot)),
             id: constraint.id,
             mode: constraint.mode,
             body,
@@ -7693,10 +7762,10 @@ fn compile_outputs(
     Ok(compiled.into_boxed_slice())
 }
 
-fn compile_field_outputs(
+fn admit_field_output_slots(
     point_outputs: &[OutputBinding],
     authored: &mut [ProgramFieldOutputBindingV1],
-) -> Result<Box<[ProgramFieldOutputBindingV1]>, ProgramCompileError> {
+) -> Result<(), ProgramCompileError> {
     authored.sort_unstable_by_key(|output| output.output());
     if let Some(duplicate) = authored
         .windows(2)
@@ -7715,7 +7784,7 @@ fn compile_field_outputs(
             });
         }
     }
-    Ok(authored.to_vec().into_boxed_slice())
+    Ok(())
 }
 
 pub(crate) fn check_render_node_count(

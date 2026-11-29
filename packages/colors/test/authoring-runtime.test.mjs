@@ -139,6 +139,109 @@ test("affine contexts model independent fields and retain missing constant input
   } finally { program.dispose(); }
 });
 
+test("a shared gradient coordinate keeps jointly reachable colors, including the isolated rounding boundary", async () => {
+  const c = colors(), track = c.surface("track"), band = c.surface("band");
+  const mark = c.fixed("transparent", "#ffffff");
+  const left = mark.on(track, { opacity: 0 }), right = mark.on(band, { opacity: 0 });
+  c.separate(left, right, [0.001, 2]);
+  const program = await c.compile({ left, right });
+  const field = (from, to) => ({ kind: "affine-srgb8", coordinate: "time", from, to });
+  const trackField = field("#303030", "#707070"), bandField = field("#505050", "#909090");
+  try {
+    const model = program.resolve({ band: bandField, track: trackField });
+    assert.equal(model.state, "modeled");
+    assert.equal(model.coverage.sourceModel, "coordinate-opaque-srgb8-fields-v1");
+    assert.deepEqual(model.fields.map(f => [f.coordinate, f.caseOffset, f.witnesses.length]), [["time", 0, 65], ["time", 0, 65]]);
+    for (const [i, witness] of model.fields[0].witnesses.entries()) {
+      assert.deepEqual(witness.coordinate, model.fields[1].witnesses[i].coordinate);
+      assert.equal(model.fields[1].witnesses[i].nominal[0] - witness.nominal[0], 32);
+    }
+    assert.throws(() => program.resolve({ track: trackField, band: { ...bandField, coordinate: "other" } }),
+      { code: "color_unsupported_context" });
+    const conflict = program.resolve({ track: field("#3f3f3f", "#404040"), band: field("#404040", "#3f3f3f") });
+    assert.equal(conflict.state, "conflict");
+    const violation = conflict.diagnostics.find(item => item.kind === "relation");
+    assert.deepEqual(violation.fieldWitnesses, ["track", "band"].map(input =>
+      ({ input, nominal: [64, 64, 64], coordinate: [1, 2] })));
+    assert.equal("fieldWitness" in violation, false);
+    const replay = program.resolve({ track: trackField, band: bandField });
+    assert.deepEqual(replay.values, model.values);
+    assert.deepEqual(replay.fields, model.fields);
+  } finally { program.dispose(); }
+});
+
+test("unequal gradient stops expose a shared physical witness by axis name in either input order", async () => {
+  const coordinate = "__proto__";
+  const affine = (from, to) => ({ kind: "affine-srgb8", coordinate, from, to });
+  const gray = byte => [byte, byte, byte];
+  const piecewise = stops => ({ kind: "linear-srgb8", coordinate, stops: stops.map(([at, byte]) => ({ at, color: gray(byte) })) });
+  for (const reverse of [false, true]) {
+    const c = colors(), mark = c.fixed("transparent", "#ffffff");
+    const names = reverse ? ["band", "track"] : ["track", "band"];
+    const uses = Object.fromEntries(names.map(name => [name, mark.on(c.surface(name), { opacity: 0 })]));
+    c.separate(uses.track, uses.band, [0.001, 2]);
+    const program = await c.compile(Object.fromEntries(names.map(name => [name + "Mark", uses[name]])));
+    try {
+      const track = affine(gray(63), gray(65)), band = piecewise([[0, 64], [0.5, 63], [1, 63]]);
+      const frame = program.resolve({ track, band });
+      assert.equal(frame.state, "conflict");
+      assert.equal(frame.coverage.rendering, "unknown");
+      const violation = frame.diagnostics.find(item => item.kind === "relation");
+      assert.ok(violation.fieldWitnesses.every(witness => witness.nominal[0] === 64));
+      const joint = frame.sharedRegions[coordinate][violation.caseIndex];
+      assert.equal(joint, violation.sharedRegion);
+      assert.equal(joint.kind, "at");
+      const { input, segmentIndex, coordinate: [n, d] } = joint.at;
+      assert.equal(segmentIndex, 0);
+      assert.equal((input === "track" ? 1 : 0.5) * n / d, 0.25);
+      assert.ok(Object.isFrozen(joint.at.coordinate));
+      const copy = program.resolve({ band, track });
+      assert.deepEqual(copy.sharedRegions, frame.sharedRegions);
+      // Re-interpolating an inserted RGB8 stop at .25 would move the track
+      // transition to .625, eliminating the physically reachable [201, 2].
+      const model = program.resolve({ track: affine(gray(200), gray(201)), band: piecewise([[0,0], [.25,0], [1,5]]) });
+      assert.equal(model.state, "modeled");
+      const fields = Object.fromEntries(model.fields.map(field => [field.input, field]));
+      const rows = fields.track.witnesses.map(({ nominal }, i) => [nominal[0], fields.band.witnesses[i].nominal[0]]);
+      assert.ok(rows.some(([a,b]) => a === 201 && b === 2));
+      assert.ok(!rows.some(([a,b]) => a === 200 && b === 5));
+      assert.equal(model.sharedRegions[coordinate].length, rows.length);
+      const back = program.resolve({ track, band });
+      assert.deepEqual(back.sharedRegions, frame.sharedRegions);
+    } finally { program.dispose(); }
+  }
+});
+
+test("unequal stops report a conflict in an open interval containing no binary64 position", async () => {
+  const c = colors(), mark = c.fixed("transparent", "#000000");
+  const patch = mark.on(c.surface("background"), { opacity: 0 });
+  const left = mark.on(c.surface("left"), { opacity: 0 });
+  const right = mark.on(c.surface("right"), { opacity: 0 });
+  c.separate(left, right, [0.001, 2]);
+  const program = await c.compile({ patch, leftMark: left, rightMark: right });
+  try {
+    const frame = program.resolve({
+      background: { kind: "affine-srgb8", from: "#141414", to: "#1a1a1a" },
+      left: { kind: "affine-srgb8", coordinate: "time", from: "#424242", to: "#414141" },
+      right: { kind: "linear-srgb8", coordinate: "time", stops: [
+        { at: 0, color: "#414141" }, { at: Number.MIN_VALUE, color: "#414141" }, { at: 1, color: "#424242" },
+      ] },
+    });
+    assert.equal(frame.state, "conflict");
+    const violation = frame.diagnostics.find(d => d.requirement === "visible-pair-separation");
+    // Both stripes are 65 only strictly between 1/2 and 1/2 + 2^-1075.
+    assert.deepEqual(violation.sharedRegion, {
+      kind: "between",
+      lower: { input: "left", segmentIndex: 0, coordinate: [1, 2] },
+      upper: { input: "right", segmentIndex: 1, coordinate: [1, 2] },
+    });
+    assert.deepEqual(violation.fieldWitnesses.map(witness => witness.nominal), [[65, 65, 65], [65, 65, 65]]);
+    const { caseOffset } = frame.fields.find(field => field.input === "left");
+    assert.ok(caseOffset > 0);
+    assert.equal(frame.sharedRegions.time[violation.caseIndex - caseOffset], violation.sharedRegion);
+  } finally { program.dispose(); }
+});
+
 test("independent field witnesses follow the failing input through unequal support lengths and source order", async () => {
   for (const reverse of [false, true]) {
     const c = colors();
@@ -374,4 +477,103 @@ test("output order, aliases and an unexported backdrop do not change graph prefe
     if (frame.values.panel !== undefined) assert.deepEqual(frame.values.panel, first.values.panel);
   }
   assert.equal(frames[2].values.alias, frames[2].values.label);
+});
+
+test("one role can prefer its source hue and chroma at several hard-checked uses", async () => {
+  const c = colors({ reference: { paper: "#ffffff", panel: "#ffffff" } });
+  const teal = c.role("teal", "#0d3d38", { prefer: "hue-and-chroma" });
+  const text = { contrast: "wcag22-text" };
+  const program = await c.compile({ first: teal.on(c.surface("paper"), text), second: teal.on(c.surface("panel"), text) });
+  try {
+    const changed = program.resolve({ paper: "#737f76", panel: "#151617" });
+    assert.equal(changed.state, "ready");
+    assert.ok(changed.reference.every(use => use.prefer === "hue-and-chroma" && use.preference === "reference-strength"));
+    // Exhaustive single-use comparison under the published hard identity and WCAG.
+    assert.deepEqual(changed.values.first.rgb, [0, 21, 16]);
+    assert.deepEqual(changed.values.second.rgb, [172, 220, 213]);
+    assert.ok(textPasses(changed.values.first.rgb, [115, 127, 118]));
+    assert.ok(textPasses(changed.values.second.rgb, [21, 22, 23]));
+    const restored = program.resolve({ paper: "#ffffff", panel: "#ffffff" });
+    assert.deepEqual(restored.values.first.rgb, [13, 61, 56]);
+    assert.deepEqual(restored.values.second.rgb, [13, 61, 56]);
+  } finally { program.dispose(); }
+});
+
+test("a role preserves its paint through opacity while a nested ordinary caption follows the actual backdrop", async () => {
+  const c = colors({ reference: { paper: "#ffffff" } });
+  const panel = c.role("tint", "#0d3d38", { prefer: "hue-and-chroma" }).on(c.surface("paper"), { opacity: 0.18 });
+  const label = c.role("caption", "#1f2d5c").on(panel, { contrast: "wcag22-text" });
+  const program = await c.compile({ panel, label });
+  try {
+    const initial = program.resolve({ paper: "#ffffff" });
+    const changed = program.resolve({ paper: "#737f76" });
+    assert.equal(changed.state, "ready");
+    assert.equal(changed.values.panel.opacity, 0.18);
+    const surface = changed.reference.find(use => use.role === "tint");
+    const caption = changed.reference.find(use => use.role === "caption");
+    assert.equal(surface.prefer, "hue-and-chroma");
+    assert.equal(Object.hasOwn(caption, "prefer"), false);
+    assert.deepEqual(caption.cases[0].actualBackdrop, surface.cases[0].actualVisible);
+    assert.ok(textPasses(changed.values.label.rgb, caption.cases[0].actualBackdrop));
+    assert.deepEqual(program.resolve({ paper: "#ffffff" }).values, initial.values);
+  } finally { program.dispose(); }
+});
+
+test("a half-opaque paint keeps its character across a nearby surface and a polarity change", async () => {
+  const c = colors({ reference: { paper: "#ffffff" } });
+  const ink = c.role("ink", "#1f2d5c", { prefer: "hue-and-chroma" }).on(c.surface("paper"), { opacity: 0.5 });
+  const program = await c.compile({ ink });
+  try {
+    for (const [paper, rgb, visible, polarity] of [
+      ["#f8f4f0", [28, 42, 89], [138, 143, 165], "darker"],
+      ["#151617", [150, 171, 228], [86, 97, 126], "lighter"],
+      ["#ffffff", [31, 45, 92], [143, 150, 174], "darker"],
+    ]) {
+      const frame = program.resolve({ paper });
+      assert.equal(frame.state, "ready");
+      assert.equal(frame.values.ink.opacity, 0.5);
+      assert.deepEqual(frame.values.ink.rgb, rgb);
+      assert.deepEqual(frame.reference[0].cases[0].actualVisible, visible);
+      assert.equal(frame.reference[0].cases[0].polarity, polarity);
+    }
+  } finally { program.dispose(); }
+});
+
+test("an opaque role character alone does not couple its search to an adaptive backdrop", async () => {
+  const c = colors();
+  const backdrop = c.role("back", "#1f2d5c").on(c.surface("paper"), { contrast: "wcag22-text" });
+  const mark = c.role("mark", "#0d3d38", { prefer: "hue-and-chroma" }).on(backdrop);
+  const program = await c.compile({ backdrop, mark });
+  try {
+    const frame = program.resolve({ paper: "#151617" });
+    assert.equal(frame.state, "ready");
+    assert.deepEqual(frame.values.mark.rgb, [13, 61, 56]);
+    assert.deepEqual(frame.selection.map(group => group.uses.length), [1, 1]);
+    assert.deepEqual(frame.reference, []);
+  } finally { program.dispose(); }
+});
+
+test("an explicit tone retains the selected role and physical scene in its reference report", async () => {
+  const c = colors({ reference: { surface: "#ffffff" } });
+  const ink = c.role("ink", "#6e144c", { prefer: "hue-and-chroma" }).on(c.surface("surface"), {
+    tone: { curve: [[0, 0.9], [1, 0.9]] },
+  });
+  const program = await c.compile({ ink });
+  try {
+    for (const surface of ["#242524", "#ffffff", "#242524"]) {
+      const frame = program.resolve({ surface });
+      assert.equal(frame.state, "ready");
+      assert.equal(frame.reference.length, 1);
+      const [selection] = frame.reference;
+      assert.equal(selection.use, ink);
+      assert.equal(selection.prefer, "hue-and-chroma");
+      assert.equal(selection.preference, "explicit-tone");
+      assert.equal(selection.capacity, null);
+      const [observed] = selection.cases;
+      assert.deepEqual(observed.referenceBackdrop, [255, 255, 255]);
+      assert.deepEqual(observed.referenceVisible, [110, 20, 76]);
+      assert.deepEqual(observed.actualBackdrop, surface === "#ffffff" ? [255, 255, 255] : [36, 37, 36]);
+      assert.deepEqual(observed.actualVisible, frame.values.ink.rgb);
+    }
+  } finally { program.dispose(); }
 });

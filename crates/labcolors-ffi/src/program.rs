@@ -26,7 +26,7 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for LabColorsError {
     }
 }
 
-fn enter<'a, T>(
+pub(crate) fn enter<'a, T>(
     owner: &'a Mutex<T>,
     operation: &str,
     busy_code: &str,
@@ -42,7 +42,15 @@ fn enter<'a, T>(
     })
 }
 
-fn runtime_error(error: core::ProgramRuntimeErrorV1, operation: &str) -> LabColorsError {
+pub(crate) fn storage<T>(length: usize, operation: &str) -> Result<Vec<T>, LabColorsError> {
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(length)
+        .map_err(|_| LabColorsError::new("program_resource_exhausted", operation))?;
+    Ok(output)
+}
+
+pub(crate) fn runtime_error(error: core::ProgramRuntimeErrorV1, operation: &str) -> LabColorsError {
     use core::ProgramRuntimeErrorV1 as E;
     LabColorsError::new(
         match error {
@@ -149,15 +157,146 @@ pub trait ProgramUpdateHost: Send + Sync {
     fn accept(&self, snapshot: Arc<ProgramSnapshot>) -> Result<bool, LabColorsError>;
 }
 
+fn host_accepts(
+    accept: &dyn ProgramUpdateHost,
+    snapshot: Arc<ProgramSnapshot>,
+    operation: &str,
+) -> Result<bool, LabColorsError> {
+    // Foreign exceptions use UniFFI conversion. Rust callbacks may also unwind.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| accept.accept(snapshot)))
+        .map_err(|_| LabColorsError::new("program_host_protocol", operation))?
+}
+
+fn commit_with_host(
+    prepared: core::PreparedProgramUpdateV1<'_>,
+    accept: Box<dyn ProgramUpdateHost>,
+    operation: &str,
+) -> Result<bool, LabColorsError> {
+    prepared.commit_with(|inner| {
+        host_accepts(
+            accept.as_ref(),
+            Arc::new(ProgramSnapshot { inner }),
+            operation,
+        )
+    })
+}
+
+/// Ссылки на неизменяемые зарегистрированные плоскости для низкоуровневой схемы.
+#[derive(uniffi::Object)]
+pub struct RegisteredPixelInputs {
+    bindings: Mutex<core::ProgramPixelBindingsV1>,
+}
+
+impl RegisteredPixelInputs {
+    pub(crate) fn new(bindings: core::ProgramPixelBindingsV1) -> Self {
+        Self {
+            bindings: Mutex::new(bindings),
+        }
+    }
+}
+
+#[uniffi::export]
+impl RegisteredPixelInputs {
+    pub fn place(
+        &self,
+        occurrence: u32,
+        area: Arc<crate::ColorPixelArea>,
+    ) -> Result<(), LabColorsError> {
+        let operation = "updateObservedPixels";
+        enter(&self.bindings, operation, "program_busy")?
+            .bind_area(occurrence, &area.area)
+            .map_err(|error| runtime_error(error, operation))
+    }
+
+    pub fn bind(
+        &self,
+        slot: u32,
+        plane: Arc<crate::ColorPixelPlane>,
+    ) -> Result<(), LabColorsError> {
+        let operation = "updateObservedPixels";
+        enter(&self.bindings, operation, "program_busy")?
+            .bind(slot, &plane.plane)
+            .map_err(|error| runtime_error(error, operation))
+    }
+
+    #[uniffi::method(default(accept = None))]
+    pub fn update(
+        &self,
+        runtime: Arc<ProgramRuntime>,
+        revision: u64,
+        accept: Option<Box<dyn ProgramUpdateHost>>,
+    ) -> Result<Option<Arc<ProgramSnapshot>>, LabColorsError> {
+        let operation = if accept.is_some() {
+            "updateObservedPixelsWith"
+        } else {
+            "updateObservedPixels"
+        };
+        let mut runtime = enter(&runtime.inner, operation, "program_busy")?;
+        let prepared = enter(&self.bindings, operation, "program_busy")?
+            .prepare(&mut runtime, revision)
+            .map_err(|error| runtime_error(error, operation))?;
+        if let Some(host) = accept {
+            return prepared
+                .commit_with_result(|inner| {
+                    let snapshot = Arc::new(ProgramSnapshot { inner });
+                    let accepted = host_accepts(host.as_ref(), snapshot.clone(), operation)?;
+                    Ok((accepted.then_some(snapshot), accepted))
+                })
+                .map(|(snapshot, _)| snapshot);
+        }
+        Ok(Some(commit_snapshot(prepared)))
+    }
+}
+
+fn prepare_field<'s>(
+    session: &'s mut core::ProgramSessionV1,
+    revision: u64,
+    field: core::ProgramDeclaredFieldV1<'_>,
+    operation: &str,
+) -> Result<core::PreparedProgramUpdateV1<'s>, LabColorsError> {
+    session
+        .prepare_declared_field(revision, field)
+        .map_err(|error| runtime_error(error, operation))
+}
+
+fn commit_snapshot(prepared: core::PreparedProgramUpdateV1<'_>) -> Arc<ProgramSnapshot> {
+    Arc::new(ProgramSnapshot {
+        inner: prepared.commit(),
+    })
+}
+
 #[uniffi::export]
 pub fn compile_program_wire(
     bytes: Vec<u8>,
     stream_id: u32,
 ) -> Result<Arc<ProgramRuntime>, LabColorsError> {
-    let operation = "compileProgramWire";
-    let owner = core::compile_program_wire(&bytes).map_err(|e| runtime_error(e, operation))?;
+    instantiate_runtime(
+        core::compile_program_wire(&bytes),
+        stream_id,
+        "compileProgramWire",
+    )
+}
+
+/// Retains the authored occurrences for subsequent renderer-supplied pixel placements.
+#[uniffi::export]
+pub fn compile_color_program(
+    bytes: Vec<u8>,
+    stream_id: u32,
+) -> Result<Arc<ProgramRuntime>, LabColorsError> {
+    instantiate_runtime(
+        core::compile_color_program_owned(bytes),
+        stream_id,
+        "compileColorProgram",
+    )
+}
+
+fn instantiate_runtime(
+    owner: Result<core::CompiledProgramV1, core::ProgramRuntimeErrorV1>,
+    stream_id: u32,
+    operation: &str,
+) -> Result<Arc<ProgramRuntime>, LabColorsError> {
     let session = owner
-        .instantiate(stream_id)
+        .and_then(|program| program.instantiate(stream_id))
         .map_err(|e| runtime_error(e, operation))?;
     Ok(Arc::new(ProgramRuntime {
         inner: Mutex::new(session),
@@ -188,14 +327,8 @@ impl ProgramRuntime {
             rgb(to),
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        let prepared = inner
-            .prepare_declared_field(revision, field)
-            .map_err(|error| runtime_error(error, operation))?;
-        prepared.commit_with(|inner| {
-            let snapshot = Arc::new(ProgramSnapshot { inner });
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| accept.accept(snapshot)))
-                .map_err(|_| LabColorsError::new("program_host_protocol", operation))?
-        })
+        let prepared = prepare_field(&mut inner, revision, field, operation)?;
+        commit_with_host(prepared, accept, operation)
     }
     /// Solves the entire declared nominal field. The snapshot retains unknown
     /// renderer coverage rather than turning a model result into a pixel claim.
@@ -219,10 +352,7 @@ impl ProgramRuntime {
             rgb(to),
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        inner
-            .update_declared_field(revision, field)
-            .map(|inner| Arc::new(ProgramSnapshot { inner }))
-            .map_err(|error| runtime_error(error, operation))
+        prepare_field(&mut inner, revision, field, operation).map(commit_snapshot)
     }
     /// Solves a single nominal composition for all segments in authored order.
     pub fn update_gradient(
@@ -242,10 +372,7 @@ impl ProgramRuntime {
             &colors,
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        inner
-            .update_declared_field(revision, field)
-            .map(|inner| Arc::new(ProgramSnapshot { inner }))
-            .map_err(|e| runtime_error(e, operation))
+        prepare_field(&mut inner, revision, field, operation).map(commit_snapshot)
     }
 
     /// The host accepts or rejects the whole proposed gradient and its paints.
@@ -267,14 +394,8 @@ impl ProgramRuntime {
             &colors,
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        let prepared = inner
-            .prepare_declared_field(revision, field)
-            .map_err(|e| runtime_error(e, operation))?;
-        prepared.commit_with(|inner| {
-            let snapshot = Arc::new(ProgramSnapshot { inner });
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| accept.accept(snapshot)))
-                .map_err(|_| LabColorsError::new("program_host_protocol", operation))?
-        })
+        let prepared = prepare_field(&mut inner, revision, field, operation)?;
+        commit_with_host(prepared, accept, operation)
     }
 
     /// Updates several independent input fields in one atomic Program revision.
@@ -294,10 +415,7 @@ impl ProgramRuntime {
             &surfaces, &inputs, &offsets, &positions, &colors,
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        inner
-            .update_declared_field(revision, field)
-            .map(|inner| Arc::new(ProgramSnapshot { inner }))
-            .map_err(|error| runtime_error(error, operation))
+        prepare_field(&mut inner, revision, field, operation).map(commit_snapshot)
     }
 
     /// Host acceptance and Program publication cover every independent field together.
@@ -318,13 +436,90 @@ impl ProgramRuntime {
             &surfaces, &inputs, &offsets, &positions, &colors,
         )
         .map_err(|_| LabColorsError::new("program_update", operation))?;
-        let prepared = inner
-            .prepare_declared_field(revision, field)
-            .map_err(|error| runtime_error(error, operation))?;
-        prepared.commit_with(|inner| {
-            let snapshot = Arc::new(ProgramSnapshot { inner });
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| accept.accept(snapshot)))
-                .map_err(|_| LabColorsError::new("program_host_protocol", operation))?
+        let prepared = prepare_field(&mut inner, revision, field, operation)?;
+        commit_with_host(prepared, accept, operation)
+    }
+
+    /// Each coordinate index names the first schema input sharing that coordinate.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_coordinate_gradients(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        inputs: Vec<u32>,
+        coordinate_inputs: Vec<u32>,
+        offsets: Vec<u32>,
+        positions: Vec<f64>,
+        colors: Vec<u8>,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        let operation = "updateCoordinateGradients";
+        let mut inner = enter(&self.inner, operation, "program_busy")?;
+        let field = core::ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
+            &surfaces,
+            &inputs,
+            &coordinate_inputs,
+            &offsets,
+            &positions,
+            &colors,
+        )
+        .map_err(|_| LabColorsError::new("program_update", operation))?;
+        prepare_field(&mut inner, revision, field, operation).map(commit_snapshot)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_coordinate_gradients_with(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        inputs: Vec<u32>,
+        coordinate_inputs: Vec<u32>,
+        offsets: Vec<u32>,
+        positions: Vec<f64>,
+        colors: Vec<u8>,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
+        let operation = "updateCoordinateGradientsWith";
+        let mut inner = enter(&self.inner, operation, "program_busy")?;
+        let field = core::ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
+            &surfaces,
+            &inputs,
+            &coordinate_inputs,
+            &offsets,
+            &positions,
+            &colors,
+        )
+        .map_err(|_| LabColorsError::new("program_update", operation))?;
+        let prepared = prepare_field(&mut inner, revision, field, operation)?;
+        commit_with_host(prepared, accept, operation)
+    }
+
+    /// Updates all declared gradients together on their named or independent coordinates.
+    pub fn update_gradient_fields(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        fields: Vec<crate::ProgramGradientField>,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        let operation = "updateGradientFields";
+        let mut inner = enter(&self.inner, operation, "program_busy")?;
+        crate::program_gradients::with_coordinate_gradients(&surfaces, fields, operation, |field| {
+            prepare_field(&mut inner, revision, field, operation).map(commit_snapshot)
+        })
+    }
+
+    /// The host accepts the complete shared-coordinate proposal before publication.
+    pub fn update_gradient_fields_with(
+        &self,
+        revision: u64,
+        surfaces: Vec<u8>,
+        fields: Vec<crate::ProgramGradientField>,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
+        let operation = "updateGradientFieldsWith";
+        let mut inner = enter(&self.inner, operation, "program_busy")?;
+        crate::program_gradients::with_coordinate_gradients(&surfaces, fields, operation, |field| {
+            let prepared = prepare_field(&mut inner, revision, field, operation)?;
+            commit_with_host(prepared, accept, operation)
         })
     }
 
@@ -342,6 +537,48 @@ impl ProgramRuntime {
             .update_observed_view(revision, values)
             .map(|inner| Arc::new(ProgramSnapshot { inner }))
             .map_err(|e| runtime_error(e, operation))
+    }
+
+    /// Одна общая зарегистрированная область и построчные RGBA8-плоскости в порядке plane_slots.
+    pub fn update_observed_pixels(
+        &self,
+        revision: u64,
+        region: crate::ColorObservedPixelRegion,
+        solids: Vec<u8>,
+        plane_slots: Vec<u32>,
+        rgba: Vec<u8>,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        let operation = "updateObservedPixels";
+        let mut inner = enter(&self.inner, operation, "program_busy")?;
+        let grid = region
+            .grid()
+            .map_err(|error| runtime_error(error, operation))?;
+        let proposal = inner
+            .prepare_packed_observed_pixels(revision, &grid, &solids, &plane_slots, &rgba)
+            .map_err(|error| runtime_error(error, operation))?;
+        Ok(Arc::new(ProgramSnapshot {
+            inner: proposal.commit(),
+        }))
+    }
+
+    pub fn update_observed_pixels_with(
+        &self,
+        revision: u64,
+        region: crate::ColorObservedPixelRegion,
+        solids: Vec<u8>,
+        plane_slots: Vec<u32>,
+        rgba: Vec<u8>,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
+        let operation = "updateObservedPixelsWith";
+        let mut inner = enter(&self.inner, operation, "program_busy")?;
+        let grid = region
+            .grid()
+            .map_err(|error| runtime_error(error, operation))?;
+        let proposal = inner
+            .prepare_packed_observed_pixels(revision, &grid, &solids, &plane_slots, &rgba)
+            .map_err(|error| runtime_error(error, operation))?;
+        commit_with_host(proposal, accept, operation)
     }
 
     /// Поиск, final recheck и создание owned-снимка завершаются до callback.
@@ -362,13 +599,7 @@ impl ProgramRuntime {
         let prepared = inner
             .prepare_observed_view(revision, values)
             .map_err(|error| runtime_error(error, operation))?;
-        prepared.commit_with(|inner| {
-            let candidate = Arc::new(ProgramSnapshot { inner });
-            // A Rust callback can unwind in unwind-enabled builds. Foreign
-            // exceptions use typed UniFFI conversion independently of this guard.
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| accept.accept(candidate)))
-                .map_err(|_| LabColorsError::new("program_host_protocol", operation))?
-        })
+        commit_with_host(prepared, accept, operation)
     }
 
     pub fn update_unknown(
@@ -386,7 +617,7 @@ impl ProgramRuntime {
 
 #[derive(uniffi::Object)]
 pub struct ProgramSnapshot {
-    inner: core::ProgramSnapshotV1,
+    pub(crate) inner: core::ProgramSnapshotV1,
 }
 
 fn output(
@@ -430,11 +661,59 @@ fn copy_snapshot_outputs(snapshot: &core::ProgramSnapshotV1) -> Result<Vec<f64>,
 
 #[uniffi::export]
 impl ProgramSnapshot {
-    /// Per-input assessments retain their independent normalized coordinates.
+    pub fn located_pixel_region(&self) -> Option<crate::ColorObservedPixelRegion> {
+        self.inner.located_pixel_region().map(Into::into)
+    }
+
+    pub fn placed_pixel_witness(
+        &self,
+        violation: u32,
+        occurrence: u32,
+    ) -> Option<crate::ColorDevicePixel> {
+        self.inner
+            .placed_pixel_witness(violation as usize, occurrence)
+            .map(Into::into)
+    }
+
+    pub fn observed_pixel_region(&self) -> Option<crate::ColorObservedPixelRegion> {
+        self.inner.observed_pixel_region().map(Into::into)
+    }
+
+    pub fn observed_pixel_witness(&self, violation: u32) -> Option<crate::ColorDevicePixel> {
+        self.inner
+            .observed_pixel_witness(violation as usize)
+            .map(Into::into)
+    }
+
+    /// Per-input assessments in schema order.
     pub fn field_assessments(
         &self,
     ) -> Result<Vec<crate::ProgramGradientAssessment>, LabColorsError> {
         crate::program_reports::field_assessments(self.inner.field_assessments())
+    }
+
+    /// Identifies each field's normalized coordinate and its global witness case range.
+    pub fn coordinate_field_assessments(
+        &self,
+    ) -> Result<Vec<crate::ProgramCoordinateFieldAssessment>, LabColorsError> {
+        crate::program_reports::coordinate_field_assessments(self.inner.field_assessments())
+    }
+
+    /// Joint region per physical case for an axis with different authored grids.
+    /// Use its first schema input. Other inputs and equal grids have no separate region list.
+    pub fn shared_gradient_regions(
+        &self,
+        coordinate_input_index: u32,
+    ) -> Result<Option<Vec<crate::ProgramGradientRegion>>, LabColorsError> {
+        self.inner
+            .field_assessments()
+            .iter()
+            .find(|field| {
+                field.input_index() == coordinate_input_index as usize
+                    && !field.shared_regions().is_empty()
+            })
+            .map(|field| crate::program_reports::shared_gradient_regions(field.shared_regions()))
+            .transpose()
     }
 
     /// Scope and exact diagnostic coordinates for positive or negative model results.
@@ -499,6 +778,16 @@ impl ProgramSnapshot {
             })
             .transpose()
     }
+    /// Дополнительное предпочтение применения в историческом reference-отчёте.
+    pub fn reference_prefers_hue_chroma(&self, target_id: u32) -> Option<bool> {
+        self.inner
+            .assessment_report()?
+            .reference_selections()
+            .iter()
+            .find(|selection| selection.target_id() == target_id)
+            .map(|selection| selection.prefers_hue_chroma())
+    }
+
     /// Core-selected component policies without copying all assessment cells.
     pub fn selection_components(
         &self,

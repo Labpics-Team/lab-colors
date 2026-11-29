@@ -22,6 +22,9 @@
 use std::cmp::Ordering;
 use std::iter::FusedIterator;
 
+mod position;
+pub(crate) use position::GradientPosition;
+
 /// Точный рациональный адрес границы в общей нормированной координате сегмента.
 ///
 /// Координаты выдаёт разбиение; это не ограничение вещественной области поля.
@@ -110,10 +113,7 @@ impl OpaqueSrgb8AffineSegment {
     pub(crate) fn partition(self) -> AffineSegmentPartition {
         AffineSegmentPartition {
             segment: self,
-            crossings: self.crossings(),
-            lower: SegmentCoordinate::ZERO,
-            pending_point: Some(SegmentCoordinate::ZERO),
-            finished: false,
+            regions: SegmentRegions::new(self.crossings()),
         }
     }
 
@@ -148,6 +148,18 @@ pub(crate) enum SegmentRegion {
 }
 
 impl SegmentRegion {
+    /// All members share the exact same representative of this joint region.
+    pub(crate) fn cells_on(
+        self,
+        segments: &[OpaqueSrgb8AffineSegment],
+    ) -> impl Iterator<Item = AffineSegmentCell> {
+        let coordinate = self.representative();
+        segments.iter().map(move |segment| AffineSegmentCell {
+            region: self,
+            nominal: segment.at(coordinate),
+        })
+    }
+
     fn representative(self) -> SegmentCoordinate {
         match self {
             Self::Point(coordinate) => coordinate,
@@ -237,14 +249,30 @@ impl Iterator for SegmentCrossings {
 #[derive(Debug, Clone)]
 pub(crate) struct AffineSegmentPartition {
     segment: OpaqueSrgb8AffineSegment,
-    crossings: SegmentCrossings,
+    regions: SegmentRegions<SegmentCrossings>,
+}
+
+#[derive(Debug, Clone)]
+struct SegmentRegions<I> {
+    crossings: I,
     lower: SegmentCoordinate,
     pending_point: Option<SegmentCoordinate>,
     finished: bool,
 }
 
-impl Iterator for AffineSegmentPartition {
-    type Item = AffineSegmentCell;
+impl<I> SegmentRegions<I> {
+    fn new(crossings: I) -> Self {
+        Self {
+            crossings,
+            lower: SegmentCoordinate::ZERO,
+            pending_point: Some(SegmentCoordinate::ZERO),
+            finished: false,
+        }
+    }
+}
+
+impl<I: Iterator<Item = SegmentCoordinate>> Iterator for SegmentRegions<I> {
+    type Item = SegmentRegion;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.finished {
@@ -263,14 +291,59 @@ impl Iterator for AffineSegmentPartition {
             self.pending_point = Some(next);
             region
         };
-        Some(AffineSegmentCell {
+        Some(region)
+    }
+}
+
+impl AffineSegmentCell {
+    fn on_segment(region: SegmentRegion, segment: OpaqueSrgb8AffineSegment) -> Self {
+        Self {
             region,
-            nominal: self.segment.at(region.representative()),
-        })
+            nominal: segment.at(region.representative()),
+        }
+    }
+}
+
+impl Iterator for AffineSegmentPartition {
+    type Item = AffineSegmentCell;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.regions
+            .next()
+            .map(|region| AffineSegmentCell::on_segment(region, self.segment))
     }
 }
 
 impl FusedIterator for AffineSegmentPartition {}
+
+/// A channel's threshold positions depend only on its byte distance. Merge the
+/// crossing streams of all participating channels before choosing any witness.
+pub(crate) fn joint_regions<'a>(
+    segments: &[OpaqueSrgb8AffineSegment],
+    crossings: &'a mut Vec<SegmentCoordinate>,
+) -> Result<impl Iterator<Item = SegmentRegion> + 'a, std::collections::TryReserveError> {
+    crossings.clear();
+    let mut distances = [false; 256];
+    for segment in segments {
+        let (from, to) = segment.endpoints();
+        for (a, b) in from.into_iter().zip(to) {
+            distances[usize::from(a.abs_diff(b))] = true;
+        }
+    }
+    let required = (1..256).filter(|&d| distances[d]).sum();
+    crossings.try_reserve(required)?;
+    for (distance, &present) in distances.iter().enumerate().skip(1) {
+        if present {
+            let distance = distance as u16;
+            crossings.extend(
+                (0..distance).map(|index| SegmentCoordinate::ratio(2 * index + 1, 2 * distance)),
+            );
+        }
+    }
+    crossings.sort_unstable();
+    crossings.dedup();
+    Ok(SegmentRegions::new(crossings.iter().copied()))
+}
 
 #[cfg(test)]
 mod tests {

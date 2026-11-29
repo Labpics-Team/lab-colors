@@ -225,6 +225,9 @@ impl VisibleDependenciesV1 {
         constraint: &CompiledPointConstraint<ProgramConstraintInvocationOf<E>>,
         mark_target: &mut impl FnMut(usize),
     ) -> Result<(), ProgramCompileError> {
+        if let Some(slot) = constraint.same_pixel_input {
+            self.input(slot);
+        }
         match &constraint.body {
             CompiledProgramConstraintBodyV1::ComputedVisibleRelation { occurrences, .. } => {
                 for endpoint in occurrences {
@@ -474,7 +477,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
                 .map_err(|_| ProgramCompileError::ResourceExhausted)?;
             inputs.extend_from_slice(&visible.inputs);
             target.appearance_inputs = inputs.into_boxed_slice();
-            if target.declaration.reference_appearance || target.backdrop_curve().is_some() {
+            if target.observes_backdrop() {
                 let mut independent = true;
                 visible.backdrop(index, appearance, &mut |source| {
                     independent &= selected[source].is_none();
@@ -555,11 +558,10 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         if !matches!(
             group.mode,
             ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1
-        ) && group
-            .targets
-            .iter()
-            .any(|&index| selection.targets[index].backdrop_curve().is_some())
-        {
+        ) && group.targets.iter().any(|&index| {
+            let target = &selection.targets[index];
+            target.backdrop_curve().is_some() || target.declaration.prefer_hue_chroma
+        }) {
             return Err(ProgramCompileError::InvalidComputedAssignment(
                 ComputedAdmissionErrorV1::InvalidColorIntent,
             ));
@@ -587,6 +589,70 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         fixed,
         visible,
     })
+}
+
+fn point_backdrop_order(
+    selection: &ComputedSelectionV1,
+    component: &ComputedComponentV1,
+    graph: &CompiledAppearanceGraph,
+) -> Result<Option<PointBackdropOrderV1>, ProgramCompileError> {
+    let mut dependent_tone = false;
+    for &index in &component.targets {
+        let target = &selection.targets[index];
+        // Distinct source bytes can have indistinguishable visible profiles
+        // through a material. Preserve which witness its bounded search finds.
+        if !target.opaque {
+            return Ok(None);
+        }
+        dependent_tone |= target.backdrop_curve().is_some() && !target.independent_backdrop;
+    }
+    if !dependent_tone {
+        return Ok(None);
+    }
+
+    let variables = component.point_variable_count();
+    // A wide search can spend its entire budget after the coordinate sweeps.
+    // Changing their start can discard an attainable material profile.
+    // Leaf count only chooses the small tree. Its stack proves completion.
+    let leaves = (0..variables).try_fold(1_u64, |product, ordinal| {
+        let local = component.point_variable(ordinal);
+        product.checked_mul(
+            selection.targets[component.targets[local]]
+                .search_domain()
+                .cardinality()?,
+        )
+    });
+    if leaves.is_none_or(|leaves| leaves > selection.budget) {
+        return Ok(None);
+    }
+    let mut locals = Vec::new();
+    locals
+        .try_reserve_exact(variables)
+        .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+    locals.extend((0..variables).map(|ordinal| component.point_variable(ordinal)));
+    locals.sort_unstable_by_key(|&local| {
+        let target = &selection.targets[component.targets[local]];
+        (
+            target
+                .appearance
+                .and_then(|slot| graph.occurrence_dependency_depth(slot))
+                .unwrap_or(usize::MAX),
+            local,
+        )
+    });
+
+    let mut ranks =
+        buffer(component.targets.len(), 0).map_err(|_| ProgramCompileError::ResourceExhausted)?;
+    for (rank, &local) in locals.iter().enumerate() {
+        ranks[local] = rank;
+    }
+    for local in 0..ranks.len() {
+        ranks[local] = ranks[component.point_representative(local)];
+    }
+    Ok(Some(PointBackdropOrderV1 {
+        locals: locals.into_boxed_slice(),
+        ranks: ranks.into_boxed_slice(),
+    }))
 }
 
 pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluatorSetV1>(
@@ -627,7 +693,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                 .and_then(|v| v.appearance)
             {
                 visible.visible(index, appearance, &mut |_| {})?;
-                if target.declaration.reference_appearance || target.backdrop_curve().is_some() {
+                if target.observes_backdrop() {
                     visible.backdrop(index, appearance, &mut |_| {})?;
                 }
             }
@@ -688,6 +754,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
         components.push(ComputedComponentV1 {
             peer_graph: None,
             point_equivalence: None,
+            backdrop_order: None,
             mode,
             physical: physical_cone(
                 selection,
@@ -748,6 +815,9 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                 &factors,
                 index,
             )?;
+        }
+        if component.mode == ProgramSelectionModeV1::JointPointV1 {
+            component.backdrop_order = point_backdrop_order(selection, component, graph)?;
         }
     }
     let mut component_of = buffer(selection.targets.len(), usize::MAX)
@@ -838,6 +908,16 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     {
         selection.execution_profile =
             contextual::reference_peer_profile_identity(selection.execution_profile);
+    }
+    if selection
+        .targets
+        .iter()
+        .any(|target| target.declaration.prefer_hue_chroma)
+    {
+        selection.execution_profile = contextual::profile_with_policy(
+            selection.execution_profile,
+            b"labcolors.role-preference.hue-and-chroma.v1\0",
+        );
     }
     Ok(())
 }
@@ -961,6 +1041,7 @@ pub(super) fn conditioned<E: ProgramConstraintEvaluatorSetV1>(
         components.push(ComputedComponentV1 {
             peer_graph: None,
             point_equivalence: None,
+            backdrop_order: None,
             mode: component.mode,
             physical: physical_cone(
                 selection,
@@ -1025,6 +1106,7 @@ pub(super) fn leading<E: ProgramConstraintEvaluatorSetV1>(
     Ok(Some(ComputedComponentV1 {
         peer_graph: None,
         point_equivalence: None,
+        backdrop_order: None,
         mode: component.mode,
         physical: physical_cone(
             selection,
@@ -1235,6 +1317,19 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
     if !selection.fixed_constraints.is_empty() || selection.components.is_empty() {
         // No adjustable source can repair these conditions. Check once before
         // search instead of spending each component's budget on the same refusal.
+        let scope = match previous
+            .and_then(|accepted| observation.added_pixel_cases_since(&accepted.observation))
+        {
+            Some(cases) => ProgramCandidateScanV1::Cases {
+                indices: Some(&selection.fixed_constraints),
+                physical: None,
+                cases,
+            },
+            None => ProgramCandidateScanV1::Constraints {
+                indices: &selection.fixed_constraints,
+                physical: None,
+            },
+        };
         let failed = scan_program_candidate_scoped(
             runtime,
             epoch,
@@ -1242,10 +1337,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             0,
             ProgramEvaluationPhaseV1::Hard,
             ProgramCandidateCollectionV1::none(),
-            ProgramCandidateScanV1::Constraints {
-                indices: &selection.fixed_constraints,
-                physical: None,
-            },
+            scope,
         )?;
         evidence.visited = 1;
         evidence.points = 1;
@@ -1346,15 +1438,23 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 _ => ProgramSessionEvaluationError::InternalInvariant,
             })?;
             match component.mode {
-                ProgramSelectionModeV1::JointPointV1 => contextual::point_search::select_component(
-                    selection,
-                    local_observation,
-                    runtime,
-                    epoch,
-                    arena,
-                    &mut prepared,
-                )?,
-                ProgramSelectionModeV1::JointReferencePeersV1 => {
+                ProgramSelectionModeV1::JointPointV1
+                    if !component
+                        .targets
+                        .iter()
+                        .any(|&index| selection.targets[index].declaration.prefer_hue_chroma) =>
+                {
+                    contextual::point_search::select_component(
+                        selection,
+                        local_observation,
+                        runtime,
+                        epoch,
+                        arena,
+                        &mut prepared,
+                    )?
+                }
+                ProgramSelectionModeV1::JointPointV1
+                | ProgramSelectionModeV1::JointReferencePeersV1 => {
                     contextual::reference_search::select_component(
                         selection,
                         local_observation,

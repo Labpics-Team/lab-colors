@@ -9,7 +9,7 @@ repositories { maven { url = uri("path/to/extracted/repository") }; mavenCentral
 dependencies { implementation("pics.lab:colors-desktop:<version>") }
 ```
 
-API совпадает с Android: `ProgramWireBuilderV3` описывает характер цвета, поверхности и предпочтения, `compileProgramWire` передаёт вычисления общему Core. [Пример и настройки](../README.md#использование) одинаковы для Android и JVM. `updateObservedWith` принимает новую поверхность и связанные выходы через один `ProgramUpdateHost`; обычный `updateObserved` принимает уже наблюдённый контекст. Program и snapshot освобождаются через `use`/`close`; возвращённые массивы принадлежат caller. Одна библиотека содержит все платформы, но JNA загружает только библиотеку текущего процесса.
+API совпадает с Android. Начните с [декларации ролей, изменения фона и чтения кадра](../README.md#использование). Ранее подготовленную программу в формате LCPW принимает `compileProgramWire`. Обновления с host-callback применяют контекст и связанные краски вместе. Объекты Program и снимки освобождаются через `use` или `close`.
 
 ```kotlin
 compileProgramWire(wire, 1024u).use { program ->

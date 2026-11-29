@@ -21,7 +21,91 @@ Rust-ядро, уже включённое в XCFramework. Rust, Cargo и Node.j
 `build-metadata.json`. История исходников определяется `sourceCommit`,
 а `coreTree` относится только к исходникам математического ядра.
 
-## Подбирать цвет при смене фона
+## Объявить краску и обновить её при смене фона
+
+Объявите входную поверхность, опору роли и место, где будет нарисован текст.
+Сохраните применение `title` для чтения при каждом обновлении.
+
+```swift
+import LabColors
+
+let c = colors()
+let page = try c.surface(name: "page")
+let ink = try c.role(name: "ink", anchor: ProgramRgb8(red: 80, green: 80, blue: 80))
+let title = try ink.on(surface: page, contrast: .sc143TextDefault)
+let program = try c.compile(outputs: [title])
+
+for paper in [UInt8(255), UInt8(0)] {
+    let frame = try program.resolve(surfaces: ["page": ProgramRgb8(red: paper, green: paper, blue: paper)])
+    if let paint = try frame.paint(application: title) {
+        print(paint.rgb, paint.opacity)
+    }
+}
+```
+
+Для вложенного текста передайте `panel.surface()` в `ink.on(surface:)`,
+где `panel` — применение с заданной `opacity`. Каждый вызов `on` создаёт
+локальную краску. Если два элемента используют `title`, оба читают одну краску.
+При конфликте `try frame.violations()` возвращает роли и пути подложек всех
+затронутых применений. Для конкретной надписи вызовите
+`try frame.violations(application: title)`. При потере наблюдения
+`frame.missingInputs()` содержит имена отсутствующих поверхностей.
+
+Цветной роли можно задать предпочтение один раз для всех применений.
+
+```swift
+let ink = try c.role(name: "accent", anchor: ProgramRgb8(red: 31, green: 45, blue: 92),
+                     prefer: .hueAndChroma)
+let tint = try ink.on(surface: page, opacity: 0.5)
+```
+
+При смене фона Core старается сохранить оттенок и насыщенность исходной краски.
+У полупрозрачного `tint` её видимый цвет определяется наложением. Обязательные
+условия применения и явная локальная кривая `tone` сохраняют приоритет.
+
+### Сравнить совмещённые текстуры
+
+Прочитайте обе видимые подложки из одного кадра, в единой системе координат
+устройства и с одной пиксельной фазой. Передайте построчные непрозрачные
+данные RGBA8 sRGB из общего прямоугольника.
+
+```swift
+let grid = try ColorPixelGrid(x: x, y: y, width: width, height: height)
+let planes = ["left": try grid.rgba8(bytes: leftRgba), "right": try grid.rgba8(bytes: rightRgba)]
+let frame = try program.resolvePixels(planes: planes)
+if let paint = try frame.paint(application: label) { drawLabel(paint) }
+for issue in try frame.pixelViolations(application: label) {
+    if let pixel = issue.pixel { highlight(x: pixel.x, y: pixel.y) }
+}
+```
+
+Локальное изменение можно передать как `try left.patchRgba8(x:y:width:height:bytes:)`, где `left` — плоскость, возвращённая `grid.rgba8(bytes:)`. Координаты абсолютные. Полученную плоскость передайте в следующее обновление. Прежняя сохраняет свои пиксели.
+
+Параметр `surfaces:` принимает дополнительные однотонные подложки.
+Для общей установки краски и подложек используйте `resolvePixelsWith(planes:host:)`.
+Область `frame.observedPixelRegion()` описывает предоставленные дискретные пиксели.
+Свидетельство указывает первое место этого сочетания цветов в порядке строк.
+При смене кадра или расположения подложек передайте новое наблюдение.
+
+### Проверить текст там, где он нарисован
+
+Передайте маску глифа из рендерера. Любой ненулевой байт включает пиксель.
+Одна и та же краска должна пройти проверку на всех включённых пикселях.
+
+```swift
+let glyphs = try grid.mask(bytes: glyphCoverage)
+let scene = try grid.scene(planes: ["paper": paper], placements: [label.at(area: glyphs)])
+let frame = try program.resolveScene(scene: scene)
+```
+
+Для прямоугольника используйте `grid.rectangle(x:y:width:height:)`.
+Отдельные области сравниваются независимо. Если рендерер сопоставляет точки
+один к одному, задайте их порядок через `points(points:)` и передайте обеим
+областям одну ось через `onAxis(axis:)`. В `placedPixelViolations()` у каждого
+участника свои координаты. Для управляемого обновления используйте
+`resolveSceneWith(scene:host:)`.
+
+## Работать с явной wire-программой
 
 ```swift
 import Foundation

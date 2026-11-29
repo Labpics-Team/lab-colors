@@ -13,10 +13,16 @@ pub use crate::constraints::{
     ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
 };
 use crate::observation::{ScenarioId, SchemaOrderedScenarioSourceV1};
+mod authoring;
 use crate::program::wire::{ProgramWireErrorV1, decode_program_wire, decode_program_wire_v1};
 pub use crate::program_diagnostics::{
     ProgramAttemptTargetV1, ProgramAttemptWitnessV1, ProgramDiagnosticSubjectV1,
     ProgramDiagnosticV1, ProgramDiagnosticsV1, ProgramFieldCaseV1,
+};
+pub use authoring::{
+    AuthoredColorGraph, AuthoredColorNode, AuthoredColorOptions, AuthoredColorOrigin,
+    AuthoredColorRelation, AuthoredColorRole, AuthoredToneCurve, ColorRolePreference,
+    ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
 };
 
 /// Имя wire-секции в публичной диагностике.
@@ -577,11 +583,16 @@ pub use crate::cleanliness::assessment::{
 };
 use assessment_report::ProgramAssessmentReportScratchV1;
 mod field;
+mod located_pixels;
+mod observed_pixels;
+mod scene_session;
 pub use crate::cleanliness::raster_reference::{
     OpaqueRasterReference, RasterAction, RasterFieldRelation, RasterReferenceError,
     RasterSelection, RasterTrial, raster_paint_proposal,
 };
-pub use crate::field_context::ProgramGradientStopV1;
+pub use crate::field_context::{
+    ProgramGradientEventV1, ProgramGradientRegionV1, ProgramGradientStopV1,
+};
 pub use assessment_report::{
     ProgramAssessmentCellV1, ProgramAssessmentReportV1, ProgramAssessmentVerdictV1,
     ProgramConstraintAssessmentV1, ProgramReferenceCapacityV1, ProgramReferenceCaseV1,
@@ -592,13 +603,23 @@ pub use field::{
     ProgramDeclaredFieldShapeErrorV1, ProgramDeclaredFieldV1, ProgramFieldAssessmentV1,
     ProgramFieldWitnessV1,
 };
+pub use located_pixels::{ProgramPixelAreaV1, ProgramPixelAxisV1};
+pub use observed_pixels::{
+    ProgramObservedPixelRegionV1, ProgramPixelBindingsV1, ProgramPixelGridV1, ProgramPixelInputV1,
+    ProgramPixelPlaneV1, ProgramPixelV1,
+};
 
 pub struct CompiledProgramV1 {
+    scene_bytes: Option<Vec<u8>>,
     owner: crate::program::OwnerV1,
+    placement: Option<std::sync::Arc<ProgramPlacementV1>>,
 }
 
 /// Единственный runtime-владелец одной Session публичного Program.
 pub struct ProgramSessionV1 {
+    scene_head: scene_session::Head,
+    scenes: Option<Box<scene_session::ScenePrograms>>,
+    placement: Option<std::sync::Arc<ProgramPlacementV1>>,
     owner: crate::program::OwnerV1,
     session: crate::program::SessionV1,
     outputs_scratch: Vec<ProgramPaintOutputV1>,
@@ -609,6 +630,7 @@ pub struct ProgramSessionV1 {
 /// прежнюю ревизию; снимок и все его хранилища подготовлены до внешнего эффекта.
 #[must_use = "commit the prepared update or drop it intentionally"]
 pub struct PreparedProgramUpdateV1<'session> {
+    scene_head: Option<scene_session::PendingFrame<'session>>,
     transition: crate::program::PreparedSessionTransitionV1<'session>,
     snapshot: ProgramSnapshotV1,
 }
@@ -625,8 +647,12 @@ impl PreparedProgramUpdateV1<'_> {
         let Self {
             transition,
             snapshot,
+            scene_head,
         } = self;
         transition.commit();
+        if let Some((head, slot, frame)) = scene_head {
+            head.publish(snapshot.revision(), slot, frame);
+        }
         snapshot
     }
 
@@ -640,16 +666,30 @@ impl PreparedProgramUpdateV1<'_> {
         self,
         accept: impl FnOnce(ProgramSnapshotV1) -> Result<bool, E>,
     ) -> Result<bool, E> {
+        self.commit_with_result(|snapshot| accept(snapshot).map(|accepted| ((), accepted)))
+            .map(|(_, accepted)| accepted)
+    }
+
+    /// Возвращает прочитанный результат предложения также при отказе.
+    /// Передаёт единственный снимок callback; решение о переходе принимается после его ответа.
+    pub fn commit_with_result<T, E>(
+        self,
+        decide: impl FnOnce(ProgramSnapshotV1) -> Result<(T, bool), E>,
+    ) -> Result<(T, bool), E> {
         let Self {
             transition,
             snapshot,
+            scene_head,
         } = self;
-        if accept(snapshot)? {
+        let revision = snapshot.revision();
+        let (value, accepted) = decide(snapshot)?;
+        if accepted {
             transition.commit();
-            Ok(true)
-        } else {
-            Ok(false)
+            if let Some((head, slot, frame)) = scene_head {
+                head.publish(revision, slot, frame);
+            }
         }
+        Ok((value, accepted))
     }
 }
 
@@ -792,6 +832,8 @@ impl ProgramOptimalityV1 {
 /// Owned snapshot Session после атомарного update.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProgramSnapshotV1 {
+    observed_pixel_region: Option<ProgramObservedPixelRegionV1>,
+    located_pixels: Option<std::sync::Arc<located_pixels::LocatedPixels>>,
     field_assessment: Vec<ProgramFieldAssessmentV1>,
     diagnostics: Option<ProgramDiagnosticsV1>,
     snapshot_version: u32,
@@ -830,7 +872,7 @@ impl ProgramSnapshotV1 {
         }
     }
 
-    /// Per-input coverage with coordinates local to each independent source.
+    /// Per-input coverage. Witnesses of one coordinate group share a local case index.
     pub fn field_assessments(&self) -> &[ProgramFieldAssessmentV1] {
         &self.field_assessment
     }
@@ -1900,15 +1942,114 @@ pub fn compile_program_wire(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRu
     compile_draft(decode_program_wire(bytes))
 }
 
-fn compile_draft(
-    decoded: Result<crate::program::DraftV1, ProgramWireErrorV1>,
+/// Compile the ordinary color authoring program, retaining its definition for
+/// renderer-local appearances first requested by a later scene observation.
+pub fn compile_color_program(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let mut compiled = compile_program_wire(bytes)?;
+    let mut retained = Vec::new();
+    retained
+        .try_reserve_exact(bytes.len())
+        .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+    retained.extend_from_slice(bytes);
+    compiled.scene_bytes = Some(retained);
+    Ok(compiled)
+}
+
+/// Retains the caller's allocation for compiling later renderer-local appearances.
+pub fn compile_color_program_owned(
+    bytes: Vec<u8>,
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    let draft = decoded.map_err(|error| match error {
+    let mut compiled = compile_program_wire(&bytes)?;
+    compiled.scene_bytes = Some(bytes);
+    Ok(compiled)
+}
+
+/// One source input in the coordinate space of an authored site. Slot 0 is the
+/// common site of occurrences with no explicitly assigned location.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProgramPlacementInputV1 {
+    Surface { source_index: usize, site: u32 },
+    SamePixel { left: u32, right: u32 },
+}
+
+pub(crate) struct ProgramPlacementV1 {
+    pub(crate) inputs: Vec<ProgramPlacementInputV1>,
+    pub(crate) source_count: usize,
+    pub(crate) occurrences: std::sync::Arc<[(u32, u32)]>,
+    pub(crate) groups: Vec<Vec<usize>>,
+}
+
+/// Specialize occurrence backdrops for renderer-owned sampling sites.
+/// Each pair is (occurrence id, nonzero site id). All appearances of a paint
+/// retain their shared target. The ordinary owner has already validated the graph.
+fn compile_program_at_sites(
+    bytes: &[u8],
+    original: &crate::program::OwnerV1,
+    placements: &[(u32, u32)],
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let mut draft = decode_program_wire(bytes).map_err(runtime_wire_error)?;
+    let mut placement = draft.place(placements, &original.shared_emission_relations()?)?;
+    let inputs = &placement.inputs;
+    let mut compiled = compile_draft(Ok(draft))?;
+    let mut groups = Vec::<Vec<usize>>::new();
+    compiled.owner.sampling_dependencies(|indices, endpoints| {
+        let sites = endpoints.map(|pair| {
+            pair.map(|id| {
+                placement
+                    .occurrences
+                    .binary_search_by_key(&id, |&(o, _)| o)
+                    .ok()
+                    .map(|i| placement.occurrences[i].1)
+            })
+        });
+        let mut group: Vec<_> = indices
+            .iter()
+            .copied()
+            .filter(|&slot| match (sites, inputs[slot]) {
+                (Some(sites), ProgramPlacementInputV1::Surface { site, .. }) => {
+                    sites.contains(&Some(site))
+                }
+                _ => true,
+            })
+            .collect();
+        group.sort_unstable();
+        group.dedup();
+        if !group.is_empty() {
+            groups.push(group);
+        }
+    });
+    groups.sort_unstable();
+    groups.dedup();
+    // A component, an objective, or a reported constraint sees every combination
+    // of its actual input sites. Unrelated graph components need no cross product.
+    let mut maximal = Vec::<Vec<usize>>::new();
+    groups.sort_by_key(|group| std::cmp::Reverse(group.len()));
+    for group in groups {
+        if !maximal
+            .iter()
+            .any(|other| group.iter().all(|site| other.binary_search(site).is_ok()))
+        {
+            maximal.push(group);
+        }
+    }
+    placement.groups = maximal;
+    compiled.placement = Some(std::sync::Arc::new(placement));
+    Ok(compiled)
+}
+
+fn runtime_wire_error(error: ProgramWireErrorV1) -> ProgramRuntimeErrorV1 {
+    match error {
         ProgramWireErrorV1::AssignmentResourceExhausted { .. } => {
             ProgramRuntimeErrorV1::ResourceExhausted
         }
         _ => ProgramRuntimeErrorV1::Wire,
-    })?;
+    }
+}
+
+fn compile_draft(
+    decoded: Result<crate::program::DraftV1, ProgramWireErrorV1>,
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let draft = decoded.map_err(runtime_wire_error)?;
     let owner = draft.compile().map_err(|error| match error {
         crate::program::CompileErrorV1::ResourceExhausted => {
             ProgramRuntimeErrorV1::ResourceExhausted
@@ -1921,7 +2062,11 @@ fn compile_draft(
     if owner.required_family_releases().next().is_some() {
         return Err(ProgramRuntimeErrorV1::FamilyArtifactsRequired);
     }
-    Ok(CompiledProgramV1 { owner })
+    Ok(CompiledProgramV1 {
+        owner,
+        scene_bytes: None,
+        placement: None,
+    })
 }
 
 impl CompiledProgramV1 {
@@ -1946,6 +2091,15 @@ impl CompiledProgramV1 {
                 _ => ProgramRuntimeErrorV1::Instantiate,
             })?;
         Ok(ProgramSessionV1 {
+            scene_head: Default::default(),
+            scenes: self.scene_bytes.map(|bytes| {
+                Box::new(scene_session::ScenePrograms {
+                    bytes,
+                    stream_id,
+                    sessions: Default::default(),
+                })
+            }),
+            placement: self.placement,
             owner: self.owner,
             session,
             outputs_scratch: Vec::new(),
@@ -2006,8 +2160,9 @@ impl ProgramSessionV1 {
         revision: u64,
         source: &dyn SchemaOrderedScenarioSourceV1,
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.scene_head.check(revision, None)?;
         let computed = self.owner.snapshot_version() == 2;
-        if computed {
+        if computed && source.verified_observation().is_none() {
             Self::reserve_computed_snapshot(
                 &self.owner,
                 &mut self.outputs_scratch,
@@ -2033,6 +2188,7 @@ impl ProgramSessionV1 {
                 .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)
         }?;
         Ok(PreparedProgramUpdateV1 {
+            scene_head: Some((&mut self.scene_head, None, None)),
             transition,
             snapshot,
         })
@@ -2053,7 +2209,7 @@ impl ProgramSessionV1 {
                 cells,
                 count,
                 owner
-                    .relation_member_bound(count)
+                    .tonal_hierarchy_pair_bound(count)
                     .ok_or(ProgramRuntimeErrorV1::ResourceExhausted)?,
             )
             .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
@@ -2067,6 +2223,38 @@ impl ProgramSessionV1 {
         revision: u64,
         reason_id: u32,
     ) -> Result<ProgramSnapshotV1, ProgramRuntimeErrorV1> {
+        self.prepare_unknown(revision, reason_id)
+            .map(PreparedProgramUpdateV1::commit)
+    }
+
+    /// Готовит потерю наблюдения для той же атомарной установки, что и новый RGB.
+    pub fn prepare_unknown(
+        &mut self,
+        revision: u64,
+        reason_id: u32,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        let active = self.scene_head.active();
+        self.scene_head.check(revision, active)?;
+        if let Some(slot) = active {
+            let scenes = self
+                .scenes
+                .as_mut()
+                .ok_or(ProgramRuntimeErrorV1::InternalInvariant)?;
+            let (_, session) = scenes.sessions[slot]
+                .as_mut()
+                .ok_or(ProgramRuntimeErrorV1::InternalInvariant)?;
+            let mut update = session.prepare_unknown_base(revision, reason_id)?;
+            update.scene_head = Some((&mut self.scene_head, active, None));
+            return Ok(update);
+        }
+        self.prepare_unknown_base(revision, reason_id)
+    }
+
+    fn prepare_unknown_base(
+        &mut self,
+        revision: u64,
+        reason_id: u32,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         reserve_snapshot_outputs(&mut self.outputs_scratch, self.owner.output_slots().count())
             .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
         let transition = self
@@ -2090,8 +2278,11 @@ impl ProgramSessionV1 {
             snapshot_from_evidence_into(evidence, &mut self.outputs_scratch)
                 .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)
         }?;
-        transition.commit();
-        Ok(snapshot)
+        Ok(PreparedProgramUpdateV1 {
+            scene_head: Some((&mut self.scene_head, None, None)),
+            transition,
+            snapshot,
+        })
     }
 }
 
@@ -2150,6 +2341,11 @@ fn snapshot_from_evidence_into(
         if outputs.len() == 1 {
             if let Some(output) = outputs.next() {
                 return Ok(ProgramSnapshotV1 {
+                    located_pixels: None,
+                    observed_pixel_region: evidence
+                        .observation()
+                        .and_then(|observed| observed.pixel_capture())
+                        .map(|capture| capture.region()),
                     field_assessment: Vec::new(),
                     diagnostics: None,
                     state,
@@ -2167,6 +2363,11 @@ fn snapshot_from_evidence_into(
         outputs_scratch.extend(outputs);
     }
     Ok(ProgramSnapshotV1 {
+        located_pixels: None,
+        observed_pixel_region: evidence
+            .observation()
+            .and_then(|observed| observed.pixel_capture())
+            .map(|capture| capture.region()),
         field_assessment: Vec::new(),
         diagnostics: None,
         state,
@@ -2227,6 +2428,11 @@ fn snapshot_from_computed_evidence_into(
         assessment_report = Some(assessment_scratch.copy_verified(verified));
     }
     Ok(ProgramSnapshotV1 {
+        located_pixels: None,
+        observed_pixel_region: evidence
+            .observation()
+            .and_then(|observed| observed.pixel_capture())
+            .map(|capture| capture.region()),
         field_assessment: field::copy_field_assessment(evidence)?,
         diagnostics: evidence
             .diagnostics()
@@ -2263,6 +2469,19 @@ mod runtime_tests {
             .exact_visible_unary(true, 10, 8, expected)
             .output(17, 4);
         builder.finish().unwrap()
+    }
+
+    #[test]
+    fn owned_color_program_keeps_its_wire_buffer_for_scene_compilation()
+    -> Result<(), ProgramRuntimeErrorV1> {
+        let wire = runtime_wire(crate::Srgb8::new([0x60; 3]));
+        let address = wire.as_ptr();
+        let session = compile_color_program_owned(wire)?.instantiate(1)?;
+        assert_eq!(
+            session.scenes.as_ref().map(|scene| scene.bytes.as_ptr()),
+            Some(address)
+        );
+        Ok(())
     }
 
     #[test]

@@ -1,12 +1,16 @@
 //! Нативные адаптеры общего Rust-ядра через UniFFI.
 //! Program, наблюдения, attachment и численные операции используют одного владельца.
 
+mod color_system;
 mod metadata;
 mod program;
+mod program_gradients;
 mod program_reports;
 mod raster_reference;
+pub use color_system::*;
 pub use metadata::*;
 pub use program::*;
+pub use program_gradients::ProgramGradientField;
 pub use program_reports::*;
 pub use raster_reference::*;
 

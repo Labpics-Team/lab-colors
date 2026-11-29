@@ -1,0 +1,179 @@
+import LabColors
+import XCTest
+
+private final class UnexpectedColorInstall: ColorUpdateHost {
+    func accept(frame: ColorFrame) throws -> Bool {
+        XCTFail("An unusable frame reached the installer")
+        return true
+    }
+}
+
+final class ColorSystemTests: XCTestCase {
+    func testExplicitToneReportsTheRolePreferenceAndObservedColors() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let dark = ProgramRgb8(red: 36, green: 37, blue: 36)
+        let anchor = ProgramRgb8(red: 110, green: 20, blue: 76)
+        let c = colors(reference: ["surface": white])
+        let ink = try c.role(name: "ink", anchor: anchor, prefer: .hueAndChroma)
+        let tone = ColorToneCurve(stops: [0.0, 1.0].map {
+            ColorToneStop(input: .lightness(value: $0), desired: .lightness(value: 0.9))
+        })
+        let use = try ink.on(surface: c.surface(name: "surface"), tone: tone)
+        let frame = try c.compile(outputs: [use]).resolve(surfaces: ["surface": dark])
+        let snapshot = frame.snapshot()
+        let selections = try XCTUnwrap(snapshot.referenceSelections())
+        XCTAssertEqual(selections.count, 1)
+        let report = try XCTUnwrap(selections.first)
+        XCTAssertEqual(snapshot.referencePrefersHueChroma(targetId: report.targetId), true)
+        XCTAssertEqual(report.preference, .explicitTone)
+        XCTAssertNil(report.capacity)
+        let observed = try XCTUnwrap(report.cases.first)
+        XCTAssertEqual(observed.referenceVisible, anchor)
+        XCTAssertEqual(observed.actualBackdrop, dark)
+        XCTAssertEqual(observed.actualVisible, try frame.paint(application: use)?.rgb)
+    }
+
+    func testRoleKeepsItsHalfOpaquePaintAcrossLightAndDarkPaper() throws {
+        func rgb(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> ProgramRgb8 {
+            ProgramRgb8(red: r, green: g, blue: b)
+        }
+        let white = rgb(255, 255, 255)
+        let navy = rgb(31, 45, 92)
+        let c = colors(reference: ["paper": white])
+        let ink = try c.role(name: "ink", anchor: navy, prefer: .hueAndChroma)
+        let film = try ink.on(surface: c.surface(name: "paper"), opacity: 0.5)
+        let program = try c.compile(outputs: [film])
+        for (paper, expected) in [(rgb(248, 244, 240), rgb(28, 42, 89)),
+                                  (rgb(21, 22, 23), rgb(150, 171, 228)), (white, navy)] {
+            let frame = try program.resolve(surfaces: ["paper": paper])
+            XCTAssertEqual(frame.state(), "ready")
+            let paint = try XCTUnwrap(frame.paint(application: film))
+            XCTAssertEqual(paint.opacity, 0.5)
+            XCTAssertEqual(paint.rgb, expected)
+        }
+    }
+
+    func testPlacedUsesRetainTheirOwnCoordinatesOnARejectedFrame() throws {
+        let c = colors()
+        let paper = try c.surface(name: "paper")
+        let clear = try c.fixed(name: "clear", anchor: ProgramRgb8(red: 0, green: 0, blue: 0))
+        let left = try clear.on(surface: paper, opacity: 0)
+        let right = try clear.on(surface: paper, opacity: 0)
+        try c.separate(left: left, right: right, minimum: 0.5, maximum: 2)
+        let program = try c.compile(outputs: [left, right])
+        let grid = try ColorPixelGrid(x: 3, y: -2, width: 4, height: 1)
+        let capture = try grid.rgba8(bytes: Data([UInt8(0), 255, 0, 255].flatMap { [$0,$0,$0,255] }))
+        let a = try grid.mask(bytes: Data([255, 255, 0, 0]))
+        let axis = a.correspondence()
+        let first = try left.at(area: a.onAxis(axis: axis))
+        let reversed = try grid.points(points: [ColorDevicePixel(x: 6,y: -2), ColorDevicePixel(x: 5,y: -2)])
+        let good = try grid.scene(planes: ["paper": capture], placements: [first, right.at(area: reversed.onAxis(axis: axis))])
+        let accepted = try program.resolveScene(scene: good)
+        XCTAssertEqual(accepted.state(), "ready")
+        let same = try grid.rectangle(x: 5, y: -2, width: 2, height: 1).onAxis(axis: axis)
+        let bad = try grid.scene(planes: ["paper": capture], placements: [first, right.at(area: same)])
+        let rejected = try program.resolveSceneWith(scene: bad, host: UnexpectedColorInstall())
+        XCTAssertFalse(rejected.accepted)
+        let violations = try rejected.frame.placedPixelViolations(application: right)
+        XCTAssertFalse(violations.isEmpty)
+        for violation in violations {
+            let p = try XCTUnwrap(violation.pixels.first { $0.application.sameAs(other: left) }).pixel
+            let q = try XCTUnwrap(violation.pixels.first { $0.application.sameAs(other: right) }).pixel
+            XCTAssertTrue((3...4).contains(p.x))
+            XCTAssertEqual(p.y, -2)
+            XCTAssertEqual(q, ColorDevicePixel(x: p.x + 2, y: -2))
+        }
+        XCTAssertEqual(accepted.locatedPixelRegion()?.origin, ColorDevicePixel(x: 3, y: -2))
+        XCTAssertNotNil(try accepted.paint(application: left))
+        XCTAssertEqual(try program.resolveScene(scene: good).snapshot().revision(), 2)
+    }
+
+    func testRegisteredPixelsSelectOnTheSameDeviceSample() throws {
+        func rgba(_ values: [UInt8]) -> Data { Data(values.flatMap { [$0, $0, $0, 255] }) }
+        let c = colors()
+        let ink = try c.fixed(name: "clear", anchor: ProgramRgb8(red: 0, green: 0, blue: 0))
+        let left = try ink.on(surface: c.surface(name: "left"), opacity: 0)
+        let right = try ink.on(surface: c.surface(name: "right"), opacity: 0)
+        try c.separate(left: left, right: right, minimum: 0.5, maximum: 2)
+        let program = try c.compile(outputs: [left, right])
+        let grid = try ColorPixelGrid(x: -4, y: 7, width: 2, height: 2)
+        let a = try grid.rgba8(bytes: rgba([0, 255, 255, 0]))
+        let b = try grid.rgba8(bytes: rgba([255, 0, 0, 255]))
+        let old = try program.resolvePixels(planes: ["left": a, "right": b])
+        XCTAssertEqual(old.state(), "ready")
+        let changed = try b.patchRgba8(x: -3, y: 8, width: 1, height: 1, bytes: rgba([0]))
+        let issue = try program.resolvePixelsWith(planes: ["left": a, "right": changed], host: UnexpectedColorInstall())
+        XCTAssertFalse(issue.accepted)
+        let found = try XCTUnwrap(issue.frame.pixelViolations(application: right).first)
+        XCTAssertEqual(found.pixel, ColorDevicePixel(x: -3, y: 8))
+        XCTAssertEqual(found.violation.requirement, .pairSeparation)
+        XCTAssertEqual(old.observedPixelRegion()?.width, 2)
+        XCTAssertNotNil(try old.paint(application: left))
+        XCTAssertEqual(try program.resolvePixels(planes: ["left": a, "right": b]).snapshot().revision(), 2)
+        let unrelated = try ColorPixelGrid(x: -4, y: 7, width: 2, height: 2)
+        let foreign = try unrelated.rgba8(bytes: rgba([255, 0, 0, 255]))
+        XCTAssertThrowsError(try program.resolvePixels(planes: ["left": a, "right": foreign]))
+    }
+
+    func testConflictNamesOneApplicationAndMissingInputRevokesTheExternalFrame() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let black = ProgramRgb8(red: 0, green: 0, blue: 0)
+        let c = colors()
+        let page = try c.surface(name: "page")
+        let tray = try c.surface(name: "tray")
+        let ink = try c.fixed(name: "legend", anchor: black)
+        let body = try ink.on(surface: page, contrast: .sc143TextDefault)
+        let label = try ink.on(surface: tray, contrast: .sc143TextLargeScale)
+        let program = try c.compile(outputs: [body, label])
+        let first = try program.resolve(surfaces: ["page": white, "tray": white])
+        let attempt = try program.resolveWith(surfaces: ["page": white, "tray": black], host: UnexpectedColorInstall())
+        XCTAssertFalse(attempt.accepted)
+        let issue = try XCTUnwrap(attempt.frame.violations().first)
+        let use = try XCTUnwrap(issue.participants.first)
+        XCTAssertEqual(issue.requirement, .contrast)
+        XCTAssertEqual(use.role, "legend")
+        XCTAssertEqual(use.backdrop, ["tray"])
+        XCTAssertTrue(use.application.sameAs(other: label))
+        XCTAssertTrue(try attempt.frame.violations(application: body).isEmpty)
+        let lost = try program.resolve(surfaces: ["page": white])
+        XCTAssertEqual(lost.state(), "stale")
+        XCTAssertEqual(lost.missingInputs(), ["tray"])
+        XCTAssertEqual(lost.snapshot().revision(), attempt.frame.snapshot().revision())
+        XCTAssertNotNil(try first.paint(application: label))
+        XCTAssertNil(try lost.paint(application: label))
+    }
+
+    func testLocalApplicationsFollowTheirVisibleSurface() throws {
+        func gray(_ v: UInt8) -> ProgramRgb8 { ProgramRgb8(red: v, green: v, blue: v) }
+        let day = ["page": gray(255), "rail": gray(0)]
+        let night = ["page": gray(0), "rail": gray(255)]
+        let c = colors(reference: day)
+        let page = try c.surface(name: "page")
+        let rail = try c.surface(name: "rail")
+        let panel = try c.fixed(name: "glass", anchor: gray(32)).on(surface: rail, opacity: 0.5)
+        let ink = try c.role(name: "lettering", anchor: gray(102), neutral: true)
+        let body = try ink.on(surface: page, contrast: .sc143TextDefault)
+        let tone = ColorToneCurve(stops: [
+            ColorToneStop(input: .swatch(color: gray(0)), desired: .swatch(color: gray(240))),
+            ColorToneStop(input: .swatch(color: gray(255)), desired: .swatch(color: gray(32)))
+        ])
+        let label = try ink.on(surface: panel.surface(), contrast: .sc143TextDefault, tone: tone)
+        try c.separate(left: body, right: label, minimum: 0.05, maximum: 2)
+        let tint = try c.reapply(application: body, surface: rail, opacity: 0.03)
+        let program = try c.compile(outputs: [panel, body, label, label, tint])
+        let light = try program.resolve(surfaces: day)
+        let dark = try program.resolve(surfaces: night)
+        XCTAssertEqual(light.state(), "ready")
+        XCTAssertEqual(dark.state(), "ready")
+        XCTAssertEqual(try light.paint(application: panel)?.opacity, 0.5)
+        XCTAssertEqual(light.snapshot().outputCount(), 4)
+        let firstBody = try XCTUnwrap(light.paint(application: body))
+        let firstLabel = try XCTUnwrap(light.paint(application: label))
+        let nextBody = try XCTUnwrap(dark.paint(application: body))
+        XCTAssertEqual(try dark.paint(application: tint)?.rgb, nextBody.rgb)
+        XCTAssertEqual(try dark.paint(application: tint)?.opacity, 0.03)
+        XCTAssertNotEqual(firstBody.rgb, firstLabel.rgb)
+        XCTAssertNotEqual(firstBody.rgb, nextBody.rgb)
+        XCTAssertEqual(try light.paint(application: body), firstBody)
+    }
+}

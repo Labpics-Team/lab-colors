@@ -71,3 +71,81 @@ test("a wide pair range fits within unequal source movement limits", async () =>
     assert.ok(oklabDistance(frame.values.b.rgb, source) <= 0.14, "flexible result exceeds maxChange");
   } finally { program.dispose(); }
 });
+
+test("a wide chromatic product retains an attainable nested-tone profile", async () => {
+  const c = colors({ reference: { canvas: "#ffffff" } });
+  const ground = c.fixed("veil", "#191919").on(c.surface("canvas"), { opacity: 0.375 });
+  const anchors = [[127, 89, 108], [124, 162, 160]];
+  const L = (rgb) => oklab(rgb)[0];
+  const curve = [[0, L([36, 74, 112])], [L([0, 0, 255]), 0.89], [0.51, L([34, 34, 34])],
+    [L([255, 0, 0]), L([192, 240, 232])], [1, L([67, 67, 67])]];
+  const panel = c.role("panel", anchors[0]).on(ground, { tone: { curve } });
+  const chip = c.role("chip", anchors[1]).on(panel, { tone: { curve } });
+  c.separate(panel, chip, [0.07, 0.41]);
+  const program = await c.compile({ panel, chip });
+  try {
+    const frame = program.resolve({ canvas: "#b5b5b5" });
+    assert.equal(frame.state, "ready");
+    const profile = ([parent, child]) => {
+      const grounds = [Array(3).fill(25 * 0.375 + 181 * 0.625), parent];
+      const losses = [parent, child].map((rgb, i) => {
+        const x = L(grounds[i]), upper = curve.findIndex(([knot]) => knot >= x);
+        const [x0, y0] = curve[upper - 1], [x1, y1] = curve[upper];
+        const target = oklab(anchors[i]);
+        target[0] = y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+        return Math.hypot(...oklab(rgb).map((v, axis) => v - target[axis]));
+      });
+      return losses.sort((a, b) => b - a);
+    };
+    const witness = [[171, 131, 151], [185, 225, 223]];
+    const distance = oklabDistance(...witness);
+    assert.ok(distance >= 0.07 && distance <= 0.41);
+    const [worst, next] = profile([frame.values.panel.rgb, frame.values.chip.rgb]);
+    const [worstWitness, nextWitness] = profile(witness);
+    assert.ok(worst < worstWitness || (worst === worstWitness && next <= nextWitness));
+  } finally { program.dispose(); }
+});
+
+test("nested translucent tones retain attainable profiles within the RGB search budget", async () => {
+  const curve = [[0, 0.12], [0.37, 0.91], [0.46, 0.23], [0.59, 0.79], [0.72, 0.35], [1, 0.62]];
+  const blend = (source, ground, opacity) =>
+    source.map((value, i) => value * opacity + ground[i] * (1 - opacity));
+  const veilOn = (gray) => Array(3).fill(25 * 0.375 + gray * 0.625);
+  const tone = { curve };
+  const fixtures = [
+    { canvas: 151, anchors: [[74, 109, 126], [145, 77, 122]], opacity: [0.5, 1],
+      witness: [[54, 86, 102], [76, 13, 59]] },
+    { canvas: 181, anchors: [[155, 92, 91], [130, 93, 178]], opacity: [0.75, 0.875],
+      witness: [[234, 178, 189], [72, 38, 111]] },
+  ];
+  for (const { canvas, anchors, opacity, witness } of fixtures) {
+    const c = colors({ reference: { paper: "#ffffff" } });
+    const veil = c.fixed("veil", "#191919").on(c.surface("paper"), { opacity: 0.375 });
+    const child = c.role("child", anchors[1]);
+    const parent = c.role("parent", anchors[0]).on(veil, { tone, opacity: opacity[0] });
+    const chip = child.on(parent, { tone, opacity: opacity[1] });
+    c.separate(parent, chip, [0.07, 0.41]);
+    const program = await c.compile({ chip, parent });
+    const profile = (sources) => {
+      let reference = veilOn(255), ground = veilOn(canvas);
+      return sources.map((source, i) => {
+        reference = blend(anchors[i], reference, opacity[i]);
+        const preferred = oklab(reference), L = oklab(ground)[0];
+        const upper = curve.findIndex(([knot]) => knot >= L);
+        const [x0, y0] = curve[upper - 1], [x1, y1] = curve[upper];
+        preferred[0] = y0 + (y1 - y0) * (L - x0) / (x1 - x0);
+        ground = blend(source, ground, opacity[i]);
+        return Math.hypot(...oklab(ground).map((v, j) => v - preferred[j]));
+      }).sort((left, right) => right - left);
+    };
+    try {
+      const frame = program.resolve({ paper: Array(3).fill(canvas) });
+      assert.equal(frame.state, "ready");
+      assert.equal(frame.optimality, "unfinished");
+      const [worst, next] = profile([frame.values.parent.rgb, frame.values.chip.rgb]);
+      const [bound, second] = profile(witness);
+      assert.ok(worst < bound || (worst === bound && next <= second),
+        `canvas ${canvas}: [${worst}, ${next}] exceeds [${bound}, ${second}]`);
+    } finally { program.dispose(); }
+  }
+});

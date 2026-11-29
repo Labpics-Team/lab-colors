@@ -3,8 +3,9 @@
 
 use crate::Srgb8;
 
-/// A case in the exact support of the input on which this evidence depends.
-/// The case index is local to that input, independent of other field lengths.
+/// A case in the exact support of the coordinate on which this evidence
+/// depends. The first schema input identifies its coordinate group. The same
+/// local case index gives the simultaneous witness of every group member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramFieldCaseV1 {
     pub(crate) input_index: usize,

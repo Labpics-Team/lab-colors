@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::appearance::SourceOverCertificateV1;
+use crate::color_intent::character::HueChromaReferenceV1;
 use crate::color_intent::{ColorIdentityDomainV1, ToneCurveV1, ToneSourceV1};
 use crate::program_wire::{ProgramSelectionComponentV1, ProgramSelectionModeV1};
 use std::cmp::Ordering;
@@ -147,6 +148,30 @@ impl AssignmentDomainV1 {
     }
 }
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum ColorAppearanceV1 {
+    Authored = 1,
+    Reference = 2,
+    AuthoredHueChroma = 3,
+    ReferenceHueChroma = 4,
+}
+
+impl ColorAppearanceV1 {
+    pub(crate) fn new(
+        reference: bool,
+        prefer: Option<crate::program_wire::ColorRolePreference>,
+    ) -> Self {
+        use crate::program_wire::ColorRolePreference::HueAndChroma;
+        match (reference, prefer) {
+            (false, None) => Self::Authored,
+            (true, None) => Self::Reference,
+            (false, Some(HueAndChroma)) => Self::AuthoredHueChroma,
+            (true, Some(HueAndChroma)) => Self::ReferenceHueChroma,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ComputedTargetV1 {
     domain: AssignmentDomainV1,
@@ -155,6 +180,7 @@ pub(crate) struct ComputedTargetV1 {
     preference: u64,
     intent: Option<ColorUseIntentV1>,
     reference_appearance: bool,
+    prefer_hue_chroma: bool,
 }
 
 /// Геометрия авторского характера без знания имён ролей. Explicit appearance
@@ -222,6 +248,7 @@ impl ComputedTargetV1 {
             preference: self.preference,
             intent,
             reference_appearance: self.reference_appearance,
+            prefer_hue_chroma: self.prefer_hue_chroma,
         })
     }
 
@@ -237,6 +264,7 @@ impl ComputedTargetV1 {
             preference: u64::MAX,
             intent: None,
             reference_appearance: false,
+            prefer_hue_chroma: false,
         }
     }
 
@@ -257,8 +285,22 @@ impl ComputedTargetV1 {
         value
     }
 
-    pub(crate) fn set_reference_appearance(&mut self) {
-        self.reference_appearance = true;
+    pub(crate) fn with_appearance(mut self, appearance: Option<ColorAppearanceV1>) -> Self {
+        if let Some(kind) = appearance {
+            self.reference_appearance = matches!(
+                kind,
+                ColorAppearanceV1::Reference | ColorAppearanceV1::ReferenceHueChroma
+            );
+            self.prefer_hue_chroma = matches!(
+                kind,
+                ColorAppearanceV1::AuthoredHueChroma | ColorAppearanceV1::ReferenceHueChroma
+            );
+        }
+        self
+    }
+
+    pub(crate) fn color_intent_mut(&mut self) -> Option<&mut ColorUseIntentV1> {
+        self.intent.as_mut()
     }
 
     pub(crate) fn color_intent(&self) -> Option<&ColorUseIntentV1> {
@@ -289,11 +331,12 @@ impl ComputedTargetV1 {
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
         self.append_identity_bytes_for(&mut bytes, preference);
         bytes.extend_from_slice(&intent.identity.identity_bytes());
-        bytes.push(if self.reference_appearance {
+        let appearance = if self.reference_appearance {
             2
         } else {
             u8::from(intent.appearance.is_some())
-        });
+        };
+        bytes.push(appearance + 2 * u8::from(self.prefer_hue_chroma));
         if self.reference_appearance {
             bytes.push(u8::from(intent.identity.force_neutral()));
         }
@@ -337,6 +380,7 @@ impl ComputedTargetV1 {
             preference,
             intent: None,
             reference_appearance: false,
+            prefer_hue_chroma: false,
         })
     }
 
@@ -400,6 +444,7 @@ struct CompiledComputedTargetV1 {
     // Source recourse stays anchored before compositing. Reference compilation
     // updates only the effective appearance used by visible-space conditions.
     source_anchor_lab: [f64; 3],
+    character: Option<Arc<SourceCharacterV1>>,
     anchor_lab: [f64; 3],
     effective_anchor: Srgb8,
     reference_backdrop: Option<Srgb8>,
@@ -408,6 +453,48 @@ struct CompiledComputedTargetV1 {
     appearance_inputs: Box<[usize]>,
     tone_input: Option<ToneSourceV1<usize>>,
     opaque: bool,
+}
+
+struct SourceCharacterV1 {
+    reference: HueChromaReferenceV1,
+    exact: std::sync::OnceLock<Box<[Srgb8]>>,
+}
+
+impl SourceCharacterV1 {
+    // Reuse the same finite source set across applications of one color and
+    // across observations. Constant authored frames never need to build it.
+    fn exact_sources(&self) -> Result<&[Srgb8], ()> {
+        if let Some(colors) = self.exact.get() {
+            return Ok(colors);
+        }
+        fn collect(
+            reference: HueChromaReferenceV1,
+            domain: AssignmentDomainV1,
+            colors: &mut Vec<Srgb8>,
+        ) -> Result<(), ()> {
+            let (low, high) = domain.bounds();
+            if reference.lower_bound(low, high) > 0.0 {
+                return Ok(());
+            }
+            if low == high {
+                colors.try_reserve(1).map_err(|_| ())?;
+                colors.push(Srgb8::new(low));
+            } else {
+                let (left, right) = domain.split();
+                collect(reference, left, colors)?;
+                collect(reference, right, colors)?;
+            }
+            Ok(())
+        }
+        let mut colors = Vec::new();
+        let domain = AssignmentDomainV1::Cube {
+            lower: [0; 3],
+            upper: [255; 3],
+        };
+        collect(self.reference, domain, &mut colors)?;
+        let _ = self.exact.set(colors.into_boxed_slice());
+        Ok(self.exact.get().expect("initialized source set"))
+    }
 }
 
 /// The declared preference is separate from source identity and maxChange.
@@ -433,6 +520,10 @@ struct EffectiveColorIntentV1<'a> {
 }
 
 impl CompiledComputedTargetV1 {
+    fn observes_backdrop(&self) -> bool {
+        self.declaration.reference_appearance || self.backdrop_curve().is_some()
+    }
+
     fn backdrop_curve(&self) -> Option<&ToneCurveV1> {
         match self.preferred_intent() {
             CompiledPreferredIntentV1::Point {
@@ -763,37 +854,55 @@ pub(super) struct ComputedSelectionV1 {
 }
 
 impl ComputedSelectionV1 {
-    /// Each independently selected component, and each hard factor including
-    /// fixed-only constraints, must read at most one varying physical input.
-    pub(super) fn accepts_independent_fields(&self, fields: &[u32]) -> bool {
-        let include = |first: &mut Option<usize>, inputs: &[usize]| {
-            for &input in inputs {
-                if fields.binary_search(&(input as u32)).is_ok() {
-                    match *first {
-                        None => *first = Some(input),
-                        Some(previous) if previous == input => {}
-                        Some(_) => return false,
+    /// Marginals of different axes are sufficient exactly when each component
+    /// and factor reads at most one axis. Its members vary together by construction.
+    pub(super) fn accepts_field_coordinates(
+        &self,
+        coordinate: impl Fn(usize) -> Option<usize>,
+    ) -> bool {
+        let one_axis = |inputs: &[usize]| {
+            let mut varying = inputs.iter().filter_map(|&input| coordinate(input));
+            let first = varying.next();
+            varying.all(|axis| Some(axis) == first)
+        };
+        self.sampling_dependencies().all(one_axis)
+    }
+
+    pub(super) fn placed_dependencies<Invocation>(
+        &self,
+        constraints: &[CompiledPointConstraint<Invocation>],
+        mut visit: impl FnMut(&[usize], Option<[u32; 2]>),
+    ) {
+        for component in &*self.components {
+            visit(&component.inputs, None);
+        }
+        for factor in self.factors.iter().chain(&*self.report_only_factors) {
+            if let Some(index) = factor.constraint() {
+                if let CompiledProgramConstraintBodyV1::ComputedVisibleRelation {
+                    occurrences,
+                    ..
+                } = &constraints[index].body
+                {
+                    for pair in occurrences.windows(2) {
+                        visit(
+                            &factor.inputs,
+                            Some([pair[0].occurrence.value(), pair[1].occurrence.value()]),
+                        );
                     }
+                    continue;
                 }
             }
-            true
-        };
-        for component in &self.components {
-            if !include(&mut None, &component.inputs) {
-                return false;
-            }
+            visit(&factor.inputs, None);
         }
-        for factor in &self.factors {
-            if !include(&mut None, &factor.inputs) {
-                return false;
-            }
-        }
-        for factor in &self.report_only_factors {
-            if !include(&mut None, &factor.inputs) {
-                return false;
-            }
-        }
-        true
+    }
+
+    pub(super) fn sampling_dependencies(&self) -> impl Iterator<Item = &[usize]> {
+        self.components.iter().map(|c| c.inputs.as_ref()).chain(
+            self.factors
+                .iter()
+                .chain(&*self.report_only_factors)
+                .map(|f| f.inputs.as_ref()),
+        )
     }
 }
 
@@ -806,7 +915,15 @@ struct ComputedComponentV1 {
     physical: CompiledAppearanceConeV1,
     mode: ProgramSelectionModeV1,
     point_equivalence: Option<PointEquivalenceV1>,
+    backdrop_order: Option<PointBackdropOrderV1>,
     peer_graph: Option<identity::PeerSearchGraph>,
+}
+
+/// Physical order is independent of authoring IDs and of the symmetric
+/// comparison. Only variables with their own source appear in `locals`.
+struct PointBackdropOrderV1 {
+    locals: Box<[usize]>,
+    ranks: Box<[usize]>,
 }
 
 /// A substitution proof, not graph symmetry: every grouped source has the
@@ -958,6 +1075,7 @@ pub(super) fn compile_selection(
         return Err(invalid(ComputedAdmissionErrorV1::MixedSelection));
     }
     let mut compiled = Vec::new();
+    let mut characters = std::collections::HashMap::new();
     compiled
         .try_reserve_exact(targets.len())
         .map_err(|_| ProgramCompileError::ResourceExhausted)?;
@@ -981,6 +1099,21 @@ pub(super) fn compile_selection(
             return Err(invalid(ComputedAdmissionErrorV1::InvalidColorIntent));
         }
         let source_anchor_lab = lab(declaration.anchor);
+        let character = if declaration.prefer_hue_chroma {
+            characters
+                .try_reserve(1)
+                .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+            Some(Arc::clone(
+                characters.entry(declaration.anchor).or_insert_with(|| {
+                    Arc::new(SourceCharacterV1 {
+                        reference: HueChromaReferenceV1::new(declaration.anchor),
+                        exact: std::sync::OnceLock::new(),
+                    })
+                }),
+            ))
+        } else {
+            None
+        };
         compiled.push(CompiledComputedTargetV1 {
             id: target.id,
             binding: graph
@@ -992,6 +1125,7 @@ pub(super) fn compile_selection(
             independent_backdrop: false,
             appearance_inputs: Box::new([]),
             source_anchor_lab,
+            character,
             anchor_lab: source_anchor_lab,
             appearance: declaration
                 .intent
@@ -1332,6 +1466,11 @@ fn region_constraints<Evaluation: ProgramConstraintEvaluatorSetV1>(
         } = &constraint.body
         {
             for (pair, &required) in occurrences.windows(2).zip(hierarchy.ratios()) {
+                // The interval proof cancels one physical backdrop. Separate
+                // positions retain their individual backdrops in the point check.
+                if !epoch.graph.share_backdrop(pair[0].slot, pair[1].slot) {
+                    continue;
+                }
                 result.push(RegionConstraintV1::TonalHierarchy {
                     slot: pair[0].slot,
                     weaker: pair[1].slot,
@@ -1856,10 +1995,17 @@ pub(super) fn prepare_point_anchors<E: ProgramConstraintEvaluatorSetV1>(
 
 pub(crate) struct ComputedVerifiedV1<Evaluation: ProgramConstraintEvaluatorSetV1> {
     pub(super) identity: ComputedIdentityV1,
+    execution_profile: [u8; 32],
     pub(super) observation: RevisionBoundObservationV1,
+    pub(super) proof: crate::shared::Shared<ComputedProofV1<Evaluation>>,
+}
+
+/// Exact evidence of one physical input, assignment and execution profile.
+/// Several admitted revisions may share this proof and its evaluation arena.
+pub(crate) struct ComputedProofV1<Evaluation: ProgramConstraintEvaluatorSetV1> {
+    pub(super) pixel_report: std::sync::OnceLock<crate::program_wire::ProgramAssessmentReportV1>,
     values: Box<[Srgb8]>,
     search: SearchEvidenceV1,
-    execution_profile: [u8; 32],
     reference_selections:
         Option<std::sync::Arc<[crate::program_wire::ProgramReferenceSelectionV1]>>,
     components: std::sync::Arc<[components::VerifiedComponentV1]>,
@@ -1867,7 +2013,19 @@ pub(crate) struct ComputedVerifiedV1<Evaluation: ProgramConstraintEvaluatorSetV1
     pub(super) arena: ProgramEvaluationArenaLeaseV1<Evaluation>,
 }
 
+impl<E: ProgramConstraintEvaluatorSetV1> std::ops::Deref for ComputedVerifiedV1<E> {
+    type Target = ComputedProofV1<E>;
+    fn deref(&self) -> &Self::Target {
+        &self.proof
+    }
+}
+
 impl<Evaluation: ProgramConstraintEvaluatorSetV1> ComputedVerifiedV1<Evaluation> {
+    pub(crate) fn pixel_report_cache(
+        &self,
+    ) -> Option<&std::sync::OnceLock<crate::program_wire::ProgramAssessmentReportV1>> {
+        self.observation.pixel_capture().map(|_| &self.pixel_report)
+    }
     pub(crate) fn selection_components(&self) -> &Arc<[ProgramSelectionComponentV1]> {
         &self.selection_components
     }
@@ -1920,6 +2078,22 @@ where
     else {
         return Err(ProgramSessionEvaluationError::InternalInvariant);
     };
+    if let Some(accepted) = previous.filter(|accepted| {
+        accepted.identity == identity
+            && accepted.execution_profile == selection.execution_profile
+            && accepted
+                .observation
+                .shares_observation_backing(&observation)
+    }) {
+        return Ok(SessionDecision::Verified(
+            ProgramVerifiedOutcomeV1::Computed(ComputedVerifiedV1 {
+                identity,
+                execution_profile: selection.execution_profile,
+                observation,
+                proof: accepted.proof.clone(),
+            }),
+        ));
+    }
     let mut arena = plan
         .evaluation_arenas
         .guard(observation.arena_slot())
@@ -1945,9 +2119,19 @@ where
     });
     let unchanged = reusable.filter(|previous| {
         previous.observation.physical_case_count() == scenarios.len().get()
-            && (0..scenarios.len().get()).all(|index| {
-                previous.observation.physical_values(index) == observation.physical_values(index)
-            })
+            && observation
+                .added_pixel_cases_since(&previous.observation)
+                .map_or_else(
+                    || {
+                        (0..scenarios.len().get()).all(|index| {
+                            previous.observation.physical_values(index)
+                                == observation.physical_values(index)
+                        })
+                    },
+                    // These are distinct canonical tuples. Equal cardinality and no additions
+                    // prove set equality even when retained tuples acquire earlier witnesses.
+                    <[usize]>::is_empty,
+                )
     });
     let (selected, components) = if let Some(previous) = unchanged {
         // Only this stronger equality preserves global report case indexes.
@@ -2000,6 +2184,14 @@ where
                     )
                     .map_err(map_program_execution_binding_error)?;
             }
+            let previous_rows = reusable
+                .filter(|accepted| {
+                    accepted.values.as_ref() == values.as_slice()
+                        && observation
+                            .added_pixel_cases_since(&accepted.observation)
+                            .is_some()
+                })
+                .map(|accepted| (&accepted.observation, &accepted.arena.storage));
             let origin = CandidateOriginV1::Computed {
                 identity,
                 values: values.into_boxed_slice(),
@@ -2012,7 +2204,7 @@ where
                 0,
                 arena.storage_mut(),
                 counts,
-                None,
+                previous_rows,
             )?;
             let ProgramEvaluationOutcomeV1::Verified { origin } = result else {
                 return Err(ProgramSessionEvaluationError::InternalInvariant);
@@ -2044,12 +2236,15 @@ where
                     identity,
                     execution_profile: selection.execution_profile,
                     observation,
-                    values,
-                    search: selected.evidence,
-                    reference_selections: selected.reference_selections,
-                    components,
-                    selection_components: selection.selection_components.clone(),
-                    arena: arena.into_lease(),
+                    proof: crate::shared::Shared::new(ComputedProofV1 {
+                        pixel_report: std::sync::OnceLock::new(),
+                        values,
+                        search: selected.evidence,
+                        reference_selections: selected.reference_selections,
+                        components,
+                        selection_components: selection.selection_components.clone(),
+                        arena: arena.into_lease(),
+                    }),
                 }),
             ))
         }

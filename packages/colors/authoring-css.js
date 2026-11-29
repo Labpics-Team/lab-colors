@@ -75,11 +75,16 @@ export function createCssScope(element, options, operation = "attach") {
         || element.getAttribute(attribute) !== token || style.textContent !== text) {
         authoringError("view", "owned CSS scope was changed externally", "color_host_changed");
       }
-      if (frame.state === "modeled" && !realm.CSS?.supports?.("background-image", frame.contextCss[frame.field.input])) {
-        authoringError(`context.${frame.field.input}`, "the browser does not support this gradient syntax", "color_unsupported_context");
+      const values = [];
+      for (const { name, value, css } of context.colors) {
+        // Observed surfaces are already painted by the host. Only authored CSS sources belong to this sheet.
+        if (css === undefined) continue;
+        if (!Array.isArray(value) && !realm.CSS?.supports?.("background-image", css)) {
+          authoringError(`context.${name}`, "the browser does not support this gradient syntax", "color_unsupported_context");
+        }
+        values.push([name, css]);
       }
-      const values = [...context.colors.map(({ name, css }) => [name, css]),
-        ...Object.entries(frame.values).map(([name, value]) => [name, value.css])];
+      for (const [name, value] of Object.entries(frame.values)) values.push([name, value.css]);
       for (const [name] of values) {
         if (element.style.getPropertyValue(`--${name}`) !== "") {
           authoringError(`view.--${name}`, "an inline value overrides an owned variable", "color_host_changed");

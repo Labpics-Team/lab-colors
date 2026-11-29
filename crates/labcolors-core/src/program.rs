@@ -2003,31 +2003,33 @@ impl DraftV1 {
         self.inner.set_composition(legacy_reference_order);
     }
 
-    pub(crate) fn set_reference_appearance(&mut self, id: TargetIdV1) {
-        self.inner.set_reference_appearance(id.into_core());
-    }
-
     pub(crate) fn push_color_target(
         &mut self,
         id: TargetIdV1,
         anchor: Srgb8,
         max_delta: f64,
         identity: crate::color_intent::ColorIdentityDomainV1,
-        appearance: Option<OccurrenceIdV1>,
+        appearance: Option<(
+            OccurrenceIdV1,
+            crate::program_session::computed_assignment::ColorAppearanceV1,
+        )>,
         tone: Option<crate::color_intent::ToneCurveV1>,
     ) {
         use crate::program_session::computed_assignment::{ColorUseIntentV1, ComputedTargetV1};
         self.inner.push_target(Target::new(
             id.into_core(),
-            crate::program_session::TargetIntentV1::Computed(ComputedTargetV1::color(
-                anchor,
-                max_delta,
-                ColorUseIntentV1 {
-                    identity,
-                    appearance: appearance.map(OccurrenceIdV1::into_core),
-                    tone,
-                },
-            )),
+            crate::program_session::TargetIntentV1::Computed(
+                ComputedTargetV1::color(
+                    anchor,
+                    max_delta,
+                    ColorUseIntentV1 {
+                        identity,
+                        appearance: appearance.map(|(id, _)| id.into_core()),
+                        tone,
+                    },
+                )
+                .with_appearance(appearance.map(|(_, kind)| kind)),
+            ),
         ));
     }
 
@@ -2039,6 +2041,15 @@ impl DraftV1 {
     }
 
     /// Атомарно проверяет и компилирует весь граф.
+    pub(crate) fn place(
+        &mut self,
+        placements: &[(u32, u32)],
+        shared_emissions: &[(u32, u32, u32)],
+    ) -> Result<crate::program_wire::ProgramPlacementV1, crate::program_wire::ProgramRuntimeErrorV1>
+    {
+        self.inner.place(placements, shared_emissions)
+    }
+
     pub(crate) fn compile(self) -> Result<OwnerV1, CompileErrorV1> {
         let compiled = self.inner.compile().map_err(map_program_compile_error)?;
         Ok(OwnerV1::from_compiled(compiled))
@@ -2116,6 +2127,10 @@ impl OwnerV1 {
         self.compiled.selection_release_identity()
     }
 
+    pub(crate) fn tonal_hierarchy_pair_bound(&self, scenarios: usize) -> Option<usize> {
+        self.compiled.tonal_hierarchy_pair_bound(scenarios)
+    }
+
     /// Вычисляет верхние границы клеток для prospective Observed-update.
     ///
     /// `scenario_count` — число объявленных клиентом сценариев до admission.
@@ -2123,10 +2138,6 @@ impl OwnerV1 {
     /// сертификат может быть короче. Нулевое значение разрешено только как
     /// чистый арифметический preflight; пустой Observed-update по-прежнему не
     /// допускается. Запрос не создаёт Session и не меняет состояние.
-    pub(crate) fn relation_member_bound(&self, scenarios: usize) -> Option<usize> {
-        self.compiled.relation_member_bound(scenarios)
-    }
-
     pub(crate) fn evidence_cell_bounds(
         &self,
         scenario_count: usize,
@@ -2140,8 +2151,20 @@ impl OwnerV1 {
             .ok_or(EvidenceBoundsErrorV1::CardinalityOverflow)
     }
 
-    pub(crate) fn accepts_independent_fields(&self, inputs: &[u32]) -> bool {
-        self.compiled.accepts_independent_fields(inputs)
+    pub(crate) fn accepts_field_coordinates(
+        &self,
+        coordinate: impl Fn(usize) -> Option<usize>,
+    ) -> bool {
+        self.compiled.accepts_field_coordinates(coordinate)
+    }
+
+    pub(crate) fn shared_emission_relations(
+        &self,
+    ) -> Result<Vec<(u32, u32, u32)>, crate::program_wire::ProgramRuntimeErrorV1> {
+        self.compiled.shared_emission_relations()
+    }
+    pub(crate) fn sampling_dependencies(&self, visit: impl FnMut(&[usize], Option<[u32; 2]>)) {
+        self.compiled.sampling_dependencies(visit);
     }
 
     /// Число значений Surface в каждом schema-ordered сценарии.
@@ -2767,6 +2790,12 @@ impl<'a> SnapshotEvidenceV1<'a> {
     pub(crate) const fn revision(self) -> u64 {
         self.revision
     }
+    pub(crate) fn verified_observation(
+        self,
+    ) -> Option<crate::observation::RevisionBoundObservationV1> {
+        self.current_verified
+            .map(|verified| verified.observation().inner.clone())
+    }
     pub(crate) const fn current_verified(self) -> Option<VerifiedOutputV1<'a>> {
         self.current_verified
     }
@@ -2804,6 +2833,15 @@ pub(crate) struct VerifiedOutputV1<'a> {
 }
 
 impl<'a> VerifiedOutputV1<'a> {
+    pub(crate) fn pixel_report_cache(
+        self,
+    ) -> Option<&'a std::sync::OnceLock<crate::program_wire::ProgramAssessmentReportV1>> {
+        match self.inner {
+            ProgramVerifiedOutcomeV1::Computed(value) => value.pixel_report_cache(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn selection_components(
         self,
     ) -> Option<&'a std::sync::Arc<[crate::program_wire::ProgramSelectionComponentV1]>> {
@@ -3021,6 +3059,12 @@ pub(crate) struct ObservationV1<'a> {
 }
 
 impl<'a> ObservationV1<'a> {
+    pub(crate) fn pixel_capture(
+        self,
+    ) -> Option<&'a crate::shared::Shared<crate::observation::pixels::PixelCapture>> {
+        self.inner.pixel_capture()
+    }
+
     /// Возвращает направленный descriptor и точные области координаты для
     /// объявленного поля; конечное наблюдение не имеет такого descriptor.
     pub(crate) fn declared_field(self) -> Option<crate::observation::DeclaredFieldViewV1<'a>> {

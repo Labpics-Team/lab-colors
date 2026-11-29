@@ -1,0 +1,424 @@
+use labcolors::*;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[test]
+fn registered_pixel_proposals_keep_location_and_reject_unrelated_pixels() -> TestResult {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let rgba = |values: &[u8]| values.iter().flat_map(|&v| [v, v, v, 255]).collect();
+    let c = colors(None);
+    let ink = c.clone().fixed("clear".into(), gray(0))?;
+    let left = ink.on(c.clone().surface("A".into())?, 0.0, None, None)?;
+    let right = ink.on(c.clone().surface("B".into())?, 0.0, None, None)?;
+    c.separate(left.clone(), right.clone(), 0.5, 2.0)?;
+    let program = c.compile(vec![left.clone(), right.clone()])?;
+    let grid = ColorPixelGrid::new(0, 0, 2, 2)?;
+    let a = grid.rgba8(rgba(&[0, 255, 255, 0]))?;
+    let b = grid.rgba8(rgba(&[255, 0, 0, 255]))?;
+    let bind = |b| HashMap::from([("A".into(), a.clone()), ("B".into(), b)]);
+    let first = program.resolve_pixels(bind(b.clone()), None)?;
+    assert_eq!(first.state(), "ready");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let host = || Box::new(Install(calls.clone()));
+    let changed = grid.rgba8(rgba(&[255, 0, 0, 0]))?;
+    let refused = program.resolve_pixels_with(bind(changed), host(), None)?;
+    assert!(!refused.accepted);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let issues = refused.frame.pixel_violations(Some(right))?;
+    assert_eq!(issues.len(), 1);
+    assert_eq!(
+        issues[0].violation.requirement,
+        ColorRequirement::PairSeparation
+    );
+    assert_eq!(issues[0].pixel, Some(ColorDevicePixel { x: 1, y: 1 }));
+    let foreign = ColorPixelGrid::new(0, 0, 2, 2)?.rgba8(rgba(&[255, 0, 0, 255]))?;
+    assert!(
+        matches!(program.resolve_pixels(bind(foreign), None), Err(LabColorsError::Refused{code,..}) if code=="color_unsupported_context")
+    );
+    assert!(grid.rgba8(vec![0; 16]).is_err());
+    assert!(
+        program
+            .resolve_pixels(
+                bind(b.clone()),
+                Some(HashMap::from([("B".into(), gray(0))]))
+            )
+            .is_err()
+    );
+    let restored = program.resolve_pixels_with(bind(b), host(), None)?;
+    assert!(restored.accepted);
+    assert_eq!(
+        restored.frame.snapshot().revision(),
+        refused.frame.snapshot().revision()
+    );
+    let lost = program.resolve_pixels(HashMap::from([("A".into(), a)]), None)?;
+    assert_eq!(lost.state(), "stale");
+    assert_eq!(lost.missing_inputs(), ["B"]);
+    assert!(lost.observed_pixel_region().is_none());
+    assert_eq!(
+        refused.frame.pixel_violations(None)?[0].pixel,
+        Some(ColorDevicePixel { x: 1, y: 1 })
+    );
+    assert!(first.paint(left)?.is_some());
+    Ok(())
+}
+
+fn gray(g: u8) -> ProgramRgb8 {
+    ProgramRgb8 {
+        red: g,
+        green: g,
+        blue: g,
+    }
+}
+fn context(page: u8, rail: u8) -> HashMap<String, ProgramRgb8> {
+    HashMap::from([("page".into(), gray(page)), ("rail".into(), gray(rail))])
+}
+
+#[test]
+fn reused_paint_has_one_selected_rgb_and_a_local_material_and_witness() -> TestResult {
+    let c = colors(Some(context(255, 238)));
+    let page = c.clone().surface("page".into())?;
+    let rail = c.clone().surface("rail".into())?;
+    let text = Some(Wcag22Criterion::Sc143TextDefault);
+    let ink = c.clone().role("ink".into(), gray(32), true)?;
+    let body = ink.on(page.clone(), 0.9, text, None)?;
+    let strip = reapply_color(c.clone(), body.clone(), rail.clone(), Some(0.03), None)?;
+    let caption = reapply_color(c.clone(), strip.clone(), strip.surface(), Some(1.0), text)?;
+    let repeated = reapply_color(c.clone(), strip.clone(), page, None, None)?;
+    let p = c.compile(vec![
+        body.clone(),
+        strip.clone(),
+        caption.clone(),
+        repeated.clone(),
+    ])?;
+    let first = p.resolve(context(255, 238))?;
+    let dark = p.resolve(context(21, 56))?;
+    for frame in [&first, &dark] {
+        let selected = frame.paint(body.clone())?.ok_or("missing source")?;
+        assert_eq!(selected.opacity, 0.9);
+        for (material, alpha) in [(&strip, 0.03), (&caption, 1.0), (&repeated, 0.03)] {
+            let paint = frame.paint(material.clone())?.ok_or("missing material")?;
+            assert_eq!(paint.rgb, selected.rgb);
+            assert_eq!(paint.opacity, alpha);
+        }
+    }
+    assert_ne!(first.paint(body.clone())?, dark.paint(body.clone())?);
+    let invisible = reapply_color(c.clone(), body, rail, Some(0.0), text)?;
+    let refused = c
+        .compile(vec![invisible.clone()])?
+        .resolve(context(21, 56))?;
+    let issues = refused.violations(Some(invisible.clone()))?;
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].requirement, ColorRequirement::Contrast);
+    let participant = &issues[0].participants[0];
+    assert!(participant.application.same_as(invisible));
+    assert_eq!(participant.role, "ink");
+    assert_eq!(participant.backdrop, ["rail"]);
+    Ok(())
+}
+
+#[test]
+fn a_reapplied_material_keeps_the_original_roles_character_preference() -> TestResult {
+    let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
+    let c = colors(Some(context(255, 230)));
+    let page = c.clone().surface("page".into())?;
+    let rail = c.clone().surface("rail".into())?;
+    let ink = role_with_preference(
+        c.clone(),
+        "berry".into(),
+        rgb(110, 20, 76),
+        false,
+        ColorRolePreference::HueAndChroma,
+    )?;
+    let stop = |value| ColorToneStop {
+        input: ColorToneValue::Lightness { value },
+        desired: ColorToneValue::Lightness { value: 0.9 },
+    };
+    let text = ink.on(
+        page,
+        1.0,
+        None,
+        Some(ColorToneCurve {
+            from: None,
+            stops: vec![stop(0.0), stop(1.0)],
+        }),
+    )?;
+    let tint = reapply_color(c.clone(), text.clone(), rail, Some(0.03), None)?;
+    let f = c
+        .compile(vec![text.clone(), tint.clone()])?
+        .resolve(HashMap::from([
+            ("page".into(), rgb(36, 37, 36)),
+            ("rail".into(), gray(20)),
+        ]))?;
+    let selected = f.paint(text)?.ok_or("missing source")?.rgb;
+    assert_eq!(selected, rgb(255, 188, 241));
+    assert_eq!(f.paint(tint)?.ok_or("missing material")?.rgb, selected);
+    Ok(())
+}
+
+fn curve() -> ColorToneCurve {
+    let stop = |a, b| ColorToneStop {
+        input: ColorToneValue::Swatch { color: gray(a) },
+        desired: ColorToneValue::Swatch { color: gray(b) },
+    };
+    ColorToneCurve {
+        from: None,
+        stops: vec![stop(0, 240), stop(255, 32)],
+    }
+}
+
+struct Reject(Arc<Mutex<Option<Arc<ColorFrame>>>>);
+struct Install(Arc<std::sync::atomic::AtomicUsize>);
+impl ColorUpdateHost for Install {
+    fn accept(&self, _: Arc<ColorFrame>) -> Result<bool, ColorUpdateError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(true)
+    }
+}
+
+#[test]
+fn named_witnesses_distinguish_applications_and_only_ready_frames_reach_the_host() -> TestResult {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let c = colors(None);
+    let sheet = c.clone().surface("sheet".into())?;
+    let tray = c.clone().surface("tray".into())?;
+    let frost = c
+        .clone()
+        .fixed("frost".into(), gray(255))?
+        .on(sheet, 0.9, None, None)?;
+    let black = c.clone().fixed("legend".into(), gray(0))?;
+    let small = black.on(
+        frost.surface(),
+        1.0,
+        Some(Wcag22Criterion::Sc143TextDefault),
+        None,
+    )?;
+    let large = black.on(tray, 1.0, Some(Wcag22Criterion::Sc143TextLargeScale), None)?;
+    let program = c.compile(vec![small.clone(), large.clone()])?;
+    let partial = || HashMap::from([("sheet".to_owned(), gray(255))]);
+    let context =
+        |tray| HashMap::from([("sheet".to_owned(), gray(255)), ("tray".into(), gray(tray))]);
+    let waiting = program.resolve(partial())?;
+    assert_eq!(waiting.state(), "waiting");
+    assert_eq!(waiting.missing_inputs(), ["tray"]);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let install = || Box::new(Install(calls.clone()));
+    let first = program.resolve_with(context(255), install())?;
+    assert!(first.accepted);
+    assert_eq!(first.frame.snapshot().revision(), 2);
+    let unavailable = program.resolve_with(partial(), install())?;
+    assert!(!unavailable.accepted);
+    assert_eq!(unavailable.frame.missing_inputs(), ["tray"]);
+    let rejected = program.resolve_with(context(0), install())?;
+    assert!(!rejected.accepted);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(rejected.frame.snapshot().revision(), 3);
+    assert!(rejected.frame.violations(Some(small.clone()))?.is_empty());
+    let all = rejected.frame.violations(None)?;
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].requirement, ColorRequirement::Contrast);
+    let participant = &all[0].participants[0];
+    assert_eq!(participant.role, "legend");
+    assert_eq!(participant.backdrop, ["tray"]);
+    assert!(participant.application.same_as(large.clone()));
+    assert!(!participant.application.same_as(small.clone()));
+    assert_eq!(rejected.frame.violations(Some(large.clone()))?.len(), 1);
+    assert!(rejected.frame.paint(large.clone())?.is_none());
+    assert!(first.frame.paint(large.clone())?.is_some());
+    let stale = program.resolve(partial())?;
+    assert_eq!(stale.state(), "stale");
+    assert_eq!(stale.snapshot().revision(), 3);
+    assert_eq!(stale.missing_inputs(), ["tray"]);
+    assert!(stale.paint(large)?.is_none());
+    let restored = program.resolve(context(255))?;
+    assert_eq!(restored.state(), "ready");
+    assert_eq!(restored.snapshot().revision(), 4);
+    assert!(restored.missing_inputs().is_empty() && restored.violations(None)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn pair_witness_identifies_both_sides_including_an_unexported_nested_use() -> TestResult {
+    let c = colors(None);
+    let page = c.clone().surface("page".into())?;
+    let panel = c
+        .clone()
+        .fixed("panel".into(), gray(255))?
+        .on(page.clone(), 0.5, None, None)?;
+    let ink = c.clone().fixed("ink".into(), gray(0))?;
+    let outer = ink.on(page, 1.0, None, None)?;
+    let inner = ink.on(panel.surface(), 1.0, None, None)?;
+    c.separate(outer.clone(), inner.clone(), 0.5, 2.0)?;
+    let program = c.compile(vec![outer.clone()])?;
+    let failed = program.resolve(HashMap::from([("page".into(), gray(255))]))?;
+    let violations = failed.violations(Some(inner.clone()))?;
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].requirement, ColorRequirement::PairSeparation);
+    let participants = &violations[0].participants;
+    assert_eq!(participants.len(), 2);
+    assert!(participants[0].application.same_as(outer));
+    assert!(participants[1].application.same_as(inner.clone()));
+    assert_eq!(participants[1].backdrop, ["page", "panel"]);
+    assert!(failed.paint(inner).is_err());
+    Ok(())
+}
+
+impl ColorUpdateHost for Reject {
+    fn accept(&self, frame: Arc<ColorFrame>) -> Result<bool, ColorUpdateError> {
+        *self.0.lock().map_err(|_| ColorUpdateError::Failed)? = Some(frame);
+        Ok(false)
+    }
+}
+
+struct FailingHost(Arc<ColorProgram>);
+impl ColorUpdateHost for FailingHost {
+    fn accept(&self, _: Arc<ColorFrame>) -> Result<bool, ColorUpdateError> {
+        if matches!(self.0.resolve(context(0, 255)), Err(LabColorsError::Refused { code, .. }) if code == "color_busy")
+        {
+            Err(uniffi::UnexpectedUniFFICallbackError::new("frame installation failed").into())
+        } else {
+            Ok(true)
+        }
+    }
+}
+
+#[test]
+fn hierarchy_reaches_an_unexported_peer_and_preserves_the_reference() -> TestResult {
+    let reference = HashMap::from([("sheet".to_owned(), gray(255))]);
+    let c = colors(Some(reference.clone()));
+    let page = c.clone().surface("sheet".into())?;
+    let title =
+        c.clone()
+            .role("title".into(), gray(68), true)?
+            .on(page.clone(), 1.0, None, None)?;
+    let caption = c
+        .clone()
+        .role("caption".into(), gray(102), true)?
+        .on(page, 1.0, None, None)?;
+    c.preserve_tonal_hierarchy(vec![title.clone(), caption.clone()])?;
+    let program = c.compile(vec![title.clone()])?;
+    let first = program.resolve(reference)?;
+    assert_eq!(
+        first
+            .paint(title.clone())?
+            .ok_or("missing reference title")?
+            .rgb,
+        gray(68)
+    );
+    let second = program.resolve(HashMap::from([("sheet".into(), gray(0))]))?;
+    assert_eq!(second.state(), "ready");
+    let snapshot = second.snapshot();
+    let report = snapshot.assessment_report()?.ok_or("reference report")?;
+    assert_eq!(report.tonal_hierarchy.len(), 1);
+    assert_eq!(snapshot.output_count(), 1);
+    assert!(
+        matches!(second.paint(caption), Err(LabColorsError::Refused { code, .. }) if code == "color_unexported_use")
+    );
+    assert_ne!(
+        second.paint(title)?.ok_or("missing new title")?.rgb,
+        gray(68)
+    );
+    Ok(())
+}
+
+#[test]
+fn same_roles_as_javascript_keep_separate_paints_nested_tones_and_frame_history() -> TestResult {
+    let c = colors(Some(context(255, 0)));
+    let page = c.clone().surface("page".into())?;
+    let rail = c.clone().surface("rail".into())?;
+    let panel = c
+        .clone()
+        .fixed("glass".into(), gray(32))?
+        .on(rail, 0.5, None, None)?;
+    let ink = c.clone().role("lettering".into(), gray(102), true)?;
+    let contrast = Some(Wcag22Criterion::Sc143TextDefault);
+    let body = ink.on(page, 1.0, contrast, None)?;
+    let label = ink.on(panel.surface(), 1.0, contrast, Some(curve()))?;
+    let unused = ink.on(c.clone().surface("spare".into())?, 1.0, None, None)?;
+    c.separate(body.clone(), label.clone(), 0.05, 2.0)?;
+    let program = c.compile(vec![
+        label.clone(),
+        panel.clone(),
+        body.clone(),
+        label.clone(),
+    ])?;
+    let wire = include_bytes!("../../labcolors-core/tests/fixtures/authored-surfaces.lcpw");
+    let js = compile_program_wire(wire.to_vec(), 1)?;
+    let first = program.resolve(context(255, 0))?;
+    assert_eq!(first.state(), "ready");
+    let light = first.paint(body.clone())?.ok_or("missing body")?;
+    let dark = first.paint(label.clone())?.ok_or("missing label")?;
+    assert_ne!(light, dark);
+    assert_eq!(
+        first.paint(panel.clone())?.ok_or("missing panel")?,
+        ColorPaint {
+            rgb: gray(32),
+            opacity: 0.5
+        }
+    );
+    let expected = js.update_observed(1, vec![1], vec![255, 255, 255, 0, 0, 0], 2)?;
+    assert_eq!(
+        first.snapshot().assessment_report()?,
+        expected.assessment_report()?
+    );
+    assert_eq!(
+        first.snapshot().copy_output_table()?,
+        expected.copy_output_table()?
+    );
+    assert_eq!(first.snapshot().output_count(), 3);
+    assert!(
+        matches!(first.violations(Some(unused.clone())), Err(LabColorsError::Refused { code, .. }) if code == "color_unreachable_use")
+    );
+    assert!(
+        matches!(first.paint(unused), Err(LabColorsError::Refused {code,..}) if code == "color_unexported_use")
+    );
+
+    let other = colors(None);
+    let foreign_surface = other.clone().surface("page".into())?;
+    assert!(
+        matches!(ink.on(foreign_surface.clone(), 1.0, None, None), Err(LabColorsError::Refused { code,.. }) if code == "color_foreign_reference")
+    );
+    let foreign =
+        other
+            .clone()
+            .fixed("lettering".into(), gray(102))?
+            .on(foreign_surface, 1.0, None, None)?;
+    assert!(first.paint(foreign.clone()).is_err());
+    assert!(
+        matches!(first.violations(Some(foreign.clone())), Err(LabColorsError::Refused { code, .. }) if code == "color_foreign_reference")
+    );
+    assert!(c.compile(vec![foreign]).is_err());
+    assert!(
+        program
+            .resolve(HashMap::from([("typo".into(), gray(0))]))
+            .is_err()
+    );
+    let capture = Arc::new(Mutex::new(None));
+    assert!(
+        !program
+            .resolve_with(context(0, 255), Box::new(Reject(capture.clone())))?
+            .accepted
+    );
+    let retained = capture
+        .lock()
+        .map_err(|_| "poisoned capture")?
+        .take()
+        .ok_or("missing rejected frame")?;
+    assert!(matches!(
+        program.resolve_with(context(0, 255), Box::new(FailingHost(program.clone()))),
+        Err(LabColorsError::Refused { code, operation }) if code == "program_host_protocol" && operation == "ColorUpdateHost.accept"
+    ));
+    let next = program.resolve(context(0, 255))?;
+    assert_eq!(next.state(), "ready");
+    assert_eq!(next.snapshot().revision(), 2);
+    let expected = js.update_observed(2, vec![1], vec![0, 0, 0, 255, 255, 255], 2)?;
+    assert_eq!(
+        next.snapshot().copy_output_table()?,
+        expected.copy_output_table()?
+    );
+    assert_eq!(next.paint(body.clone())?, retained.paint(body.clone())?);
+    assert_ne!(next.paint(body.clone())?, Some(light));
+    assert_eq!(first.paint(body)?, Some(light));
+    Ok(())
+}

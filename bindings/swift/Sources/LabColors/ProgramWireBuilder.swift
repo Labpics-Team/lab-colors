@@ -297,6 +297,8 @@ public enum ProgramWireToneCoordinateV3 {
     }
 }
 
+public typealias ProgramWireColorPreferenceV3 = ColorRolePreference
+
 public struct ProgramWireColorOptionsV3 {
     public let domain: ProgramWireColorDomainV3
     public let identity: ProgramWireColorIdentityV3?
@@ -352,6 +354,18 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
         try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil)
     }
 
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               prefer: ProgramWireColorPreferenceV3, backdropTone: [[Double]]? = nil) throws -> Self {
+        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: backdropTone, prefer: prefer)
+    }
+
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               prefer: ProgramWireColorPreferenceV3,
+                                               tone: [(ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3)],
+                                               from: UInt32? = nil) throws -> Self {
+        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil, coordinates: tone, from: from, prefer: prefer)
+    }
+
     /// Кривая от видимой подложки occurrence в options.appearance или options.referenceAppearance.
     @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
                                                backdropTone: [[Double]]) throws -> Self {
@@ -361,7 +375,7 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
     private func appendColorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
                                    backdropTone: [[Double]]?,
                                    coordinates: [(ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3)]? = nil,
-                                   from: UInt32? = nil) throws -> Self {
+                                   from: UInt32? = nil, prefer: ProgramWireColorPreferenceV3? = nil) throws -> Self {
         try append(1) { b in
             b.u32(id); b.u8(4); try b.rgb(anchor)
             b.u8(options.domain == .neutral ? 1 : 0)
@@ -376,8 +390,12 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             guard options.appearance == nil || options.referenceAppearance == nil else {
                 throw ProgramWireError.invalidDeclaration("appearance and referenceAppearance are mutually exclusive")
             }
-            b.u8(options.referenceAppearance != nil ? 2 : options.appearance != nil ? 1 : 0)
             let appearance = options.referenceAppearance ?? options.appearance
+            guard prefer == nil || appearance != nil else {
+                throw ProgramWireError.invalidDeclaration("hue-and-chroma requires an appearance")
+            }
+            let appearanceTag: UInt8 = options.referenceAppearance != nil ? 2 : options.appearance != nil ? 1 : 0
+            b.u8(appearanceTag + (prefer == .hueAndChroma ? 2 : 0))
             if let appearance { b.u32(appearance) }
             if let coordinates {
                 guard options.tone == nil, from != nil || appearance != nil else {

@@ -18,7 +18,10 @@ function compiledSurface(graph) {
     const path = symbol.pathComponents;
     if (!Array.isArray(path) || path.length === 0) fail("public symbol has no qualified name");
     if (symbol.kind?.identifier === "swift.class") classes.set(symbol.identifier.precise, path.at(-1));
-    if (!["swift.func", "swift.method"].includes(symbol.kind?.identifier)) continue;
+    const initializer = symbol.kind?.identifier === "swift.init";
+    if (!initializer && !["swift.func", "swift.method"].includes(symbol.kind?.identifier)) continue;
+    // UniFFI foreign-handle initializers belong to the binding's plumbing.
+    if (initializer && ["init(unsafeFromHandle:)", "init(noHandle:)"].includes(path.at(-1))) continue;
     const signature = symbol.functionSignature;
     if (!signature || typeof signature !== "object" || Array.isArray(signature)) {
       fail("compiled operation has no signature: " + path.join("."));
@@ -31,7 +34,8 @@ function compiledSurface(graph) {
       fail("compiled operation has an invalid parameter list: " + path.join("."));
     }
     const owner = path.length === 1 ? "fn" : path.at(-2);
-    const method = path.at(-1).split("(", 1)[0];
+    const method = initializer ? "init" : path.at(-1).split("(", 1)[0];
+    if (method === "init" && !initializer) continue;
     const key = owner + "::" + method;
     if (!methods.has(key)) methods.set(key, new Set());
     methods.get(key).add(parameters.length);
@@ -48,7 +52,7 @@ function compiledSurface(graph) {
     if (visited.has(owner)) fail("cyclic compiled inheritance");
     visited.add(owner);
     if (methods.get(owner + "::" + method)?.has(arity)) return true;
-    return parents.has(owner) && has(parents.get(owner), method, arity, visited);
+    return method !== "init" && parents.has(owner) && has(parents.get(owner), method, arity, visited);
   }
   return { has };
 }

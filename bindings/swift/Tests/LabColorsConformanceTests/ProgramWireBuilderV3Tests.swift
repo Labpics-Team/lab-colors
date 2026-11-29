@@ -113,6 +113,17 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             left: 0x10203040, right: .max, minimum: -0.0, maximum: 0.75).finish(), try bytes(expected.visiblePairSeparation))
     }
 
+    func testPreferredSourceCharacterOnObservedSurface() throws {
+        let builder = try graph(ProgramWireBuilderV3().colorTarget(21, anchor: [13, 61, 56],
+            options: .init(referenceAppearance: 61), prefer: .hueAndChroma))
+        let wire = try builder.composeReference([21], reference: [.init(port: 31, rgb: [255, 255, 255])]).finish()
+        let runtime = try compileProgramWire(bytes: wire, streamId: 1)
+        let frame = try runtime.updateObserved(revision: 1, scenarioIds: [1], surfaces: Data([115, 127, 118]), surfaceCount: 1)
+        XCTAssertEqual(try frame.outputRgb(index: 0), Data([0, 21, 16]))
+        XCTAssertEqual(frame.referencePrefersHueChroma(targetId: 21), true)
+        XCTAssertNil(frame.referencePrefersHueChroma(targetId: 22))
+    }
+
     func testBackdropToneMatchesSharedWireAndFollowsTheObservedSurface() throws {
         let curve: [[Double]] = [[0, 1], [1, 0]]
         let builder = try graph(ProgramWireBuilderV3().colorTarget(21, anchor: [68, 68, 68],
@@ -330,6 +341,56 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         XCTAssertLessThanOrEqual(upper, maximum)
         let same = try runtime.updateObserved(revision: 2, scenarioIds: [1], surfaces: Data(repeating: 0, count: 6), surfaceCount: 2)
         XCTAssertEqual(same.state(), "unsatisfied")
+        func failure(_ snapshot: ProgramSnapshot) throws -> ProgramFieldCase? {
+            let witness = try XCTUnwrap(try snapshot.diagnostics()?.witness)
+            for violation in witness.violations {
+                if case let .hardConstraint(_, _, fieldCase, _) = violation { return fieldCase }
+            }
+            XCTFail("expected a hard constraint violation")
+            return nil
+        }
+        XCTAssertNil(try failure(same))
+
+        func field(_ input: UInt32, _ from: UInt8, _ to: UInt8) -> ProgramGradientField {
+            ProgramGradientField(inputIndex: input, stops: [
+                ProgramGradientStop(at: 0, color: ProgramRgb8(red: from, green: from, blue: from)),
+                ProgramGradientStop(at: 1, color: ProgramRgb8(red: to, green: to, blue: to))
+            ], coordinate: "time")
+        }
+        let modeled = try runtime.updateGradientFields(revision: 3, surfaces: Data(repeating: 0, count: 6),
+            fields: [field(1, 240, 239), field(0, 0, 1)])
+        XCTAssertEqual(modeled.state(), "ready")
+        let reports = try modeled.coordinateFieldAssessments()
+        XCTAssertEqual(reports.map { $0.field.inputIndex }, [0, 1])
+        XCTAssertEqual(reports.map { $0.coordinateInputIndex }, [0, 0])
+        XCTAssertEqual(reports.map { $0.caseOffset }, [0, 0])
+        XCTAssertEqual(reports[0].field.witnesses.map { $0.local.nominal.red }, [0, 1, 1])
+        XCTAssertEqual(reports[1].field.witnesses.map { $0.local.nominal.red }, [240, 240, 239])
+        let conflict = try runtime.updateGradientFields(revision: 4, surfaces: Data(repeating: 0, count: 6),
+            fields: [field(0, 64, 65), field(1, 65, 64)])
+        XCTAssertEqual(conflict.state(), "unsatisfied")
+        let origin = try XCTUnwrap(try failure(conflict))
+        let group = try conflict.coordinateFieldAssessments().filter { UInt64($0.coordinateInputIndex) == origin.inputIndex }
+        XCTAssertEqual(group.count, 2)
+        let witnesses = group.map { $0.field.witnesses[Int(origin.caseIndex)].local }
+        XCTAssertEqual(witnesses.first?.numerator, witnesses.last?.numerator)
+        XCTAssertEqual(witnesses.first?.denominator, witnesses.last?.denominator)
+        XCTAssertNil(try conflict.sharedGradientRegions(coordinateInputIndex: 0))
+
+        let descending = ProgramGradientField(inputIndex: 1, stops: [
+            ProgramGradientStop(at: 0, color: ProgramRgb8(red: 64, green: 64, blue: 64)),
+            ProgramGradientStop(at: 0.5, color: ProgramRgb8(red: 63, green: 63, blue: 63)),
+            ProgramGradientStop(at: 1, color: ProgramRgb8(red: 63, green: 63, blue: 63))
+        ], coordinate: "time")
+        let unequal = try runtime.updateGradientFields(revision: 5, surfaces: Data(repeating: 0, count: 6),
+            fields: [descending, field(0, 63, 65)])
+        let regions = try XCTUnwrap(try unequal.sharedGradientRegions(coordinateInputIndex: 0))
+        guard case let .at(event) = regions[1] else { return XCTFail("isolated rounding event") }
+        XCTAssertEqual(event.inputIndex, 0)
+        XCTAssertEqual(event.segmentIndex, 0)
+        XCTAssertEqual(event.numerator, 1)
+        XCTAssertEqual(event.denominator, 4)
+        XCTAssertNil(try unequal.sharedGradientRegions(coordinateInputIndex: 1))
     }
 
     func testFixedOnlyV3ChecksTheAuthoredTupleAndReportsARealConflict() throws {

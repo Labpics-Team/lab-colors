@@ -1,4 +1,5 @@
 import { authoringError, authoredRgb } from "./authoring.js";
+import { observedPixelScope, pixelObservation, pixelScene, retainPixelScene, updateObservedPixels } from "./authoring-pixels.js";
 
 function contextValue(value, path) {
   try {
@@ -6,10 +7,15 @@ function contextValue(value, path) {
     const own = (key) => Object.hasOwn(value, key) ? value[key] : undefined;
     const kind = own("kind"), gradient = kind === "linear-srgb8";
     if (!gradient && kind !== "affine-srgb8") authoringError(path + ".kind", "expected linear-srgb8 or affine-srgb8", "color_invalid_context");
-    const allowed = gradient ? ["kind", "stops"] : ["kind", "from", "to"];
+    const allowed = gradient ? ["kind", "stops", "coordinate"] : ["kind", "from", "to", "coordinate"];
     for (const key of Object.keys(value)) {
       if (!allowed.includes(key)) authoringError(path + "." + key, "unknown field option", "color_invalid_context");
     }
+    const coordinate = own("coordinate");
+    if (coordinate !== undefined && (typeof coordinate !== "string" || coordinate.length === 0)) {
+      authoringError(path + ".coordinate", "expected a non-empty coordinate name", "color_invalid_context");
+    }
+    const axis = coordinate === undefined ? {} : { coordinate };
     if (gradient) {
       const source = own("stops");
       if (!Array.isArray(source) || source.length < 2) authoringError(path + ".stops", "expected at least two stops", "color_invalid_context");
@@ -27,15 +33,28 @@ function contextValue(value, path) {
         }
         stops.push(Object.freeze({ at: at === 0 ? 0 : at, color: authoredRgb(stop.color, where + ".color") }));
       }
-      return Object.freeze({ kind, stops: Object.freeze(stops) });
+      return Object.freeze({ kind, ...axis, stops: Object.freeze(stops) });
     }
-    return Object.freeze({ kind: "affine-srgb8",
+    return Object.freeze({ kind, ...axis,
       from: authoredRgb(own("from"), `${path}.from`), to: authoredRgb(own("to"), `${path}.to`) });
   } catch (error) {
     if (error?.code === "color_invalid_definition") error.code = "color_invalid_context";
     if (error?.code === "color_invalid_context") throw error;
     authoringError(path, "input could not be read", "color_invalid_context");
   }
+}
+
+function placedUses(graph, placed) {
+  return placed.proposed.map(({use, area, data}) => {
+    const occurrence = graph.occurrenceByUse.get(use);
+    if (occurrence === undefined) authoringError("context.scene", "expected a reachable use of this program", "color_foreign_reference");
+    return {use, occurrence, area, data};
+  });
+}
+
+export function rebindColorContext(graph, context) {
+  if (!context.scene) return context;
+  return {...context, scene: {...context.scene, placements: placedUses(graph, context.scene.definition)}};
 }
 
 export function parseColorContext(graph, values) {
@@ -48,7 +67,14 @@ export function parseColorContext(graph, values) {
     if (!names.has(key)) authoringError(`context.${key}`, "unknown input", "color_invalid_context");
   }
   const rgb = new Uint8Array(graph.inputs.length * 3), colors = [], unknown = [];
-  const fields = [];
+  const fields = [], pixels = [];
+  let namedCoordinates, scene;
+  const placed = pixelScene(values);
+  if (placed) {
+    const placements = placedUses(graph, placed);
+    scene = {definition: placed, region: placed.region, storage: placed.storage, placements,
+      readout: Object.freeze(placements.map(({use, area}) => Object.freeze({use, area})))};
+  }
   for (let index = 0; index < graph.inputs.length; index++) {
     const { name } = graph.inputs[index];
     let value;
@@ -58,24 +84,45 @@ export function parseColorContext(graph, values) {
       unknown.push(name);
       continue;
     }
+    const observation = pixelObservation(value);
+    if (observation !== undefined) {
+      if ((scene ?? pixels[0]) && (scene ?? pixels[0]).region !== observation.region) {
+        authoringError(`context.${name}`, "pixel surfaces must share one registered grid", "color_unsupported_context");
+      }
+      pixels.push({inputIndex: index, ...observation});
+      colors.push(Object.freeze({name, value}));
+      continue;
+    }
     const copied = contextValue(value, `context.${name}`);
     if (!Array.isArray(copied)) {
-      fields.push(Object.freeze({ inputIndex: index, name, descriptor: copied }));
+      const field = { inputIndex: index, name, descriptor: copied };
+      if (copied.coordinate !== undefined) {
+        namedCoordinates ??= new Map();
+        const firstInput = namedCoordinates.get(copied.coordinate) ?? index;
+        namedCoordinates.set(copied.coordinate, firstInput);
+        field.coordinateInputIndex = firstInput;
+      }
+      fields.push(Object.freeze(field));
     }
     // The varying slot is ignored by Core admission; endpoints travel separately.
     rgb.set(Array.isArray(copied) ? copied : copied.from ?? copied.stops[0].color, index * 3);
     colors.push(Object.freeze({ name, value: copied, css: cssContextValue(copied) }));
   }
-  return { rgb, colors: Object.freeze(colors), unknown: Object.freeze(unknown), field: fields[0], fields: Object.freeze(fields) };
+  if ((scene || pixels.length) && fields.length) {
+    authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
+  }
+  return { rgb, colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
 }
 
 /** Transport only. Core derives physical cases and selects one assignment. */
 export function updateColorField(runtime, revision, context, accept) {
   if (context.fields.length > 1) {
-    const inputs = new Uint32Array(context.fields.length), offsets = new Uint32Array(inputs.length + 1);
+    const inputs = new Uint32Array(context.fields.length), coordinates = new Uint32Array(inputs.length);
+    const offsets = new Uint32Array(inputs.length + 1);
     let count = 0;
-    for (const [i, {inputIndex, descriptor}] of context.fields.entries()) {
+    for (const [i, {inputIndex, coordinateInputIndex, descriptor}] of context.fields.entries()) {
       inputs[i] = inputIndex;
+      coordinates[i] = coordinateInputIndex ?? inputIndex;
       offsets[i] = count;
       count += descriptor.stops?.length ?? 2;
     }
@@ -92,15 +139,15 @@ export function updateColorField(runtime, revision, context, accept) {
         colors.set(stop.color, offset++ * 3);
       }
     }
-    const args = [revision, context.rgb, inputs, offsets, positions, colors];
+    const args = [revision, context.rgb, inputs, coordinates, offsets, positions, colors];
     try {
-      return accept === undefined ? runtime.updateIndependentGradients(...args) : runtime.updateIndependentGradientsWith(...args, accept);
+      return accept === undefined ? runtime.updateCoordinateGradients(...args) : runtime.updateCoordinateGradientsWith(...args, accept);
     } catch (error) {
-      if (error?.code === "program_field_correlation_required") authoringError("context", "these gradient inputs require a joint spatial observation", "color_unsupported_context");
+      if (error?.code === "program_field_correlation_required") authoringError("context", "related gradients require a shared coordinate", "color_unsupported_context");
       throw error;
     }
   }
-  const { inputIndex, descriptor } = context.field;
+  const [{ inputIndex, descriptor }] = context.fields;
   const args = [revision, context.rgb, inputIndex];
   if (descriptor.kind === "affine-srgb8") {
     args.push(new Uint8Array(descriptor.from), new Uint8Array(descriptor.to));
@@ -137,11 +184,12 @@ export function cssContextValue(value) {
 }
 
 function copiedContext(context) {
-  return Object.freeze(Object.fromEntries(context.colors.map(({ name, value }) => [name, value])));
+  const values = Object.freeze(Object.fromEntries(context.colors.map(({ name, value }) => [name, value])));
+  return retainPixelScene(values, context.scene?.definition);
 }
 
 function declaredContext(context) {
-  return context.field === undefined ? {} : { context: copiedContext(context) };
+  return context.fields.length || context.pixels.length || context.scene ? { context: copiedContext(context) } : {};
 }
 
 export function unknownColorFrame(revision, inputs, context) {
@@ -151,11 +199,46 @@ export function unknownColorFrame(revision, inputs, context) {
 }
 
 function copyFieldAssessment(snapshot, context) {
-  if (context.field === undefined) return undefined;
-  if (context.fields.length === 1) return copyInputField(snapshot.fieldAssessment?.(), context.field);
+  if (context.fields.length === 0) return undefined;
+  if (context.fields.length === 1) return copyInputField(snapshot.fieldAssessment?.(), context.fields[0]);
   const reports = snapshot.fieldAssessments();
   if (reports.length !== context.fields.length) authoringError("resolution.field", "Core omitted a declared field", "color_core_contract");
-  return Object.freeze({ fields: Object.freeze(context.fields.map((field, i) => copyInputField(reports[i], field))) });
+  const fields = Object.freeze(context.fields.map((field, i) => copyInputField(reports[i], field)));
+  let sharedRegions;
+  if (reports.some(report => report.sharedRegions !== undefined)) {
+    const members = new Map(context.fields.map(field => [field.inputIndex, field]));
+    sharedRegions = Object.create(null);
+    for (const [i, report] of reports.entries()) {
+      if (report.sharedRegions !== undefined) {
+        const field = context.fields[i];
+        sharedRegions[field.descriptor.coordinate] = copySharedRegions(report, field, members);
+      }
+    }
+    Object.freeze(sharedRegions);
+  }
+  const shared = reports.some(report => report.coordinateInputIndex !== report.inputIndex);
+  return Object.freeze({ fields, ...(sharedRegions === undefined ? {} : { sharedRegions }), sourceModel: shared ? "coordinate-opaque-srgb8-fields-v1" : "independent-opaque-srgb8-fields-v1" });
+}
+
+function copySharedRegions(report, field, members) {
+  const invalid = () => authoringError("resolution.field", "Core returned an invalid shared gradient region", "color_core_contract");
+  if (field.descriptor.coordinate === undefined || report.coordinateInputIndex !== field.inputIndex ||
+      !Array.isArray(report.sharedRegions) || report.sharedRegions.length !== report.witnesses.length) invalid();
+  const event = (value) => {
+    const member = members.get(value?.inputIndex);
+    if (member === undefined || member.coordinateInputIndex !== field.inputIndex ||
+        !Number.isSafeInteger(value.segmentIndex) || value.segmentIndex < 0 ||
+        value.segmentIndex >= (member.descriptor.stops?.length ?? 2) - 1 ||
+        !Array.isArray(value.coordinate) || value.coordinate.length !== 2) invalid();
+    const [n, d] = value.coordinate;
+    if (!Number.isSafeInteger(n) || !Number.isSafeInteger(d) || d <= 0 || n < 0 || n > d) invalid();
+    return Object.freeze({ input: member.name, segmentIndex: value.segmentIndex, coordinate: Object.freeze([n, d]) });
+  };
+  return Object.freeze(report.sharedRegions.map(region => {
+    if (region?.kind === "at") return Object.freeze({ kind: "at", at: event(region.at) });
+    if (region?.kind === "between") return Object.freeze({ kind: "between", lower: event(region.lower), upper: event(region.upper) });
+    return invalid();
+  }));
 }
 
 function copyInputField(report, field) {
@@ -164,6 +247,7 @@ function copyInputField(report, field) {
   const piecewise = stops !== undefined && stops.length > 2;
   const same = (rgb, expected) => expected?.length === 3 && rgb.every((byte, i) => byte === expected[i]);
   if (report === null || report === undefined || report.inputIndex !== inputIndex
+    || report.coordinateInputIndex !== (field.coordinateInputIndex ?? inputIndex)
     || report.sourceModel !== (piecewise ? "opaque-piecewise-affine-encoded-srgb8-half-up-v1" : "opaque-affine-encoded-srgb8-half-up-v1")
     || report.domain !== "whole-field" || report.rendering !== "unknown"
     || !same(stops?.[0].color ?? descriptor.from, report.from)
@@ -173,6 +257,7 @@ function copyInputField(report, field) {
     authoringError("resolution.field", "Core omitted the current declared source assessment", "color_core_contract");
   }
   return Object.freeze({ input: field.name, sourceModel: report.sourceModel,
+    ...(descriptor.coordinate === undefined ? {} : { coordinate: descriptor.coordinate }),
     caseOffset: report.caseOffset, domain: report.domain, rendering: report.rendering, regionCount: report.regionCount,
     witnesses: Object.freeze(report.witnesses.map((witness) => Object.freeze({
       ...(piecewise ? { segmentIndex: witness.segmentIndex } : {}),
@@ -182,7 +267,8 @@ function copyInputField(report, field) {
 
 function fieldScope(field, model) {
   if (field?.fields) return { scope: "nominal-model", fields: field.fields,
-    coverage: Object.freeze({ model, rendering: "unknown", sourceModel: "independent-opaque-srgb8-fields-v1" }) };
+    ...(field.sharedRegions === undefined ? {} : { sharedRegions: field.sharedRegions }),
+    coverage: Object.freeze({ model, rendering: "unknown", sourceModel: field.sourceModel }) };
   return field === undefined ? {} : { scope: "nominal-model", field,
     coverage: Object.freeze({ model, rendering: field.rendering, sourceModel: field.sourceModel }) };
 }
@@ -210,7 +296,8 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
       authoringError("resolution.reference", "Core evidence refers to an undeclared use", "color_core_contract");
     }
     return Object.freeze({ role: node.role.id, use: node.handle, outputs: graph.outputNames.get(node),
-      preference: selection.preference, capacity: selection.capacity, cases: selection.cases });
+      preference: selection.preference, ...(selection.prefer === undefined ? {} : { prefer: selection.prefer }),
+      capacity: selection.capacity, cases: selection.cases });
   }));
   const components = snapshot.selectionComponents();
   if (components === null) {
@@ -238,7 +325,7 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
     return [name, value];
   });
   return Object.freeze({ state: field === undefined ? "ready" : "modeled", revision: snapshot.revision,
-    optimality, cleanliness, reference, selection, ...fieldScope(field, "complete"),
+    optimality, cleanliness, reference, selection, ...fieldScope(field, "complete"), ...observedPixelScope(snapshot, context),
     ...(field === undefined ? {} : {
       contextCss: Object.freeze(Object.fromEntries(context.colors.map(({ name, css }) => [name, css]))),
     }),
@@ -248,10 +335,12 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
 
 const scenario = new Uint32Array([1]);
 
-export function updateColorSnapshot(runtime, graph, context, revision) {
+export function updateColorSnapshot(runtime, graph, context, revision, accept) {
   if (context.unknown.length > 0) return runtime.updateUnknown(revision, 1);
-  if (context.field === undefined) return runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length);
-  return updateColorField(runtime, revision, context);
+  if (context.scene || context.pixels.length) return updateObservedPixels(runtime, revision, context, accept);
+  if (context.fields.length) return updateColorField(runtime, revision, context, accept);
+  return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length)
+    : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept);
 }
 
 export function resolveColorContext(runtime, graph, context, revision) {
@@ -271,24 +360,30 @@ export function copyColorFrame(snapshot, graph, context) {
       Object.freeze({ kind: "stale-context", revision }),
     ]) });
   const field = copyFieldAssessment(snapshot, context);
-  const diagnostics = copyDiagnostics(snapshot, graph, field);
+  const pixelScope = observedPixelScope(snapshot, context);
+  const diagnostics = copyDiagnostics(snapshot, graph, field, pixelScope.region, context.scene);
   if (snapshot.state === "incomplete") return Object.freeze({ state: "unresolved", reason: "search-limit", revision, diagnostics,
-    ...declaredContext(context), ...fieldScope(field, "incomplete") });
+    ...declaredContext(context), ...fieldScope(field, "incomplete"), ...pixelScope });
   if (snapshot.state === "unsatisfied" || snapshot.state === "failed") {
     return Object.freeze({ state: "conflict", revision, diagnostics,
-      ...declaredContext(context), ...fieldScope(field, "violated") });
+      ...declaredContext(context), ...fieldScope(field, "violated"), ...pixelScope });
   }
   authoringError("resolution.state", "Core returned an unknown lifecycle state", "color_core_contract");
 }
 
-function copyDiagnostics(snapshot, graph, field) {
+function copyDiagnostics(snapshot, graph, field, pixelRegion, scene) {
   const report = snapshot.diagnostics();
   const items = [];
   if (snapshot.state === "incomplete" && report !== null) {
     items.push(Object.freeze({ kind: "search-limit", visited: report.searchVisited, budget: report.searchBudget }));
   }
-  for (const violation of report?.witness?.violations ?? []) {
+  for (const [index, violation] of (report?.witness?.violations ?? []).entries()) {
     let coordinates = {};
+    if (pixelRegion && !scene && violation.caseIndex !== undefined) {
+      const pixelWitness = snapshot.observedPixelWitness(index);
+      if (!pixelWitness) authoringError("resolution.diagnostics", "Core omitted the observed pixel for this violation", "color_core_contract");
+      coordinates = { pixelWitness };
+    }
     if (violation.fieldCase !== null && violation.fieldCase !== undefined) {
       const { inputIndex, caseIndex } = violation.fieldCase;
       const name = Number.isSafeInteger(inputIndex) && inputIndex >= 0 ? graph.inputs[inputIndex]?.name : undefined;
@@ -296,12 +391,39 @@ function copyDiagnostics(snapshot, graph, field) {
       const source = field?.fields?.find((entry) => entry.input === name) ?? (field?.input === name ? field : undefined);
       const witness = Number.isSafeInteger(caseIndex) && caseIndex >= 0 ? source?.witnesses[caseIndex] : undefined;
       if (witness === undefined) authoringError("resolution.diagnostics", "Core witness refers to an unknown field coordinate", "color_core_contract");
-      coordinates = { fieldWitness: Object.freeze({ input: source.input, ...witness }) };
+      const group = source.coordinate === undefined ? undefined : field.fields?.filter(entry => entry.coordinate === source.coordinate);
+      if (group?.length > 1) {
+        const sharedRegion = field.sharedRegions?.[source.coordinate]?.[caseIndex];
+        coordinates = { ...(sharedRegion === undefined ? {} : { sharedRegion }), fieldWitnesses: Object.freeze(group.map(entry => {
+          const peer = entry.witnesses[caseIndex];
+          if (peer === undefined || (sharedRegion === undefined && (peer.segmentIndex !== witness.segmentIndex ||
+              peer.coordinate[0] !== witness.coordinate[0] || peer.coordinate[1] !== witness.coordinate[1]))) {
+            authoringError("resolution.diagnostics", "Core returned inconsistent shared coordinates", "color_core_contract");
+          }
+          return Object.freeze({ input: entry.input, ...peer });
+        })) };
+      } else {
+        coordinates = { fieldWitness: Object.freeze({ input: source.input, ...witness }) };
+      }
     } else if (field !== undefined && violation.caseIndex !== undefined && violation.fieldCase !== null) {
       authoringError("resolution.diagnostics", "Core omitted diagnostic dependency provenance", "color_core_contract");
     }
     const constraint = violation.kind === "hard-constraint" || violation.kind === "tonal-hierarchy"
       ? graph.constraints.get(violation.constraintId) : undefined;
+    if (scene && violation.caseIndex !== undefined) {
+      let nodes;
+      if (violation.kind === "tonal-hierarchy") nodes = [graph.occurrences.get(violation.strongerOccurrenceId), graph.occurrences.get(violation.weakerOccurrenceId)];
+      else nodes = constraint?.nodes ?? [constraint?.node ?? graph.targets.get(violation.targetId)];
+      const witnesses = nodes.map(node => {
+        const occurrence = graph.occurrenceByUse.get(node?.handle);
+        const pixel = snapshot.placedPixelWitness(index, occurrence);
+        if (!pixel) authoringError("resolution.diagnostics", "Core omitted the device position of a placed use", "color_core_contract");
+        return Object.freeze({use: node.handle, x: pixel.x, y: pixel.y});
+      });
+      coordinates = witnesses.length === 1
+        ? {pixelWitness: Object.freeze({x: witnesses[0].x, y: witnesses[0].y})}
+        : {pixelWitnesses: Object.freeze(witnesses)};
+    }
     if (violation.kind === "tonal-hierarchy") {
       const stronger = graph.occurrences.get(violation.strongerOccurrenceId);
       const weaker = graph.occurrences.get(violation.weakerOccurrenceId);

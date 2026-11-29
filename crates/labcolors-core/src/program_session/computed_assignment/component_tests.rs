@@ -17,6 +17,14 @@ mod independent_fields {
         ProgramRuntimeErrorV1, ProgramScenarioV1, ProgramSnapshotStateV1, compile_program_wire,
     };
 
+    impl CompiledProgram<Wcag22Srgb8V1> {
+        pub(crate) fn accepts_independent_fields(&self, inputs: &[u32]) -> bool {
+            self.accepts_field_coordinates(|input| {
+                inputs.binary_search(&(input as u32)).ok().map(|_| input)
+            })
+        }
+    }
+
     fn two_inputs() -> Program<Wcag22Srgb8V1> {
         let mut declaration = program(
             target(10, 64, 64, 65, 0),

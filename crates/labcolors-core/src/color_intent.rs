@@ -8,6 +8,7 @@ use crate::Srgb8;
 use crate::spaces::oklab::{oklab_to_srgb_linear, srgb8_neutral_lightness, srgb8_to_oklab};
 use crate::spaces::srgb::srgb8_from_linear;
 
+pub(crate) mod character;
 pub(crate) mod reference_transport;
 
 /// Настройки геометрии в Oklch: градусы, абсолютная chroma и светлота [0, 1].
@@ -297,6 +298,10 @@ impl ToneCurveV1 {
             return Err(ColorIntentErrorV1::InvalidCurve);
         }
         Ok(Self { source, stops })
+    }
+
+    pub(crate) fn replace_input(&mut self, port: u32) {
+        self.source = ToneSourceV1::Input(port);
     }
 
     pub(crate) const fn source(&self) -> ToneSourceV1<u32> {

@@ -39,12 +39,34 @@ pub(super) fn project_field(
         )?;
         super::report_array_push(&witnesses, &value)?;
     }
+    let shared_regions = if field.shared_regions().is_empty() {
+        None
+    } else {
+        use labcolors_core::program_wire::{ProgramGradientEventV1, ProgramGradientRegionV1};
+        let event = |e: ProgramGradientEventV1| {
+            super::report_gradient_event(e.input_index, e.segment_index, e.numerator, e.denominator)
+        };
+        let regions = super::report_array()?;
+        for region in field.shared_regions() {
+            let address = match *region {
+                ProgramGradientRegionV1::At(at) => {
+                    super::report_gradient_region(&event(at)?, &JsValue::UNDEFINED)?
+                }
+                ProgramGradientRegionV1::Between { lower, upper } => {
+                    super::report_gradient_region(&event(lower)?, &event(upper)?)?
+                }
+            };
+            super::report_array_push(&regions, &address)?;
+        }
+        Some(regions)
+    };
     let (from, to) = field.endpoints();
     let mut colors = [0; 6];
     colors[..3].copy_from_slice(&from.bytes());
     colors[3..].copy_from_slice(&to.bytes());
     super::report_field(
         field.input_index(),
+        field.coordinate_input_index(),
         field.case_offset(),
         &colors,
         field.source_model(),
@@ -53,6 +75,7 @@ pub(super) fn project_field(
         field.region_count(),
         &witnesses,
         stops,
+        shared_regions,
     )
 }
 
@@ -194,6 +217,7 @@ fn reference_selections(report: &ProgramAssessmentReportV1) -> Result<js_sys::Ar
             selection.target_id(),
             selection.occurrence_id(),
             preference,
+            selection.prefers_hue_chroma(),
             &capacity,
             &cases,
         )?;

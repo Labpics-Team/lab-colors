@@ -1675,8 +1675,12 @@ pub(crate) struct ResolvedOccurrence {
 }
 
 impl ResolvedOccurrence {
+    pub(crate) fn same_emission(&self, other: &Self) -> bool {
+        self.emission_origin == other.emission_origin
+    }
+
     pub(crate) fn distance_radii(&self, other: &Self) -> [u8; 2] {
-        if self.emission_origin == other.emission_origin {
+        if self.same_emission(other) {
             [0; 2]
         } else {
             [self.emission.visible_radius, other.emission.visible_radius]
@@ -2208,6 +2212,14 @@ impl CompiledAppearanceGraph {
             .binary_search_by_key(&id, |occurrence| occurrence.id)
             .ok()?;
         Some(CompiledOccurrenceSlotV1 { index, id })
+    }
+
+    pub(crate) fn share_backdrop(
+        &self,
+        a: CompiledOccurrenceSlotV1,
+        b: CompiledOccurrenceSlotV1,
+    ) -> bool {
+        self.occurrences[a.index].against == self.occurrences[b.index].against
     }
 
     /// Находит объявленный subject Paint одного канонического Occurrence.

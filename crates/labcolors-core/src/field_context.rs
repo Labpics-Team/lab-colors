@@ -1,9 +1,12 @@
-//! Compact admission backing for one declared continuous source.
+//! Compact admission backing for declared continuous sources.
 //!
 //! The affine descriptor is authoritative. Its exact byte support is derived
 //! internally for the existing quantized compositor; it is neither a collection
 //! of user observations nor a guarantee about a browser rasterizer.
 
+mod joint;
+use joint::{JointPartitionScratch, materialize_joint};
+pub use joint::{ProgramGradientEventV1, ProgramGradientRegionV1};
 use std::collections::HashMap;
 
 use crate::Srgb8;
@@ -89,6 +92,9 @@ pub(crate) trait SchemaOrderedFieldSourceV1 {
     fn value(&self, input_index: usize) -> Srgb8;
     fn field_count(&self) -> usize;
     fn field_input(&self, field: usize) -> usize;
+    fn field_coordinate_input(&self, field: usize) -> usize {
+        self.field_input(field)
+    }
     fn field_stops(&self, field: usize) -> FieldStops<'_>;
 }
 
@@ -109,40 +115,72 @@ struct FieldSupportV1 {
 pub(crate) struct FieldPartitionScratch {
     witnesses: HashMap<[u8; 3], FieldCell>,
     segment_sizes: HashMap<([u8; 3], [u8; 3]), usize>,
+    joint: JointPartitionScratch,
 }
 
-/// Constants and each independent source are retained once. Row ordinals
-/// enumerate complete marginal supports, never a product of unrelated surfaces.
+/// Constants are retained once. Each coordinate has its exact joint support;
+/// independent coordinates occupy separate, disjoint ranges of physical rows.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct DeclaredFieldV1 {
     fixed_values: Vec<ColorSignal>,
     inputs: Vec<InputField>,
+    axes: Vec<FieldAxis>,
     case_count: usize,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FieldAxis {
+    first: usize,
+    joint: Vec<usize>,
+    case_offset: usize,
+    regions: Vec<ProgramGradientRegionV1>,
+}
+
+impl FieldAxis {
+    /// Single-input coordinates carry no membership allocation. The joint
+    /// partition consumes every member in ascending schema order.
+    fn join(&mut self, member: usize) -> Result<(), ObservationError> {
+        if self.joint.is_empty() {
+            self.joint
+                .try_reserve(2)
+                .map_err(|_| ObservationError::ResourceExhausted)?;
+            self.joint.push(self.first);
+        } else {
+            self.joint
+                .try_reserve(1)
+                .map_err(|_| ObservationError::ResourceExhausted)?;
+        }
+        self.joint.push(member);
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct InputField {
     input: usize,
-    case_offset: usize,
+    axis: usize,
     stops: Vec<ProgramGradientStopV1>,
     support: Vec<FieldSupportV1>,
     region_count: usize,
 }
 
 impl InputField {
-    fn materialize(
-        &mut self,
-        input: usize,
-        stops: FieldStops<'_>,
-        scratch: &mut FieldPartitionScratch,
-    ) -> Result<(), ObservationError> {
-        self.input = input;
+    fn set_stops(&mut self, stops: FieldStops<'_>) -> Result<(), ObservationError> {
         reserve_total(&mut self.stops, stops.len())?;
         self.stops.clear();
         self.stops.extend((0..stops.len()).map(|i| stops.stop(i)));
+        Ok(())
+    }
+
+    fn materialize_individual(
+        &mut self,
+        stops: FieldStops<'_>,
+        scratch: &mut FieldPartitionScratch,
+    ) -> Result<(), ObservationError> {
         let FieldPartitionScratch {
             witnesses,
             segment_sizes,
+            ..
         } = scratch;
         witnesses.clear();
         segment_sizes.clear();
@@ -201,6 +239,7 @@ impl DeclaredFieldV1 {
         Self {
             fixed_values: Vec::new(),
             inputs: Vec::new(),
+            axes: Vec::new(),
             case_count: 0,
         }
     }
@@ -231,18 +270,54 @@ impl DeclaredFieldV1 {
                     .push(ColorSignal::from_srgb8(source.value(input)));
             }
         }
+        let mut axis_count = 0;
+        for ordinal in 0..self.inputs.len() {
+            let input = source.field_input(ordinal);
+            let coordinate = source.field_coordinate_input(ordinal);
+            let axis = if coordinate == input {
+                if self.axes.len() == axis_count {
+                    self.axes
+                        .try_reserve(1)
+                        .map_err(|_| ObservationError::ResourceExhausted)?;
+                    self.axes.push(FieldAxis::default());
+                }
+                let axis = axis_count;
+                axis_count += 1;
+                self.axes[axis].first = ordinal;
+                self.axes[axis].joint.clear();
+                self.axes[axis].regions.clear();
+                axis
+            } else {
+                let first = self.inputs[..ordinal]
+                    .binary_search_by_key(&coordinate, |field| field.input)
+                    .map_err(|_| ObservationError::InternalInvariant)?;
+                let axis = self.inputs[first].axis;
+                self.axes[axis].join(ordinal)?;
+                axis
+            };
+            let field = &mut self.inputs[ordinal];
+            field.input = input;
+            field.axis = axis;
+            field.set_stops(source.field_stops(ordinal))?;
+        }
+        self.axes.truncate(axis_count);
         self.case_count = 0;
-        for (ordinal, input) in self.inputs.iter_mut().enumerate() {
-            input.materialize(
-                source.field_input(ordinal),
-                source.field_stops(ordinal),
-                scratch,
-            )?;
-            self.fixed_values[input.input] = ColorSignal::from_srgb8(input.stops[0].color);
-            input.case_offset = self.case_count;
+        for axis in &mut self.axes {
+            axis.case_offset = self.case_count;
+            let first = axis.first;
+            if axis.joint.is_empty() {
+                self.inputs[first].materialize_individual(source.field_stops(first), scratch)?;
+            } else {
+                materialize_joint(
+                    &mut self.inputs,
+                    &axis.joint,
+                    &mut scratch.joint,
+                    &mut axis.regions,
+                )?;
+            }
             self.case_count = self
                 .case_count
-                .checked_add(input.support.len())
+                .checked_add(self.inputs[first].support.len())
                 .ok_or(ObservationError::ResourceExhausted)?;
         }
         Ok(())
@@ -256,6 +331,8 @@ impl DeclaredFieldV1 {
             && self.inputs.iter().enumerate().all(|(i, input)| {
                 let stops = source.field_stops(i);
                 input.input == source.field_input(i)
+                    && self.inputs[self.axes[input.axis].first].input
+                        == source.field_coordinate_input(i)
                     && input.stops.len() == stops.len()
                     && input
                         .stops
@@ -288,26 +365,47 @@ impl DeclaredFieldV1 {
             ));
         }
         let index = self
-            .inputs
-            .partition_point(|field| field.case_offset <= row)
+            .axes
+            .partition_point(|axis| axis.case_offset <= row)
             .checked_sub(1)?;
-        let field = &self.inputs[index];
-        let value = &field
-            .support
-            .get(row.checked_sub(field.case_offset)?)?
-            .value;
-        Some(PhysicalValuesV1::with_override(
-            &self.fixed_values,
-            field.input,
-            value,
-        ))
+        let axis = &self.axes[index];
+        let local = row - axis.case_offset;
+        if axis.joint.is_empty() {
+            let field = &self.inputs[axis.first];
+            return Some(PhysicalValuesV1::with_override(
+                &self.fixed_values,
+                field.input,
+                &field.support[local].value,
+            ));
+        }
+        Some(PhysicalValuesV1::with_field(self, row))
+    }
+
+    pub(crate) fn value_at(&self, row: usize, input: usize) -> Option<&ColorSignal> {
+        let fixed = self.fixed_values.get(input)?;
+        if let Ok(i) = self
+            .inputs
+            .binary_search_by_key(&input, |field| field.input)
+        {
+            let field = &self.inputs[i];
+            if let Some(entry) = row
+                .checked_sub(self.axes[field.axis].case_offset)
+                .and_then(|local| field.support.get(local))
+            {
+                return Some(&entry.value);
+            }
+        }
+        Some(fixed)
+    }
+
+    pub(crate) fn fixed_values(&self) -> &[ColorSignal] {
+        &self.fixed_values
     }
 
     pub(crate) fn view(&self) -> DeclaredFieldViewV1<'_> {
         DeclaredFieldViewV1 {
             all: self,
             field: &self.inputs[0],
-            case_offset: self.inputs[0].case_offset,
         }
     }
 }
@@ -320,6 +418,9 @@ fn reserve_total<T>(storage: &mut Vec<T>, required: usize) -> Result<(), Observa
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod coordinate_tests;
 
 #[cfg(test)]
 mod tests {
@@ -380,12 +481,11 @@ mod tests {
 pub(crate) struct DeclaredFieldViewV1<'a> {
     all: &'a DeclaredFieldV1,
     field: &'a InputField,
-    case_offset: usize,
 }
 
 impl<'a> DeclaredFieldViewV1<'a> {
     /// Resolve a factor's physical support before attaching a field witness.
-    /// A factor spanning several varying inputs needs a joint source model.
+    /// All its varying inputs must share the same physical coordinate.
     pub(crate) fn case_origin(
         self,
         dependencies: &[usize],
@@ -399,10 +499,11 @@ impl<'a> DeclaredFieldViewV1<'a> {
                 .inputs
                 .binary_search_by_key(&input, |field| field.input)
             {
-                if selected.is_some_and(|previous| previous != index) {
+                let axis = self.all.inputs[index].axis;
+                if selected.is_some_and(|previous| previous != axis) {
                     return Err(());
                 }
-                selected = Some(index);
+                selected = Some(axis);
             }
         }
         let Some(index) = selected else {
@@ -412,8 +513,8 @@ impl<'a> DeclaredFieldViewV1<'a> {
                 ProgramCaseOriginV1::OtherMarginal
             });
         };
-        let field = &self.all.inputs[index];
-        let Some(local) = case_index.checked_sub(field.case_offset) else {
+        let field = &self.all.inputs[self.all.axes[index].first];
+        let Some(local) = case_index.checked_sub(self.all.axes[index].case_offset) else {
             return Ok(ProgramCaseOriginV1::OtherMarginal);
         };
         Ok(if local < field.support.len() {
@@ -430,7 +531,6 @@ impl<'a> DeclaredFieldViewV1<'a> {
         self.all.inputs.iter().map(move |field| Self {
             all: self.all,
             field,
-            case_offset: field.case_offset,
         })
     }
 
@@ -442,6 +542,28 @@ impl<'a> DeclaredFieldViewV1<'a> {
         &self.field.stops
     }
 
+    pub(crate) fn coordinate_for(self, input: usize) -> Option<usize> {
+        let i = self
+            .all
+            .inputs
+            .binary_search_by_key(&input, |field| field.input)
+            .ok()?;
+        Some(self.all.inputs[self.all.axes[self.all.inputs[i].axis].first].input)
+    }
+
+    pub(crate) fn coordinate_input_index(self) -> usize {
+        self.all.inputs[self.all.axes[self.field.axis].first].input
+    }
+
+    pub(crate) fn shared_regions(self) -> &'a [ProgramGradientRegionV1] {
+        let axis = &self.all.axes[self.field.axis];
+        if self.field.input == self.all.inputs[axis.first].input {
+            &axis.regions
+        } else {
+            &[]
+        }
+    }
+
     pub(crate) const fn varying_input_index(self) -> usize {
         self.field.input
     }
@@ -450,22 +572,25 @@ impl<'a> DeclaredFieldViewV1<'a> {
         Some(
             self.field
                 .support
-                .get(case_index.checked_sub(self.case_offset)?)?
+                .get(case_index.checked_sub(self.case_offset())?)?
                 .witness,
         )
     }
 
-    pub(crate) const fn case_offset(self) -> usize {
-        self.case_offset
+    pub(crate) fn case_offset(self) -> usize {
+        self.all.axes[self.field.axis].case_offset
     }
 
     pub(crate) fn cell_count(self) -> usize {
         self.field.region_count
     }
 
-    /// Independently expand the retained descriptor for full-provenance tests.
+    /// Enumerate the regions of one individual field for provenance tests.
     #[cfg(test)]
-    pub(crate) fn cells(self, case_index: usize) -> Option<Vec<FieldCell>> {
+    pub(crate) fn single_input_cells(self, case_index: usize) -> Option<Vec<FieldCell>> {
+        if !self.all.axes[self.field.axis].joint.is_empty() {
+            return None;
+        }
         let color = self.witness(case_index)?.local.nominal();
         Some(
             self.stops()

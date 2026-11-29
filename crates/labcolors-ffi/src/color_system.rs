@@ -1,0 +1,631 @@
+//! Author handles and revision-bound readout for the native SDKs.
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::program::{enter, runtime_error};
+use crate::{LabColorsError, ProgramRgb8, ProgramSnapshot, Wcag22Criterion};
+use labcolors_core::{Srgb8, program_wire as core};
+mod diagnostics;
+mod pixels;
+use diagnostics::CompiledApplications;
+pub use diagnostics::{ColorRequirement, ColorViolation, ColorViolationUse};
+pub use pixels::{
+    ColorDevicePixel, ColorObservedPixelRegion, ColorPixelArea, ColorPixelAxis, ColorPixelGrid,
+    ColorPixelPlacement, ColorPixelPlane, ColorPixelScene, ColorPixelViolation,
+    ColorPlacedViolation, ColorUsePixel,
+};
+
+type Result<T> = std::result::Result<T, LabColorsError>;
+
+impl From<ProgramRgb8> for Srgb8 {
+    fn from(rgb: ProgramRgb8) -> Self {
+        Self::new([rgb.red, rgb.green, rgb.blue])
+    }
+}
+
+#[derive(Default)]
+struct Declaration {
+    graph: core::AuthoredColorGraph,
+    options: core::AuthoredColorOptions,
+    roles: HashSet<String>,
+    inputs: HashSet<String>,
+}
+
+#[derive(uniffi::Object)]
+pub struct ColorSystem {
+    declaration: Mutex<Declaration>,
+    reference: Option<HashMap<String, ProgramRgb8>>,
+    identity: Arc<()>,
+}
+
+#[uniffi::export(default(reference = None))]
+pub fn colors(reference: Option<HashMap<String, ProgramRgb8>>) -> Arc<ColorSystem> {
+    Arc::new(ColorSystem {
+        declaration: Default::default(),
+        reference,
+        identity: Arc::new(()),
+    })
+}
+
+#[derive(uniffi::Object)]
+pub struct ColorSurface {
+    identity: Arc<()>,
+    node: usize,
+}
+
+#[derive(uniffi::Object)]
+pub struct ColorRole {
+    system: Arc<ColorSystem>,
+    role: usize,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum ColorRolePreference {
+    HueAndChroma,
+}
+
+/// The Swift and Kotlin role overloads forward here. The earlier exported role
+/// method keeps its exact UniFFI signature for existing SDK consumers.
+#[uniffi::export]
+pub fn role_with_preference(
+    system: Arc<ColorSystem>,
+    name: String,
+    anchor: ProgramRgb8,
+    neutral: bool,
+    prefer: ColorRolePreference,
+) -> Result<Arc<ColorRole>> {
+    system.declare_role(name, anchor, false, neutral, Some(prefer), "role")
+}
+
+#[derive(uniffi::Object)]
+pub struct ColorUse {
+    identity: Arc<()>,
+    node: usize,
+}
+
+/// Повторяет выбранные RGB на новой подложке. Явная opacity заменяет исходную.
+#[uniffi::export(default(opacity = None, contrast = None))]
+pub fn reapply_color(
+    system: Arc<ColorSystem>,
+    application: Arc<ColorUse>,
+    surface: Arc<ColorSurface>,
+    opacity: Option<f64>,
+    contrast: Option<Wcag22Criterion>,
+) -> Result<Arc<ColorUse>> {
+    let op = "reapply";
+    system.local(&application.identity, op)?;
+    system.local(&surface.identity, op)?;
+    let mut draft = system.edit(op)?;
+    let core::AuthoredColorNode::Use {
+        role,
+        opacity: inherited,
+        ..
+    } = draft.graph.nodes[application.node]
+    else {
+        return Err(LabColorsError::new("program_internal_invariant", op));
+    };
+    let opacity = opacity.unwrap_or(inherited);
+    if !(0.0..=1.0).contains(&opacity) {
+        return Err(LabColorsError::new("color_invalid_definition", op));
+    }
+    let node = draft.graph.nodes.len();
+    draft.graph.nodes.push(core::AuthoredColorNode::Use {
+        role,
+        backdrop: surface.node,
+        opacity,
+        contrast: contrast.map(Wcag22Criterion::to_core),
+        tone: None,
+    });
+    draft.options.shared_paints.insert(node, application.node);
+    Ok(Arc::new(ColorUse {
+        identity: system.identity.clone(),
+        node,
+    }))
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum ColorToneValue {
+    Lightness { value: f64 },
+    Swatch { color: ProgramRgb8 },
+}
+
+impl From<ColorToneValue> for core::ColorToneCoordinate {
+    fn from(value: ColorToneValue) -> Self {
+        match value {
+            ColorToneValue::Lightness { value } => Self::Lightness(value),
+            ColorToneValue::Swatch { color } => Self::Swatch(color.into()),
+        }
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct ColorToneStop {
+    pub input: ColorToneValue,
+    pub desired: ColorToneValue,
+}
+
+#[derive(uniffi::Record)]
+pub struct ColorToneCurve {
+    pub stops: Vec<ColorToneStop>,
+    #[uniffi(default = None)]
+    pub from: Option<Arc<ColorSurface>>,
+}
+
+impl ColorSystem {
+    fn edit(&self, op: &str) -> Result<MutexGuard<'_, Declaration>> {
+        enter(&self.declaration, op, "color_busy")
+    }
+
+    fn local(&self, identity: &Arc<()>, op: &str) -> Result<()> {
+        if Arc::ptr_eq(&self.identity, identity) {
+            Ok(())
+        } else {
+            Err(LabColorsError::new("color_foreign_reference", op))
+        }
+    }
+
+    fn declare_role(
+        self: &Arc<Self>,
+        name: String,
+        anchor: ProgramRgb8,
+        fixed: bool,
+        neutral: bool,
+        prefer: Option<ColorRolePreference>,
+        op: &str,
+    ) -> Result<Arc<ColorRole>> {
+        let mut draft = self.edit(op)?;
+        if name.is_empty() || !draft.roles.insert(name.clone()) {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+        let role = draft.graph.roles.len();
+        if let Some(prefer) = prefer {
+            let value = match prefer {
+                ColorRolePreference::HueAndChroma => core::ColorRolePreference::HueAndChroma,
+            };
+            draft.options.role_preferences.insert(role, value);
+        }
+        draft.graph.roles.push(core::AuthoredColorRole {
+            name,
+            anchor: anchor.into(),
+            fixed,
+            neutral,
+        });
+        Ok(Arc::new(ColorRole {
+            system: self.clone(),
+            role,
+        }))
+    }
+}
+
+#[uniffi::export]
+impl ColorSystem {
+    pub fn surface(self: Arc<Self>, name: String) -> Result<Arc<ColorSurface>> {
+        let op = "surface";
+        let mut draft = self.edit(op)?;
+        if name.is_empty() || !draft.inputs.insert(name.clone()) {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+        let node = draft.graph.nodes.len();
+        let reference = self
+            .reference
+            .as_ref()
+            .and_then(|values| values.get(&name))
+            .copied()
+            .map(Into::into);
+        draft
+            .graph
+            .nodes
+            .push(core::AuthoredColorNode::Input { name, reference });
+        drop(draft);
+        Ok(Arc::new(ColorSurface {
+            identity: self.identity.clone(),
+            node,
+        }))
+    }
+
+    #[uniffi::method(default(neutral = false))]
+    pub fn role(
+        self: Arc<Self>,
+        name: String,
+        anchor: ProgramRgb8,
+        neutral: bool,
+    ) -> Result<Arc<ColorRole>> {
+        self.declare_role(name, anchor, false, neutral, None, "role")
+    }
+    pub fn fixed(self: Arc<Self>, name: String, anchor: ProgramRgb8) -> Result<Arc<ColorRole>> {
+        self.declare_role(name, anchor, true, false, None, "fixed")
+    }
+
+    pub fn separate(
+        &self,
+        left: Arc<ColorUse>,
+        right: Arc<ColorUse>,
+        minimum: f64,
+        maximum: f64,
+    ) -> Result<()> {
+        let op = "separate";
+        self.local(&left.identity, op)?;
+        self.local(&right.identity, op)?;
+        if left.node == right.node
+            || !(0.0..=maximum).contains(&minimum)
+            || !(0.0..=2.0).contains(&maximum)
+        {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+        self.edit(op)?
+            .graph
+            .relations
+            .push(core::AuthoredColorRelation::Separate {
+                members: [left.node, right.node],
+                minimum,
+                maximum,
+            });
+        Ok(())
+    }
+
+    pub fn preserve_tonal_hierarchy(&self, uses: Vec<Arc<ColorUse>>) -> Result<()> {
+        let op = "preserveTonalHierarchy";
+        for u in &uses {
+            self.local(&u.identity, op)?;
+        }
+        let mut draft = self.edit(op)?;
+        let mut members = Vec::with_capacity(uses.len());
+        let mut seen = HashSet::new();
+        let mut shared_backdrop = None;
+        if self.reference.is_none() || uses.len() < 2 {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+        for u in uses {
+            let core::AuthoredColorNode::Use { backdrop, .. } = draft.graph.nodes[u.node] else {
+                return Err(LabColorsError::new("program_internal_invariant", op));
+            };
+            if !seen.insert(u.node) || *shared_backdrop.get_or_insert(backdrop) != backdrop {
+                return Err(LabColorsError::new("color_invalid_definition", op));
+            }
+            members.push(u.node);
+        }
+        draft
+            .graph
+            .relations
+            .push(core::AuthoredColorRelation::Hierarchy(members));
+        Ok(())
+    }
+
+    pub fn compile(&self, outputs: Vec<Arc<ColorUse>>) -> Result<Arc<ColorProgram>> {
+        let op = "compileColors";
+        let nodes = outputs
+            .iter()
+            .map(|u| {
+                self.local(&u.identity, op)?;
+                Ok(u.node)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let draft = self.edit(op)?;
+        if self
+            .reference
+            .as_ref()
+            .is_some_and(|values| values.keys().any(|name| !draft.inputs.contains(name)))
+        {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+        let mut encoded = draft
+            .graph
+            .encode_with_options(&nodes, self.reference.is_some(), &draft.options)
+            .map_err(|e| runtime_error(e, op))?;
+        let mut inputs = Vec::with_capacity(encoded.composition.inputs.len());
+        for &node in &encoded.composition.inputs {
+            let core::AuthoredColorNode::Input { name, .. } = &draft.graph.nodes[node] else {
+                return Err(LabColorsError::new("program_internal_invariant", op));
+            };
+            inputs.push(name.clone());
+        }
+        let bytes = std::mem::take(&mut encoded.composition.bytes);
+        let applications = Arc::new(CompiledApplications::new(
+            self.identity.clone(),
+            &draft.graph,
+            encoded,
+        )?);
+        drop(draft);
+        let owner = core::compile_color_program_owned(bytes).map_err(|e| runtime_error(e, op))?;
+        let session = owner.instantiate(1).map_err(|e| runtime_error(e, op))?;
+        Ok(Arc::new(ColorProgram {
+            session: Mutex::new((session, 0)),
+            inputs,
+            applications,
+        }))
+    }
+}
+
+#[uniffi::export]
+impl ColorRole {
+    #[uniffi::method(default(opacity = 1.0, contrast = None, tone = None))]
+    pub fn on(
+        &self,
+        surface: Arc<ColorSurface>,
+        opacity: f64,
+        contrast: Option<Wcag22Criterion>,
+        tone: Option<ColorToneCurve>,
+    ) -> Result<Arc<ColorUse>> {
+        let op = "on";
+        self.system.local(&surface.identity, op)?;
+        let mut draft = self.system.edit(op)?;
+        if !(0.0..=1.0).contains(&opacity) || (tone.is_some() && draft.graph.roles[self.role].fixed)
+        {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+        let curve = tone
+            .map(|curve| {
+                if let Some(input) = curve.from.as_ref() {
+                    self.system.local(&input.identity, op)?;
+                    if !matches!(
+                        draft.graph.nodes[input.node],
+                        core::AuthoredColorNode::Input { .. }
+                    ) {
+                        return Err(LabColorsError::new("color_invalid_definition", op));
+                    }
+                }
+                Ok(core::AuthoredToneCurve {
+                    input: curve.from.map(|s| s.node),
+                    stops: curve
+                        .stops
+                        .into_iter()
+                        .map(|s| [s.input.into(), s.desired.into()])
+                        .collect(),
+                })
+            })
+            .transpose()?;
+        let node = draft.graph.nodes.len();
+        draft.graph.nodes.push(core::AuthoredColorNode::Use {
+            role: self.role,
+            backdrop: surface.node,
+            opacity,
+            contrast: contrast.map(Wcag22Criterion::to_core),
+            tone: curve,
+        });
+        Ok(Arc::new(ColorUse {
+            identity: self.system.identity.clone(),
+            node,
+        }))
+    }
+}
+
+#[uniffi::export]
+impl ColorUse {
+    /// The visible result of this use can be the backdrop of another application.
+    pub fn surface(&self) -> Arc<ColorSurface> {
+        Arc::new(ColorSurface {
+            identity: self.identity.clone(),
+            node: self.node,
+        })
+    }
+    /// Compares the declaration even across independently returned SDK handles.
+    pub fn same_as(&self, other: Arc<ColorUse>) -> bool {
+        Arc::ptr_eq(&self.identity, &other.identity) && self.node == other.node
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct ColorProgram {
+    session: Mutex<(core::ProgramSessionV1, u64)>,
+    inputs: Vec<String>,
+    applications: Arc<CompiledApplications>,
+}
+
+#[derive(uniffi::Object)]
+pub struct ColorFrame {
+    snapshot: Arc<ProgramSnapshot>,
+    applications: Arc<CompiledApplications>,
+    missing_inputs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct ColorPaint {
+    pub rgb: ProgramRgb8,
+    pub opacity: f64,
+}
+
+#[derive(uniffi::Record)]
+pub struct ColorUpdate {
+    pub accepted: bool,
+    /// Снимок предложения, включая свидетельство отказа. Только accepted означает установку.
+    pub frame: Arc<ColorFrame>,
+}
+
+#[uniffi::export]
+impl ColorFrame {
+    pub fn snapshot(&self) -> Arc<ProgramSnapshot> {
+        self.snapshot.clone()
+    }
+    pub fn state(&self) -> String {
+        self.snapshot.state()
+    }
+    pub fn missing_inputs(&self) -> Vec<String> {
+        self.missing_inputs.clone()
+    }
+    #[uniffi::method(default(application = None))]
+    pub fn violations(&self, application: Option<Arc<ColorUse>>) -> Result<Vec<ColorViolation>> {
+        self.applications.violations(
+            self.snapshot.inner.diagnostics(),
+            application.as_deref(),
+            |_, violation| violation,
+        )
+    }
+    pub fn paint(&self, application: Arc<ColorUse>) -> Result<Option<ColorPaint>> {
+        let op = "paint";
+        if !Arc::ptr_eq(&self.applications.identity, &application.identity) {
+            return Err(LabColorsError::new("color_foreign_reference", op));
+        }
+        let slot = self
+            .applications
+            .slots
+            .get(&application.node)
+            .ok_or_else(|| LabColorsError::new("color_unexported_use", op))?;
+        let snapshot = &self.snapshot.inner;
+        if snapshot.state() != core::ProgramSnapshotStateV1::Ready {
+            return Ok(None);
+        }
+        let outputs = snapshot.outputs();
+        let i = outputs
+            .binary_search_by_key(slot, |p| p.slot())
+            .map_err(|_| LabColorsError::new("program_internal_invariant", op))?;
+        let output = outputs[i];
+        Ok(Some(ColorPaint {
+            rgb: output.source().into(),
+            opacity: output.opacity(),
+        }))
+    }
+}
+
+/// The host could not complete its atomic frame installation.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum ColorUpdateError {
+    #[error("frame installation failed")]
+    Failed,
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for ColorUpdateError {
+    fn from(_: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failed
+    }
+}
+
+#[uniffi::export(callback_interface)]
+pub trait ColorUpdateHost: Send + Sync {
+    fn accept(&self, frame: Arc<ColorFrame>) -> std::result::Result<bool, ColorUpdateError>;
+}
+
+impl ColorProgram {
+    fn with_proposal<T>(
+        &self,
+        values: &HashMap<String, ProgramRgb8>,
+        pixels: Option<pixels::PixelContext<'_>>,
+        op: &str,
+        complete: impl FnOnce(core::PreparedProgramUpdateV1<'_>, Vec<String>) -> Result<(T, bool)>,
+    ) -> Result<T> {
+        let mut session = enter(&self.session, op, "color_busy")?;
+        let (runtime, accepted_revision) = &mut *session;
+        let revision = accepted_revision
+            .checked_add(1)
+            .ok_or_else(|| LabColorsError::new("program_resource_exhausted", op))?;
+        let invalid = || LabColorsError::new("color_invalid_context", op);
+        let mut missing = Vec::new();
+        let planes = pixels.map(|context| context.planes());
+        let plane_count = planes.map_or(0, HashMap::len);
+        let grid = pixels
+            .map(|context| context.grid().ok_or_else(invalid))
+            .transpose()?;
+        let placed = pixels
+            .and_then(|context| context.scene())
+            .map(|scene| scene.occurrences(&self.applications, op))
+            .transpose()?;
+        let mut rgb = Vec::with_capacity(if grid.is_none() {
+            self.inputs.len() * 3
+        } else {
+            0
+        });
+        let mut sampled = Vec::with_capacity(if grid.is_some() { self.inputs.len() } else { 0 });
+        for name in &self.inputs {
+            match (values.get(name), planes.and_then(|planes| planes.get(name))) {
+                (None, None) => missing.push(name.clone()),
+                (Some(_), Some(_)) => return Err(invalid()),
+                (None, Some(plane)) => {
+                    if !grid.is_some_and(|grid| std::ptr::eq(grid, plane.plane.grid())) {
+                        return Err(LabColorsError::new("color_unsupported_context", op));
+                    }
+                    sampled.push(plane.plane.input());
+                }
+                (Some(&color), None) if grid.is_some() => {
+                    sampled.push(core::ProgramPixelInputV1::solid(color.into()))
+                }
+                (Some(color), None) => rgb.extend_from_slice(&[color.red, color.green, color.blue]),
+            }
+        }
+        if self.inputs.len() - missing.len() != values.len() + plane_count {
+            return Err(invalid());
+        }
+        let proposed = if !missing.is_empty() {
+            runtime.prepare_unknown(revision, 1)
+        } else if let (Some(grid), Some(placements)) = (grid, placed.as_deref()) {
+            runtime.prepare_placed_pixels(revision, grid, &sampled, placements)
+        } else if let Some(grid) = grid {
+            runtime.prepare_observed_pixels(revision, grid, &sampled)
+        } else {
+            let context = core::ProgramObservationV1::from_rgb8(&[1], &rgb, self.inputs.len())
+                .map_err(|_| invalid())?;
+            runtime.prepare_observed_view(revision, context)
+        }
+        .map_err(|e| runtime_error(e, op))?;
+        let (out, accepted) = complete(proposed, missing)?;
+        if accepted {
+            *accepted_revision = revision;
+        }
+        Ok(out)
+    }
+
+    fn frame(
+        &self,
+        inner: core::ProgramSnapshotV1,
+        missing_inputs: Vec<String>,
+    ) -> Arc<ColorFrame> {
+        Arc::new(ColorFrame {
+            snapshot: Arc::new(ProgramSnapshot { inner }),
+            applications: self.applications.clone(),
+            missing_inputs,
+        })
+    }
+}
+
+impl ColorProgram {
+    fn resolve_context(
+        &self,
+        surfaces: &HashMap<String, ProgramRgb8>,
+        pixels: Option<pixels::PixelContext<'_>>,
+        op: &str,
+    ) -> Result<Arc<ColorFrame>> {
+        self.with_proposal(surfaces, pixels, op, |proposal, missing| {
+            Ok((self.frame(proposal.commit(), missing), true))
+        })
+    }
+
+    fn resolve_context_with(
+        &self,
+        surfaces: &HashMap<String, ProgramRgb8>,
+        pixels: Option<pixels::PixelContext<'_>>,
+        host: Box<dyn ColorUpdateHost>,
+        op: &str,
+    ) -> Result<ColorUpdate> {
+        self.with_proposal(surfaces, pixels, op, |proposal, missing| {
+            proposal.commit_with_result(|snapshot| {
+                let ready = snapshot.state() == core::ProgramSnapshotStateV1::Ready;
+                let frame = self.frame(snapshot, missing);
+                let accepted = if ready {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        host.accept(frame.clone())
+                    }))
+                    .unwrap_or(Err(ColorUpdateError::Failed))
+                    .map_err(|_| {
+                        LabColorsError::new("program_host_protocol", "ColorUpdateHost.accept")
+                    })?
+                } else {
+                    false
+                };
+                Ok((ColorUpdate { frame, accepted }, accepted))
+            })
+        })
+    }
+}
+
+#[uniffi::export]
+impl ColorProgram {
+    pub fn resolve(&self, surfaces: HashMap<String, ProgramRgb8>) -> Result<Arc<ColorFrame>> {
+        self.resolve_context(&surfaces, None, "resolve")
+    }
+
+    pub fn resolve_with(
+        &self,
+        surfaces: HashMap<String, ProgramRgb8>,
+        host: Box<dyn ColorUpdateHost>,
+    ) -> Result<ColorUpdate> {
+        self.resolve_context_with(&surfaces, None, host, "resolveWith")
+    }
+}

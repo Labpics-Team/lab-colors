@@ -8,6 +8,7 @@
 //! Source-distance profiles are measured once per source. Global case ordinals
 //! identify observation rows, never synchronized positions across fields.
 
+use super::point_search::PointRegionV1;
 use super::*;
 use crate::appearance::{CertifiedAppearanceWorkspace, ContinuousSrgbV1, PointPaintValueV1};
 use crate::certified_numeric::{
@@ -120,6 +121,53 @@ struct ReferenceFactsV1 {
     contrast: CertifiedScalarV1,
 }
 
+/// Rebuilt for each component's local cases in the incoming observation.
+/// A fixed ground needs at most one evaluation at each precision. A selected
+/// parent's ground can change at every tuple, even for the same observation.
+#[derive(Clone, Copy)]
+enum LocalToneV1 {
+    Prepared(CertifiedScalarV1),
+    IndependentBackdrop(Option<(PointMeasurementPrecisionV1, CertifiedScalarV1)>),
+    TupleBackdrop(Option<([u128; 2], CertifiedScalarV1)>),
+}
+
+impl LocalToneV1 {
+    fn preferred_lightness<E: ProgramConstraintEvaluatorSetV1>(
+        &mut self,
+        precision: PointMeasurementPrecisionV1,
+        curve: Option<&crate::color_intent::ToneCurveV1>,
+        ground: impl FnOnce() -> Result<CertifiedScalarV1, NumericUncertaintyV1>,
+    ) -> Result<CertifiedScalarV1, Error<E>> {
+        let map = |lightness: CertifiedScalarV1| {
+            let curve = curve.ok_or(Error::<E>::InvalidUse)?;
+            lightness.map_tone(curve).map_err(Error::<E>::from)
+        };
+        match self {
+            Self::Prepared(value) => Ok(*value),
+            Self::IndependentBackdrop(last) => {
+                if let Some((stored, value)) = *last {
+                    if stored == PointMeasurementPrecisionV1::Refined || stored == precision {
+                        return Ok(value);
+                    }
+                }
+                let value = map(ground()?)?;
+                *last = Some((precision, value));
+                Ok(value)
+            }
+            Self::TupleBackdrop(last) => {
+                let lightness = ground()?;
+                let bounds = lightness.bounds();
+                if let Some((_, value)) = last.filter(|entry| entry.0 == bounds) {
+                    return Ok(value);
+                }
+                let value = map(lightness)?;
+                *last = Some((bounds, value));
+                Ok(value)
+            }
+        }
+    }
+}
+
 struct UseV1 {
     slot: Option<CompiledOccurrenceSlotV1>,
     occurrence: Option<OccurrenceId>,
@@ -129,7 +177,7 @@ struct UseV1 {
     tone_bits: Vec<Option<u64>>,
     point_anchor: Option<[CertifiedScalarV1; 3]>,
     preferred: Vec<[CertifiedScalarV1; 3]>,
-    local_preferred: Vec<[CertifiedScalarV1; 3]>,
+    local_tones: Vec<LocalToneV1>,
     reference: Option<ReferenceFactsV1>,
 }
 
@@ -528,7 +576,7 @@ impl ReferenceCompletionStorageV1 {
                 tone_bits: Vec::new(),
                 point_anchor,
                 preferred: Vec::new(),
-                local_preferred: Vec::new(),
+                local_tones: Vec::new(),
                 reference: references[index],
             });
         }
@@ -554,18 +602,7 @@ impl ReferenceCompletionStorageV1 {
             return Err(Error::<E>::RequiresComputedTargets);
         };
         if let Some(field) = observation.declared_field() {
-            let mut inputs = reserve::<_, E>(field.fields().len())?;
-            for input in field.fields() {
-                inputs.push(
-                    u32::try_from(input.varying_input_index())
-                        .map_err(|_| Error::<E>::UnsupportedDeclaredField)?,
-                );
-            }
-            // Marginal supports cover the product exactly only when every
-            // component/factor reads at most one varying input. Check the same
-            // compiler proof used at public field admission, including fixed
-            // and report-only factors, before interpreting a full proposal.
-            if !selection.accepts_independent_fields(&inputs) {
+            if !selection.accepts_field_coordinates(|input| field.coordinate_for(input)) {
                 return Err(Error::<E>::UnsupportedDeclaredField);
             }
         }
@@ -662,31 +699,43 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         };
         for &target in &component.targets {
             let usage = &mut self.scratch.uses[target];
-            usage.local_preferred.clear();
+            usage.local_tones.clear();
             let Some(anchor) = usage.point_anchor else {
                 continue;
             };
             usage
-                .local_preferred
+                .local_tones
                 .try_reserve(cases.len())
                 .map_err(|_| Error::<E>::ResourceExhausted)?;
             for &case in cases {
                 #[cfg(test)]
                 super::point_search::tests::refreshed_point_case(selection.targets[target].id);
-                let mut point = anchor;
-                if let CompiledPreferredIntentV1::Point {
-                    tone: Some((curve, ToneSourceV1::Input(input))),
-                    ..
-                } = selection.targets[target].preferred_intent()
-                {
-                    let inputs = self
-                        .observation
-                        .physical_values(case)
-                        .ok_or(Error::<E>::MissingFiniteObservation)?;
-                    point[0] =
-                        CertifiedScalarV1::exact(curve.preferred_lightness(inputs[input].srgb8()))?;
-                }
-                usage.local_preferred.push(point);
+                let local = match selection.targets[target].preferred_intent() {
+                    CompiledPreferredIntentV1::Point {
+                        tone: Some((curve, ToneSourceV1::Input(input))),
+                        ..
+                    } => {
+                        let inputs = self
+                            .observation
+                            .physical_values(case)
+                            .ok_or(Error::<E>::MissingFiniteObservation)?;
+                        LocalToneV1::Prepared(CertifiedScalarV1::exact(
+                            curve.preferred_lightness(inputs[input].srgb8()),
+                        )?)
+                    }
+                    CompiledPreferredIntentV1::Point {
+                        tone: Some((_, ToneSourceV1::Backdrop)),
+                        ..
+                    } => {
+                        if selection.targets[target].independent_backdrop {
+                            LocalToneV1::IndependentBackdrop(None)
+                        } else {
+                            LocalToneV1::TupleBackdrop(None)
+                        }
+                    }
+                    _ => LocalToneV1::Prepared(anchor[0]),
+                };
+                usage.local_tones.push(local);
             }
         }
         Ok(())
@@ -706,10 +755,10 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         local: usize,
         a: &[Srgb8],
         b: &[Srgb8],
-        region: Option<RegionNodeV1>,
+        region: Option<PointRegionV1<'_>>,
     ) -> bool {
         self.same_preference_expression(component, local, |index| {
-            region.is_none_or(|node| index < node.depth) && a[index] == b[index]
+            region.is_none_or(|node| node.is_fixed(index)) && a[index] == b[index]
         })
     }
 
@@ -742,7 +791,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         &mut self,
         component: &ComputedComponentV1,
         values: &[Srgb8],
-        region: Option<RegionNodeV1>,
+        region: Option<PointRegionV1<'_>>,
         cases: &[usize],
         primary: &mut Vec<CertifiedScalarV1>,
         source_profile: &mut Vec<CertifiedScalarV1>,
@@ -753,15 +802,15 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         };
         let bounds = |local: usize| {
             let local = component.point_representative(local);
-            let (lo, hi) = match region {
-                Some(node) if local >= node.depth => if local == node.depth {
-                    node.domain
-                } else {
-                    selection.targets[component.targets[local]].search_domain()
-                }
-                .bounds(),
-                _ => (values[local].bytes(), values[local].bytes()),
-            };
+            let point = values[local].bytes();
+            let (lo, hi) = region.map_or((point, point), |r| {
+                r.domain(
+                    local,
+                    values,
+                    selection.targets[component.targets[local]].search_domain(),
+                )
+                .bounds()
+            });
             (lo.map(f64::from), hi.map(f64::from))
         };
         self.measure_point_domains(
@@ -859,32 +908,40 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
             for variable in 0..component.point_variable_count() {
                 let local = component.point_variable(variable);
                 let target = component.targets[local];
-                let usage = &self.scratch.uses[target];
-                if usage.point_anchor.is_none() {
+                let usage = &mut self.scratch.uses[target];
+                let Some(mut preferred) = usage.point_anchor else {
                     if local_case == 0 {
                         primary.push(CertifiedScalarV1::exact(0.0)?);
                     }
                     continue;
-                }
-                let mut preferred = *usage
-                    .local_preferred
-                    .get(local_case)
+                };
+                let tone = usage
+                    .local_tones
+                    .get_mut(local_case)
                     .ok_or(Error::<E>::InvalidUse)?;
+                let precision = match measurement {
+                    PointMeasurementV1::Profile(precision) => precision,
+                    PointMeasurementV1::RegionWitness => PointMeasurementPrecisionV1::Screened,
+                };
                 let visible_rgb = if let Some(slot) = usage.slot {
                     let appearance = view.occurrence_at(slot).ok_or(Error::<E>::InvalidUse)?;
-                    if let Some(curve) = selection.targets[target].backdrop_curve() {
-                        let precision = match measurement {
-                            PointMeasurementV1::Profile(precision) => precision,
-                            PointMeasurementV1::RegionWitness => {
-                                PointMeasurementPrecisionV1::Screened
-                            }
-                        };
-                        let ground = precision
-                            .oklab(&mut self.scratch.point_transforms, appearance.backdrop?)?;
-                        preferred[0] = ground[0].map_tone(curve)?;
-                    }
+                    preferred[0] = tone.preferred_lightness::<E>(
+                        precision,
+                        selection.targets[target].backdrop_curve(),
+                        || {
+                            Ok(precision
+                                .oklab(&mut self.scratch.point_transforms, appearance.backdrop?)?
+                                [0])
+                        },
+                    )?;
                     appearance.visible?
                 } else {
+                    // Source-only intents have no visible backdrop.
+                    if let LocalToneV1::Prepared(lightness) = *tone {
+                        preferred[0] = lightness;
+                    } else {
+                        return Err(Error::<E>::InvalidUse);
+                    }
                     let (lo, hi) = bounds(local);
                     CertifiedRgbV1::from_encoded_bounds(lo, hi)?
                 };

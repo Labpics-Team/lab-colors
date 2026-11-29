@@ -142,7 +142,7 @@ impl ProgramTonalHierarchyPairV1 {
     }
 }
 
-/// Which authored preference determined this reference use's objective.
+/// Which authored preference determined this reference use's tonal objective.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramReferencePreferenceV1 {
     ReferenceStrength,
@@ -273,6 +273,7 @@ pub struct ProgramReferenceSelectionV1 {
     pub(crate) target_id: u32,
     pub(crate) occurrence_id: u32,
     pub(crate) preference: ProgramReferencePreferenceV1,
+    pub(crate) prefer_hue_chroma: bool,
     pub(crate) capacity: Option<ProgramReferenceCapacityV1>,
     pub(crate) cases: std::sync::Arc<[ProgramReferenceCaseV1]>,
 }
@@ -288,6 +289,10 @@ impl ProgramReferenceSelectionV1 {
     #[must_use]
     pub const fn preference(&self) -> ProgramReferencePreferenceV1 {
         self.preference
+    }
+    #[must_use]
+    pub const fn prefers_hue_chroma(&self) -> bool {
+        self.prefer_hue_chroma
     }
     #[must_use]
     pub const fn capacity(&self) -> Option<ProgramReferenceCapacityV1> {
@@ -306,12 +311,17 @@ pub struct ProgramAssessmentReportV1 {
     content_identity: [u8; 32],
     stream_id: u32,
     revision: u64,
+    measurements: std::sync::Arc<ProgramAssessmentMeasurementsV1>,
+    cleanliness: ProgramCleanlinessAssessmentV1,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ProgramAssessmentMeasurementsV1 {
     scenario_provenance: Vec<ProgramScenarioProvenanceV1>,
     cells: Vec<ProgramAssessmentCellV1>,
     tonal_hierarchy: Vec<ProgramTonalHierarchyPairV1>,
     reference_selections: Option<std::sync::Arc<[ProgramReferenceSelectionV1]>>,
     selection_components: Option<std::sync::Arc<[ProgramSelectionComponentV1]>>,
-    cleanliness: ProgramCleanlinessAssessmentV1,
 }
 
 impl ProgramAssessmentReportV1 {
@@ -319,17 +329,23 @@ impl ProgramAssessmentReportV1 {
     /// inference from reference declarations or currently emitted values.
     #[must_use]
     pub fn selection_components(&self) -> &[ProgramSelectionComponentV1] {
-        self.selection_components.as_deref().unwrap_or(&[])
+        self.measurements
+            .selection_components
+            .as_deref()
+            .unwrap_or(&[])
     }
 
     #[must_use]
     pub fn reference_selections(&self) -> &[ProgramReferenceSelectionV1] {
-        self.reference_selections.as_deref().unwrap_or(&[])
+        self.measurements
+            .reference_selections
+            .as_deref()
+            .unwrap_or(&[])
     }
     /// Measured adjacent pairs from the same final physical recheck.
     #[must_use]
     pub fn tonal_hierarchy(&self) -> &[ProgramTonalHierarchyPairV1] {
-        &self.tonal_hierarchy
+        &self.measurements.tonal_hierarchy
     }
     #[must_use]
     pub const fn content_identity(&self) -> [u8; 32] {
@@ -348,12 +364,12 @@ impl ProgramAssessmentReportV1 {
 
     #[must_use]
     pub fn scenario_provenance(&self) -> &[ProgramScenarioProvenanceV1] {
-        &self.scenario_provenance
+        &self.measurements.scenario_provenance
     }
 
     #[must_use]
     pub fn cells(&self) -> &[ProgramAssessmentCellV1] {
-        &self.cells
+        &self.measurements.cells
     }
 
     /// Сводка тех же конечных оценок, без повторного обхода или классификации.
@@ -382,12 +398,12 @@ impl ProgramAssessmentReportScratchV1 {
         &mut self,
         cells: usize,
         scenarios: usize,
-        relation_members: usize,
+        tonal_pairs: usize,
     ) -> Result<(), ()> {
         self.clear();
         self.cells.try_reserve_exact(cells).map_err(|_| ())?;
         self.tonal_hierarchy
-            .try_reserve_exact(relation_members)
+            .try_reserve_exact(tonal_pairs)
             .map_err(|_| ())?;
         self.scenario_provenance
             .try_reserve_exact(scenarios)
@@ -401,6 +417,12 @@ impl ProgramAssessmentReportScratchV1 {
         verified: VerifiedOutputV1<'_>,
     ) -> ProgramAssessmentReportV1 {
         let observation = verified.observation();
+        if let Some(previous) = verified.pixel_report_cache().and_then(|cache| cache.get()) {
+            return ProgramAssessmentReportV1 {
+                revision: observation.revision(),
+                ..previous.clone()
+            };
+        }
         for (case_index, case) in observation.physical_cases().enumerate() {
             self.scenario_provenance
                 .extend(
@@ -463,17 +485,23 @@ impl ProgramAssessmentReportScratchV1 {
                 assessment,
             }
         }));
-        ProgramAssessmentReportV1 {
+        let report = ProgramAssessmentReportV1 {
             content_identity: *verified.content_identity().as_bytes(),
             stream_id: observation.stream().value(),
             revision: observation.revision(),
-            scenario_provenance: std::mem::take(&mut self.scenario_provenance),
-            cells: std::mem::take(&mut self.cells),
-            tonal_hierarchy: std::mem::take(&mut self.tonal_hierarchy),
-            reference_selections: verified.reference_selections().cloned(),
-            selection_components: verified.selection_components().cloned(),
+            measurements: std::sync::Arc::new(ProgramAssessmentMeasurementsV1 {
+                scenario_provenance: std::mem::take(&mut self.scenario_provenance),
+                cells: std::mem::take(&mut self.cells),
+                tonal_hierarchy: std::mem::take(&mut self.tonal_hierarchy),
+                reference_selections: verified.reference_selections().cloned(),
+                selection_components: verified.selection_components().cloned(),
+            }),
             cleanliness,
+        };
+        if let Some(cache) = verified.pixel_report_cache() {
+            let _ = cache.set(report.clone());
         }
+        report
     }
 }
 
@@ -566,9 +594,7 @@ mod tests {
     use super::*;
     use crate::cleanliness::assessment::ProgramCleanlinessStatusV1;
     use crate::program;
-    use crate::program_wire::{
-        CompiledProgramV1, ProgramScenarioV1, ProgramSessionV1, ProgramSnapshotStateV1,
-    };
+    use crate::program_wire::{ProgramScenarioV1, ProgramSessionV1, ProgramSnapshotStateV1};
 
     fn runtime(nominal_profile: bool) -> Result<ProgramSessionV1, String> {
         let source = program::SourceIdV1::new(1);
@@ -605,13 +631,10 @@ mod tests {
         }
         draft.push_output(program::OutputSlotIdV1::new(12), material);
         draft.set_assignment(Vec::new());
-        CompiledProgramV1 {
-            owner: draft
-                .compile()
-                .map_err(|error| format!("compile: {error:?}"))?,
-        }
-        .instantiate(1)
-        .map_err(|error| format!("instantiate: {error:?}"))
+        super::super::compile_draft(Ok(draft))
+            .map_err(|error| format!("compile: {error:?}"))?
+            .instantiate(1)
+            .map_err(|error| format!("instantiate: {error:?}"))
     }
 
     fn scenario(id: u32, rgb: [u8; 3]) -> ProgramScenarioV1 {

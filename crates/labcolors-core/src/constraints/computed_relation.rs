@@ -50,7 +50,7 @@ impl TonalHierarchyPairMeasurementV1 {
     pub const fn required_ratio(self) -> f64 {
         f64::from_bits(self.required_ratio_bits)
     }
-    /// Конечное отношение CRstrong / CRweak на общем фактическом фоне.
+    /// Конечное отношение CRstrong / CRweak по фактическим фонам участников.
     #[must_use]
     pub const fn actual_ratio(self) -> f64 {
         f64::from_bits(self.actual_ratio_bits)
@@ -67,12 +67,12 @@ impl TonalHierarchyPairMeasurementV1 {
     pub fn actual_gap(self) -> f64 {
         self.actual_ratio().ln()
     }
-    /// Сторона общего фона, на которой находится сильнейший endpoint пары.
+    /// Положение сильнейшего участника относительно его собственной подложки.
     #[must_use]
     pub const fn stronger_polarity(self) -> TonalPolarityV1 {
         self.stronger_polarity
     }
-    /// Сторона общего фона, на которой находится слабейший endpoint пары.
+    /// Положение слабейшего участника относительно его собственной подложки.
     #[must_use]
     pub const fn weaker_polarity(self) -> TonalPolarityV1 {
         self.weaker_polarity
@@ -139,6 +139,7 @@ impl CompiledTonalHierarchyV1 {
 
     /// Смежные пары разделяют endpoints. Истинность всех пар доказывает общую
     /// ненулевую polarity всей группы, включая полный разворот относительно ref.
+    #[cfg(test)]
     pub(crate) fn measure_pair(
         &self,
         index: usize,
@@ -146,13 +147,34 @@ impl CompiledTonalHierarchyV1 {
         weaker: Srgb8,
         backdrop: Srgb8,
     ) -> TonalHierarchyPairMeasurementV1 {
-        let [stronger, weaker, backdrop] = [stronger, weaker, backdrop].map(luminance);
-        let actual_ratio = contrast_multiplier(stronger, weaker, backdrop);
+        self.measure_local_pair(index, stronger, weaker, backdrop, backdrop)
+    }
+
+    pub(crate) fn measure_local_pair(
+        &self,
+        index: usize,
+        stronger: Srgb8,
+        weaker: Srgb8,
+        stronger_backdrop: Srgb8,
+        weaker_backdrop: Srgb8,
+    ) -> TonalHierarchyPairMeasurementV1 {
+        let [stronger, weaker, strong_bg, weak_bg] =
+            [stronger, weaker, stronger_backdrop, weaker_backdrop].map(luminance);
+        let actual_ratio = if strong_bg == weak_bg {
+            contrast_multiplier(stronger, weaker, strong_bg)
+        } else if stronger == weaker {
+            // Contrast is symmetric: a common visible luminance cancels by
+            // the same direct-f64 law as a common backdrop.
+            contrast_multiplier(strong_bg, weak_bg, stronger)
+        } else {
+            relative_luminance_ratio(stronger, strong_bg)
+                / relative_luminance_ratio(weaker, weak_bg)
+        };
         TonalHierarchyPairMeasurementV1 {
             required_ratio_bits: self.ratios[index].to_bits(),
             actual_ratio_bits: actual_ratio.to_bits(),
-            stronger_polarity: luminance_polarity(stronger, backdrop),
-            weaker_polarity: luminance_polarity(weaker, backdrop),
+            stronger_polarity: luminance_polarity(stronger, strong_bg),
+            weaker_polarity: luminance_polarity(weaker, weak_bg),
         }
     }
 
@@ -250,6 +272,20 @@ mod tests {
     use crate::color_intent::reference_transport::luminance;
     fn gray(value: u8) -> Srgb8 {
         Srgb8::new([value; 3])
+    }
+
+    #[test]
+    fn shared_visible_luminance_preserves_the_exact_reference_multiplier() {
+        for weaker in 1..255 {
+            let hierarchy = CompiledTonalHierarchyV1::compile(&[gray(0), gray(weaker)], gray(255))
+                .expect("ordered reference");
+            let pair = hierarchy.measure_local_pair(0, gray(255), gray(255), gray(0), gray(weaker));
+            assert_eq!(
+                pair.actual_ratio().to_bits(),
+                pair.required_ratio().to_bits()
+            );
+            assert!(pair.satisfied());
+        }
     }
 
     #[test]

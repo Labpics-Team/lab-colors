@@ -102,7 +102,43 @@ private fun verifyVisiblePairComparesFinalColorsOnTheirOwnSurfaces() {
             check(pair.left == ProgramRgb8(0u, 0u, 0u) && pair.right == ProgramRgb8(100u, 100u, 100u))
             check(pair.distanceLower >= pair.minimum && pair.distanceUpper <= pair.maximum)
         }
-        runtime.updateObserved(2uL, listOf(1u), ByteArray(6), 2u).use { check(it.state() == "unsatisfied") }
+        fun failure(snapshot: ProgramSnapshot) = requireNotNull(snapshot.diagnostics()?.witness)
+            .violations.filterIsInstance<ProgramDiagnostic.HardConstraint>().first()
+        runtime.updateObserved(2uL, listOf(1u), ByteArray(6), 2u).use {
+            check(it.state() == "unsatisfied" && failure(it).fieldCase == null)
+        }
+        fun field(input: UInt, from: UByte, to: UByte) = ProgramGradientField(inputIndex = input,
+            stops = listOf(ProgramGradientStop(0.0, ProgramRgb8(from, from, from)),
+                ProgramGradientStop(1.0, ProgramRgb8(to, to, to))), coordinate = "time")
+        val fields = listOf(field(1u, 240u, 239u), field(0u, 0u, 1u))
+        runtime.updateGradientFields(3uL, ByteArray(6), fields).use { modeled ->
+            check(modeled.state() == "ready")
+            val reports = modeled.coordinateFieldAssessments()
+            check(reports.map { it.field.inputIndex } == listOf(0u, 1u))
+            check(reports.all { it.coordinateInputIndex == 0u && it.caseOffset == 0uL })
+            check(reports[0].field.witnesses.map { it.local.nominal.red.toInt() } == listOf(0, 1, 1))
+            check(reports[1].field.witnesses.map { it.local.nominal.red.toInt() } == listOf(240, 240, 239))
+        }
+        runtime.updateGradientFields(4uL, ByteArray(6), listOf(field(0u, 64u, 65u), field(1u, 65u, 64u))).use {
+            check(it.state() == "unsatisfied")
+            val origin = requireNotNull(failure(it).fieldCase)
+            val group = it.coordinateFieldAssessments().filter { row -> row.coordinateInputIndex.toULong() == origin.inputIndex }
+            check(group.size == 2)
+            val witnesses = group.map { row -> row.field.witnesses[origin.caseIndex.toInt()].local }
+            check(witnesses[0].numerator == witnesses[1].numerator && witnesses[0].denominator == witnesses[1].denominator)
+            check(it.sharedGradientRegions(0u) == null)
+        }
+        val descending = ProgramGradientField(inputIndex = 1u, coordinate = "time", stops = listOf(
+            ProgramGradientStop(0.0, ProgramRgb8(64u, 64u, 64u)),
+            ProgramGradientStop(0.5, ProgramRgb8(63u, 63u, 63u)),
+            ProgramGradientStop(1.0, ProgramRgb8(63u, 63u, 63u))))
+        runtime.updateGradientFields(5uL, ByteArray(6), listOf(descending, field(0u, 63u, 65u))).use {
+            val regions = requireNotNull(it.sharedGradientRegions(0u))
+            val event = (regions[1] as ProgramGradientRegion.At).at
+            check(event.inputIndex == 0u && event.segmentIndex == 0u)
+            check(event.numerator.toInt() == 1 && event.denominator.toInt() == 4)
+            check(it.sharedGradientRegions(1u) == null)
+        }
     }
 }
 
@@ -247,7 +283,204 @@ private fun verifyRasterReference() {
 }
 
 /** The same external consumer checks run against installed Android and JVM packages. */
+private fun verifyLocalColorApplications() {
+    verifyHalfOpaqueRolePreference()
+    verifyExplicitToneRoleReport()
+    verifyUnavailableColorApplication()
+    verifyRegisteredPixels()
+    verifyPlacedPixelViews()
+    fun gray(v: UByte) = ProgramRgb8(v, v, v)
+    val day = mapOf("page" to gray(255u), "rail" to gray(0u))
+    val night = mapOf("page" to gray(0u), "rail" to gray(255u))
+    colors(reference = day).use { c ->
+        val page = c.surface("page")
+        val rail = c.surface("rail")
+        val panel = c.fixed("glass", gray(32u)).on(rail, opacity = 0.5)
+        val ink = c.role("lettering", gray(102u), neutral = true)
+        val body = ink.on(page, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        fun stop(input: UByte, desired: UByte) =
+            ColorToneStop(ColorToneValue.Swatch(gray(input)), ColorToneValue.Swatch(gray(desired)))
+        val label = ink.on(panel.surface(), contrast = Wcag22Criterion.SC143_TEXT_DEFAULT,
+            tone = ColorToneCurve(listOf(stop(0u, 240u), stop(255u, 32u))))
+        c.separate(body, label, minimum = 0.05, maximum = 2.0)
+        val tint = c.reapply(body, rail, opacity = 0.03)
+        c.compile(listOf(panel, body, label, label, tint)).use { program ->
+            program.resolve(day).use { light ->
+                program.resolve(night).use { dark ->
+                    check(light.state() == "ready" && dark.state() == "ready")
+                    check(light.paint(panel)?.opacity == 0.5)
+                    light.snapshot().use { check(it.outputCount() == 4uL) }
+                    val firstBody = requireNotNull(light.paint(body))
+                    val firstLabel = requireNotNull(light.paint(label))
+                    val nextBody = requireNotNull(dark.paint(body))
+                    val nextTint = requireNotNull(dark.paint(tint))
+                    check(nextTint.rgb == nextBody.rgb && nextTint.opacity == 0.03)
+                    check(firstBody.rgb != firstLabel.rgb && firstBody.rgb != nextBody.rgb)
+                    check(light.paint(body) == firstBody)
+                }
+            }
+        }
+    }
+}
+
+private fun verifyExplicitToneRoleReport() {
+    val white = ProgramRgb8(255u, 255u, 255u)
+    val dark = ProgramRgb8(36u, 37u, 36u)
+    val anchor = ProgramRgb8(110u, 20u, 76u)
+    colors(reference = mapOf("surface" to white)).use { c ->
+        val ink = c.role("ink", anchor, prefer = ColorRolePreference.HUE_AND_CHROMA)
+        val tone = ColorToneCurve(listOf(0.0, 1.0).map {
+            ColorToneStop(ColorToneValue.Lightness(it), ColorToneValue.Lightness(0.9))
+        })
+        val use = ink.on(c.surface("surface"), tone = tone)
+        c.compile(listOf(use)).use { program ->
+            program.resolve(mapOf("surface" to dark)).use { frame ->
+                frame.snapshot().use { snapshot ->
+                    val report = requireNotNull(snapshot.referenceSelections()).single()
+                    check(snapshot.referencePrefersHueChroma(report.targetId) == true)
+                    check(report.preference == ProgramReferencePreference.EXPLICIT_TONE && report.capacity == null)
+                    val observed = report.cases.single()
+                    check(observed.referenceVisible == anchor && observed.actualBackdrop == dark)
+                    check(observed.actualVisible == requireNotNull(frame.paint(use)).rgb)
+                }
+            }
+        }
+    }
+}
+
+private fun verifyHalfOpaqueRolePreference() {
+    fun rgb(r: UByte, g: UByte, b: UByte) = ProgramRgb8(r, g, b)
+    val white = rgb(255u, 255u, 255u)
+    val navy = rgb(31u, 45u, 92u)
+    colors(reference = mapOf("paper" to white)).use { c ->
+        val ink = c.role("ink", navy, prefer = ColorRolePreference.HUE_AND_CHROMA)
+        val film = ink.on(c.surface("paper"), opacity = 0.5)
+        c.compile(listOf(film)).use { program ->
+            for ((paper, expected) in listOf(rgb(248u, 244u, 240u) to rgb(28u, 42u, 89u),
+                    rgb(21u, 22u, 23u) to rgb(150u, 171u, 228u), white to navy)) {
+                program.resolve(mapOf("paper" to paper)).use { frame ->
+                    check(frame.state() == "ready")
+                    val paint = requireNotNull(frame.paint(film))
+                    check(paint.opacity == 0.5 && paint.rgb == expected)
+                }
+            }
+        }
+    }
+}
+
+private fun verifyPlacedPixelViews() {
+    val c = colors()
+    val paper = c.surface("paper")
+    val clear = c.fixed("clear", ProgramRgb8(0u, 0u, 0u))
+    val left = clear.on(paper, opacity = 0.0)
+    val right = clear.on(paper, opacity = 0.0)
+    c.separate(left, right, minimum = 0.5, maximum = 2.0)
+    val grid = ColorPixelGrid(3, -2, 4u, 1u)
+    val bytes = listOf(0, 255, 0, 255).flatMap { listOf(it, it, it, 255) }.map { it.toByte() }.toByteArray()
+    val planes = mapOf("paper" to grid.rgba8(bytes))
+    val a = grid.mask(byteArrayOf(1, 1, 0, 0))
+    val axis = a.correspondence()
+    val first = left.at(a.onAxis(axis))
+    val reversed = grid.points(listOf(ColorDevicePixel(6, -2), ColorDevicePixel(5, -2)))
+    val good = grid.scene(planes, listOf(first, right.at(reversed.onAxis(axis))))
+    val same = grid.rectangle(5, -2, 2u, 1u).onAxis(axis)
+    val bad = grid.scene(planes, listOf(first, right.at(same)))
+    c.compile(listOf(left, right)).use { program ->
+        program.resolveScene(good).use { accepted ->
+            check(accepted.state() == "ready")
+            val rejected = program.resolveSceneWith(bad, object : ColorUpdateHost {
+                override fun accept(frame: ColorFrame): Boolean = error("an unsatisfied frame reached the host")
+            })
+            check(!rejected.accepted)
+            rejected.frame.use { frame ->
+                val violations = frame.placedPixelViolations(right)
+                check(violations.isNotEmpty())
+                for (violation in violations) {
+                    val p = violation.pixels.single { it.application.sameAs(left) }.pixel
+                    val q = violation.pixels.single { it.application.sameAs(right) }.pixel
+                    check(p.x in 3..4 && p.y == -2 && q == ColorDevicePixel(p.x + 2, -2))
+                }
+            }
+            check(accepted.locatedPixelRegion()?.origin == ColorDevicePixel(3, -2))
+            check(accepted.paint(left) != null)
+            program.resolveScene(good).use { next -> next.snapshot().use { check(it.revision() == 2uL) } }
+        }
+    }
+}
+
+private fun verifyRegisteredPixels() {
+    fun rgba(vararg gray: Int) = gray.flatMap { listOf(it, it, it, 255) }.map { it.toByte() }.toByteArray()
+    val c = colors()
+    val ink = c.fixed("clear", ProgramRgb8(0u, 0u, 0u))
+    val left = ink.on(c.surface("left"), opacity = 0.0)
+    val right = ink.on(c.surface("right"), opacity = 0.0)
+    c.separate(left, right, minimum = 0.5, maximum = 2.0)
+    val grid = ColorPixelGrid(-4, 7, 2u, 2u)
+    val a = grid.rgba8(rgba(0,255,255,0))
+    val b = grid.rgba8(rgba(255,0,0,255))
+    val changed = b.patchRgba8(-3, 8, 1u, 1u, rgba(0))
+    c.compile(listOf(left, right)).use { program ->
+        val context = mapOf("left" to a, "right" to b)
+        program.resolvePixels(context).use { old ->
+            check(old.state() == "ready" && old.observedPixelRegion()?.width == 2u)
+            val rejected = program.resolvePixelsWith(mapOf("left" to a, "right" to changed), object : ColorUpdateHost {
+                override fun accept(frame: ColorFrame): Boolean = error("an unsatisfied frame reached the host")
+            })
+            check(!rejected.accepted)
+            rejected.frame.use { frame ->
+                val issue = frame.pixelViolations(right).single()
+                check(issue.pixel == ColorDevicePixel(-3, 8) && issue.violation.requirement == ColorRequirement.PAIR_SEPARATION)
+            }
+            check(old.paint(left) != null)
+            program.resolvePixels(context).use { restored -> restored.snapshot().use { check(it.revision() == 2uL) } }
+        }
+    }
+}
+
+private fun verifyUnavailableColorApplication() {
+    val white = ProgramRgb8(255u, 255u, 255u)
+    val black = ProgramRgb8(0u, 0u, 0u)
+    val c = colors()
+    val page = c.surface("page")
+    val tray = c.surface("tray")
+    val ink = c.fixed("legend", black)
+    val body = ink.on(page, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+    val label = ink.on(tray, contrast = Wcag22Criterion.SC143_TEXT_LARGE_SCALE)
+    c.compile(listOf(body, label)).use { program ->
+        program.resolve(mapOf("page" to white, "tray" to white)).use { first ->
+            val host = object : ColorUpdateHost {
+                override fun accept(frame: ColorFrame): Boolean = error("An unusable frame reached the installer")
+            }
+            val rejected = program.resolveWith(mapOf("page" to white, "tray" to black), host)
+            check(!rejected.accepted)
+            rejected.frame.use { frame ->
+                val issue = frame.violations().single()
+                val participant = issue.participants.single()
+                check(issue.requirement == ColorRequirement.CONTRAST && participant.role == "legend")
+                check(participant.backdrop == listOf("tray") && participant.application.sameAs(label))
+                check(frame.violations(body).isEmpty())
+                program.resolve(mapOf("page" to white)).use { lost ->
+                    check(lost.state() == "stale" && lost.missingInputs() == listOf("tray"))
+                    lost.snapshot().use { actual -> frame.snapshot().use { check(actual.revision() == it.revision()) } }
+                    check(first.paint(label) != null && lost.paint(label) == null)
+                }
+            }
+        }
+    }
+}
+
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    val character = graph(ProgramWireBuilderV3().colorTarget(21u, rgb(13, 61, 56),
+        ProgramWireColorOptionsV3(referenceAppearance = 61u), ProgramWireColorPreferenceV3.HUE_AND_CHROMA))
+        .composeReference(listOf(21u), listOf(ProgramWireReferenceInputV3(31u, rgb(255, 255, 255)))).finish()
+    compileProgramWire(character, 1u).use { runtime ->
+        runtime.updateObserved(1uL, listOf(1u), rgb(115, 127, 118), 1u).use { snapshot ->
+            bytesEqual(rgb(0, 21, 16), snapshot.outputRgb(0u))
+            check(snapshot.referencePrefersHueChroma(21u) == true)
+            check(snapshot.referencePrefersHueChroma(22u) == null)
+        }
+    }
+    verifyLocalColorApplications()
     verifyRasterReference()
     verifyPublishedV03AuthoringAbi()
     verifyAuthoredComposition()

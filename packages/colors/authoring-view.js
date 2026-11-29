@@ -1,9 +1,7 @@
 import { authoringError } from "./authoring.js";
 import { colorProgramSource } from "./authoring-program.js";
-import { copyColorFrame, parseColorContext, unknownColorFrame, updateColorField } from "./authoring-frame.js";
+import { copyColorFrame, parseColorContext, unknownColorFrame, updateColorSnapshot } from "./authoring-frame.js";
 import { createCssScope } from "./authoring-css.js";
-
-const scenario = new Uint32Array([1]);
 
 function reject(proposed) { return Object.freeze({ state: "rejected", proposed }); }
 
@@ -33,11 +31,7 @@ function update(state, values, replacement) {
       state.sink.install(prepared);
       return true;
     };
-    if (context.field === undefined) {
-      state.runtime.updateObservedWith(revision, scenario, context.rgb, state.graph.inputs.length, accept);
-    } else {
-      updateColorField(state.runtime, revision, context, accept);
-    }
+    updateColorSnapshot(state.runtime, state.graph, context, revision, accept);
     if (outcome.state === "committed") {
       state.current = state.pendingFrame;
       state.lastUpdate = state.pendingUpdate;

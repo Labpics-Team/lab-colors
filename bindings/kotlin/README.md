@@ -1,9 +1,8 @@
 # Lab Colors для Android
 
-Kotlin вызывает общий Rust Core через сгенерированный UniFFI API. Описание
-характера цвета, связей с поверхностями и предпочтений передаётся через
-`ProgramWireBuilderV3`. Core вычисляет связанные значения заново при изменении
-контекста. Builder кодирует декларации без собственной цветовой математики.
+Kotlin вызывает общий Rust Core через UniFFI. В `colors()` вы объявляете
+цветовые опоры и их применения на поверхностях. Core подбирает краски при
+изменении контекста.
 
 ## Подключение
 
@@ -52,6 +51,86 @@ CI исполняет внешний debug-потребитель и прило�
 конечного APK проверяются на выравнивание; проверяется и упаковка ZIP.
 
 ## Использование
+
+Объявите краску для текста на поверхности страницы. При смене фона приложение
+передаёт наблюдаемый цвет и читает краску по сохранённому применению `title`.
+
+```kotlin
+import pics.lab.colors.*
+
+val c = colors()
+val page = c.surface("page")
+val ink = c.role("ink", ProgramRgb8(80u, 80u, 80u))
+val title = ink.on(page, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+c.compile(listOf(title)).use { program ->
+    for (paper in listOf<UByte>(255u, 0u)) {
+        program.resolve(mapOf("page" to ProgramRgb8(paper, paper, paper))).use { frame ->
+            frame.paint(title)?.let { paint -> println("${paint.rgb} @ ${paint.opacity}") }
+        }
+    }
+}
+```
+
+Для вложенного текста укажите `ink.on(panel.surface())`, где `panel` — применение
+со своей `opacity`. Повторный вызов `on` создаёт отдельную краску. Если два
+элемента используют `title`, оба читают один результат. При конфликте
+`frame.violations()` возвращает роли и пути подложек затронутых применений.
+Для конкретной надписи вызовите `frame.violations(title)`. При потере наблюдения
+`frame.missingInputs()` содержит имена отсутствующих поверхностей.
+
+Цветной роли можно задать предпочтение один раз для всех применений.
+
+```kotlin
+val ink = c.role("accent", ProgramRgb8(31u, 45u, 92u), prefer = ColorRolePreference.HUE_AND_CHROMA)
+val tint = ink.on(page, opacity = 0.5)
+```
+
+При смене фона Core старается сохранить оттенок и насыщенность исходной краски.
+У полупрозрачного `tint` её видимый цвет определяется наложением. Обязательные
+условия применения и явная локальная кривая `tone` сохраняют приоритет.
+
+### Сравнить две текстуры в одном кадре
+
+Снимите обе видимые подложки в одной системе координат устройства, с одинаковой
+пиксельной фазой. Зарегистрируйте их на одной сетке. В примере `leftRgba` и
+`rightRgba` содержат построчные непрозрачные пиксели RGBA8 sRGB этого прямоугольника.
+
+```kotlin
+val grid = ColorPixelGrid(x, y, width, height)
+val planes = mapOf("left" to grid.rgba8(leftRgba), "right" to grid.rgba8(rightRgba))
+program.resolvePixels(planes).use { frame ->
+    frame.paint(label)?.let { drawLabel(it) }
+    for (issue in frame.pixelViolations(label)) issue.pixel?.let { highlight(it.x, it.y) }
+}
+```
+
+Локальное изменение можно передать как `left.patchRgba8(x, y, width, height, bytes)`, где `left` — плоскость, возвращённая `grid.rgba8`. Полученную плоскость передайте в следующее обновление. Координаты абсолютные, прежняя плоскость сохраняет свои пиксели.
+
+Для однотонных подложек передайте дополнительную карту `surfaces`. При
+управляемой замене используйте `resolvePixelsWith(planes, host)`. Установщик
+принимает краски вместе с подготовленным кадром. `observedPixelRegion()`
+возвращает проверенный набор дискретных мест. Координата в нарушении указывает
+на первое наблюдавшееся место этого сочетания цветов. Новая позиция, фаза
+или кадр требуют актуальных наблюдений.
+
+### Проверить текст там, где он нарисован
+
+Передайте маску глифа из рендерера. Каждый ненулевой байт включает пиксель,
+на котором Core проверяет одну общую краску надписи.
+
+```kotlin
+val glyphs = grid.mask(glyphCoverage)
+val scene = grid.scene(mapOf("paper" to paper), listOf(label.at(glyphs)))
+program.resolveScene(scene).use { frame -> frame.paint(label)?.let(::drawLabel) }
+```
+
+Область также можно задать через `rectangle` или упорядоченные `points`.
+Разные области сравниваются независимо. Если соответствие точек известно,
+создайте ось вызовом `a.correspondence()` и передайте её в `onAxis` обеих
+областей. В `placedPixelViolations()` у каждого участника свои координаты.
+Для управляемого обновления используйте `resolveSceneWith(scene, host)`.
+
+## Работать с явной wire-программой
 
 ```kotlin
 import pics.lab.colors.*
