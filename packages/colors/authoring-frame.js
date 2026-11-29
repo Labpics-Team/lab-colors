@@ -296,7 +296,8 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
       authoringError("resolution.reference", "Core evidence refers to an undeclared use", "color_core_contract");
     }
     return Object.freeze({ role: node.role.id, use: node.handle, outputs: graph.outputNames.get(node),
-      preference: selection.preference, capacity: selection.capacity, cases: selection.cases });
+      preference: selection.preference, ...(selection.prefer === undefined ? {} : { prefer: selection.prefer }),
+      capacity: selection.capacity, cases: selection.cases });
   }));
   const components = snapshot.selectionComponents();
   if (components === null) {

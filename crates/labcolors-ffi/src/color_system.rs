@@ -27,6 +27,7 @@ impl From<ProgramRgb8> for Srgb8 {
 struct Declaration {
     graph: core::AuthoredColorGraph,
     roles: HashSet<String>,
+    preferences: HashMap<usize, core::ColorRolePreference>,
     inputs: HashSet<String>,
 }
 
@@ -56,6 +57,24 @@ pub struct ColorSurface {
 pub struct ColorRole {
     system: Arc<ColorSystem>,
     role: usize,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum ColorRolePreference {
+    HueAndChroma,
+}
+
+/// The Swift and Kotlin role overloads forward here. The earlier exported role
+/// method keeps its exact UniFFI signature for existing SDK consumers.
+#[uniffi::export]
+pub fn role_with_preference(
+    system: Arc<ColorSystem>,
+    name: String,
+    anchor: ProgramRgb8,
+    neutral: bool,
+    prefer: ColorRolePreference,
+) -> Result<Arc<ColorRole>> {
+    system.declare_role(name, anchor, false, neutral, Some(prefer), "role")
 }
 
 #[derive(uniffi::Object)]
@@ -111,6 +130,7 @@ impl ColorSystem {
         anchor: ProgramRgb8,
         fixed: bool,
         neutral: bool,
+        prefer: Option<ColorRolePreference>,
         op: &str,
     ) -> Result<Arc<ColorRole>> {
         let mut draft = self.edit(op)?;
@@ -118,6 +138,12 @@ impl ColorSystem {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
         let role = draft.graph.roles.len();
+        if let Some(prefer) = prefer {
+            let value = match prefer {
+                ColorRolePreference::HueAndChroma => core::ColorRolePreference::HueAndChroma,
+            };
+            draft.preferences.insert(role, value);
+        }
         draft.graph.roles.push(core::AuthoredColorRole {
             name,
             anchor: anchor.into(),
@@ -164,10 +190,10 @@ impl ColorSystem {
         anchor: ProgramRgb8,
         neutral: bool,
     ) -> Result<Arc<ColorRole>> {
-        self.declare_role(name, anchor, false, neutral, "role")
+        self.declare_role(name, anchor, false, neutral, None, "role")
     }
     pub fn fixed(self: Arc<Self>, name: String, anchor: ProgramRgb8) -> Result<Arc<ColorRole>> {
-        self.declare_role(name, anchor, true, false, "fixed")
+        self.declare_role(name, anchor, true, false, None, "fixed")
     }
 
     pub fn separate(
@@ -244,7 +270,7 @@ impl ColorSystem {
         }
         let mut encoded = draft
             .graph
-            .encode_with_occurrences(&nodes, self.reference.is_some())
+            .encode_with_role_preferences(&nodes, self.reference.is_some(), &draft.preferences)
             .map_err(|e| runtime_error(e, op))?;
         let mut inputs = Vec::with_capacity(encoded.composition.inputs.len());
         for &node in &encoded.composition.inputs {

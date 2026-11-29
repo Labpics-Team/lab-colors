@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::appearance::SourceOverCertificateV1;
+use crate::color_intent::character::HueChromaReferenceV1;
 use crate::color_intent::{ColorIdentityDomainV1, ToneCurveV1, ToneSourceV1};
 use crate::program_wire::{ProgramSelectionComponentV1, ProgramSelectionModeV1};
 use std::cmp::Ordering;
@@ -147,6 +148,30 @@ impl AssignmentDomainV1 {
     }
 }
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum ColorAppearanceV1 {
+    Authored = 1,
+    Reference = 2,
+    AuthoredHueChroma = 3,
+    ReferenceHueChroma = 4,
+}
+
+impl ColorAppearanceV1 {
+    pub(crate) fn new(
+        reference: bool,
+        prefer: Option<crate::program_wire::ColorRolePreference>,
+    ) -> Self {
+        use crate::program_wire::ColorRolePreference::HueAndChroma;
+        match (reference, prefer) {
+            (false, None) => Self::Authored,
+            (true, None) => Self::Reference,
+            (false, Some(HueAndChroma)) => Self::AuthoredHueChroma,
+            (true, Some(HueAndChroma)) => Self::ReferenceHueChroma,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ComputedTargetV1 {
     domain: AssignmentDomainV1,
@@ -155,6 +180,7 @@ pub(crate) struct ComputedTargetV1 {
     preference: u64,
     intent: Option<ColorUseIntentV1>,
     reference_appearance: bool,
+    prefer_hue_chroma: bool,
 }
 
 /// Геометрия авторского характера без знания имён ролей. Explicit appearance
@@ -222,6 +248,7 @@ impl ComputedTargetV1 {
             preference: self.preference,
             intent,
             reference_appearance: self.reference_appearance,
+            prefer_hue_chroma: self.prefer_hue_chroma,
         })
     }
 
@@ -237,6 +264,7 @@ impl ComputedTargetV1 {
             preference: u64::MAX,
             intent: None,
             reference_appearance: false,
+            prefer_hue_chroma: false,
         }
     }
 
@@ -257,8 +285,18 @@ impl ComputedTargetV1 {
         value
     }
 
-    pub(crate) fn set_reference_appearance(&mut self) {
-        self.reference_appearance = true;
+    pub(crate) fn with_appearance(mut self, appearance: Option<ColorAppearanceV1>) -> Self {
+        if let Some(kind) = appearance {
+            self.reference_appearance = matches!(
+                kind,
+                ColorAppearanceV1::Reference | ColorAppearanceV1::ReferenceHueChroma
+            );
+            self.prefer_hue_chroma = matches!(
+                kind,
+                ColorAppearanceV1::AuthoredHueChroma | ColorAppearanceV1::ReferenceHueChroma
+            );
+        }
+        self
     }
 
     pub(crate) fn color_intent_mut(&mut self) -> Option<&mut ColorUseIntentV1> {
@@ -293,11 +331,12 @@ impl ComputedTargetV1 {
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
         self.append_identity_bytes_for(&mut bytes, preference);
         bytes.extend_from_slice(&intent.identity.identity_bytes());
-        bytes.push(if self.reference_appearance {
+        let appearance = if self.reference_appearance {
             2
         } else {
             u8::from(intent.appearance.is_some())
-        });
+        };
+        bytes.push(appearance + 2 * u8::from(self.prefer_hue_chroma));
         if self.reference_appearance {
             bytes.push(u8::from(intent.identity.force_neutral()));
         }
@@ -341,6 +380,7 @@ impl ComputedTargetV1 {
             preference,
             intent: None,
             reference_appearance: false,
+            prefer_hue_chroma: false,
         })
     }
 
@@ -404,6 +444,7 @@ struct CompiledComputedTargetV1 {
     // Source recourse stays anchored before compositing. Reference compilation
     // updates only the effective appearance used by visible-space conditions.
     source_anchor_lab: [f64; 3],
+    character: Option<Arc<SourceCharacterV1>>,
     anchor_lab: [f64; 3],
     effective_anchor: Srgb8,
     reference_backdrop: Option<Srgb8>,
@@ -412,6 +453,48 @@ struct CompiledComputedTargetV1 {
     appearance_inputs: Box<[usize]>,
     tone_input: Option<ToneSourceV1<usize>>,
     opaque: bool,
+}
+
+struct SourceCharacterV1 {
+    reference: HueChromaReferenceV1,
+    exact: std::sync::OnceLock<Box<[Srgb8]>>,
+}
+
+impl SourceCharacterV1 {
+    // Reuse the same finite source set across applications of one color and
+    // across observations. Constant authored frames never need to build it.
+    fn exact_sources(&self) -> Result<&[Srgb8], ()> {
+        if let Some(colors) = self.exact.get() {
+            return Ok(colors);
+        }
+        fn collect(
+            reference: HueChromaReferenceV1,
+            domain: AssignmentDomainV1,
+            colors: &mut Vec<Srgb8>,
+        ) -> Result<(), ()> {
+            let (low, high) = domain.bounds();
+            if reference.lower_bound(low, high) > 0.0 {
+                return Ok(());
+            }
+            if low == high {
+                colors.try_reserve(1).map_err(|_| ())?;
+                colors.push(Srgb8::new(low));
+            } else {
+                let (left, right) = domain.split();
+                collect(reference, left, colors)?;
+                collect(reference, right, colors)?;
+            }
+            Ok(())
+        }
+        let mut colors = Vec::new();
+        let domain = AssignmentDomainV1::Cube {
+            lower: [0; 3],
+            upper: [255; 3],
+        };
+        collect(self.reference, domain, &mut colors)?;
+        let _ = self.exact.set(colors.into_boxed_slice());
+        Ok(self.exact.get().expect("initialized source set"))
+    }
 }
 
 /// The declared preference is separate from source identity and maxChange.
@@ -437,6 +520,10 @@ struct EffectiveColorIntentV1<'a> {
 }
 
 impl CompiledComputedTargetV1 {
+    fn observes_backdrop(&self) -> bool {
+        self.declaration.reference_appearance || self.backdrop_curve().is_some()
+    }
+
     fn backdrop_curve(&self) -> Option<&ToneCurveV1> {
         match self.preferred_intent() {
             CompiledPreferredIntentV1::Point {
@@ -988,6 +1075,7 @@ pub(super) fn compile_selection(
         return Err(invalid(ComputedAdmissionErrorV1::MixedSelection));
     }
     let mut compiled = Vec::new();
+    let mut characters = std::collections::HashMap::new();
     compiled
         .try_reserve_exact(targets.len())
         .map_err(|_| ProgramCompileError::ResourceExhausted)?;
@@ -1011,6 +1099,21 @@ pub(super) fn compile_selection(
             return Err(invalid(ComputedAdmissionErrorV1::InvalidColorIntent));
         }
         let source_anchor_lab = lab(declaration.anchor);
+        let character = if declaration.prefer_hue_chroma {
+            characters
+                .try_reserve(1)
+                .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+            Some(Arc::clone(
+                characters.entry(declaration.anchor).or_insert_with(|| {
+                    Arc::new(SourceCharacterV1 {
+                        reference: HueChromaReferenceV1::new(declaration.anchor),
+                        exact: std::sync::OnceLock::new(),
+                    })
+                }),
+            ))
+        } else {
+            None
+        };
         compiled.push(CompiledComputedTargetV1 {
             id: target.id,
             binding: graph
@@ -1022,6 +1125,7 @@ pub(super) fn compile_selection(
             independent_backdrop: false,
             appearance_inputs: Box::new([]),
             source_anchor_lab,
+            character,
             anchor_lab: source_anchor_lab,
             appearance: declaration
                 .intent

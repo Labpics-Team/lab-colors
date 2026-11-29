@@ -98,7 +98,9 @@ function range(value, path, min, max) {
 
 function roleOptions(value = {}) {
   const path = "role.options";
-  allowedKeys(value, ["domain", "identity", "maxChange"], path);
+  allowedKeys(value, ["domain", "identity", "maxChange", "prefer"], path);
+  const prefer = read(value, "prefer", path);
+  if (prefer !== undefined && prefer !== "hue-and-chroma") authoringError(`${path}.prefer`, "expected hue-and-chroma");
   const domain = read(value, "domain", path) ?? "srgb";
   if (domain !== "srgb" && domain !== "neutral") authoringError(`${path}.domain`, "expected srgb or neutral");
   const identity = read(value, "identity", path);
@@ -116,7 +118,7 @@ function roleOptions(value = {}) {
   }
   const maxChange = read(value, "maxChange", path);
   const checkedMaxChange = maxChange === undefined ? undefined : number(maxChange, `${path}.maxChange`, 0, 2);
-  return Object.freeze({ domain, identity: copiedIdentity, maxChange: checkedMaxChange });
+  return Object.freeze({ domain, identity: copiedIdentity, maxChange: checkedMaxChange, prefer });
 }
 
 function inputSurface(value, owner, path) {

@@ -477,7 +477,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
                 .map_err(|_| ProgramCompileError::ResourceExhausted)?;
             inputs.extend_from_slice(&visible.inputs);
             target.appearance_inputs = inputs.into_boxed_slice();
-            if target.declaration.reference_appearance || target.backdrop_curve().is_some() {
+            if target.observes_backdrop() {
                 let mut independent = true;
                 visible.backdrop(index, appearance, &mut |source| {
                     independent &= selected[source].is_none();
@@ -558,11 +558,10 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         if !matches!(
             group.mode,
             ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1
-        ) && group
-            .targets
-            .iter()
-            .any(|&index| selection.targets[index].backdrop_curve().is_some())
-        {
+        ) && group.targets.iter().any(|&index| {
+            let target = &selection.targets[index];
+            target.backdrop_curve().is_some() || target.declaration.prefer_hue_chroma
+        }) {
             return Err(ProgramCompileError::InvalidComputedAssignment(
                 ComputedAdmissionErrorV1::InvalidColorIntent,
             ));
@@ -694,7 +693,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                 .and_then(|v| v.appearance)
             {
                 visible.visible(index, appearance, &mut |_| {})?;
-                if target.declaration.reference_appearance || target.backdrop_curve().is_some() {
+                if target.observes_backdrop() {
                     visible.backdrop(index, appearance, &mut |_| {})?;
                 }
             }
@@ -909,6 +908,16 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     {
         selection.execution_profile =
             contextual::reference_peer_profile_identity(selection.execution_profile);
+    }
+    if selection
+        .targets
+        .iter()
+        .any(|target| target.declaration.prefer_hue_chroma)
+    {
+        selection.execution_profile = contextual::profile_with_policy(
+            selection.execution_profile,
+            b"labcolors.role-preference.hue-and-chroma.v1\0",
+        );
     }
     Ok(())
 }
@@ -1429,15 +1438,23 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 _ => ProgramSessionEvaluationError::InternalInvariant,
             })?;
             match component.mode {
-                ProgramSelectionModeV1::JointPointV1 => contextual::point_search::select_component(
-                    selection,
-                    local_observation,
-                    runtime,
-                    epoch,
-                    arena,
-                    &mut prepared,
-                )?,
-                ProgramSelectionModeV1::JointReferencePeersV1 => {
+                ProgramSelectionModeV1::JointPointV1
+                    if !component
+                        .targets
+                        .iter()
+                        .any(|&index| selection.targets[index].declaration.prefer_hue_chroma) =>
+                {
+                    contextual::point_search::select_component(
+                        selection,
+                        local_observation,
+                        runtime,
+                        epoch,
+                        arena,
+                        &mut prepared,
+                    )?
+                }
+                ProgramSelectionModeV1::JointPointV1
+                | ProgramSelectionModeV1::JointReferencePeersV1 => {
                     contextual::reference_search::select_component(
                         selection,
                         local_observation,

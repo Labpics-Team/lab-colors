@@ -393,12 +393,18 @@ fn decode_body(reader: &mut WireReader<'_>, version: u16) -> Result<DraftV1, Pro
                 if !max_delta.is_finite() || max_delta < 0.0 || max_delta > 2.0 {
                     return Err(reader.declaration_error(entry_offset));
                 }
-                let appearance_tag = reader.read_u8()?;
-                let appearance = match appearance_tag {
+                use crate::program_session::computed_assignment::ColorAppearanceV1;
+                let kind = match reader.read_u8()? {
                     0 => None,
-                    1 | 2 => Some(OccurrenceIdV1::new(reader.read_u32()?)),
+                    1 => Some(ColorAppearanceV1::Authored),
+                    2 => Some(ColorAppearanceV1::Reference),
+                    3 => Some(ColorAppearanceV1::AuthoredHueChroma),
+                    4 => Some(ColorAppearanceV1::ReferenceHueChroma),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
+                let appearance = kind
+                    .map(|kind| reader.read_u32().map(|id| (OccurrenceIdV1::new(id), kind)))
+                    .transpose()?;
                 let tone = match reader.read_u8()? {
                     0 => None,
                     // Port and backdrop curves use tags 1 and 2. Tags 3 and 4
@@ -456,9 +462,6 @@ fn decode_body(reader: &mut WireReader<'_>, version: u16) -> Result<DraftV1, Pro
                     appearance,
                     tone,
                 );
-                if appearance_tag == 2 {
-                    draft.set_reference_appearance(TargetIdV1::new(id));
-                }
             }
             _ => return Err(reader.declaration_error(entry_offset)),
         }

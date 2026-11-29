@@ -4,10 +4,12 @@ use super::{
     KIND_TONAL_HIERARCHY, KIND_VISIBLE_PAIR_SEPARATION, MAX_SECTION_ENTRIES_V1,
     PROGRAM_WIRE_VERSION_V3, ProgramWireBuilderV1, push_f64_bits, push_u32,
 };
+use crate::program_session::computed_assignment::ColorAppearanceV1;
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
     AuthoredColorGraph, AuthoredColorNode, AuthoredColorOrigin, AuthoredColorRelation,
-    AuthoredColorRole, AuthoredToneCurve, ColorToneCoordinate, EncodedColorComposition,
+    AuthoredColorRole, AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate,
+    EncodedColorComposition, EncodedColorGraph,
 };
 use crate::wcag22::Wcag22CriterionV1;
 
@@ -102,8 +104,9 @@ impl AuthoredColorGraph {
         &self,
         outputs: &[usize],
         reference: bool,
-        occurrences: Option<&mut Vec<(usize, u32)>>,
-    ) -> Result<EncodedColorComposition, Error> {
+        preferences: Option<&std::collections::HashMap<usize, ColorRolePreference>>,
+        include_occurrences: bool,
+    ) -> Result<EncodedColorGraph, Error> {
         let reachable = self.reachable(outputs)?;
         let mut next_id = 0u32;
         let mut id = || {
@@ -165,7 +168,10 @@ impl AuthoredColorGraph {
                             target,
                             source,
                             occurrence,
-                            reference,
+                            ColorAppearanceV1::new(
+                                reference,
+                                preferences.and_then(|p| p.get(role)).copied(),
+                            ),
                             tone.as_ref(),
                             &addresses,
                         )?;
@@ -267,19 +273,23 @@ impl AuthoredColorGraph {
         let bytes = wire
             .finish_with_selection(PROGRAM_WIRE_VERSION_V3, 1, &selection)
             .map_err(|_| Error::ResourceExhausted)?;
-        if let Some(occurrences) = occurrences {
-            occurrences.extend(
-                addresses
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(node, address)| address.occurrence.map(|id| (node, id))),
-            );
-        }
-        Ok(EncodedColorComposition {
-            bytes,
-            inputs,
-            outputs: output_slots,
-            origins,
+        let occurrences = if include_occurrences {
+            addresses
+                .into_iter()
+                .enumerate()
+                .filter_map(|(node, address)| address.occurrence.map(|id| (node, id)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(EncodedColorGraph {
+            composition: EncodedColorComposition {
+                bytes,
+                inputs,
+                outputs: output_slots,
+                origins,
+            },
+            occurrences,
         })
     }
 }
@@ -290,7 +300,7 @@ impl ProgramWireBuilderV1 {
         target: u32,
         role: &AuthoredColorRole,
         occurrence: u32,
-        reference: bool,
+        appearance: ColorAppearanceV1,
         tone: Option<&AuthoredToneCurve>,
         addresses: &[Addresses],
     ) -> Result<(), Error> {
@@ -300,7 +310,7 @@ impl ProgramWireBuilderV1 {
         out.extend_from_slice(&role.anchor.bytes());
         out.extend_from_slice(&[u8::from(role.neutral), 0]); // identity is inferred by Core
         push_f64_bits(out, 2.0); // complete Oklab domain of the V3 colorTarget
-        out.push(if reference { 2 } else { 1 });
+        out.push(appearance as u8);
         push_u32(out, occurrence);
         if let Some(curve) = tone {
             if curve.stops.len() > MAX_SECTION_ENTRIES_V1 as usize {

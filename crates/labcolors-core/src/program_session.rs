@@ -1418,20 +1418,6 @@ impl CoreProgramDraftV1 {
         });
     }
 
-    pub(crate) fn set_reference_appearance(&mut self, id: TargetId) {
-        if let Some(Target {
-            intent: TargetIntentV1::Computed(target),
-            ..
-        }) = self
-            .program
-            .targets
-            .iter_mut()
-            .find(|target| target.id == id)
-        {
-            target.set_reference_appearance();
-        }
-    }
-
     pub(crate) fn push_family(&mut self, family: FamilyDeclarationV2) {
         self.program.families.push(family);
     }

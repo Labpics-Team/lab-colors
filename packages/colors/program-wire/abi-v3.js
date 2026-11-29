@@ -29,6 +29,10 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
       invalid("appearance and referenceAppearance are mutually exclusive");
     }
     const visible = referenceAppearance !== undefined ? referenceAppearance : appearance;
+    const prefer = inputProperty(options, "prefer", "color options");
+    if (prefer !== undefined && (prefer !== "hue-and-chroma" || visible === undefined)) {
+      invalid("hue-and-chroma preference requires a visible occurrence");
+    }
     const tone = inputProperty(options, "tone", "color options");
     const payload = new ByteSink();
     payload.u32(checkedId);
@@ -43,7 +47,8 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
       for (const value of values) payload.f64Bits(value);
     }
     payload.f64Bits(delta);
-    payload.u8(referenceAppearance !== undefined ? 2 : appearance === undefined ? 0 : 1);
+    const appearanceTag = referenceAppearance !== undefined ? 2 : appearance === undefined ? 0 : 1;
+    payload.u8(appearanceTag + (prefer === undefined ? 0 : 2));
     if (visible !== undefined) payload.u32(u32Value(visible, "color appearance"));
     if (tone === undefined) {
       payload.u8(0);

@@ -94,10 +94,14 @@ pub(super) fn execution_profile_identity(budget: u64) -> [u8; 32] {
 
 pub(super) fn reference_peer_profile_identity(base: [u8; 32]) -> [u8; 32] {
     const DOMAIN: &[u8] = b"labcolors.reference-peers.v10.typed-mixed-preferences.tuple-dependent-backdrops.domain-opacity-physical-polarity-ceiling.shared-certified-point-tone-and-source.sorted-operational-transport.immutable-expression-cancellation.observed-component-order.exact-marginal-refinement.joint-domain-bounds.single-assessment-per-region.substitution-equivalent-leaf-variables.measured-incumbent-recovery.independent-finite-transport-minimum\0";
-    let mut bytes = [0; DOMAIN.len() + 32];
-    bytes[..DOMAIN.len()].copy_from_slice(DOMAIN);
-    bytes[DOMAIN.len()..].copy_from_slice(&base);
-    *crate::sha256::digest(&bytes).as_bytes()
+    profile_with_policy(base, DOMAIN)
+}
+
+pub(super) fn profile_with_policy(base: [u8; 32], policy: &[u8]) -> [u8; 32] {
+    let mut hash = crate::sha256::Hasher::new();
+    hash.update(policy);
+    hash.update(&base);
+    *hash.finalize().as_bytes()
 }
 
 pub(super) fn reference_execution_profile_identity(budget: u64) -> [u8; 32] {

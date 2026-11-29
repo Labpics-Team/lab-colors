@@ -7,6 +7,7 @@ use super::super::reference_completion::{
 };
 use super::*;
 use crate::certified_numeric::{CertifiedScalarV1, sort_descending_profile};
+use crate::color_intent::character::HueChromaReferenceV1;
 use crate::composition::source_over_channel_srgb8;
 
 #[derive(Clone, Copy)]
@@ -255,6 +256,7 @@ pub(super) struct PeerProfiles<'a, 'p, 'program, 'scratch, E: ProgramConstraintE
     continuous: ContinuousProfiles<'a, 'p, 'program, 'scratch, E>,
     preferences: Vec<(usize, Preference)>,
     backdrop_tones: Vec<usize>,
+    characters: Vec<(usize, HueChromaReferenceV1)>,
     cases: Vec<UseCase>,
     // Machine lower scores rank traversal children only.
     current: Vec<f64>,
@@ -278,7 +280,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     ) -> Result<Self, EvaluationError<E>> {
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
         let count = context.targets.len();
-        let length = count.checked_mul(4).ok_or_else(|| allocation(()))?;
+        let mut characters = Vec::new();
         let mut preferences = Vec::new();
         preferences
             .try_reserve_exact(count)
@@ -288,6 +290,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         for (index, target) in context.targets.iter().enumerate() {
             if !context.represents_target(index) {
                 continue;
+            }
+            if let Some(character) = &target.character {
+                pushed(&mut characters, (index, character.reference)).map_err(allocation)?;
             }
             let preference = match target.preferred_intent() {
                 CompiledPreferredIntentV1::Point { tone: None, .. } => Preference::Point,
@@ -315,6 +320,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             };
             preferences.push((index, preference));
         }
+        let length = count
+            .checked_mul(4 + usize::from(!characters.is_empty()))
+            .ok_or_else(|| allocation(()))?;
         let mut cases = Vec::new();
         cases
             .try_reserve_exact(case_slots)
@@ -349,6 +357,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             },
             preferences,
             backdrop_tones,
+            characters,
             cases,
             current: buffer(length, 0.0).map_err(allocation)?,
             candidate: buffer(length, zero()).map_err(allocation)?,
@@ -399,6 +408,13 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         self.prepare(context, points);
         self.candidate.fill(zero());
         let mut authored_transport_minimum = true;
+        for &(target, reference) in &self.characters {
+            let source = values[target];
+            let character = reference.loss(source, lab(source));
+            self.candidate[4 * count + target] = CertifiedScalarV1::exact(character)
+                .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
+            authored_transport_minimum &= character == 0.0;
+        }
         for &(target, preference) in &self.preferences {
             let Preference::Transport { model, case_start } = preference else {
                 continue;
@@ -468,10 +484,15 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             let (lo, hi) = domain_at(index);
             lo == hi && lo == self.best_values[index].bytes()
         };
-        for tier in 0..4 {
+        let tiers: &[usize] = if self.characters.is_empty() {
+            &[0, 1, 2, 3]
+        } else {
+            &[0, 4, 1, 2, 3]
+        };
+        for &tier in tiers {
             let mut used = 0;
             for &(target, _) in &self.preferences {
-                let same = if tier == 3 {
+                let same = if tier >= 3 {
                     equal(target)
                 } else {
                     self.continuous.same_expression(target, equal)
@@ -556,8 +577,17 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         self.current.fill(0.0);
         self.candidate.fill(zero());
         let (explicit, remainder) = self.current.split_at_mut(count);
+        let (character, remainder) =
+            remainder.split_at_mut(if self.characters.is_empty() { 0 } else { count });
         let (shortfalls, distances) = remainder.split_at_mut(count);
         let (visible, source) = distances.split_at_mut(count);
+        for &(target, reference) in &self.characters {
+            let (low, high) = domain_at(target).bounds();
+            let loss = reference.lower_bound(low, high);
+            character[target] = loss;
+            self.candidate[4 * count + target] = CertifiedScalarV1::exact(loss)
+                .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
+        }
         for &case in &refinement.cases {
             let row = refinement.ranks[case];
             for &(target, preference) in &self.preferences {
@@ -632,13 +662,15 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         initial: &[Srgb8],
         mut remaining: u64,
     ) -> Result<Option<Vec<Srgb8>>, ()> {
-        if self.preferences.len() < 2
+        if remaining == 0
+            || self.preferences.len() < 2
             || self.preferences.iter().any(|&(index, preference)| {
                 !matches!(preference, Preference::Transport { .. })
                     || !context.targets[index].independent_backdrop
-                    || context.domains[index]
-                        .cardinality()
-                        .is_none_or(|size| size > remaining)
+                    || (context.targets[index].character.is_none()
+                        && context.domains[index]
+                            .cardinality()
+                            .is_none_or(|size| size > remaining))
             })
         {
             return Ok(None);
@@ -666,16 +698,40 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 target.reference_backdrop,
                 domain.identity_bytes(),
                 support,
+                target.character.as_ref().map(|_| target.declaration.anchor),
             );
             values[index] = if let Some(&minimum) = minima.get(&key) {
                 minimum
             } else {
-                let size = domain.cardinality().ok_or(())?;
+                let exact = target
+                    .character
+                    .as_ref()
+                    .map(|value| value.exact_sources())
+                    .transpose()?;
+                let size = exact.map_or_else(
+                    || domain.cardinality().ok_or(()),
+                    |colors| Ok(colors.len() as u64),
+                )?;
                 let Some(rest) = remaining.checked_sub(size) else {
                     return Ok(None);
                 };
                 remaining = rest;
-                let Some(minimum) = strict_transport_minimum(domain, model, &key.3, size)? else {
+                let minimum = if let Some(colors) = exact {
+                    strict_transport_minimum(
+                        domain,
+                        model,
+                        &key.3,
+                        colors.iter().copied().filter(|&rgb| domain.contains(rgb)),
+                    )?
+                } else {
+                    strict_transport_minimum(
+                        domain,
+                        model,
+                        &key.3,
+                        (0..size).map(|ordinal| domain.value(ordinal)),
+                    )?
+                };
+                let Some(minimum) = minimum else {
                     return Ok(None);
                 };
                 minima.try_reserve(1).map_err(|_| ())?;
@@ -692,7 +748,7 @@ fn strict_transport_minimum(
     domain: AssignmentDomainV1,
     model: ReferenceTransportV1,
     support: &[(Srgb8, u64)],
-    size: u64,
+    sources: impl Iterator<Item = Srgb8>,
 ) -> Result<Option<Srgb8>, ()> {
     use crate::composition::{AdmittedOpacityV1, CompositionProfileV1};
     let mut cases = Vec::new();
@@ -703,8 +759,7 @@ fn strict_transport_minimum(
     }
     let mut best = [f64::INFINITY; 2];
     let mut unique = None;
-    for ordinal in 0..size {
-        let source = domain.value(ordinal);
+    for source in sources {
         let mut worst = [0.0_f64; 2];
         for (case, opacity) in &mut cases {
             let visible = Srgb8::new(CompositionProfileV1::EncodedSrgb8SourceOverV1.composite(
