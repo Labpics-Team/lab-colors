@@ -133,3 +133,32 @@ test("a shared paint can compensate a colored backdrop to recreate a neutral app
     assert.deepEqual(composite, [128, 128, 128]);
   } finally {program.dispose();}
 });
+
+test("an alias, an identical application and an invisible repeat preserve the selected paint", async () => {
+  const c = colors(), page = c.surface("page"), panel = c.surface("panel");
+  const film = c.role("ink", "#000000").on(page, {opacity: 0.1});
+  const programs = [];
+  const backdrop = "#b4b5b5";
+  try {
+    const ordinary = await c.compile({film});
+    programs.push(ordinary);
+    const expected = ordinary.resolve({page: backdrop});
+    assert.equal(expected.state, "ready");
+    const material = c.opacity("fraction", 0.9);
+    for (const [copy, inputs] of [
+      [film, {}],
+      [c.reapply(film, page), {}],
+      [c.reapply(film, page, {opacity: 0.1}), {}],
+      [c.reapply(film, page, {opacity: material}), {fraction: 0.1}],
+      [c.reapply(film, panel, {opacity: 0}), {panel: "#000000"}],
+      [c.reapply(film, panel, {opacity: material}), {panel: "#000000", fraction: 0}],
+    ]) {
+      const program = await c.compile({film, copy});
+      programs.push(program);
+      const frame = program.resolve({page: backdrop, ...inputs});
+      assert.equal(frame.state, "ready");
+      assert.deepEqual(frame.values.film, expected.values.film);
+      assert.deepEqual(frame.values.copy.rgb, expected.values.film.rgb);
+    }
+  } finally {for (const program of programs) program.dispose();}
+});
