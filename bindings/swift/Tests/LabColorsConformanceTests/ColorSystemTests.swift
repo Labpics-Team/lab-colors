@@ -9,6 +9,37 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testMaterialOpacitiesUpdateAndRejectOneWholeFrame() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let c = colors(reference: ["paper": white])
+        let paper = try c.surface(name: "paper")
+        let ink = try c.fixed(name: "ink", anchor: ProgramRgb8(red: 0, green: 0, blue: 0))
+        let strength = try c.opacity(name: "secondary", reference: 1)
+        let density = try c.opacity(name: "film", reference: 0.6)
+        let title = try ink.on(surface: paper, opacity: strength, contrast: .sc143TextDefault)
+        let film = try c.reapply(application: title, surface: paper, opacity: density)
+        let echo = try c.reapply(application: film, surface: paper)
+        let program = try c.compile(outputs: [title, film, echo])
+        let surfaces = ["paper": white], current = ["secondary": 0.95, "film": 0.3]
+        let old = try program.resolve(surfaces: surfaces, opacities: current)
+        XCTAssertEqual(old.state(), "ready")
+        XCTAssertEqual(try old.paint(application: title)?.opacity, 0.95)
+        XCTAssertEqual(try old.paint(application: film)?.opacity, 0.3)
+        XCTAssertEqual(try old.paint(application: echo)?.opacity, 0.3)
+        let failed = try program.resolveWith(surfaces: surfaces, opacities: ["secondary": 0, "film": 1],
+                                             host: UnexpectedColorInstall())
+        XCTAssertFalse(failed.accepted)
+        XCTAssertEqual(failed.frame.state(), "conflict")
+        XCTAssertEqual(try failed.frame.violations(application: title).first?.requirement, .contrast)
+        let restored = try program.resolve(surfaces: surfaces, opacities: current)
+        XCTAssertEqual(restored.snapshot().revision(), old.snapshot().revision() + 1)
+        XCTAssertEqual(try restored.paint(application: title), try old.paint(application: title))
+        XCTAssertEqual(try restored.paint(application: film), try old.paint(application: film))
+        let missing = try program.resolve(surfaces: surfaces, opacities: ["secondary": 1])
+        XCTAssertEqual(missing.missingInputs(), ["film"])
+        XCTAssertEqual(try old.paint(application: echo)?.opacity, 0.3)
+    }
+
     func testExplicitToneReportsTheRolePreferenceAndObservedColors() throws {
         let white = ProgramRgb8(red: 255, green: 255, blue: 255)
         let dark = ProgramRgb8(red: 36, green: 37, blue: 36)

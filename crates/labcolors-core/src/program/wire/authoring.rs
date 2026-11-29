@@ -7,9 +7,9 @@ use super::{
 use crate::program_session::computed_assignment::ColorAppearanceV1;
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
-    AuthoredColorGraph, AuthoredColorNode, AuthoredColorOrigin, AuthoredColorRelation,
-    AuthoredColorRole, AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate,
-    EncodedColorComposition, EncodedColorGraph,
+    AuthoredColorGraph, AuthoredColorNode, AuthoredColorOptions, AuthoredColorOrigin,
+    AuthoredColorRelation, AuthoredColorRole, AuthoredToneCurve, ColorRolePreference,
+    ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
 };
 use crate::wcag22::Wcag22CriterionV1;
 use std::collections::HashMap;
@@ -129,9 +129,17 @@ impl AuthoredColorGraph {
         outputs: &[usize],
         reference: bool,
         preferences: Option<&HashMap<usize, ColorRolePreference>>,
-        shared_paints: Option<&HashMap<usize, usize>>,
+        options: Option<&AuthoredColorOptions>,
         include_occurrences: bool,
     ) -> Result<EncodedColorGraph, Error> {
+        let shared_paints = options.map(|options| &options.shared_paints);
+        if options.is_some_and(|o| {
+            o.opacity_ports
+                .keys()
+                .any(|&n| !matches!(self.nodes.get(n), Some(AuthoredColorNode::Use { .. })))
+        }) {
+            return Err(Error::Compile);
+        }
         if preferences.is_some_and(|map| {
             map.keys()
                 .any(|&index| self.roles.get(index).is_none_or(|role| role.fixed))
@@ -151,6 +159,8 @@ impl AuthoredColorGraph {
         let mut references = Vec::new();
         let mut targets = Vec::new();
         let mut origins = Vec::new();
+        let mut managed_alpha = HashMap::<usize, (u32, f64)>::new();
+        let mut opacity_ports = Vec::new();
         for (node, declaration) in self
             .nodes
             .iter()
@@ -217,14 +227,32 @@ impl AuthoredColorGraph {
                     };
                     addresses[node].base_paint = Some(base);
                     origins.push((occurrence, AuthoredColorOrigin::Use(node)));
-                    let paint = if *opacity == 1.0 {
-                        base
-                    } else {
+                    let alpha = if let Some(&port) =
+                        options.and_then(|o| o.opacity_ports.get(&node))
+                    {
+                        let (alpha, reference) = *managed_alpha.entry(port).or_insert_with(|| {
+                            let alpha = id();
+                            wire.opacity_input(alpha, *opacity);
+                            opacity_ports.push((port, alpha));
+                            (alpha, *opacity)
+                        });
+                        if reference != *opacity {
+                            return Err(Error::Compile);
+                        }
+                        Some(alpha)
+                    } else if *opacity < 1.0 {
                         let alpha = id();
+                        wire.opacity_input(alpha, *opacity);
+                        Some(alpha)
+                    } else {
+                        None
+                    };
+                    let paint = if let Some(alpha) = alpha {
                         let paint = id();
-                        wire.opacity_input(alpha, *opacity)
-                            .opacity_paint(paint, base, alpha);
+                        wire.opacity_paint(paint, base, alpha);
                         paint
+                    } else {
+                        base
                     };
                     let parent = &mut addresses[*backdrop];
                     let surface = if let Some(surface) = parent.surface {
@@ -287,9 +315,11 @@ impl AuthoredColorGraph {
                 }
             }
         }
-        let mut selection = (if reference { 7_u16 } else { 5_u16 })
-            .to_le_bytes()
-            .to_vec();
+        let mut selection_tag = if reference { 7_u16 } else { 5_u16 };
+        if !opacity_ports.is_empty() {
+            selection_tag |= super::MATERIAL_PORTS_FLAG_V3;
+        }
+        let mut selection = selection_tag.to_le_bytes().to_vec();
         push_u32(&mut selection, targets.len() as u32);
         for target in targets {
             push_u32(&mut selection, target);
@@ -299,6 +329,12 @@ impl AuthoredColorGraph {
             for (port, value) in references {
                 push_u32(&mut selection, port);
                 selection.extend_from_slice(&value.bytes());
+            }
+        }
+        if !opacity_ports.is_empty() {
+            push_u32(&mut selection, opacity_ports.len() as u32);
+            for &(_, port) in &opacity_ports {
+                push_u32(&mut selection, port);
             }
         }
         let mut output_slots = Vec::new();
@@ -329,6 +365,7 @@ impl AuthoredColorGraph {
                 origins,
             },
             occurrences,
+            opacity_ports,
         })
     }
 }

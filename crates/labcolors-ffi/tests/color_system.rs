@@ -5,6 +5,65 @@ use std::sync::{Arc, Mutex};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn changing_only_opacity_rechecks_covered_pixels_and_keeps_the_installed_frame() -> TestResult {
+    let c = colors(None);
+    let paper = c.clone().surface("paper".into())?;
+    let ink = c.clone().fixed("ink".into(), gray(0))?;
+    let a = declare_color_opacity(c.clone(), "a".into(), 1.0)?;
+    let wcag = Some(Wcag22Criterion::Sc143TextDefault);
+    let title = apply_color_with_opacity(ink.clone(), paper.clone(), a, wcag, None)?;
+    let duplicate = reapply_color(c.clone(), title.clone(), paper.clone(), None, wcag)?;
+    let fixed = reapply_color(c.clone(), title.clone(), paper.clone(), Some(0.5), None)?;
+    let foreign = declare_color_opacity(colors(None), "a".into(), 0.6)?;
+    assert!(apply_color_with_opacity(ink, paper, foreign, None, None).is_err());
+    let p = c.compile(vec![title.clone(), duplicate.clone(), fixed.clone()])?;
+    let grid = ColorPixelGrid::new(-1, 4, 2, 1)?;
+    let planes = HashMap::from([("paper".into(), grid.rgba8(vec![255; 8])?)]);
+    let scene = grid.scene(
+        planes.clone(),
+        vec![
+            ColorPixelPlacement {
+                application: title.clone(),
+                area: grid.rectangle(-1, 4, 1, 1)?,
+            },
+            ColorPixelPlacement {
+                application: duplicate.clone(),
+                area: grid.rectangle(0, 4, 1, 1)?,
+            },
+        ],
+        None,
+    )?;
+    let actual = |alpha| HashMap::from([("a".into(), alpha)]);
+    let first = resolve_scene_opacities(p.clone(), scene.clone(), actual(0.95))?;
+    assert_eq!(first.state(), "ready");
+    assert_eq!(first.paint(title.clone())?.unwrap().opacity, 0.95);
+    assert_eq!(first.paint(fixed)?.unwrap().opacity, 0.5);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let host = || Box::new(Install(calls.clone())) as Box<dyn ColorUpdateHost>;
+    let refused = resolve_scene_opacities_with(p.clone(), scene.clone(), actual(0.0), host())?;
+    assert!(!refused.accepted);
+    let issues = refused
+        .frame
+        .placed_pixel_violations(Some(duplicate.clone()))?;
+    assert!(issues.iter().flat_map(|i| &i.pixels).any(|pixel| {
+        pixel.application.same_as(duplicate.clone())
+            && pixel.pixel == ColorDevicePixel { x: 0, y: 4 }
+    }));
+    let whole = resolve_pixel_opacities_with(p.clone(), planes.clone(), actual(0.0), host(), None)?;
+    assert!(!whole.accepted);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(resolve_pixel_opacities(p.clone(), planes, actual(f64::NAN), None).is_err());
+    let restored = resolve_scene_opacities(p.clone(), scene.clone(), actual(0.95))?;
+    assert_eq!(restored.paint(duplicate.clone())?, first.paint(duplicate)?);
+    assert_eq!(
+        restored.snapshot().revision(),
+        first.snapshot().revision() + 1
+    );
+    assert_eq!(p.resolve_scene(scene)?.missing_inputs(), ["a"]);
+    Ok(())
+}
+
+#[test]
 fn registered_pixel_proposals_keep_location_and_reject_unrelated_pixels() -> TestResult {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let rgba = |values: &[u8]| values.iter().flat_map(|&v| [v, v, v, 255]).collect();

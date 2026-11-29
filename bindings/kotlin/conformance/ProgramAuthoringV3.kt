@@ -284,6 +284,7 @@ private fun verifyRasterReference() {
 
 /** The same external consumer checks run against installed Android and JVM packages. */
 private fun verifyLocalColorApplications() {
+    verifyManagedMaterialOpacities()
     verifyHalfOpaqueRolePreference()
     verifyExplicitToneRoleReport()
     verifyUnavailableColorApplication()
@@ -364,6 +365,36 @@ private fun verifyHalfOpaqueRolePreference() {
                     check(paint.opacity == 0.5 && paint.rgb == expected)
                 }
             }
+        }
+    }
+}
+
+private fun verifyManagedMaterialOpacities() {
+    val surfaces = mapOf("paper" to ProgramRgb8(255u, 255u, 255u))
+    val c = colors(reference = surfaces)
+    val paper = c.surface("paper")
+    val ink = c.fixed("ink", ProgramRgb8(0u, 0u, 0u))
+    val title = ink.on(paper, c.opacity("secondary", 1.0), contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+    val film = c.reapply(title, paper, opacity = c.opacity("film", 0.6))
+    val echo = c.reapply(film, paper)
+    val current = mapOf("secondary" to 0.95, "film" to 0.3)
+    c.compile(listOf(title, film, echo)).use { p ->
+        p.resolve(surfaces, current).use { old ->
+            check(old.state() == "ready" && old.paint(title)?.opacity == 0.95)
+            check(old.paint(film)?.opacity == 0.3 && old.paint(echo)?.opacity == 0.3)
+            val refusal = p.resolveWith(surfaces, mapOf("secondary" to 0.0, "film" to 1.0), object : ColorUpdateHost {
+                override fun accept(frame: ColorFrame): Boolean = error("unreadable title reached host")
+            })
+            check(!refusal.accepted)
+            refusal.frame.use { frame ->
+                check(frame.state() == "conflict" && frame.violations(title).first().requirement == ColorRequirement.CONTRAST)
+            }
+            p.resolve(surfaces, current).use { restored ->
+                check(restored.paint(title) == old.paint(title) && restored.paint(film) == old.paint(film))
+                old.snapshot().use { a -> restored.snapshot().use { b -> check(b.revision() == a.revision() + 1uL) } }
+            }
+            p.resolve(surfaces, mapOf("secondary" to 1.0)).use { check(it.missingInputs() == listOf("film")) }
+            check(old.paint(echo)?.opacity == 0.3)
         }
     }
 }

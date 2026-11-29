@@ -103,6 +103,10 @@ pub struct AuthoredColorOptions {
     pub shared_paints: HashMap<usize, usize>,
     /// Явное предпочтение адаптивной роли.
     pub role_preferences: HashMap<usize, ColorRolePreference>,
+    /// Применения, получающие непрозрачность из одного именованного входа.
+    /// Ключ — индекс применения, значение — идентификатор входа у автора.
+    /// Поле `Use::opacity` задаёт исходную физическую долю этого входа.
+    pub opacity_ports: HashMap<usize, usize>,
 }
 
 /// Node indices refer to the author's declaration; slots belong to these bytes.
@@ -124,6 +128,8 @@ pub struct EncodedColorGraph {
     pub composition: EncodedColorComposition,
     /// Пары (индекс достижимого авторского применения, occurrence в этой программе).
     pub occurrences: Vec<(usize, u32)>,
+    /// Идентификатор авторского входа непрозрачности и его адрес в этой программе.
+    pub opacity_ports: Vec<(usize, u32)>,
 }
 
 /// Исходное применение или правило, для которого компилятор назначил адрес.
@@ -180,7 +186,7 @@ impl AuthoredColorGraph {
             outputs,
             reference,
             Some(&options.role_preferences),
-            Some(&options.shared_paints),
+            Some(options),
             true,
         )
     }
