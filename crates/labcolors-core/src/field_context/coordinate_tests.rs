@@ -150,20 +150,7 @@ fn opposite_one_byte_transitions_include_a_tuple_reachable_only_at_one_half() {
 }
 
 #[test]
-fn mismatched_grids_and_invalid_coordinate_sources_are_rejected() {
-    let source = ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
-        &[0; 6],
-        &[0, 1],
-        &[0, 0],
-        &[0, 3, 6],
-        &[0.0, 0.25, 1.0, 0.0, 0.75, 1.0],
-        &[0; 18],
-    )
-    .expect("two well-shaped continuous declarations");
-    assert_eq!(
-        DeclaredFieldV1::empty().materialize(&source, &mut FieldPartitionScratch::default()),
-        Err(ObservationError::FieldCoordinatePartitionUnsupported)
-    );
+fn invalid_coordinate_sources_are_rejected() {
     assert!(
         ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
             &[0; 9],
@@ -189,4 +176,148 @@ fn mismatched_grids_and_invalid_coordinate_sources_are_rejected() {
             .is_err()
         );
     }
+}
+
+// Use independent integer global time in eighths. For each native segment solve
+// 2 * value == 2k+1 directly; then evaluate the original lines at every
+// event and arithmetic midpoint, including the public certificate's addresses.
+#[test]
+fn unequal_grids_match_the_exact_original_lines_and_replay_every_joint_color() {
+    let grids: [&[i64]; 3] = [&[0, 8], &[0, 2, 5, 8], &[0, 3, 5, 8]];
+    let colors: [&[[u8; 3]]; 3] = [
+        &[[0, 4, 3], [3, 0, 1]],
+        &[[2, 0, 1], [0, 2, 1], [3, 0, 4], [0, 2, 1]],
+        &[[4, 0, 3], [1, 3, 0], [1, 3, 0], [4, 0, 3]],
+    ];
+    let mut cuts: Vec<Fraction> = vec![];
+    for (grid, colors) in grids.iter().zip(colors) {
+        for (times, pair) in grid.windows(2).zip(colors.windows(2)) {
+            let (t, next) = (times[0], times[1]);
+            cuts.push((t, 1));
+            cuts.push((next, 1));
+            for channel in 0..3 {
+                let a = i64::from(pair[0][channel]);
+                let b = i64::from(pair[1][channel]);
+                for k in a.min(b)..a.max(b) {
+                    let d = 2 * (b - a);
+                    let n = t * d + (next - t) * (2 * k + 1 - 2 * a);
+                    cuts.push((n * d.signum(), d.abs()));
+                }
+            }
+        }
+    }
+    let compare = |(a, b): &Fraction, (c, d): &Fraction| (a * d).cmp(&(c * b));
+    cuts.sort_by(compare);
+    cuts.dedup_by(|left, right| compare(left, right).is_eq());
+    let midpoint = |(a, b): Fraction, (c, d): Fraction| (a * d + c * b, 2 * b * d);
+    let evaluate = |(n, d): Fraction| -> Vec<[u8; 3]> {
+        grids
+            .iter()
+            .zip(colors)
+            .map(|(grid, colors)| {
+                let s = grid[1..].partition_point(|&x| x * d < n);
+                let w = (grid[s + 1] - grid[s]) * d;
+                let u = n - grid[s] * d;
+                std::array::from_fn(|c| {
+                    let value = i64::from(colors[s][c]) * (w - u) + i64::from(colors[s + 1][c]) * u;
+                    ((2 * value + w) / (2 * w)) as u8
+                })
+            })
+            .collect()
+    };
+    let expected: BTreeSet<_> = cuts
+        .iter()
+        .copied()
+        .chain(cuts.windows(2).map(|pair| midpoint(pair[0], pair[1])))
+        .map(evaluate)
+        .collect();
+    let positions: Vec<_> = grids
+        .iter()
+        .flat_map(|grid| grid.iter().map(|&n| n as f64 / 8.0))
+        .collect();
+    let rgb: Vec<_> = colors
+        .iter()
+        .flat_map(|rows| rows.iter().flatten().copied())
+        .collect();
+    let source = ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
+        &[0; 9],
+        &[0, 1, 2],
+        &[0, 0, 0],
+        &[0, 2, 6, 10],
+        &positions,
+        &rgb,
+    )
+    .expect("one axis with three original grids");
+    let mut domain = DeclaredFieldV1::empty();
+    domain
+        .materialize(&source, &mut FieldPartitionScratch::default())
+        .expect("all grids are admitted");
+    let fields: Vec<_> = domain.view().fields().collect();
+    let regions = fields[0].shared_regions();
+    assert!(fields[1].shared_regions().is_empty() && fields[2].shared_regions().is_empty());
+    assert_eq!(regions.len(), expected.len());
+    assert_eq!(fields[0].cell_count(), 2 * cuts.len() - 1);
+    let address = |event: ProgramGradientEventV1| {
+        let grid = grids[event.input_index];
+        let t = grid[event.segment_index];
+        let next = grid[event.segment_index + 1];
+        let d = i64::from(event.denominator);
+        (t * d + (next - t) * i64::from(event.numerator), d)
+    };
+    let mut found = BTreeSet::new();
+    for (i, region) in regions.iter().enumerate() {
+        let at = match *region {
+            ProgramGradientRegionV1::At(event) => address(event),
+            ProgramGradientRegionV1::Between { lower, upper } => {
+                let a = address(lower);
+                let b = address(upper);
+                assert!(compare(&a, &b).is_lt());
+                assert!(
+                    cuts.iter()
+                        .all(|p| !compare(&a, p).is_lt() || !compare(p, &b).is_lt())
+                );
+                midpoint(a, b)
+            }
+        };
+        let row: Vec<_> = fields
+            .iter()
+            .map(|field| field.witness(i).expect("aligned case").local.nominal())
+            .collect();
+        assert_eq!(row, evaluate(at));
+        assert!(found.insert(row));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn distinct_grids_keep_a_shared_crossing_below_the_first_positive_binary64() {
+    let min = f64::from_bits(1);
+    let positions = [0.0, min, 1.0, 0.0, min, 0.5, 1.0];
+    let rgb = [[0; 3], [1; 3], [1; 3], [1; 3], [0; 3], [0; 3], [0; 3]].concat();
+    let source = ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
+        &[0; 6],
+        &[0, 1],
+        &[0, 0],
+        &[0, 3, 7],
+        &positions,
+        &rgb,
+    )
+    .expect("opposite transitions in the first subnormal interval");
+    let mut domain = DeclaredFieldV1::empty();
+    domain
+        .materialize(&source, &mut FieldPartitionScratch::default())
+        .expect("subnormal stops");
+    let fields: Vec<_> = domain.view().fields().collect();
+    assert_eq!(fields[0].shared_regions().len(), 3);
+    assert_eq!(
+        fields[0].shared_regions()[1],
+        ProgramGradientRegionV1::At(ProgramGradientEventV1 {
+            input_index: 0,
+            segment_index: 0,
+            numerator: 1,
+            denominator: 2,
+        })
+    );
+    assert_eq!(fields[0].witness(1).expect("point").local.nominal(), [1; 3]);
+    assert_eq!(fields[1].witness(1).expect("point").local.nominal(), [1; 3]);
 }

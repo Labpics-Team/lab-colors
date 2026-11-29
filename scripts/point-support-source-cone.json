@@ -86,9 +86,19 @@
       "path": "crates/labcolors-core/src/observation.rs"
     },
     {
-      "after": "            cells.extend(region.cells_on(&segments[..1]));\n",
-      "before": "            cells.extend(region.cells_on(segments));\n",
+      "after": "cells.extend(region.cells_on(&segments[..1]).map(",
+      "before": "cells.extend(region.cells_on(segments).map(",
       "path": "crates/labcolors-core/src/field_context/joint.rs"
+    },
+    {
+      "after": "                    continue;\n",
+      "before": "                    cursor.at_event(&fields[i], event.position)?;\n",
+      "path": "crates/labcolors-core/src/field_context/joint/distinct.rs"
+    },
+    {
+      "after": "        left.iter().cmp(right.iter())\n",
+      "before": "        left.iter().rev().cmp(right.iter().rev())\n",
+      "path": "crates/labcolors-core/src/gradient_domain/position.rs"
     },
     {
       "after": "            ((2 * value) / (2 * denominator)) as u8\n",
@@ -274,7 +284,9 @@
     "crates/labcolors-core/src/constraints/wcag22.rs",
     "crates/labcolors-core/src/field_context.rs",
     "crates/labcolors-core/src/field_context/joint.rs",
+    "crates/labcolors-core/src/field_context/joint/distinct.rs",
     "crates/labcolors-core/src/gradient_domain.rs",
+    "crates/labcolors-core/src/gradient_domain/position.rs",
     "crates/labcolors-core/src/hash.rs",
     "crates/labcolors-core/src/lcs_occurrence.rs",
     "crates/labcolors-core/src/lib.rs",

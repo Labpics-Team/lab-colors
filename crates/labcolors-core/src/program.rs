@@ -4562,8 +4562,6 @@ pub(crate) enum UpdateErrorV1 {
     },
     /// Число входов объявленного поля не равно скомпилированной schema.
     DeclaredFieldValueCountMismatch { expected: usize, actual: usize },
-    /// Совместные градиенты задают разные позиции опорных точек.
-    FieldCoordinatePartitionUnsupported,
     /// Изменяемый вход отсутствует в скомпилированной schema.
     DeclaredFieldInputOutOfBounds {
         input_index: usize,
@@ -4615,7 +4613,6 @@ impl UpdateErrorV1 {
             | Self::DuplicateScenarioId { .. }
             | Self::ScenarioValueCountMismatch { .. }
             | Self::DeclaredFieldValueCountMismatch { .. }
-            | Self::FieldCoordinatePartitionUnsupported
             | Self::DeclaredFieldInputOutOfBounds { .. } => UpdateErrorKindV1::InvalidObservation,
             Self::RevisionOutOfOrder { .. } => UpdateErrorKindV1::RevisionOutOfOrder,
             Self::RevisionConflict { .. } => UpdateErrorKindV1::RevisionConflict,
@@ -5055,9 +5052,6 @@ fn map_observation_error(error: ObservationError) -> UpdateErrorV1 {
         },
         ObservationError::DeclaredFieldValueCountMismatch { expected, actual } => {
             UpdateErrorV1::DeclaredFieldValueCountMismatch { expected, actual }
-        }
-        ObservationError::FieldCoordinatePartitionUnsupported => {
-            UpdateErrorV1::FieldCoordinatePartitionUnsupported
         }
         ObservationError::DeclaredFieldInputOutOfBounds {
             input_index,

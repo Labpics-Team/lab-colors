@@ -47,6 +47,26 @@ pub struct ProgramGradientAssessment {
     pub witnesses: Vec<ProgramGradientWitness>,
 }
 
+/// Exact address on an original authored segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ProgramGradientEvent {
+    pub input_index: u32,
+    pub segment_index: u32,
+    pub numerator: u16,
+    pub denominator: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ProgramGradientRegion {
+    At {
+        at: ProgramGradientEvent,
+    },
+    Between {
+        lower: ProgramGradientEvent,
+        upper: ProgramGradientEvent,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProgramCoordinateFieldAssessment {
     pub coordinate_input_index: u32,
@@ -144,6 +164,34 @@ pub(crate) fn coordinate_field_assessments(
         });
     }
     Ok(assessments)
+}
+
+pub(crate) fn shared_gradient_regions(
+    regions: &[core::ProgramGradientRegionV1],
+) -> Result<Vec<ProgramGradientRegion>, LabColorsError> {
+    let operation = "sharedGradientRegions";
+    let internal = |_| LabColorsError::new("program_internal", operation);
+    let event = |e: core::ProgramGradientEventV1| -> Result<_, LabColorsError> {
+        Ok(ProgramGradientEvent {
+            input_index: u32::try_from(e.input_index).map_err(internal)?,
+            segment_index: u32::try_from(e.segment_index).map_err(internal)?,
+            numerator: e.numerator,
+            denominator: e.denominator,
+        })
+    };
+    let mut shared_regions = storage(regions.len(), operation)?;
+    for &region in regions {
+        shared_regions.push(match region {
+            core::ProgramGradientRegionV1::At(at) => ProgramGradientRegion::At { at: event(at)? },
+            core::ProgramGradientRegionV1::Between { lower, upper } => {
+                ProgramGradientRegion::Between {
+                    lower: event(lower)?,
+                    upper: event(upper)?,
+                }
+            }
+        });
+    }
+    Ok(shared_regions)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

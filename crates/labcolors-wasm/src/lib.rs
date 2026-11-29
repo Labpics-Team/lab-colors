@@ -172,6 +172,15 @@ export interface ProgramSelectionComponentV1 {
   readonly targets: ReadonlyArray<number>;
 }
 
+export interface ProgramGradientEventV1 {
+  readonly inputIndex: number;
+  readonly segmentIndex: number;
+  readonly coordinate: readonly [number, number];
+}
+export type ProgramGradientRegionV1 =
+  | Readonly<{kind: "at"; at: ProgramGradientEventV1}>
+  | Readonly<{kind: "between"; lower: ProgramGradientEventV1; upper: ProgramGradientEventV1}>;
+
 /** Scope of a declared model; unknown rendering is not a pixel guarantee. */
 export interface ProgramFieldAssessmentV1 {
   readonly inputIndex: number;
@@ -185,6 +194,8 @@ export interface ProgramFieldAssessmentV1 {
   readonly domain: "whole-field";
   readonly rendering: "unknown";
   readonly regionCount: number;
+  /** One original-segment address per joint tuple, on the first input of unequal grids. */
+  readonly sharedRegions?: ReadonlyArray<ProgramGradientRegionV1>;
   readonly witnesses: ReadonlyArray<{
     readonly segmentIndex?: number;
     readonly coordinate: readonly [number, number];
@@ -460,13 +471,20 @@ export function reportFieldWitness(segmentIndex, numerator, denominator, red, gr
   return reportFreeze({...(segmentIndex === undefined ? {} : {segmentIndex}), coordinate: reportFreeze([numerator, denominator]),
     nominal: reportFreeze([red, green, blue])});
 }
-export function reportField(inputIndex, coordinateInputIndex, caseOffset, colors, sourceModel, domain, rendering, regionCount, witnesses, stops) {
+export function reportGradientEvent(inputIndex, segmentIndex, numerator, denominator) {
+  return reportFreeze({inputIndex, segmentIndex, coordinate: reportFreeze([numerator, denominator])});
+}
+export function reportGradientRegion(lower, upper) {
+  return reportFreeze(upper === undefined ? {kind: "at", at: lower} : {kind: "between", lower, upper});
+}
+export function reportField(inputIndex, coordinateInputIndex, caseOffset, colors, sourceModel, domain, rendering, regionCount, witnesses, stops, sharedRegions) {
   return reportFreeze({inputIndex, coordinateInputIndex,
     caseOffset,
     from: reportFreeze([colors[0], colors[1], colors[2]]),
     to: reportFreeze([colors[3], colors[4], colors[5]]),
     sourceModel, domain, rendering, regionCount, witnesses: reportFreeze(witnesses),
-    ...(stops === undefined ? {} : {stops: reportFreeze(stops)})});
+    ...(stops === undefined ? {} : {stops: reportFreeze(stops)}),
+    ...(sharedRegions === undefined ? {} : {sharedRegions: reportFreeze(sharedRegions)})});
 }
 export function reportReferenceCase(caseIndex, colors, referenceContrast, actualContrast,
     polarity, strengthLoss, virtualDistanceSquared) {
@@ -552,6 +570,15 @@ extern "C" {
         green: u8,
         blue: u8,
     ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = reportGradientEvent)]
+    fn report_gradient_event(
+        input_index: usize,
+        segment_index: usize,
+        numerator: u16,
+        denominator: u16,
+    ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = reportGradientRegion)]
+    fn report_gradient_region(lower: &JsValue, upper: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = reportField)]
     fn report_field(
         input_index: usize,
@@ -564,6 +591,7 @@ extern "C" {
         region_count: usize,
         witnesses: &js_sys::Array,
         stops: Option<js_sys::Array>,
+        shared_regions: Option<js_sys::Array>,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = reportScenario)]
     fn report_scenario(case_index: usize, scenario_id: u32) -> Result<JsValue, JsValue>;
