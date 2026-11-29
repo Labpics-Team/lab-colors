@@ -25,8 +25,11 @@ PDF_SOURCE = "https://unist.dcollection.net/common/orgView/000001230505"
 PDF_SHA256 = "80bf8f6e4bf0d4ba1337cadae2cafd237a763815d5800f0c59b6977bd014d877"
 STUDY_SHAPES = ("Rectangle", "shape(a)", "shape(b)", "shape(c)", "shape(d)", "shape(e)")
 GROUPS = ("Male", "Female")
-# Pair rows use these labels while corresponding single-color rows use 6P3/4 and 5PB5/8.
-# Keep the full label-matched analysis and offer an explicit strict subset.
+REFERENCE_PIXELS_PER_POINT = 6
+SENSITIVITY_PIXELS_PER_POINT = 3
+# Pair 5PB3/2 agrees with the appendix's single-color rows but differs from
+# Table 3.6 (5PB5/8). Pair 5P3/4 agrees with Table 3.6 but differs from the
+# appendix's single-color rows (6P3/4). Do not reconstruct either paint.
 AMBIGUOUS_PAIR_PAINTS = {"5P3/4", "5PB3/2"}
 ROW = re.compile(r"^(Rectangle|shape\([a-e]\))\s+Pair\s+(.+?)\s+([01]\.\d{3})\s+(.+)$")
 PAINT = re.compile(r"N\d+|\d+(?:YR|BG|PB|R|Y|P)\s*\d+/\d+")
@@ -84,7 +87,7 @@ def normalized_ink(gray):
     return np.unique(np.rint(centered * (94 / extent)).astype(np.int16), axis=0)
 
 
-def printed_ink_fields(page):
+def printed_ink_fields(page, pixels_per_point):
     words = page.get_text("words")
     # Captions locate the six study drawings; retain the complete dark-ink field.
     labels = sorted((w for w in words if w[4] in {"rectangle", *STUDY_SHAPES[1:]} and w[1] < 155),
@@ -100,7 +103,8 @@ def printed_ink_fields(page):
     result = {}
     for i, word in enumerate(labels):
         crop = pymupdf.Rect(limits[i], y0, limits[i + 1], y1)
-        pix = page.get_pixmap(matrix=pymupdf.Matrix(6, 6), colorspace=pymupdf.csGRAY,
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(pixels_per_point, pixels_per_point),
+                              colorspace=pymupdf.csGRAY,
                               alpha=False, clip=crop)
         gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
         name = "Rectangle" if word[4] == "rectangle" else word[4]
@@ -118,6 +122,17 @@ def ink_field_distance(a, b):
         b_min = np.minimum(b_min, squared.min(axis=0))
         a_sum += np.sqrt(squared.min(axis=1)).sum()
     return (a_sum / len(a) + np.sqrt(b_min).mean()) / 2
+
+
+def nearest_ink_fields(ink_fields):
+    neighbors = {}
+    for shape, query in ink_fields.items():
+        distances = {s: ink_field_distance(query, ink_fields[s]) for s in STUDY_SHAPES if s != shape}
+        neighbors[shape] = {
+            "nearest": [s for s, d in distances.items() if d == min(distances.values())],
+            "distances": distances,
+        }
+    return neighbors
 
 
 def direction(gap):
@@ -146,12 +161,11 @@ def outcome(prediction, gaps):
     return "both_profiles_higher" if min(signs) > 0 else "unresolved"
 
 
-def audit(samples, ratios, ink_fields):
-    folds, shared, details = {}, defaultdict(lambda: defaultdict(Counter)), []
-    for shape, query in ink_fields.items():
+def audit(samples, ratios, neighbors):
+    folds, paired, details = {}, defaultdict(lambda: defaultdict(Counter)), []
+    for shape, neighborhood in neighbors.items():
         train = [s for s in STUDY_SHAPES if s != shape]
-        distances = {s: ink_field_distance(query, ink_fields[s]) for s in train}
-        nearest = [s for s in train if distances[s] == min(distances.values())]
+        nearest = neighborhood["nearest"]
         same_ratio = [s for s in train if ratios[s] == ratios[shape]]
         counts = defaultdict(Counter)
         for (a, b), gaps in samples.items():
@@ -164,13 +178,24 @@ def audit(samples, ratios, ink_fields):
             for key, result in judged.items():
                 counts[key][result] += 1
             for control in ("same_ratio_unanimity", "majority"):
-                if predictions["nearest_ink_field"] and predictions[control]:
-                    shared[control]["nearest_ink_field"][judged["nearest_ink_field"]] += 1
-                    shared[control]["control"][judged[control]] += 1
+                comparison = paired[control]
+                nearest_direction = predictions["nearest_ink_field"]
+                control_direction = predictions[control]
+                if nearest_direction and control_direction:
+                    comparison["nearest_ink_field"][judged["nearest_ink_field"]] += 1
+                    comparison["control"][judged[control]] += 1
+                    agreement = "same" if nearest_direction == control_direction else "opposite"
+                    comparison["direction_agreement"][agreement] += 1
+                elif nearest_direction:
+                    comparison["nearest_only"][judged["nearest_ink_field"]] += 1
+                elif control_direction:
+                    comparison["control_only"][judged[control]] += 1
+                else:
+                    comparison["both_abstained"]["count"] += 1
             details.append({"held": shape, "a": a, "b": b, "B_minus_A_in_1e-4": gaps[shape],
                             "direction_to_B": predictions})
         folds[shape] = {"nearest_ink_field": nearest, "counts": counts}
-    return folds, shared, details
+    return folds, paired, details
 
 
 def blind_limits(samples, ratios):
@@ -216,13 +241,15 @@ def main():
         )
     with pymupdf.open(stream=raw, filetype="pdf") as document:
         rows, printed_palettes, ratios = read_observations(document)
-        ink_fields = printed_ink_fields(document[39])
+        neighbors = {scale: nearest_ink_fields(printed_ink_fields(document[39], scale))
+                     for scale in (REFERENCE_PIXELS_PER_POINT, SENSITIVITY_PIXELS_PER_POINT)}
     palettes = printed_palettes
     if args.exclude_ambiguous_paints:
         palettes = [p for p in printed_palettes if AMBIGUOUS_PAIR_PAINTS.isdisjoint(p)]
     samples = {(a, b): {s: [rows[s, g, b][1] - rows[s, g, a][1] for g in GROUPS] for s in STUDY_SHAPES}
                for a, b in combinations(palettes, 2) if sum(x != y for x, y in zip(a, b)) == 1}
-    folds, common, details = audit(samples, ratios, ink_fields)
+    folds, paired, details = audit(samples, ratios, neighbors[REFERENCE_PIXELS_PER_POINT])
+    sensitivity_folds, sensitivity_paired, _ = audit(samples, ratios, neighbors[SENSITIVITY_PIXELS_PER_POINT])
     report = {
         "source_record": SOURCE_RECORD,
         "pdf_source": PDF_SOURCE,
@@ -240,7 +267,14 @@ def main():
         "single_slot_replacements": len(samples),
         "printed_fractions": ratios,
         "folds": folds,
-        "on_common_decisions": common,
+        "paired_decisions": paired,
+        "reference_pixels_per_pdf_point": REFERENCE_PIXELS_PER_POINT,
+        "ink_neighborhoods_by_pixels_per_pdf_point": neighbors,
+        "raster_sensitivity": {
+            "pixels_per_pdf_point": SENSITIVITY_PIXELS_PER_POINT,
+            "folds": sensitivity_folds,
+            "paired_decisions": sensitivity_paired,
+        },
         "shape_blind_bounds": blind_limits(samples, ratios),
     }
     if args.details:
