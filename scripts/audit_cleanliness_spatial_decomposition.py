@@ -1,8 +1,8 @@
 """Diagnose transfer of the frozen Fang field model without fitting new weights.
 
-Requires NumPy, Pillow and PyMuPDF. The only external file is the pinned Vos
-PDF already used by the historical experiments. Publication images are decoded
-in memory, never saved. Group-level diagnostics, not a population test.
+Requires NumPy, Pillow and PyMuPDF, plus the pinned Vos and You PDFs already
+used by the historical experiments. Publication images are decoded in memory,
+never saved. Group-level diagnostics, not a population test.
 """
 import argparse
 from collections import Counter
