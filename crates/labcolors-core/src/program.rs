@@ -2042,11 +2042,10 @@ impl DraftV1 {
     pub(crate) fn place(
         &mut self,
         placements: &[(u32, u32)],
-    ) -> Result<
-        Vec<crate::program_wire::ProgramPlacementInputV1>,
-        crate::program_wire::ProgramRuntimeErrorV1,
-    > {
-        self.inner.place(placements)
+        shared_emissions: &[(u32, u32, u32)],
+    ) -> Result<crate::program_wire::ProgramPlacementV1, crate::program_wire::ProgramRuntimeErrorV1>
+    {
+        self.inner.place(placements, shared_emissions)
     }
 
     pub(crate) fn compile(self) -> Result<OwnerV1, CompileErrorV1> {
@@ -2157,6 +2156,11 @@ impl OwnerV1 {
         self.compiled.accepts_field_coordinates(coordinate)
     }
 
+    pub(crate) fn shared_emission_relations(
+        &self,
+    ) -> Result<Vec<(u32, u32, u32)>, crate::program_wire::ProgramRuntimeErrorV1> {
+        self.compiled.shared_emission_relations()
+    }
     pub(crate) fn sampling_dependencies(&self, visit: impl FnMut(&[usize])) {
         self.compiled.sampling_dependencies(visit);
     }

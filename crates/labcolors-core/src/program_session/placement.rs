@@ -123,11 +123,60 @@ impl Projection<'_> {
     }
 }
 
+impl CompiledCoreProgramV1 {
+    /// Transparency can make different uses observe a single underlying material.
+    /// This identity depends only on immutable opacities in the admitted graph.
+    pub(crate) fn shared_emission_relations(&self) -> Result<Vec<(u32, u32, u32)>, Error> {
+        let epoch = &self.owner_generation;
+        let mut pairs = Vec::new();
+        let mut workspace = epoch
+            .graph
+            .new_workspace()
+            .map_err(|_| Error::ResourceExhausted)?;
+        let evaluated = epoch
+            .graph
+            .evaluate_admitted_into(&epoch.binding_template, &mut workspace)
+            .map_err(|_| Error::InternalInvariant)?;
+        for constraint in &epoch.constraints {
+            let CompiledProgramConstraintBodyV1::VisibleRelation {
+                reference,
+                candidates,
+                invocation: CompiledCoreRelationInvocationV1::PairSeparation(bounds),
+            } = &constraint.body
+            else {
+                continue;
+            };
+            if bounds.minimum() > 0. {
+                continue;
+            }
+            let [candidate] = candidates.as_ref() else {
+                return Err(Error::InternalInvariant);
+            };
+            let left = evaluated
+                .occurrence(reference.occurrence)
+                .ok_or(Error::InternalInvariant)?;
+            let right = evaluated
+                .occurrence(candidate.occurrence)
+                .ok_or(Error::InternalInvariant)?;
+            if left.same_emission(right) {
+                pairs.try_reserve(1).map_err(|_| Error::ResourceExhausted)?;
+                pairs.push((
+                    constraint.id.value(),
+                    reference.occurrence.value(),
+                    candidate.occurrence.value(),
+                ));
+            }
+        }
+        Ok(pairs)
+    }
+}
+
 impl CoreProgramDraftV1 {
     pub(crate) fn place(
         &mut self,
         placements: &[(u32, u32)],
-    ) -> Result<Vec<ProgramPlacementInputV1>, Error> {
+        shared_emissions: &[(u32, u32, u32)],
+    ) -> Result<crate::program_wire::ProgramPlacementV1, Error> {
         let program = &mut self.program;
         let syntax = Error::Compile;
         if placements.is_empty()
@@ -222,7 +271,7 @@ impl CoreProgramDraftV1 {
             let source_index = original
                 .binary_search(&SurfaceInputPortId::new(source))
                 .map_err(|_| syntax)?;
-            bindings.push(ProgramPlacementInputV1 { source_index, site });
+            bindings.push(ProgramPlacementInputV1::Surface { source_index, site });
         }
         if let Some(reference) = &mut program.reference_inputs {
             reference.sort_unstable_by_key(|&(id, _)| id);
@@ -237,10 +286,53 @@ impl CoreProgramDraftV1 {
         }
         program.observation_group.surface_input_ports =
             ports.into_iter().map(|(_, id)| id).collect();
+        for &(constraint, left, right) in shared_emissions {
+            let left = projection.sites.get(&left).copied().unwrap_or(0);
+            let right = projection.sites.get(&right).copied().unwrap_or(0);
+            if left == right {
+                continue;
+            }
+            let same_pixel = ProgramPlacementInputV1::SamePixel {
+                left: left.min(right),
+                right: left.max(right),
+            };
+            let slot = if let Some(slot) = bindings.iter().position(|&input| input == same_pixel) {
+                slot
+            } else {
+                let slot = bindings.len();
+                let port = SurfaceInputPortId::new(checked_index(slot)?);
+                bindings.push(same_pixel);
+                program.observation_group.surface_input_ports.push(port);
+                if let Some(reference) = &mut program.reference_inputs {
+                    reference.push((port, Srgb8::new([1; 3])));
+                }
+                projection.edges.push(Surface::Input {
+                    id: SurfaceId::new(checked_index(projection.edges.len())?),
+                    input: port,
+                });
+                slot
+            };
+            program
+                .placed_coincidences
+                .push((ConstraintId::new(constraint), slot));
+        }
+        let authored: Vec<_> = program
+            .occurrences
+            .iter()
+            .map(|o| {
+                let id = o.id.value();
+                (id, projection.sites.get(&id).copied().unwrap_or(0))
+            })
+            .collect();
         let (occurrences, surfaces) = (projection.occurrences, projection.edges);
         program.authored_surfaces = projection.authored_surfaces;
         program.occurrences = occurrences;
         program.surfaces = surfaces;
-        Ok(bindings)
+        Ok(crate::program_wire::ProgramPlacementV1 {
+            inputs: bindings,
+            source_count: original.len(),
+            occurrences: authored.into(),
+            groups: Vec::new(),
+        })
     }
 }

@@ -187,10 +187,15 @@ impl LocatedPixels {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Column {
+    Color { source: usize, site: usize },
+    Coincidence { left: usize, right: usize },
+}
 struct Cases<'a> {
     coverage: Arc<LocatedPixels>,
     inputs: &'a [ProgramPixelInputV1<'a>],
-    columns: Vec<(usize, usize)>,
+    columns: Vec<Column>,
 }
 impl SchemaOrderedScenarioSourceV1 for Cases<'_> {
     fn scenario_count(&self) -> usize {
@@ -203,8 +208,13 @@ impl SchemaOrderedScenarioSourceV1 for Cases<'_> {
         self.columns.len()
     }
     fn value(&self, row: usize, column: usize) -> Srgb8 {
-        let (source, site) = self.columns[column];
-        self.inputs[source].at(self.coverage.ordinal(row as u32, site))
+        let ordinal = |site| self.coverage.ordinal(row as u32, site);
+        match self.columns[column] {
+            Column::Color { source, site } => self.inputs[source].at(ordinal(site)),
+            Column::Coincidence { left, right } => {
+                Srgb8::new([u8::from(ordinal(left) == ordinal(right)); 3])
+            }
+        }
     }
 }
 
@@ -230,10 +240,9 @@ impl ProgramSessionV1 {
         }
         let mut by_site = BTreeMap::<u32, Vec<usize>>::new();
         for binding in &layout.inputs {
-            by_site
-                .entry(binding.site)
-                .or_default()
-                .push(binding.source_index);
+            if let ProgramPlacementInputV1::Surface { source_index, site } = *binding {
+                by_site.entry(site).or_default().push(source_index);
+            }
         }
         let mut offered = BTreeMap::new();
         for &(site, area) in areas {
@@ -272,10 +281,71 @@ impl ProgramSessionV1 {
             });
             uses.push((spans, slots));
         }
-        for members in axes.values() {
-            if members
-                .iter()
-                .all(|&i| uses[i].1.iter().all(|&slot| inputs[slot].plane().is_none()))
+        let index = |site| {
+            sites
+                .binary_search_by_key(&site, |d| d.site)
+                .map_err(|_| Error::InternalInvariant)
+        };
+        let mut columns = Vec::with_capacity(layout.inputs.len());
+        // Within an ordered axis, a single bit distinguishes a shared pixel.
+        // Across independent axes physical ordinals matter only when their
+        // footprints may actually intersect.
+        let mut paired = BTreeMap::<usize, Vec<(usize, usize)>>::new();
+        let mut addressed = HashSet::new();
+        for binding in &layout.inputs {
+            columns.push(match *binding {
+                ProgramPlacementInputV1::Surface { source_index, site } => Column::Color {
+                    source: source_index,
+                    site: index(site)?,
+                },
+                ProgramPlacementInputV1::SamePixel { left, right } => {
+                    let (left, right) = (index(left)?, index(right)?);
+                    let (a, b) = (sites[left].axis, sites[right].axis);
+                    let extent = |i: usize| {
+                        uses[i].0.iter().fold((u32::MAX, 0u32), |(lo, hi), span| {
+                            (lo.min(span.start), hi.max(span.end))
+                        })
+                    };
+                    let (l, r) = (extent(left), extent(right));
+                    if l.0 < r.1 && r.0 < l.1 {
+                        if a == b {
+                            let members = &axes[&a];
+                            let position = |i| {
+                                members
+                                    .binary_search(&i)
+                                    .map_err(|_| Error::InternalInvariant)
+                            };
+                            paired
+                                .entry(a)
+                                .or_default()
+                                .push((position(left)?, position(right)?));
+                        } else {
+                            addressed.extend([a, b]);
+                        }
+                    }
+                    Column::Coincidence { left, right }
+                }
+            });
+        }
+        for (&axis, members) in &axes {
+            let coincidences = paired.get(&axis).map(Vec::as_slice).unwrap_or(&[]);
+            if addressed.contains(&axis) {
+                for &i in members {
+                    let n = uses[i].0.iter().map(|span| span.len()).sum();
+                    sites[i]
+                        .first_pixels
+                        .try_reserve_exact(n)
+                        .map_err(|_| Error::ResourceExhausted)?;
+                    sites[i]
+                        .first_pixels
+                        .extend(uses[i].0.iter().cloned().flatten());
+                }
+                continue;
+            }
+            if coincidences.is_empty()
+                && members
+                    .iter()
+                    .all(|&i| uses[i].1.iter().all(|&slot| inputs[slot].plane().is_none()))
             {
                 for &i in members {
                     sites[i].first_pixels.push(uses[i].0[0].start);
@@ -324,6 +394,9 @@ impl ProgramSessionV1 {
                 if ordinals.len() != members.len() {
                     return Err(Error::FieldCorrelationRequired);
                 }
+                for &(a, b) in coincidences {
+                    colors.push(Srgb8::new([u8::from(ordinals[a] == ordinals[b]); 3]));
+                }
                 if seen.contains(colors.as_slice()) {
                     continue;
                 }
@@ -342,22 +415,19 @@ impl ProgramSessionV1 {
                 }
             }
         }
-        let index = |site| {
-            sites
-                .binary_search_by_key(&site, |d| d.site)
-                .map_err(|_| Error::InternalInvariant)
-        };
-        let mut columns = Vec::with_capacity(layout.inputs.len());
-        for binding in &layout.inputs {
-            columns.push((binding.source_index, index(binding.site)?));
-        }
         let mut segments = Vec::new();
         let mut start = 0u32;
         for group in &layout.groups {
             let mut count = 1u32;
             let mut axes = Vec::with_capacity(group.len());
             for &site in group {
-                axes.push((sites[index(site)?].axis, 0u32));
+                axes.push((
+                    sites[sites
+                        .binary_search_by_key(&site, |d| d.site)
+                        .map_err(|_| Error::InternalInvariant)?]
+                    .axis,
+                    0u32,
+                ));
             }
             axes.sort_unstable();
             axes.dedup();
@@ -402,11 +472,11 @@ impl ProgramSnapshotV1 {
         occurrence: u32,
     ) -> Option<ProgramPixelV1> {
         let coverage = self.located_pixels.as_ref()?;
-        let site = coverage
+        let index = coverage
             .occurrences
-            .iter()
-            .find_map(|&(id, site)| (id == occurrence).then_some(site))
-            .unwrap_or(0);
+            .binary_search_by_key(&occurrence, |&(id, _)| id)
+            .ok()?;
+        let site = coverage.occurrences[index].1;
         self.located_pixel_witness(violation, site)
     }
 

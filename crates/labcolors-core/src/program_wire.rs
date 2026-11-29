@@ -1952,16 +1952,16 @@ pub fn compile_color_program(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramR
 /// One source input in the coordinate space of an authored site. Slot 0 is the
 /// common site of occurrences with no explicitly assigned location.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ProgramPlacementInputV1 {
-    pub(crate) source_index: usize,
-    pub(crate) site: u32,
+pub(crate) enum ProgramPlacementInputV1 {
+    Surface { source_index: usize, site: u32 },
+    SamePixel { left: u32, right: u32 },
 }
 
-struct ProgramPlacementV1 {
-    inputs: Vec<ProgramPlacementInputV1>,
-    source_count: usize,
-    occurrences: std::sync::Arc<[(u32, u32)]>,
-    groups: Vec<Vec<u32>>,
+pub(crate) struct ProgramPlacementV1 {
+    pub(crate) inputs: Vec<ProgramPlacementInputV1>,
+    pub(crate) source_count: usize,
+    pub(crate) occurrences: std::sync::Arc<[(u32, u32)]>,
+    pub(crate) groups: Vec<Vec<u32>>,
 }
 
 /// Specialize occurrence backdrops for renderer-owned sampling sites.
@@ -1969,15 +1969,22 @@ struct ProgramPlacementV1 {
 /// retain their shared target. The ordinary owner has already validated the graph.
 fn compile_program_at_sites(
     bytes: &[u8],
-    source_count: usize,
+    original: &crate::program::OwnerV1,
     placements: &[(u32, u32)],
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
     let mut draft = decode_program_wire(bytes).map_err(|_| ProgramRuntimeErrorV1::Wire)?;
-    let inputs = draft.place(placements)?;
+    let mut placement = draft.place(placements, &original.shared_emission_relations()?)?;
+    let inputs = &placement.inputs;
     let mut compiled = compile_draft(Ok(draft))?;
     let mut groups = Vec::<Vec<u32>>::new();
     compiled.owner.sampling_dependencies(|indices| {
-        let mut sites: Vec<_> = indices.iter().map(|&slot| inputs[slot].site).collect();
+        let mut sites = Vec::new();
+        for &slot in indices {
+            match inputs[slot] {
+                ProgramPlacementInputV1::Surface { site, .. } => sites.push(site),
+                ProgramPlacementInputV1::SamePixel { left, right } => sites.extend([left, right]),
+            }
+        }
         sites.sort_unstable();
         sites.dedup();
         if !sites.is_empty() {
@@ -1998,12 +2005,8 @@ fn compile_program_at_sites(
             maximal.push(group);
         }
     }
-    compiled.placement = Some(std::sync::Arc::new(ProgramPlacementV1 {
-        inputs,
-        source_count,
-        occurrences: std::sync::Arc::from(placements),
-        groups: maximal,
-    }));
+    placement.groups = maximal;
+    compiled.placement = Some(std::sync::Arc::new(placement));
     Ok(compiled)
 }
 

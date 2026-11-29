@@ -163,3 +163,19 @@ test("renderer areas preserve independent and ordered pairs through material and
       {code: "color_foreign_reference"});
   } finally { program.dispose(); }
 });
+
+test("raw scene admission preserves the JS numeric domain before placement", async () => {
+  const {ColorPixelGrid, compileColorProgram} = await import("../pkg/labcolors.js");
+  const c = colors(), paper = c.surface("paper"), ink = c.fixed("ink", "#000000").on(paper);
+  const bytes = c.encode({ink}).bytes;
+  const grid = new ColorPixelGrid(0, 0, 2, 1);
+  const area = grid.rectangle(0, 0, 1, 1), inputs = grid.observation(new Uint8Array(3));
+  try {
+    for (const invalid of [-1, 0.5, undefined, 2 ** 32]) {
+      assert.throws(() => compileColorProgram(bytes, invalid), {code: "program_instantiate"});
+      assert.throws(() => inputs.place(invalid, area), {code: "program_update"});
+    }
+    assert.throws(() => grid.rectangle(0.5, 0, 1, 1), {code: "program_update"});
+    assert.throws(() => grid.points(new Float64Array([0, 0])), {code: "program_update"});
+  } finally { inputs.free(); area.free(); grid.free(); }
+});

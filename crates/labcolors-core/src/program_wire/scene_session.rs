@@ -155,11 +155,7 @@ impl ProgramSessionV1 {
             Arc::new(PhysicalFrame::capture(inputs, &placed)?)
         };
         if found.is_none() {
-            let owner = compile_program_at_sites(
-                &programs.bytes,
-                self.owner.surface_input_port_count(),
-                &shape,
-            )?;
+            let owner = compile_program_at_sites(&programs.bytes, &self.owner, &shape)?;
             programs.sessions[slot] =
                 Some((shape, Box::new(owner.instantiate(programs.stream_id)?)));
         }

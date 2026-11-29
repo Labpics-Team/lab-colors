@@ -1313,7 +1313,16 @@ impl ProgramSnapshot {
 }
 
 #[wasm_bindgen(js_name=compileColorProgram)]
-pub fn compile_color_program(bytes: &[u8], stream_id: u32) -> Result<ProgramRuntime, JsValue> {
+pub fn compile_color_program(
+    bytes: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
+) -> Result<ProgramRuntime, JsValue> {
+    let stream_id = checked_u32(stream_id).ok_or_else(|| {
+        to_program_js_error(
+            labcolors_core::program_wire::ProgramRuntimeErrorV1::Instantiate,
+            ProgramOperation::CompileProgramWire,
+        )
+    })?;
     labcolors_core::program_wire::compile_color_program(bytes)
         .and_then(|program| program.instantiate(stream_id))
         .map(|inner| ProgramRuntime { inner })

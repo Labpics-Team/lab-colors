@@ -263,3 +263,54 @@ fn hierarchy_compares_each_occurrence_to_its_actual_part_of_the_authored_surface
     assert_eq!(reduced.state(), ProgramSnapshotStateV1::Unsatisfied);
     Ok(())
 }
+
+#[test]
+fn a_transparent_child_shares_raster_uncertainty_only_where_it_repeats_the_same_material_pixel()
+-> Result<(), ProgramRuntimeErrorV1> {
+    let graph = AuthoredColorGraph {
+        roles: vec![role("layer", 0, true), role("child", 0, true)],
+        nodes: vec![
+            AuthoredColorNode::Input {
+                name: "paper".into(),
+                reference: None,
+            },
+            use_on(0, 0, 0.5),
+            use_on(1, 1, 0.),
+        ],
+        relations: vec![AuthoredColorRelation::Separate {
+            members: [1, 2],
+            minimum: 0.,
+            maximum: 0.15,
+        }],
+    };
+    let encoded = graph.encode(&[1, 2], false)?;
+    let [(_, layer), (_, child)] = encoded.occurrences[..] else {
+        panic!("two uses")
+    };
+    let mut session = compile_color_program(&encoded.bytes)?.instantiate(1)?;
+    let grid = Arc::new(ProgramPixelGridV1::new(0, 0, 3, 1)?);
+    let plane = grid.own_rgba8(
+        [0, 255, 255]
+            .into_iter()
+            .flat_map(|g| [g, g, g, 255])
+            .collect(),
+    )?;
+    let a = grid.points(&[0, 0, 1, 0])?;
+    let b = grid.points(&[0, 0, 2, 0])?;
+    let axis = a.correspondence();
+    let paired = [a.on_axis(&axis)?, b.on_axis(&axis)?];
+    let update = session
+        .prepare_placed_pixels(
+            1,
+            &grid,
+            &[plane.input()],
+            &[(layer, &paired[0]), (child, &paired[1])],
+        )?
+        .commit();
+    assert_eq!(update.state(), ProgramSnapshotStateV1::Ready);
+    let unpaired = session
+        .prepare_placed_pixels(2, &grid, &[plane.input()], &[(layer, &a), (child, &b)])?
+        .commit();
+    assert_eq!(unpaired.state(), ProgramSnapshotStateV1::Unsatisfied);
+    Ok(())
+}

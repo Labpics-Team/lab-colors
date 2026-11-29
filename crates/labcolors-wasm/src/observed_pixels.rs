@@ -11,6 +11,21 @@ use labcolors_core::program_wire::{
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
+fn invalid_pixels() -> JsValue {
+    to_program_js_error(
+        ProgramRuntimeErrorV1::Update,
+        ProgramOperation::UpdateObservedPixels,
+    )
+}
+
+fn signed_coordinate(value: JsValue) -> Result<i32, JsValue> {
+    let value = value
+        .as_f64()
+        .filter(|n| n.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n))
+        .ok_or_else(invalid_pixels)?;
+    Ok(value as i32)
+}
+
 // Keep typed arrays in JS until the allocation has succeeded. wasm-bindgen's
 // slice ABI calls its infallible allocator before entering the Rust function.
 fn copy_input<T: Default + Clone>(
@@ -45,9 +60,19 @@ pub struct ColorPixelGrid {
 #[wasm_bindgen]
 impl ColorPixelGrid {
     #[wasm_bindgen(constructor)]
-    pub fn new(x: i32, y: i32, width: u32, height: u32) -> Result<Self, JsValue> {
-        let grid = ProgramPixelGridV1::new(x, y, width, height)
-            .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))?;
+    pub fn new(
+        #[wasm_bindgen(unchecked_param_type = "number")] x: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] width: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] height: JsValue,
+    ) -> Result<Self, JsValue> {
+        let grid = ProgramPixelGridV1::new(
+            signed_coordinate(x)?,
+            signed_coordinate(y)?,
+            checked_u32(width).ok_or_else(invalid_pixels)?,
+            checked_u32(height).ok_or_else(invalid_pixels)?,
+        )
+        .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))?;
         Ok(Self {
             grid: Arc::new(grid),
         })
@@ -60,18 +85,26 @@ impl ColorPixelGrid {
 
     pub fn rectangle(
         &self,
-        x: i32,
-        y: i32,
-        width: u32,
-        height: u32,
+        #[wasm_bindgen(unchecked_param_type = "number")] x: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] width: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] height: JsValue,
     ) -> Result<ColorPixelArea, JsValue> {
         self.grid
-            .rectangle(x, y, width, height)
+            .rectangle(
+                signed_coordinate(x)?,
+                signed_coordinate(y)?,
+                checked_u32(width).ok_or_else(invalid_pixels)?,
+                checked_u32(height).ok_or_else(invalid_pixels)?,
+            )
             .map(|area| ColorPixelArea { area })
             .map_err(|error| to_program_js_error(error, ProgramOperation::UpdateObservedPixels))
     }
 
     pub fn points(&self, xy: &Int32Array) -> Result<ColorPixelArea, JsValue> {
+        if !xy.is_instance_of::<Int32Array>() {
+            return Err(invalid_pixels());
+        }
         let op = ProgramOperation::UpdateObservedPixels;
         let points = copy_input(xy.length(), op, |dst| xy.copy_to(dst))?;
         self.grid
@@ -136,15 +169,26 @@ pub struct RegisteredPixelInputs {
 #[wasm_bindgen]
 impl RegisteredPixelInputs {
     #[wasm_bindgen(js_name=place)]
-    pub fn place(&mut self, occurrence: u32, area: &ColorPixelArea) -> Result<(), JsValue> {
+    pub fn place(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] occurrence: JsValue,
+        area: &ColorPixelArea,
+    ) -> Result<(), JsValue> {
         self.bindings
-            .bind_area(occurrence, &area.area)
+            .bind_area(
+                checked_u32(occurrence).ok_or_else(invalid_pixels)?,
+                &area.area,
+            )
             .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))
     }
 
-    pub fn bind(&mut self, slot: u32, plane: &ColorPixelPlane) -> Result<(), JsValue> {
+    pub fn bind(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] slot: JsValue,
+        plane: &ColorPixelPlane,
+    ) -> Result<(), JsValue> {
         self.bindings
-            .bind(slot, &plane.plane)
+            .bind(checked_u32(slot).ok_or_else(invalid_pixels)?, &plane.plane)
             .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))
     }
 }

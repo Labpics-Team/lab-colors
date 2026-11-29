@@ -1217,6 +1217,7 @@ where
     reference_inputs: Option<Vec<(SurfaceInputPortId, Srgb8)>>,
     /// For a renderer projection, each backdrop still belongs to one authored surface.
     authored_surfaces: Vec<SurfaceId>,
+    placed_coincidences: Vec<(ConstraintId, usize)>,
     #[cfg(test)]
     computed_budget: Option<u64>,
     observation_group: ObservationGroup,
@@ -1259,6 +1260,7 @@ where
             assignment: None,
             reference_inputs: None,
             authored_surfaces: Vec::new(),
+            placed_coincidences: Vec::new(),
             #[cfg(test)]
             computed_budget: None,
             observation_group,
@@ -2014,6 +2016,7 @@ enum CompiledProgramConstraintBodyV1<Invocation> {
 }
 
 struct CompiledPointConstraint<Invocation> {
+    same_pixel_input: Option<usize>,
     id: ConstraintId,
     mode: CompiledConstraintModeV1,
     body: CompiledProgramConstraintBodyV1<Invocation>,
@@ -5677,7 +5680,14 @@ where
                             .assess(
                                 Srgb8::new(reference_pixel.visible()),
                                 Srgb8::new(candidate_pixel.visible()),
-                                reference_pixel.distance_radii(candidate_pixel),
+                                if constraint
+                                    .same_pixel_input
+                                    .is_some_and(|slot| values[slot].srgb8() == Srgb8::new([1; 3]))
+                                {
+                                    [0; 2]
+                                } else {
+                                    reference_pixel.distance_radii(candidate_pixel)
+                                },
                                 runtime.family_artifacts,
                             )
                             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
@@ -7430,6 +7440,10 @@ where
             }
         };
         compiled.push(CompiledPointConstraint {
+            same_pixel_input: program
+                .placed_coincidences
+                .iter()
+                .find_map(|&(id, slot)| (id == constraint.id).then_some(slot)),
             id: constraint.id,
             mode: constraint.mode,
             body,
