@@ -90,18 +90,18 @@ class PointSupportSurplusSourceBindingTests(unittest.TestCase):
             ),
             (
                 self.observation_path,
-                b"            Some((replaced, value)) if index == replaced => value,\n",
-                b"            Some((replaced, _)) if index == replaced => fixed,\n",
+                b"            FieldReplacement::One(replaced, value) if index == replaced => Some(value),\n",
+                b"            FieldReplacement::One(replaced, _) if index == replaced => self.fixed.get(index),\n",
             ),
             (
                 self.field_path,
-                b"            .get(row.checked_sub(field.case_offset)?)?\n",
-                b"            .first()?\n",
+                b"                &field.support[local].value,\n",
+                b"                &field.support[0].value,\n",
             ),
             (
                 self.gradient_path,
-                b"            nominal: self.segment.at(region.representative()),\n",
-                b"            nominal: self.segment.at(SegmentCoordinate::ZERO),\n",
+                b"            nominal: segment.at(region.representative()),\n",
+                b"            nominal: segment.at(SegmentCoordinate::ZERO),\n",
             ),
             (
                 self.session_path,

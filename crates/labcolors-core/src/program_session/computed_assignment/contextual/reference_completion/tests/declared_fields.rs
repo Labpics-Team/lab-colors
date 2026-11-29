@@ -637,3 +637,64 @@ fn complete_marginal_scan_rejects_an_infeasible_interior_case() -> Result<(), St
     assert_eq!(result.emitted(), expected.emitted());
     Ok(())
 }
+
+#[test]
+fn shared_coordinate_preserves_cross_input_tones_on_the_actual_material() -> Result<(), String> {
+    let mut declaration = field_program(true, true)?;
+    let TargetIntentV1::Computed(use_one) = &mut declaration.targets[0].intent else {
+        return Err("fixture's first target must adapt".into());
+    };
+    use_one
+        .intent
+        .as_mut()
+        .ok_or("fixture has a color-use intent")?
+        .tone = Some(ToneCurveV1::new(12, vec![[0.0, 0.5], [1.0, 0.25]]).map_err(fixture_error)?);
+    let (owner, mut modeled) = fixture_session(declaration, 64)?;
+    let colors = [[240; 3], [241; 3], [250; 3], [249; 3]].concat();
+    let joint = ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
+        &[0; 6],
+        &[0, 1],
+        &[0, 0],
+        &[0, 2, 4],
+        &[0.0, 1.0, 0.0, 1.0],
+        &colors,
+    )
+    .map_err(fixture_error)?;
+    modeled
+        .prepare_schema_ordered_field(Revision::new(1), &joint)
+        .map_err(fixture_error)?
+        .commit();
+    let mut finite = owner
+        .instantiate(ObservationStreamId::new(8))
+        .map_err(fixture_error)?;
+    let cases = [[240, 250], [241, 250], [241, 249]].map(|pair| pair.map(|v| Srgb8::new([v; 3])));
+    commit_cartesian(&mut finite, &cases)?;
+    let compare = |session: &Session<_>| -> Result<_, String> {
+        let mut prepared = owner
+            .prepare_reference_completion(session)
+            .map_err(fixture_error)?;
+        let anchor = [point([66.0; 3]), point([82.0; 3]), point([52.0; 3])];
+        let proposal = [point([64.25; 3]), point([80.25; 3]), point([50.25; 3])];
+        let realized = prepared
+            .realize(&anchor, &proposal, 64)
+            .map_err(fixture_error)?;
+        let mut metric = Vec::new();
+        for row in &realized.point_evidence().0.preferences {
+            if row.target == TargetId::new(10) {
+                let inputs = realized
+                    .observation()
+                    .physical_values(row.case)
+                    .ok_or("physical context")?;
+                metric.push((
+                    [inputs[0].srgb8().bytes(), inputs[1].srgb8().bytes()],
+                    row.preferred,
+                ));
+            }
+        }
+        metric.sort_by_key(|r| r.0);
+        assert_eq!(metric.len(), 3);
+        Ok((realized.emitted().map(<[_]>::to_vec), metric))
+    };
+    assert_eq!(compare(&modeled)?, compare(&finite)?);
+    Ok(())
+}

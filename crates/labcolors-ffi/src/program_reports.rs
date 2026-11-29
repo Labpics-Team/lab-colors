@@ -2,7 +2,7 @@
 
 use labcolors_core::program_wire as core;
 
-use crate::LabColorsError;
+use crate::{LabColorsError, program::storage};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ProgramFieldWitness {
@@ -45,6 +45,13 @@ pub struct ProgramGradientAssessment {
     pub rendering: String,
     pub region_count: u64,
     pub witnesses: Vec<ProgramGradientWitness>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProgramCoordinateFieldAssessment {
+    pub coordinate_input_index: u32,
+    pub case_offset: u64,
+    pub field: ProgramGradientAssessment,
 }
 
 fn local_witness(witness: core::ProgramFieldWitnessV1) -> ProgramFieldWitness {
@@ -121,6 +128,22 @@ pub(crate) fn field_assessment(
         region_count: u32::try_from(field.region_count()).map_err(internal)?,
         witnesses,
     })
+}
+
+pub(crate) fn coordinate_field_assessments(
+    fields: &[core::ProgramFieldAssessmentV1],
+) -> Result<Vec<ProgramCoordinateFieldAssessment>, LabColorsError> {
+    let operation = "coordinateFieldAssessments";
+    let mut assessments = storage(fields.len(), operation)?;
+    for field in fields {
+        assessments.push(ProgramCoordinateFieldAssessment {
+            coordinate_input_index: u32::try_from(field.coordinate_input_index())
+                .map_err(|_| LabColorsError::new("program_internal", operation))?,
+            case_offset: field.case_offset() as u64,
+            field: gradient_assessment(field)?,
+        });
+    }
+    Ok(assessments)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -622,14 +645,6 @@ pub struct ProgramDiagnostics {
     pub search_visited: u64,
     pub search_budget: u64,
     pub witness: Option<ProgramAttemptWitness>,
-}
-
-fn storage<T>(length: usize, operation: &str) -> Result<Vec<T>, LabColorsError> {
-    let mut output = Vec::new();
-    output
-        .try_reserve_exact(length)
-        .map_err(|_| LabColorsError::new("program_resource_exhausted", operation))?;
-    Ok(output)
 }
 
 fn copy_slice<T: Copy>(source: &[T], operation: &str) -> Result<Vec<T>, LabColorsError> {

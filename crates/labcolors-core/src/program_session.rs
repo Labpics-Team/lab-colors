@@ -2430,10 +2430,13 @@ where
         self.owner_generation.target_selection.release_identity()
     }
 
-    pub(crate) fn accepts_independent_fields(&self, inputs: &[u32]) -> bool {
+    pub(crate) fn accepts_field_coordinates(
+        &self,
+        coordinate: impl Fn(usize) -> Option<usize>,
+    ) -> bool {
         match &self.owner_generation.target_selection {
             CompiledTargetSelectionV1::Computed(selection) => {
-                selection.accepts_independent_fields(inputs)
+                selection.accepts_field_coordinates(coordinate)
             }
             _ => false,
         }

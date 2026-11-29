@@ -33,6 +33,8 @@ export type AuthoredColor = string | readonly [number, number, number];
 /** Один непрозрачный encoded-sRGB сегмент на всей нормированной области t ∈ [0, 1]. */
 export interface ColorAffineSrgb8Field {
   readonly kind: "affine-srgb8";
+  /** Fields with the same name share one normalized coordinate in this observation. */
+  readonly coordinate?: string;
   readonly from: AuthoredColor;
   readonly to: AuthoredColor;
 }
@@ -40,6 +42,7 @@ export interface ColorAffineSrgb8Field {
 /** Неизменяемая копия декларации, а не выбранный представитель поля. */
 export interface ResolvedColorAffineSrgb8Field {
   readonly kind: "affine-srgb8";
+  readonly coordinate?: string;
   readonly from: readonly [number, number, number];
   readonly to: readonly [number, number, number];
 }
@@ -47,11 +50,14 @@ export interface ResolvedColorAffineSrgb8Field {
 /** Opaque stops with strictly increasing positions, starting at 0 and ending at 1. */
 export interface ColorLinearSrgb8Field {
   readonly kind: "linear-srgb8";
+  /** Fields sharing a coordinate use the same stop positions. */
+  readonly coordinate?: string;
   readonly stops: readonly Readonly<{at: number; color: AuthoredColor}>[];
 }
 
 export interface ResolvedColorLinearSrgb8Field {
   readonly kind: "linear-srgb8";
+  readonly coordinate?: string;
   readonly stops: readonly Readonly<{at: number; color: readonly [number, number, number]}>[];
 }
 
@@ -68,7 +74,8 @@ export interface ColorFieldWitness {
 
 export interface ColorFieldAssessment {
   readonly input: string;
-  /** First global marginal case occupied by this independent field. */
+  readonly coordinate?: string;
+  /** First global case for this coordinate. Members of a group share this offset. */
   readonly caseOffset: number;
   readonly sourceModel: "opaque-affine-encoded-srgb8-half-up-v1" | "opaque-piecewise-affine-encoded-srgb8-half-up-v1";
   readonly domain: "whole-field";
@@ -82,7 +89,7 @@ export interface ColorFieldAssessment {
 export type ColorFieldModelScope<Model extends "complete" | "violated" | "incomplete"> = Readonly<{
   readonly scope: "nominal-model";
   readonly coverage: Readonly<{
-    readonly sourceModel: ColorFieldAssessment["sourceModel"] | "independent-opaque-srgb8-fields-v1";
+    readonly sourceModel: ColorFieldAssessment["sourceModel"] | "independent-opaque-srgb8-fields-v1" | "coordinate-opaque-srgb8-fields-v1";
     readonly model: Model;
     readonly rendering: "unknown";
   }>;
@@ -175,6 +182,16 @@ export interface ResolvedColor {
   readonly css: string;
 }
 
+type NamedFieldWitness = Readonly<ColorFieldWitness & { input: string }>;
+type FieldDiagnostic = Readonly<{
+  fieldWitness?: NamedFieldWitness;
+  fieldWitnesses?: never;
+}> | Readonly<{
+  fieldWitness?: never;
+  /** Input colors at one shared coordinate in the failing case. */
+  fieldWitnesses: readonly NamedFieldWitness[];
+}>;
+
 export type ColorDiagnostic =
   | Readonly<{
       kind: "relation";
@@ -183,7 +200,6 @@ export type ColorDiagnostic =
       stronger: AuthoredUse;
       weaker: AuthoredUse;
       caseIndex: number;
-      readonly fieldWitness?: Readonly<ColorFieldWitness & { input: string }>;
       /** CRstrong / CRweak на общем фоне; сравнение выполняется по этим значениям. */
       requiredRatio: number;
       actualRatio: number;
@@ -192,7 +208,7 @@ export type ColorDiagnostic =
       actualGap: number;
       strongerPolarity: "darker" | "equal" | "lighter";
       weakerPolarity: "darker" | "equal" | "lighter";
-    }>
+    } & FieldDiagnostic>
   | Readonly<{
       kind: "relation";
       requirement: "visible-pair-separation";
@@ -201,8 +217,7 @@ export type ColorDiagnostic =
       right: AuthoredUse;
       range: readonly [number, number];
       caseIndex: number;
-      readonly fieldWitness?: Readonly<ColorFieldWitness & { input: string }>;
-    }>
+    } & FieldDiagnostic>
   | Readonly<{
       kind: "requirement";
       role: string;
@@ -212,11 +227,10 @@ export type ColorDiagnostic =
       /** Проверенный нарушивший кандидат; это не минимальное конфликтное множество. */
       evidence: "candidate-witness";
       caseIndex?: number;
-      readonly fieldWitness?: Readonly<ColorFieldWitness & { input: string }>;
       actual?: readonly [number, number, number];
       distanceSquared?: number;
       maximumDistance?: number;
-    }>
+    } & FieldDiagnostic>
   | Readonly<{ kind: "search-limit"; visited: bigint; budget: bigint }>
   | Readonly<{ kind: "unknown-input"; input: string }>
   | Readonly<{ kind: "stale-context"; revision: bigint }>;
@@ -268,7 +282,7 @@ export type ColorViewUpdate<Name extends string = string, State extends Displaya
   | Readonly<{ state: "committed"; frame: InstalledColorFrame<Name, State> }>
   | Readonly<{ state: "rejected"; proposed: UnresolvedColorFrame | ModeledColorFrame<Name> }>;
 
-/** Несколько полей допустимы, когда каждая выбираемая компонента и каждое обязательное условие зависят максимум от одного поля. */
+/** Каждая выбираемая компонента и каждое условие могут читать несколько полей на одной координате с общими позициями остановок. */
 export type ColorContext = Readonly<Record<string, AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | null | undefined>>;
 
 export interface ColorAttachOptions {
