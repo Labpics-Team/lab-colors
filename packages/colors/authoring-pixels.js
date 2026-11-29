@@ -1,7 +1,8 @@
 import { authoringError } from "./authoring.js";
+import * as wasm from "./pkg/labcolors.js";
+import { borrowForAcceptance, programIngressError, withRuntimeOperation } from "./program-transaction.js";
 
 const observations = new WeakMap();
-const capturedBytes = new WeakSet();
 const typedArray = Object.getPrototypeOf(Uint8Array.prototype);
 const typedGetter = key => Object.getOwnPropertyDescriptor(typedArray, key).get;
 const tagOf = typedGetter(Symbol.toStringTag);
@@ -34,14 +35,15 @@ function readSurface(source, region) {
     }
   }
   try {
-    // One captured surface is immutable, including when the renderer later reuses its ImageData.
     Reflect.apply(arrayBufferLength, Reflect.apply(bufferOf, data, []), []);
     if (Reflect.apply(lengthOf, data, []) !== region.width * region.height * 4) invalid(path, "RGBA8 buffer has the wrong length");
-    return new Uint8Array(data);
   } catch (error) {
     if (error?.code === "color_invalid_context") throw error;
     invalid(path, "expected a readable, unshared RGBA8 buffer");
   }
+  // The renderer may reuse its ImageData before the program or WASM runtime is ready.
+  try { return new Uint8Array(data); }
+  catch { throw programIngressError("updateObservedPixels", "program_resource_exhausted"); }
 }
 
 export function pixelGrid(options) {
@@ -59,12 +61,22 @@ export function pixelGrid(options) {
     invalid("pixelGrid", "expected a nonempty addressable device-pixel rectangle");
   }
   const region = Object.freeze({x, y, width, height});
+  let registered;
+  // A surface may be declared before async WASM initialization by colors().compile().
+  const storage = () => registered ??= new wasm.RegisteredPixelGrid(x, y, width, height);
   return Object.freeze({
     region,
     surface(source) {
-      const rgba = readSurface(source, region);
+      let rgba = readSurface(source, region);
+      let plane;
       const surface = Object.freeze({kind: "observed-pixels", region});
-      observations.set(surface, {region, rgba});
+      observations.set(surface, {region, storage, bind(inputs, slot) {
+        if (!plane) {
+          plane = storage().capture(rgba);
+          rgba = undefined;
+        }
+        inputs.bind(slot, plane);
+      }});
       return surface;
     },
   });
@@ -74,30 +86,21 @@ export function pixelObservation(value) {
   return observations.get(value);
 }
 
-export function ownsPixelBytes(bytes) {
-  return capturedBytes.has(bytes);
-}
-
 export function updateObservedPixels(runtime, revision, context, accept) {
-  const {pixels, rgb} = context, {x, y, width, height} = pixels[0].region;
-  const slots = Uint32Array.from(pixels, plane => plane.inputIndex);
-  let rgba = pixels[0].rgba;
-  if (pixels.length > 1) {
-    const planeBytes = rgba.length;
-    rgba = new Uint8Array(planeBytes * pixels.length);
-    for (const [index, plane] of pixels.entries()) rgba.set(plane.rgba, index * planeBytes);
-  }
-  const bounds = new Float64Array([x, y, width, height]);
-  capturedBytes.add(rgba);
+  const {pixels, rgb} = context;
+  let inputs;
   try {
-    return accept === undefined ? runtime.updateObservedPixels(revision, bounds, rgb, slots, rgba)
-      : runtime.updateObservedPixelsWith(revision, bounds, rgb, slots, rgba, accept);
+    inputs = pixels[0].storage().observation(rgb);
+    for (const pixel of pixels) pixel.bind(inputs, pixel.inputIndex);
+    const operation = accept === undefined ? "updateObservedPixels" : "updateObservedPixelsWith";
+    return withRuntimeOperation(runtime, operation, () =>
+      inputs.update(runtime, revision, accept === undefined ? undefined : borrowForAcceptance(accept)));
   } catch (error) {
     if (error?.code === "program_update" && (error.operation === "updateObservedPixels" || error.operation === "updateObservedPixelsWith")) {
       invalid("context", "expected opaque registered sRGB RGBA8 planes");
     }
     throw error;
-  } finally { capturedBytes.delete(rgba); }
+  } finally { inputs?.free(); }
 }
 
 export function observedPixelScope(snapshot, pixels) {

@@ -29,6 +29,16 @@ fn copy_input<T: Default + Clone>(
     Ok(values)
 }
 
+fn capture_plane(
+    grid: &Arc<ProgramPixelGridV1>,
+    rgba: &Uint8Array,
+    operation: ProgramOperation,
+) -> Result<ProgramPixelPlaneV1, JsValue> {
+    let bytes = copy_input(rgba.length(), operation, |dst| rgba.copy_to(dst))?;
+    grid.own_rgba8(bytes)
+        .map_err(|e| to_program_js_error(e, operation))
+}
+
 #[wasm_bindgen]
 pub struct RegisteredPixelGrid {
     grid: Arc<ProgramPixelGridV1>,
@@ -46,12 +56,7 @@ impl RegisteredPixelGrid {
     }
 
     pub fn capture(&self, rgba: &Uint8Array) -> Result<RegisteredPixelPlane, JsValue> {
-        let operation = ProgramOperation::UpdateObservedPixels;
-        let bytes = copy_input(rgba.length(), operation, |dst| rgba.copy_to(dst))?;
-        let plane = self
-            .grid
-            .own_rgba8(bytes)
-            .map_err(|e| to_program_js_error(e, operation))?;
+        let plane = capture_plane(&self.grid, rgba, ProgramOperation::UpdateObservedPixels)?;
         Ok(RegisteredPixelPlane {
             plane: Rc::new(plane),
         })
@@ -160,43 +165,59 @@ fn prepare<'a>(
     let slots = copy_input(plane_slots.length(), operation, |dst| {
         plane_slots.copy_to(dst)
     })?;
-    let pixels = copy_input(rgba.length(), operation, |dst| rgba.copy_to(dst))?;
+    let plane_bytes = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(invalid)?;
+    if plane_slots.length().checked_mul(plane_bytes) != Some(rgba.length()) {
+        return Err(invalid());
+    }
+    let grid = Arc::new(grid);
+    let mut planes = Vec::new();
+    planes
+        .try_reserve_exact(slots.len())
+        .map_err(|_| to_program_js_error(ProgramRuntimeErrorV1::ResourceExhausted, operation))?;
+    for i in 0..plane_slots.length() {
+        let start = i * plane_bytes;
+        planes.push(capture_plane(
+            &grid,
+            &rgba.subarray(start, start + plane_bytes),
+            operation,
+        )?);
+    }
     session
-        .prepare_packed_observed_pixels(revision, &grid, &colors, &slots, &pixels)
+        .prepare_observed_pixel_planes(revision, &grid, &colors, &slots, &planes)
         .map_err(|e| to_program_js_error(e, operation))
 }
 
 #[wasm_bindgen]
-impl ProgramRuntime {
-    #[wasm_bindgen(js_name = updateRegisteredPixels)]
-    pub fn update_registered_pixels(
-        &mut self,
+impl RegisteredPixelInputs {
+    #[wasm_bindgen(unchecked_return_type = "ProgramSnapshot | undefined")]
+    pub fn update(
+        &self,
+        runtime: &mut ProgramRuntime,
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
-        inputs: &RegisteredPixelInputs,
-    ) -> Result<ProgramSnapshot, JsValue> {
-        Ok(ProgramSnapshot {
-            inner: inputs
-                .prepare(
-                    &mut self.inner,
-                    revision,
-                    ProgramOperation::UpdateObservedPixels,
-                )?
-                .commit(),
-        })
-    }
-
-    #[wasm_bindgen(js_name = updateRegisteredPixelsWith, unchecked_return_type = "ProgramSnapshot | undefined")]
-    pub fn update_registered_pixels_with(
-        &mut self,
-        #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
-        inputs: &RegisteredPixelInputs,
-        #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
-        accept: &js_sys::Function,
+        accept: Option<js_sys::Function>,
     ) -> Result<JsValue, JsValue> {
-        let op = ProgramOperation::UpdateObservedPixelsWith;
-        accept_program_update(inputs.prepare(&mut self.inner, revision, op)?, accept, op)
+        if let Some(accept) = accept {
+            let op = ProgramOperation::UpdateObservedPixelsWith;
+            accept_program_update(self.prepare(&mut runtime.inner, revision, op)?, &accept, op)
+        } else {
+            let prepared = self.prepare(
+                &mut runtime.inner,
+                revision,
+                ProgramOperation::UpdateObservedPixels,
+            )?;
+            Ok(ProgramSnapshot {
+                inner: prepared.commit(),
+            }
+            .into())
+        }
     }
+}
 
+#[wasm_bindgen]
+impl ProgramRuntime {
     /// One rectangular device region `[x,y,width,height]`, sorted schema slots and contiguous RGBA8 planes.
     #[wasm_bindgen(js_name = updateObservedPixels)]
     pub fn update_observed_pixels(

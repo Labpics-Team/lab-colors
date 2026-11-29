@@ -4,7 +4,7 @@
 // Retired recipe engines remain absent.
 
 export { colors, ColorAuthoringError, pixelGrid } from "./authoring.js";
-import { ownsPixelBytes } from "./authoring-pixels.js";
+import { borrowForAcceptance, checkSnapshotFree, programIngressError, withRuntimeOperation } from "./program-transaction.js";
 
 import initWasm, {
   initSync as initWasmSync,
@@ -167,13 +167,6 @@ export function decodeCertificateEnvelope(bytes) {
   ));
 }
 
-function programIngressError(operation, code) {
-  const error = new Error("Program input was refused");
-  error.operation = operation;
-  error.code = code;
-  return error;
-}
-
 function copyProgramInput(value, storage, operation, code, requiredLength, inspected) {
   const resource = operation === "attachmentUpdateObserved" || operation === "materializationAuthority"
     ? "program_attachment_resource_exhausted" : "program_resource_exhausted";
@@ -242,26 +235,6 @@ export function compileProgramWire(bytes, streamId) {
   ), streamId);
 }
 
-const busyRuntimes = new WeakSet();
-const borrowedSnapshots = new WeakSet();
-
-function runtimeBusyError(operation) {
-  const error = new Error("Program transaction is already in progress");
-  error.code = "program_busy";
-  error.operation = operation;
-  return error;
-}
-
-function withRuntimeOperation(runtime, operation, callback) {
-  if (busyRuntimes.has(runtime)) throw runtimeBusyError(operation);
-  busyRuntimes.add(runtime);
-  try {
-    return callback();
-  } finally {
-    busyRuntimes.delete(runtime);
-  }
-}
-
 const independentGradientBuffers = [byteStorage, scenarioStorage, scenarioStorage, positionStorage, byteStorage];
 const coordinateGradientBuffers = [byteStorage, scenarioStorage, scenarioStorage, scenarioStorage, positionStorage, byteStorage];
 const pixelBuffers = [positionStorage, byteStorage, scenarioStorage, byteStorage];
@@ -298,23 +271,10 @@ for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredFie
       const buffers = fieldUpdateBuffers.get(method);
       if (buffers !== undefined) {
         for (const [ordinal, storage] of buffers.entries()) {
-          // The authoring layer privately captured these exact fixed RGBA bytes.
-          // wasm-bindgen copies them into linear memory during this synchronous call.
-          if (buffers === pixelBuffers && ordinal === 3 && ownsPixelBytes(args[4])) continue;
           args[ordinal + 1] = copyProgramInput(args[ordinal + 1], storage, operation, "program_update");
         }
       }
-      if (acceptIndex !== undefined) {
-        const accept = args[acceptIndex];
-        args[acceptIndex] = snapshot => {
-          borrowedSnapshots.add(snapshot);
-          try {
-            return accept(snapshot);
-          } finally {
-            borrowedSnapshots.delete(snapshot);
-          }
-        };
-      }
+      if (acceptIndex !== undefined) args[acceptIndex] = borrowForAcceptance(args[acceptIndex]);
       return original.apply(this, args);
     });
   };
@@ -322,7 +282,7 @@ for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredFie
 
 const snapshotFree = ProgramSnapshot.prototype.free;
 ProgramSnapshot.prototype.free = function guardedSnapshotFree(...args) {
-  if (borrowedSnapshots.has(this)) throw runtimeBusyError("snapshotFree");
+  checkSnapshotFree(this);
   return snapshotFree.apply(this, args);
 };
 if (Symbol.dispose) {
