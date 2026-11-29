@@ -9,6 +9,41 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testPlacedUsesRetainTheirOwnCoordinatesOnARejectedFrame() throws {
+        let c = colors()
+        let paper = try c.surface(name: "paper")
+        let clear = try c.fixed(name: "clear", anchor: ProgramRgb8(red: 0, green: 0, blue: 0))
+        let left = try clear.on(surface: paper, opacity: 0)
+        let right = try clear.on(surface: paper, opacity: 0)
+        try c.separate(left: left, right: right, minimum: 0.5, maximum: 2)
+        let program = try c.compile(outputs: [left, right])
+        let grid = try ColorPixelGrid(x: 3, y: -2, width: 4, height: 1)
+        let capture = try grid.rgba8(bytes: Data([UInt8(0), 255, 0, 255].flatMap { [$0,$0,$0,255] }))
+        let a = try grid.mask(bytes: Data([255, 255, 0, 0]))
+        let axis = a.correspondence()
+        let first = try left.at(area: a.onAxis(axis: axis))
+        let reversed = try grid.points(points: [ColorDevicePixel(x: 6,y: -2), ColorDevicePixel(x: 5,y: -2)])
+        let good = try grid.scene(planes: ["paper": capture], placements: [first, right.at(area: reversed.onAxis(axis: axis))])
+        let accepted = try program.resolveScene(scene: good)
+        XCTAssertEqual(accepted.state(), "ready")
+        let same = try grid.rectangle(x: 5, y: -2, width: 2, height: 1).onAxis(axis: axis)
+        let bad = try grid.scene(planes: ["paper": capture], placements: [first, right.at(area: same)])
+        let rejected = try program.resolveSceneWith(scene: bad, host: UnexpectedColorInstall())
+        XCTAssertFalse(rejected.accepted)
+        let violations = try rejected.frame.placedPixelViolations(application: right)
+        XCTAssertFalse(violations.isEmpty)
+        for violation in violations {
+            let p = try XCTUnwrap(violation.pixels.first { $0.application.sameAs(other: left) }).pixel
+            let q = try XCTUnwrap(violation.pixels.first { $0.application.sameAs(other: right) }).pixel
+            XCTAssertTrue((3...4).contains(p.x))
+            XCTAssertEqual(p.y, -2)
+            XCTAssertEqual(q, ColorDevicePixel(x: p.x + 2, y: -2))
+        }
+        XCTAssertEqual(accepted.locatedPixelRegion()?.origin, ColorDevicePixel(x: 3, y: -2))
+        XCTAssertNotNil(try accepted.paint(application: left))
+        XCTAssertEqual(try program.resolveScene(scene: good).snapshot().revision(), 2)
+    }
+
     func testRegisteredPixelsSelectOnTheSameDeviceSample() throws {
         func rgba(_ values: [UInt8]) -> Data { Data(values.flatMap { [$0, $0, $0, 255] }) }
         let c = colors()

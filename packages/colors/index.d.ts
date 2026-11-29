@@ -9,7 +9,7 @@ export type {
   ColorContext, ColorAttachOptions, ColorViewUpdate, ColorViewReplacement, ColorView, ColorProgram, ColorSystem, EncodedColorSystem,
   ColorSystemOptions, ColorCleanlinessAssessment, ColorReferenceSelection, ColorSelectionComponent, ColorRasterResult, ColorRasterReference,
   ColorAffineSrgb8Field, ResolvedColorAffineSrgb8Field, ColorLinearSrgb8Field, ResolvedColorLinearSrgb8Field, ResolvedColorContext,
-  ColorPixelGrid, ColorPixelSurface, ColorPixelRegion, ObservedPixelColorFrame,
+  ColorPixelGrid, ColorPixelArea, ColorPixelSurface, ColorPixelRegion, ObservedPixelColorFrame,
   ColorGradientEvent, ColorGradientRegion, ColorFieldWitness, ColorFieldAssessment, ColorFieldModelScope, ModeledColorFrame,
 } from "./authoring.js";
 

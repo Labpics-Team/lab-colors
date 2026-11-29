@@ -13,6 +13,7 @@ mod terminal_projection;
 
 use std::cell::{Cell, RefCell};
 
+use labcolors_core::program_wire as core_wire;
 use wasm_bindgen::prelude::*;
 
 use crate::error::BindingError;
@@ -1312,21 +1313,43 @@ impl ProgramSnapshot {
     }
 }
 
+pub fn compile_color_program(bytes: &[u8], stream_id: JsValue) -> Result<ProgramRuntime, JsValue> {
+    compile_runtime(stream_id, || core_wire::compile_color_program(bytes))
+}
+
+// wasm-bindgen owns the transferred buffer. Rust callers above can borrow one.
+mod color_program_ingress {
+    use super::*;
+
+    #[wasm_bindgen(js_name = compileColorProgram)]
+    pub fn compile_color_program(
+        bytes: Vec<u8>,
+        #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
+    ) -> Result<ProgramRuntime, JsValue> {
+        compile_runtime(stream_id, || core_wire::compile_color_program_owned(bytes))
+    }
+}
+
 /// Компилирует canonical Program wire bytes и создаёт одну runtime Session.
 #[wasm_bindgen(js_name = compileProgramWire)]
 pub fn compile_program_wire(
     bytes: &[u8],
     #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
 ) -> Result<ProgramRuntime, JsValue> {
+    compile_runtime(stream_id, || core_wire::compile_program_wire(bytes))
+}
+
+fn compile_runtime(
+    stream_id: JsValue,
+    compile: impl FnOnce() -> Result<core_wire::CompiledProgramV1, core_wire::ProgramRuntimeErrorV1>,
+) -> Result<ProgramRuntime, JsValue> {
     use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
     let stream_id = checked_u32(stream_id)
         .ok_or_else(|| to_program_js_error(E::Instantiate, ProgramOperation::CompileProgramWire))?;
-    let compiled = labcolors_core::program_wire::compile_program_wire(bytes)
-        .map_err(|error| to_program_js_error(error, ProgramOperation::CompileProgramWire))?;
-    let session = compiled
-        .instantiate(stream_id)
-        .map_err(|error| to_program_js_error(error, ProgramOperation::CompileProgramWire))?;
-    Ok(ProgramRuntime { inner: session })
+    compile()
+        .and_then(|program| program.instantiate(stream_id))
+        .map(|inner| ProgramRuntime { inner })
+        .map_err(|e| to_program_js_error(e, ProgramOperation::CompileProgramWire))
 }
 
 #[wasm_bindgen]

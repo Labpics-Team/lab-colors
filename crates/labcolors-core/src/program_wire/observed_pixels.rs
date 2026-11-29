@@ -15,6 +15,7 @@ pub use crate::observation::pixels::{
 pub struct ProgramPixelBindingsV1 {
     grid: std::sync::Arc<ProgramPixelGridV1>,
     values: Vec<BoundPixelInput>,
+    areas: Vec<(u32, super::ProgramPixelAreaV1)>,
 }
 
 enum BoundPixelInput {
@@ -37,7 +38,11 @@ impl ProgramPixelBindingsV1 {
             .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
         values
             .extend(colors.map(|rgb| BoundPixelInput::Solid(Srgb8::new([rgb[0], rgb[1], rgb[2]]))));
-        Ok(Self { grid, values })
+        Ok(Self {
+            grid,
+            values,
+            areas: Vec::new(),
+        })
     }
 
     pub fn bind(
@@ -56,6 +61,24 @@ impl ProgramPixelBindingsV1 {
         Ok(())
     }
 
+    pub fn bind_area(
+        &mut self,
+        occurrence: u32,
+        area: &super::ProgramPixelAreaV1,
+    ) -> Result<(), ProgramRuntimeErrorV1> {
+        if !std::ptr::eq(&*self.grid, area.grid()) {
+            return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
+        }
+        if self.areas.iter().any(|(id, _)| *id == occurrence) {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        self.areas
+            .try_reserve(1)
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        self.areas.push((occurrence, area.clone()));
+        Ok(())
+    }
+
     pub fn prepare<'s>(
         &self,
         session: &'s mut ProgramSessionV1,
@@ -69,7 +92,12 @@ impl ProgramPixelBindingsV1 {
             BoundPixelInput::Solid(rgb) => ProgramPixelInputV1::solid(*rgb),
             BoundPixelInput::Plane(plane) => plane.input(),
         }));
-        session.prepare_observed_pixels(revision, &self.grid, &inputs)
+        if self.areas.is_empty() {
+            session.prepare_observed_pixels(revision, &self.grid, &inputs)
+        } else {
+            let areas: Vec<_> = self.areas.iter().map(|(id, area)| (*id, area)).collect();
+            session.prepare_placed_pixels(revision, &self.grid, &inputs, &areas)
+        }
     }
 }
 
@@ -203,7 +231,11 @@ impl ProgramSnapshotV1 {
     /// Реальное место конкретного нарушения в массиве diagnostics.witness.violations.
     /// Условия без привязки к физическому case не имеют координатного свидетельства.
     pub fn observed_pixel_witness(&self, violation: usize) -> Option<ProgramPixelV1> {
-        let region = self.observed_pixel_region?;
+        self.observed_pixel_region?
+            .pixel(self.violation_scenario_id(violation)?)
+    }
+
+    pub(super) fn violation_scenario_id(&self, violation: usize) -> Option<u32> {
         let witness = self.diagnostics()?.witness()?;
         let case_index = match *witness.violations().get(violation)? {
             ProgramDiagnosticV1::HardConstraint { case_index, .. }
@@ -212,6 +244,10 @@ impl ProgramSnapshotV1 {
             | ProgramDiagnosticV1::MaxChange { case_index, .. } => case_index,
             ProgramDiagnosticV1::TargetDomain { .. } => return None,
         };
-        region.pixel(*witness.case_scenario_ids().get(case_index)?.first()?)
+        witness
+            .case_scenario_ids()
+            .get(case_index)?
+            .first()
+            .copied()
     }
 }

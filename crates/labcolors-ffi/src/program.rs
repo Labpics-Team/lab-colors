@@ -197,6 +197,17 @@ impl RegisteredPixelInputs {
 
 #[uniffi::export]
 impl RegisteredPixelInputs {
+    pub fn place(
+        &self,
+        occurrence: u32,
+        area: Arc<crate::ColorPixelArea>,
+    ) -> Result<(), LabColorsError> {
+        let operation = "updateObservedPixels";
+        enter(&self.bindings, operation, "program_busy")?
+            .bind_area(occurrence, &area.area)
+            .map_err(|error| runtime_error(error, operation))
+    }
+
     pub fn bind(
         &self,
         slot: u32,
@@ -259,10 +270,33 @@ pub fn compile_program_wire(
     bytes: Vec<u8>,
     stream_id: u32,
 ) -> Result<Arc<ProgramRuntime>, LabColorsError> {
-    let operation = "compileProgramWire";
-    let owner = core::compile_program_wire(&bytes).map_err(|e| runtime_error(e, operation))?;
+    instantiate_runtime(
+        core::compile_program_wire(&bytes),
+        stream_id,
+        "compileProgramWire",
+    )
+}
+
+/// Retains the authored occurrences for subsequent renderer-supplied pixel placements.
+#[uniffi::export]
+pub fn compile_color_program(
+    bytes: Vec<u8>,
+    stream_id: u32,
+) -> Result<Arc<ProgramRuntime>, LabColorsError> {
+    instantiate_runtime(
+        core::compile_color_program_owned(bytes),
+        stream_id,
+        "compileColorProgram",
+    )
+}
+
+fn instantiate_runtime(
+    owner: Result<core::CompiledProgramV1, core::ProgramRuntimeErrorV1>,
+    stream_id: u32,
+    operation: &str,
+) -> Result<Arc<ProgramRuntime>, LabColorsError> {
     let session = owner
-        .instantiate(stream_id)
+        .and_then(|program| program.instantiate(stream_id))
         .map_err(|e| runtime_error(e, operation))?;
     Ok(Arc::new(ProgramRuntime {
         inner: Mutex::new(session),
@@ -627,6 +661,20 @@ fn copy_snapshot_outputs(snapshot: &core::ProgramSnapshotV1) -> Result<Vec<f64>,
 
 #[uniffi::export]
 impl ProgramSnapshot {
+    pub fn located_pixel_region(&self) -> Option<crate::ColorObservedPixelRegion> {
+        self.inner.located_pixel_region().map(Into::into)
+    }
+
+    pub fn placed_pixel_witness(
+        &self,
+        violation: u32,
+        occurrence: u32,
+    ) -> Option<crate::ColorDevicePixel> {
+        self.inner
+            .placed_pixel_witness(violation as usize, occurrence)
+            .map(Into::into)
+    }
+
     pub fn observed_pixel_region(&self) -> Option<crate::ColorObservedPixelRegion> {
         self.inner.observed_pixel_region().map(Into::into)
     }

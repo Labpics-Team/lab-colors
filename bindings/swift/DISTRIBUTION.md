@@ -75,6 +75,24 @@ for issue in try frame.pixelViolations(application: label) {
 Свидетельство указывает первое место этого сочетания цветов в порядке строк.
 При смене кадра или расположения подложек передайте новое наблюдение.
 
+### Проверить текст там, где он нарисован
+
+Передайте маску глифа из рендерера. Любой ненулевой байт включает пиксель.
+Одна и та же краска должна пройти проверку на всех включённых пикселях.
+
+```swift
+let glyphs = try grid.mask(bytes: glyphCoverage)
+let scene = try grid.scene(planes: ["paper": paper], placements: [label.at(area: glyphs)])
+let frame = try program.resolveScene(scene: scene)
+```
+
+Для прямоугольника используйте `grid.rectangle(x:y:width:height:)`.
+Отдельные области сравниваются независимо. Если рендерер сопоставляет точки
+один к одному, задайте их порядок через `points(points:)` и передайте обеим
+областям одну ось через `onAxis(axis:)`. В `placedPixelViolations()` у каждого
+участника свои координаты. Для управляемого обновления используйте
+`resolveSceneWith(scene:host:)`.
+
 ## Работать с явной wire-программой
 
 ```swift

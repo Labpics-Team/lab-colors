@@ -167,5 +167,6 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     targets,
     occurrences,
     outputNames,
+    occurrenceByUse: new Map([...occurrences].map(([id, node]) => [node.handle, id])),
   };
 }

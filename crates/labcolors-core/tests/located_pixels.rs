@@ -1,0 +1,321 @@
+use labcolors_core::Srgb8;
+use labcolors_core::program_wire::*;
+use labcolors_core::wcag22::Wcag22CriterionV1;
+use std::sync::Arc;
+
+fn role(name: &str, gray: u8, fixed: bool) -> AuthoredColorRole {
+    AuthoredColorRole {
+        name: name.to_owned(),
+        anchor: Srgb8::new([gray; 3]),
+        fixed,
+        neutral: true,
+    }
+}
+fn use_on(role: usize, backdrop: usize, opacity: f64) -> AuthoredColorNode {
+    AuthoredColorNode::Use {
+        role,
+        backdrop,
+        opacity,
+        contrast: None,
+        tone: None,
+    }
+}
+
+#[test]
+fn renderer_coverage_keeps_one_material_and_reports_both_device_sites()
+-> Result<(), ProgramRuntimeErrorV1> {
+    let mut ink = use_on(0, 0, 1.0);
+    if let AuthoredColorNode::Use { contrast, .. } = &mut ink {
+        *contrast = Some(Wcag22CriterionV1::Sc143TextDefault);
+    }
+    let graph = AuthoredColorGraph {
+        roles: vec![
+            role("ink", 0, true),
+            role("material", 255, true),
+            role("mark", 0, true),
+        ],
+        nodes: vec![
+            AuthoredColorNode::Input {
+                name: "paper".to_owned(),
+                reference: None,
+            },
+            ink,
+            use_on(1, 0, 0.50),
+            use_on(2, 2, 0.0),
+        ],
+        relations: vec![AuthoredColorRelation::Separate {
+            members: [2, 3],
+            minimum: 0.14,
+            maximum: 2.0,
+        }],
+    };
+    let encoded = graph.encode_with_occurrences(&[1, 2, 3], false)?;
+    let placements: Vec<_> = encoded
+        .occurrences
+        .iter()
+        .map(|&(node, id)| (id, node as u32))
+        .collect();
+    let mut runtime = compile_color_program(&encoded.composition.bytes)?.instantiate(1)?;
+    let occurrence = |node| {
+        placements
+            .iter()
+            .find_map(|&(id, index)| (index == node).then_some(id))
+            .expect("the authored example exports this use")
+    };
+    let grid = Arc::new(ProgramPixelGridV1::new(-1, 9, 4, 1)?);
+    let title = grid.mask(&[1, 0, 0, 0])?;
+    let material = grid.rectangle(0, 9, 1, 1)?;
+    let mark = grid.rectangle(1, 9, 1, 1)?;
+    let sites = [
+        (occurrence(1), &title),
+        (occurrence(2), &material),
+        (occurrence(3), &mark),
+    ];
+    let capture =
+        |grays: &[u8]| grid.own_rgba8(grays.iter().flat_map(|&g| [g, g, g, 255]).collect());
+    let normal = capture(&[255, 0, 255, 0])?;
+    let accepted = runtime
+        .prepare_placed_pixels(1, &grid, &[normal.input()], &sites)?
+        .commit();
+    assert_eq!(accepted.state(), ProgramSnapshotStateV1::Ready);
+    let repeated = runtime
+        .prepare_placed_pixels(1, &grid, &[normal.input()], &sites)?
+        .commit();
+    assert_eq!(repeated.state(), ProgramSnapshotStateV1::Ready);
+    let outside = capture(&[255, 0, 255, 255])?;
+    assert!(matches!(
+        runtime.prepare_placed_pixels(1, &grid, &[outside.input()], &sites),
+        Err(ProgramRuntimeErrorV1::Update)
+    ));
+    let moved_title = grid.rectangle(2, 9, 1, 1)?;
+    let moved_sites = [
+        (occurrence(1), &moved_title),
+        (occurrence(2), &material),
+        (occurrence(3), &mark),
+    ];
+    assert!(matches!(
+        runtime.prepare_placed_pixels(1, &grid, &[normal.input()], &moved_sites),
+        Err(ProgramRuntimeErrorV1::Update)
+    ));
+    let other_grid = Arc::new(ProgramPixelGridV1::new(-1, 9, 4, 1)?);
+    assert!(matches!(
+        runtime.prepare_placed_pixels(2, &other_grid, &[normal.input()], &sites),
+        Err(ProgramRuntimeErrorV1::FieldCorrelationRequired)
+    ));
+    let under = capture(&[0, 0, 255, 255])?;
+    let update = runtime.prepare_placed_pixels(2, &grid, &[under.input()], &sites)?;
+    assert_eq!(
+        update.snapshot().state(),
+        ProgramSnapshotStateV1::Unsatisfied
+    );
+    assert_eq!(
+        update.snapshot().placed_pixel_witness(0, occurrence(1)),
+        Some(ProgramPixelV1 { x: -1, y: 9 })
+    );
+    drop(update);
+    let moved = [
+        (occurrence(1), &title),
+        (occurrence(2), &material),
+        (occurrence(3), &material),
+    ];
+    let update = runtime.prepare_placed_pixels(2, &grid, &[normal.input()], &moved)?;
+    assert_eq!(
+        update.snapshot().state(),
+        ProgramSnapshotStateV1::Unsatisfied
+    );
+    assert_eq!(
+        update.snapshot().placed_pixel_witness(0, occurrence(2)),
+        Some(ProgramPixelV1 { x: 0, y: 9 })
+    );
+    assert_eq!(
+        update.snapshot().placed_pixel_witness(0, occurrence(3)),
+        Some(ProgramPixelV1 { x: 0, y: 9 })
+    );
+    drop(update);
+    let same = capture(&[255, 0, 0, 255])?;
+    let update = runtime.prepare_placed_pixels(2, &grid, &[same.input()], &sites)?;
+    assert_eq!(
+        update.snapshot().state(),
+        ProgramSnapshotStateV1::Unsatisfied
+    );
+    assert_eq!(
+        update.snapshot().placed_pixel_witness(0, occurrence(2)),
+        Some(ProgramPixelV1 { x: 0, y: 9 })
+    );
+    assert_eq!(
+        update.snapshot().placed_pixel_witness(0, occurrence(3)),
+        Some(ProgramPixelV1 { x: 1, y: 9 })
+    );
+    drop(update);
+    assert_eq!(
+        runtime
+            .prepare_placed_pixels(2, &grid, &[normal.input()], &sites)?
+            .commit()
+            .state(),
+        ProgramSnapshotStateV1::Ready
+    );
+    assert_eq!(accepted.revision(), 1);
+    assert_eq!(
+        runtime.update_unknown(3, 1)?.state(),
+        ProgramSnapshotStateV1::Stale
+    );
+    Ok(())
+}
+#[test]
+fn disjoint_correspondences_keep_order_and_never_infer_a_pair_from_equal_area_sizes()
+-> Result<(), ProgramRuntimeErrorV1> {
+    let graph = AuthoredColorGraph {
+        roles: vec![role("left", 0, true), role("right", 0, true)],
+        nodes: vec![
+            AuthoredColorNode::Input {
+                name: "paper".into(),
+                reference: None,
+            },
+            use_on(0, 0, 0.),
+            use_on(1, 0, 0.),
+        ],
+        relations: vec![AuthoredColorRelation::Separate {
+            members: [1, 2],
+            minimum: 0.5,
+            maximum: 2.,
+        }],
+    };
+    let encoded = graph.encode_with_occurrences(&[1, 2], false)?;
+    let mut runtime = compile_color_program(&encoded.composition.bytes)?.instantiate(1)?;
+    let [(_, left), (_, right)] = encoded.occurrences[..] else {
+        panic!("two uses expected")
+    };
+    let grid = Arc::new(ProgramPixelGridV1::new(3, -2, 4, 1)?);
+    let plane = grid.own_rgba8(
+        [0, 255, 0, 255]
+            .into_iter()
+            .flat_map(|v| [v, v, v, 255])
+            .collect(),
+    )?;
+    let a = grid.rectangle(3, -2, 2, 1)?;
+    let b = grid.points(&[6, -2, 5, -2])?;
+    let independent = runtime
+        .prepare_placed_pixels(1, &grid, &[plane.input()], &[(left, &a), (right, &b)])?
+        .commit();
+    assert_eq!(independent.state(), ProgramSnapshotStateV1::Unsatisfied);
+    let axis = a.correspondence();
+    let (a, b) = (a.on_axis(&axis)?, b.on_axis(&axis)?);
+    let paired = runtime
+        .prepare_placed_pixels(2, &grid, &[plane.input()], &[(left, &a), (right, &b)])?
+        .commit();
+    assert_eq!(paired.state(), ProgramSnapshotStateV1::Ready);
+    let b = grid.rectangle(5, -2, 2, 1)?.on_axis(&axis)?;
+    let changed = runtime
+        .prepare_placed_pixels(3, &grid, &[plane.input()], &[(left, &a), (right, &b)])?
+        .commit();
+    assert_eq!(changed.state(), ProgramSnapshotStateV1::Unsatisfied);
+    let first = changed.placed_pixel_witness(0, left).expect("left pixel");
+    let second = changed.placed_pixel_witness(0, right).expect("right pixel");
+    assert_eq!(second.x, first.x + 2);
+    assert_eq!((first.y, second.y), (-2, -2));
+    assert!(grid.rectangle(3, -2, 1, 1)?.on_axis(&axis).is_err());
+    Ok(())
+}
+
+#[test]
+fn hierarchy_compares_each_occurrence_to_its_actual_part_of_the_authored_surface()
+-> Result<(), ProgramRuntimeErrorV1> {
+    let graph = AuthoredColorGraph {
+        roles: vec![role("strong", 0, true), role("weak", 128, true)],
+        nodes: vec![
+            AuthoredColorNode::Input {
+                name: "paper".into(),
+                reference: Some(Srgb8::new([255; 3])),
+            },
+            use_on(0, 0, 1.),
+            use_on(1, 0, 1.),
+        ],
+        relations: vec![AuthoredColorRelation::Hierarchy(vec![1, 2])],
+    };
+    let encoded = graph.encode_with_occurrences(&[1, 2], true)?;
+    let [(_, strong), (_, weak)] = encoded.occurrences[..] else {
+        panic!("two uses")
+    };
+    let mut session = compile_color_program(&encoded.composition.bytes)?.instantiate(1)?;
+    let grid = Arc::new(ProgramPixelGridV1::new(0, 0, 2, 1)?);
+    let a = grid.rectangle(0, 0, 1, 1)?;
+    let b = grid.rectangle(1, 0, 1, 1)?;
+    let places = [(strong, &a), (weak, &b)];
+    let frame = |backgrounds: [u8; 2]| {
+        grid.own_rgba8(
+            backgrounds
+                .into_iter()
+                .flat_map(|v| [v, v, v, 255])
+                .collect(),
+        )
+    };
+    assert_eq!(
+        session
+            .prepare_placed_pixels(1, &grid, &[frame([255, 255])?.input()], &places)?
+            .commit()
+            .state(),
+        ProgramSnapshotStateV1::Ready
+    );
+    // A model using the strong endpoint's white backdrop for both would pass.
+    let mixed = session
+        .prepare_placed_pixels(2, &grid, &[frame([255, 0])?.input()], &places)?
+        .commit();
+    assert_eq!(mixed.state(), ProgramSnapshotStateV1::Unsatisfied);
+    // Same polarity: a reduction in strong contrast can erase the reference multiplier.
+    let reduced = session
+        .prepare_placed_pixels(3, &grid, &[frame([190, 255])?.input()], &places)?
+        .commit();
+    assert_eq!(reduced.state(), ProgramSnapshotStateV1::Unsatisfied);
+    Ok(())
+}
+
+#[test]
+fn a_transparent_child_shares_raster_uncertainty_only_where_it_repeats_the_same_material_pixel()
+-> Result<(), ProgramRuntimeErrorV1> {
+    let graph = AuthoredColorGraph {
+        roles: vec![role("layer", 0, true), role("child", 0, true)],
+        nodes: vec![
+            AuthoredColorNode::Input {
+                name: "paper".into(),
+                reference: None,
+            },
+            use_on(0, 0, 0.5),
+            use_on(1, 1, 0.),
+        ],
+        relations: vec![AuthoredColorRelation::Separate {
+            members: [1, 2],
+            minimum: 0.,
+            maximum: 0.15,
+        }],
+    };
+    let encoded = graph.encode_with_occurrences(&[1, 2], false)?;
+    let [(_, layer), (_, child)] = encoded.occurrences[..] else {
+        panic!("two uses")
+    };
+    let mut session = compile_color_program(&encoded.composition.bytes)?.instantiate(1)?;
+    let grid = Arc::new(ProgramPixelGridV1::new(0, 0, 3, 1)?);
+    let plane = grid.own_rgba8(
+        [0, 255, 255]
+            .into_iter()
+            .flat_map(|g| [g, g, g, 255])
+            .collect(),
+    )?;
+    let a = grid.points(&[0, 0, 1, 0])?;
+    let b = grid.points(&[0, 0, 2, 0])?;
+    let axis = a.correspondence();
+    let paired = [a.on_axis(&axis)?, b.on_axis(&axis)?];
+    let update = session
+        .prepare_placed_pixels(
+            1,
+            &grid,
+            &[plane.input()],
+            &[(layer, &paired[0]), (child, &paired[1])],
+        )?
+        .commit();
+    assert_eq!(update.state(), ProgramSnapshotStateV1::Ready);
+    let unpaired = session
+        .prepare_placed_pixels(2, &grid, &[plane.input()], &[(layer, &a), (child, &b)])?
+        .commit();
+    assert_eq!(unpaired.state(), ProgramSnapshotStateV1::Unsatisfied);
+    Ok(())
+}

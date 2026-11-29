@@ -261,6 +261,10 @@ impl ComputedTargetV1 {
         self.reference_appearance = true;
     }
 
+    pub(crate) fn color_intent_mut(&mut self) -> Option<&mut ColorUseIntentV1> {
+        self.intent.as_mut()
+    }
+
     pub(crate) fn color_intent(&self) -> Option<&ColorUseIntentV1> {
         self.intent.as_ref()
     }
@@ -774,14 +778,44 @@ impl ComputedSelectionV1 {
             let first = varying.next();
             varying.all(|axis| Some(axis) == first)
         };
-        self.components
-            .iter()
-            .all(|component| one_axis(&component.inputs))
-            && self
-                .factors
+        self.sampling_dependencies().all(one_axis)
+    }
+
+    pub(super) fn placed_dependencies<Invocation>(
+        &self,
+        constraints: &[CompiledPointConstraint<Invocation>],
+        mut visit: impl FnMut(&[usize], Option<[u32; 2]>),
+    ) {
+        for component in &*self.components {
+            visit(&component.inputs, None);
+        }
+        for factor in self.factors.iter().chain(&*self.report_only_factors) {
+            if let Some(index) = factor.constraint() {
+                if let CompiledProgramConstraintBodyV1::ComputedVisibleRelation {
+                    occurrences,
+                    ..
+                } = &constraints[index].body
+                {
+                    for pair in occurrences.windows(2) {
+                        visit(
+                            &factor.inputs,
+                            Some([pair[0].occurrence.value(), pair[1].occurrence.value()]),
+                        );
+                    }
+                    continue;
+                }
+            }
+            visit(&factor.inputs, None);
+        }
+    }
+
+    pub(super) fn sampling_dependencies(&self) -> impl Iterator<Item = &[usize]> {
+        self.components.iter().map(|c| c.inputs.as_ref()).chain(
+            self.factors
                 .iter()
                 .chain(&*self.report_only_factors)
-                .all(|factor| one_axis(&factor.inputs))
+                .map(|f| f.inputs.as_ref()),
+        )
     }
 }
 
@@ -1328,6 +1362,11 @@ fn region_constraints<Evaluation: ProgramConstraintEvaluatorSetV1>(
         } = &constraint.body
         {
             for (pair, &required) in occurrences.windows(2).zip(hierarchy.ratios()) {
+                // The interval proof cancels one physical backdrop. Separate
+                // positions retain their individual backdrops in the point check.
+                if !epoch.graph.share_backdrop(pair[0].slot, pair[1].slot) {
+                    continue;
+                }
                 result.push(RegionConstraintV1::TonalHierarchy {
                     slot: pair[0].slot,
                     weaker: pair[1].slot,
