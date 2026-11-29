@@ -4,13 +4,15 @@ use super::{
     KIND_TONAL_HIERARCHY, KIND_VISIBLE_PAIR_SEPARATION, MAX_SECTION_ENTRIES_V1,
     PROGRAM_WIRE_VERSION_V3, ProgramWireBuilderV1, push_f64_bits, push_u32,
 };
+use crate::program_session::computed_assignment::ColorAppearanceV1;
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
-    AuthoredColorGraph, AuthoredColorNode, AuthoredColorOptions, AuthoredColorOrigin,
-    AuthoredColorRelation, AuthoredColorRole, AuthoredToneCurve, ColorToneCoordinate,
-    EncodedColorComposition,
+    AuthoredColorGraph, AuthoredColorNode, AuthoredColorOrigin, AuthoredColorRelation,
+    AuthoredColorRole, AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate,
+    EncodedColorComposition, EncodedColorGraph,
 };
 use crate::wcag22::Wcag22CriterionV1;
+use std::collections::HashMap;
 
 impl AuthoredColorRelation {
     fn members(&self) -> &[usize] {
@@ -40,14 +42,14 @@ impl AuthoredColorGraph {
     fn reachable(
         &self,
         outputs: &[usize],
-        options: Option<&AuthoredColorOptions>,
+        shared_paints: Option<&HashMap<usize, usize>>,
     ) -> Result<Reachable, Error> {
         let limit = MAX_SECTION_ENTRIES_V1 as usize;
         if outputs.is_empty() {
             return Err(Error::Compile);
         }
-        if let Some(options) = options {
-            for (&use_node, &original) in &options.shared_paints {
+        if let Some(shared_paints) = shared_paints {
+            for (&use_node, &original) in shared_paints {
                 match (self.nodes.get(use_node), self.nodes.get(original)) {
                     (
                         Some(AuthoredColorNode::Use {
@@ -90,7 +92,7 @@ impl AuthoredColorGraph {
                     return Err(Error::Compile);
                 }
                 pending.push(*backdrop);
-                if let Some(original) = options.and_then(|o| o.shared_paints.get(&node)) {
+                if let Some(original) = shared_paints.and_then(|paints| paints.get(&node)) {
                     pending.push(*original);
                 }
                 if let Some(input) = tone.as_ref().and_then(|curve| curve.input) {
@@ -126,10 +128,17 @@ impl AuthoredColorGraph {
         &self,
         outputs: &[usize],
         reference: bool,
-        options: Option<&AuthoredColorOptions>,
-        occurrences: Option<&mut Vec<(usize, u32)>>,
-    ) -> Result<EncodedColorComposition, Error> {
-        let reachable = self.reachable(outputs, options)?;
+        preferences: Option<&HashMap<usize, ColorRolePreference>>,
+        shared_paints: Option<&HashMap<usize, usize>>,
+        include_occurrences: bool,
+    ) -> Result<EncodedColorGraph, Error> {
+        if preferences.is_some_and(|map| {
+            map.keys()
+                .any(|&index| self.roles.get(index).is_none_or(|role| role.fixed))
+        }) {
+            return Err(Error::Compile);
+        }
+        let reachable = self.reachable(outputs, shared_paints)?;
         let mut next_id = 0u32;
         let mut id = || {
             next_id += 1;
@@ -173,35 +182,39 @@ impl AuthoredColorGraph {
                     if !(0.0..=1.0).contains(opacity) || (source.fixed && tone.is_some()) {
                         return Err(Error::Compile);
                     }
-                    let (base, occurrence) =
-                        if let Some(original) = options.and_then(|o| o.shared_paints.get(&node)) {
-                            (addresses[*original].base_paint.ok_or(Error::Compile)?, id())
+                    let (base, occurrence) = if let Some(original) =
+                        shared_paints.and_then(|paints| paints.get(&node))
+                    {
+                        (addresses[*original].base_paint.ok_or(Error::Compile)?, id())
+                    } else {
+                        let target = id();
+                        let base = id();
+                        let occurrence = id();
+                        origins.push((target, AuthoredColorOrigin::Use(node)));
+                        if source.fixed {
+                            let anchor = *sources[*role].get_or_insert_with(|| {
+                                let anchor = id();
+                                wire.source(anchor, source.anchor);
+                                anchor
+                            });
+                            wire.fixed_target(target, anchor);
                         } else {
-                            let target = id();
-                            let base = id();
-                            let occurrence = id();
-                            origins.push((target, AuthoredColorOrigin::Use(node)));
-                            if source.fixed {
-                                let anchor = *sources[*role].get_or_insert_with(|| {
-                                    let anchor = id();
-                                    wire.source(anchor, source.anchor);
-                                    anchor
-                                });
-                                wire.fixed_target(target, anchor);
-                            } else {
-                                wire.authored_target(
-                                    target,
-                                    source,
-                                    occurrence,
+                            wire.authored_target(
+                                target,
+                                source,
+                                occurrence,
+                                ColorAppearanceV1::new(
                                     reference,
-                                    tone.as_ref(),
-                                    &addresses,
-                                )?;
-                                targets.push(target);
-                            }
-                            wire.solid_paint(base, target);
-                            (base, occurrence)
-                        };
+                                    preferences.and_then(|p| p.get(role)).copied(),
+                                ),
+                                tone.as_ref(),
+                                &addresses,
+                            )?;
+                            targets.push(target);
+                        }
+                        wire.solid_paint(base, target);
+                        (base, occurrence)
+                    };
                     addresses[node].base_paint = Some(base);
                     origins.push((occurrence, AuthoredColorOrigin::Use(node)));
                     let paint = if *opacity == 1.0 {
@@ -299,19 +312,23 @@ impl AuthoredColorGraph {
         let bytes = wire
             .finish_with_selection(PROGRAM_WIRE_VERSION_V3, 1, &selection)
             .map_err(|_| Error::ResourceExhausted)?;
-        if let Some(occurrences) = occurrences {
-            occurrences.extend(
-                addresses
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(node, address)| address.occurrence.map(|id| (node, id))),
-            );
-        }
-        Ok(EncodedColorComposition {
-            bytes,
-            inputs,
-            outputs: output_slots,
-            origins,
+        let occurrences = if include_occurrences {
+            addresses
+                .into_iter()
+                .enumerate()
+                .filter_map(|(node, address)| address.occurrence.map(|id| (node, id)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(EncodedColorGraph {
+            composition: EncodedColorComposition {
+                bytes,
+                inputs,
+                outputs: output_slots,
+                origins,
+            },
+            occurrences,
         })
     }
 }
@@ -322,7 +339,7 @@ impl ProgramWireBuilderV1 {
         target: u32,
         role: &AuthoredColorRole,
         occurrence: u32,
-        reference: bool,
+        appearance: ColorAppearanceV1,
         tone: Option<&AuthoredToneCurve>,
         addresses: &[Addresses],
     ) -> Result<(), Error> {
@@ -332,7 +349,7 @@ impl ProgramWireBuilderV1 {
         out.extend_from_slice(&role.anchor.bytes());
         out.extend_from_slice(&[u8::from(role.neutral), 0]); // identity is inferred by Core
         push_f64_bits(out, 2.0); // complete Oklab domain of the V3 colorTarget
-        out.push(if reference { 2 } else { 1 });
+        out.push(appearance as u8);
         push_u32(out, occurrence);
         if let Some(curve) = tone {
             if curve.stops.len() > MAX_SECTION_ENTRIES_V1 as usize {

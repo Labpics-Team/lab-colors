@@ -118,6 +118,45 @@ fn reused_paint_has_one_selected_rgb_and_a_local_material_and_witness() -> TestR
     Ok(())
 }
 
+#[test]
+fn a_reapplied_material_keeps_the_original_roles_character_preference() -> TestResult {
+    let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
+    let c = colors(Some(context(255, 230)));
+    let page = c.clone().surface("page".into())?;
+    let rail = c.clone().surface("rail".into())?;
+    let ink = role_with_preference(
+        c.clone(),
+        "berry".into(),
+        rgb(110, 20, 76),
+        false,
+        ColorRolePreference::HueAndChroma,
+    )?;
+    let stop = |value| ColorToneStop {
+        input: ColorToneValue::Lightness { value },
+        desired: ColorToneValue::Lightness { value: 0.9 },
+    };
+    let text = ink.on(
+        page,
+        1.0,
+        None,
+        Some(ColorToneCurve {
+            from: None,
+            stops: vec![stop(0.0), stop(1.0)],
+        }),
+    )?;
+    let tint = reapply_color(c.clone(), text.clone(), rail, Some(0.03), None)?;
+    let f = c
+        .compile(vec![text.clone(), tint.clone()])?
+        .resolve(HashMap::from([
+            ("page".into(), rgb(36, 37, 36)),
+            ("rail".into(), gray(20)),
+        ]))?;
+    let selected = f.paint(text)?.ok_or("missing source")?.rgb;
+    assert_eq!(selected, rgb(255, 188, 241));
+    assert_eq!(f.paint(tint)?.ok_or("missing material")?.rgb, selected);
+    Ok(())
+}
+
 fn curve() -> ColorToneCurve {
     let stop = |a, b| ColorToneStop {
         input: ColorToneValue::Swatch { color: gray(a) },

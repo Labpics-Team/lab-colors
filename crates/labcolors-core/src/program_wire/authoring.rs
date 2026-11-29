@@ -2,6 +2,15 @@
 use super::ProgramRuntimeErrorV1;
 use crate::Srgb8;
 use crate::wcag22::Wcag22CriterionV1;
+use std::collections::HashMap;
+
+/// Предпочтение автора для всех применений роли после обязательных условий.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum ColorRolePreference {
+    /// Сохранять координаты Oklab a/b исходной краски до наложения.
+    HueAndChroma,
+}
 
 #[derive(Debug, Clone)]
 /// Исходный характер, общий для локальных применений одной роли.
@@ -86,12 +95,14 @@ pub struct AuthoredColorGraph {
     pub relations: Vec<AuthoredColorRelation>,
 }
 
-/// Связи выбора исходной краски, общие для нескольких видимых применений.
+/// Параметры выбора краски, привязанные к ролям и применениям графа.
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct AuthoredColorOptions {
     /// Индекс повторного нанесения и индекс предыдущего применения той же роли.
-    pub shared_paints: std::collections::HashMap<usize, usize>,
+    pub shared_paints: HashMap<usize, usize>,
+    /// Явное предпочтение адаптивной роли.
+    pub role_preferences: HashMap<usize, ColorRolePreference>,
 }
 
 /// Node indices refer to the author's declaration; slots belong to these bytes.
@@ -134,7 +145,9 @@ impl AuthoredColorGraph {
         outputs: &[usize],
         reference: bool,
     ) -> Result<EncodedColorComposition, ProgramRuntimeErrorV1> {
-        self.encode_reachable(outputs, reference, None, None)
+        Ok(self
+            .encode_reachable(outputs, reference, None, None, false)?
+            .composition)
     }
 
     /// Дополнительно возвращает адреса применений, включая вложенные и неэкспортированные.
@@ -143,22 +156,32 @@ impl AuthoredColorGraph {
         outputs: &[usize],
         reference: bool,
     ) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
-        self.encode_with_options(outputs, reference, &AuthoredColorOptions::default())
+        self.encode_reachable(outputs, reference, None, None, true)
     }
 
-    /// Кодирует общий выбор краски с отдельными локальными материалами и адресами.
+    /// Учитывает явные предпочтения по индексам адаптивных ролей этой декларации.
+    pub fn encode_with_role_preferences(
+        &self,
+        outputs: &[usize],
+        reference: bool,
+        preferences: &HashMap<usize, ColorRolePreference>,
+    ) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
+        self.encode_reachable(outputs, reference, Some(preferences), None, true)
+    }
+
+    /// Кодирует общие RGB, локальные материалы и предпочтения в едином графе.
     pub fn encode_with_options(
         &self,
         outputs: &[usize],
         reference: bool,
         options: &AuthoredColorOptions,
     ) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
-        let mut occurrences = Vec::new();
-        let composition =
-            self.encode_reachable(outputs, reference, Some(options), Some(&mut occurrences))?;
-        Ok(EncodedColorGraph {
-            composition,
-            occurrences,
-        })
+        self.encode_reachable(
+            outputs,
+            reference,
+            Some(&options.role_preferences),
+            Some(&options.shared_paints),
+            true,
+        )
     }
 }

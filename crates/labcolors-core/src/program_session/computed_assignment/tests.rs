@@ -9,6 +9,31 @@ use crate::observation::{
 };
 use crate::session::{SessionState, SessionUpdateError};
 
+#[test]
+fn cached_character_sources_match_pointwise_encoding_across_polarities() -> Result<(), ()> {
+    for anchor in [[31, 45, 92], [13, 61, 56]] {
+        let character = SourceCharacterV1 {
+            reference: HueChromaReferenceV1::new(Srgb8::new(anchor)),
+            exact: Default::default(),
+        };
+        let sources: std::collections::HashSet<_> =
+            character.exact_sources()?.iter().copied().collect();
+        assert!(sources.contains(&Srgb8::new(anchor)));
+        for origin in [[0, 0, 32], [0, 16, 8], [144, 164, 220], [124, 170, 164]] {
+            for r in origin[0]..origin[0] + 16 {
+                for g in origin[1]..origin[1] + 16 {
+                    for b in origin[2]..origin[2] + 16 {
+                        let source = Srgb8::new([r, g, b]);
+                        let exact = character.reference.loss(source, lab(source)) == 0.0;
+                        assert_eq!(sources.contains(&source), exact, "{anchor:?} {source:?}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 // Только сборка декларации; исполнение принадлежит обычному Program/Session.
 pub(super) fn compile_assignment<E: ProgramConstraintEvaluatorSetV1>(
     mut program: Program<E>,
@@ -936,6 +961,7 @@ fn compiled_preferences_keep_declaration_errors_before_order_validation() {
             TargetIntentV1::Computed(ComputedTargetV1 {
                 intent: None,
                 reference_appearance: false,
+                prefer_hue_chroma: false,
                 domain,
                 anchor: Srgb8::new([160; 3]),
                 max_delta_bits,

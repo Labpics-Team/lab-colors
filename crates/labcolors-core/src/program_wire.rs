@@ -21,8 +21,8 @@ pub use crate::program_diagnostics::{
 };
 pub use authoring::{
     AuthoredColorGraph, AuthoredColorNode, AuthoredColorOptions, AuthoredColorOrigin,
-    AuthoredColorRelation, AuthoredColorRole, AuthoredToneCurve, ColorToneCoordinate,
-    EncodedColorComposition, EncodedColorGraph,
+    AuthoredColorRelation, AuthoredColorRole, AuthoredToneCurve, ColorRolePreference,
+    ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
 };
 
 /// Имя wire-секции в публичной диагностике.

@@ -217,6 +217,7 @@ fn reference_selections(report: &ProgramAssessmentReportV1) -> Result<js_sys::Ar
             selection.target_id(),
             selection.occurrence_id(),
             preference,
+            selection.prefers_hue_chroma(),
             &capacity,
             &cases,
         )?;

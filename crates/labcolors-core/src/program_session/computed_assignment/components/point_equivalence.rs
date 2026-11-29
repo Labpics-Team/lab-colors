@@ -13,6 +13,7 @@ fn same_intent(a: &CompiledComputedTargetV1, b: &CompiledComputedTargetV1) -> bo
         && a_decl.anchor == b_decl.anchor
         && a_decl.max_delta_bits == b_decl.max_delta_bits
         && a_decl.reference_appearance == b_decl.reference_appearance
+        && a_decl.prefer_hue_chroma == b_decl.prefer_hue_chroma
         && a.tone_input == b.tone_input
         && a.effective_anchor == b.effective_anchor
         && a.reference_backdrop == b.reference_backdrop
