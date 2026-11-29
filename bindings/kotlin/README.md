@@ -208,6 +208,11 @@ Core вычисляет Oklab L образцов при компиляции.
 `visiblePairSeparationHard(id, left, right, minimum, maximum)` сравнивает итоговые
 цвета двух разных `pointOccurrence` с учётом их подложек и прозрачности. Обе
 границы входят в интервал и удовлетворяют `0 ≤ minimum ≤ maximum ≤ 2`.
+При заданном `reference` вызов `c.separate(left, right)` сохраняет нижнюю
+границу расстояния, которую Core подтвердил для этой пары в исходной композиции.
+На уровне wire ему соответствует `visiblePairSeparationHard(id, left, right)`.
+При конфликте `frame.snapshot().pairSeparationRange(constraintId)` возвращает
+обе границы по идентификатору из `ColorViolation.detail`.
 
 Для собственной конечной области поиска есть
 `computedTarget(id, ProgramWireDomainV3.Box(lower, upper), anchor, maxDelta)`

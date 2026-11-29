@@ -93,6 +93,8 @@ if __name__ == "__main__":
     pair = [[] for _ in range(14)]
     pair[11].append(struct.pack("<IBIIdd", 0x01020304, 14, 0x10203040, 0xFFFFFFFF, 0.0, 0.75))
     fixture["visiblePairSeparation"] = encode(pair).hex()
+    pair[11] = [struct.pack("<IBII", 0x01020304, 15, 0x10203040, 0xFFFFFFFF)]
+    fixture["referencePairSeparation"] = encode(pair).hex()
     fixture["backdropTone"] = tone_program(bytes([2]) + u32(2) + struct.pack("<dddd", 0, 1, 1, 0)).hex()
     # Three mixed knots: 0 -> white, red -> gray 34, white -> 0.
     knots = (u32(3) + struct.pack("<Bd3B", 2, 0, 255, 255, 255)

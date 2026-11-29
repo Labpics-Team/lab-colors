@@ -479,10 +479,18 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
     }
 
     @discardableResult public func visiblePairSeparationHard(_ id: UInt32, left: UInt32, right: UInt32, minimum: Double, maximum: Double) throws -> Self {
+        try appendPairSeparation(id, left: left, right: right, bounds: separationBounds(minimum, maximum))
+    }
+
+    @discardableResult public func visiblePairSeparationHard(_ id: UInt32, left: UInt32, right: UInt32) throws -> Self {
+        try appendPairSeparation(id, left: left, right: right, bounds: nil)
+    }
+
+    private func appendPairSeparation(_ id: UInt32, left: UInt32, right: UInt32, bounds: (Double, Double)?) throws -> Self {
         guard left != right else { throw ProgramWireError.invalidDeclaration("pair occurrences must be distinct") }
-        let (lower, upper) = try separationBounds(minimum, maximum)
         try append(11) { b in
-            b.u32(id); b.u8(14); b.u32(left); b.u32(right); b.f64(lower); b.f64(upper)
+            b.u32(id); b.u8(bounds == nil ? 15 : 14); b.u32(left); b.u32(right)
+            if let (lower, upper) = bounds { b.f64(lower); b.f64(upper) }
         }
         return self
     }

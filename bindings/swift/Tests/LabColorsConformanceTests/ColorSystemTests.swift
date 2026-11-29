@@ -12,6 +12,27 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testReferencePairSeparationReportsTheRequiredDistance() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let black = ProgramRgb8(red: 0, green: 0, blue: 0)
+        let reference = ["page": white, "rail": black]
+        let c = colors(reference: reference)
+        let transparent = try c.fixed(name: "clear", anchor: black)
+        let left = try transparent.on(surface: c.surface(name: "page"), opacity: 0)
+        let right = try transparent.on(surface: c.surface(name: "rail"), opacity: 0)
+        try c.separate(left: left, right: right)
+        let program = try c.compile(outputs: [left])
+        XCTAssertEqual(try program.resolve(surfaces: reference).state(), "ready")
+        let failed = try program.resolve(surfaces: ["page": white, "rail": white])
+        let issue = try XCTUnwrap(failed.violations(application: right).first)
+        guard case let .hardConstraint(id, _, _, _) = issue.detail else {
+            return XCTFail("expected the reference pair diagnostic")
+        }
+        let range = try XCTUnwrap(failed.snapshot().pairSeparationRange(constraintId: id))
+        XCTAssertEqual(range.minimum, 1, accuracy: 0.01)
+        XCTAssertEqual(range.maximum, 2)
+    }
+
     #if canImport(CoreGraphics)
     func testSharedInkStaysNeutralAndReadableInTheRenderedLabel() throws {
         let black = ProgramRgb8(red: 0, green: 0, blue: 0)

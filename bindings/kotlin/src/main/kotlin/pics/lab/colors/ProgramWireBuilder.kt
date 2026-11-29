@@ -338,9 +338,10 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
     internal fun visibleSeparationV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) = v3Entry(11) {
         it.u32(id); it.u8(11); it.u32(occurrence); writeSeparationBounds(it, minimum, maximum)
     }
-    internal fun visiblePairSeparationV3(id: UInt, left: UInt, right: UInt, minimum: Double, maximum: Double) = v3Entry(11) {
+    internal fun visiblePairSeparationV3(id: UInt, left: UInt, right: UInt, bounds: Pair<Double, Double>?) = v3Entry(11) {
         if (left == right) throw ProgramWireException.InvalidDeclaration("pair occurrences must be distinct")
-        it.u32(id); it.u8(14); it.u32(left); it.u32(right); writeSeparationBounds(it, minimum, maximum)
+        it.u32(id); it.u8(if (bounds == null) 15 else 14); it.u32(left); it.u32(right)
+        if (bounds != null) writeSeparationBounds(it, bounds.first, bounds.second)
     }
     internal fun computedTargetV3(id: UInt, domain: ProgramWireDomainV3, anchor: ByteArray, maxDelta: Double) = v3Entry(1) {
         it.u32(id); it.u8(3)
@@ -475,7 +476,11 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
         return this
     }
     fun visiblePairSeparationHard(id: UInt, left: UInt, right: UInt, minimum: Double, maximum: Double): ProgramWireBuilderV3 {
-        visiblePairSeparationV3(id, left, right, minimum, maximum)
+        visiblePairSeparationV3(id, left, right, minimum to maximum)
+        return this
+    }
+    fun visiblePairSeparationHard(id: UInt, left: UInt, right: UInt): ProgramWireBuilderV3 {
+        visiblePairSeparationV3(id, left, right, null)
         return this
     }
     fun computedTarget(id: UInt, domain: ProgramWireDomainV3, anchor: ByteArray, maxDelta: Double): ProgramWireBuilderV3 {

@@ -284,6 +284,7 @@ private fun verifyRasterReference() {
 
 /** The same external consumer checks run against installed Android and JVM packages. */
 private fun verifyLocalColorApplications() {
+    verifyReferencePairSeparation()
     verifyManagedMaterialOpacities()
     verifyHalfOpaqueRolePreference()
     verifyExplicitToneRoleReport()
@@ -318,6 +319,28 @@ private fun verifyLocalColorApplications() {
                     check(nextTint.rgb == nextBody.rgb && nextTint.opacity == 0.03)
                     check(firstBody.rgb != firstLabel.rgb && firstBody.rgb != nextBody.rgb)
                     check(light.paint(body) == firstBody)
+                }
+            }
+        }
+    }
+}
+
+private fun verifyReferencePairSeparation() {
+    val white = ProgramRgb8(255u, 255u, 255u)
+    val black = ProgramRgb8(0u, 0u, 0u)
+    val reference = mapOf("page" to white, "rail" to black)
+    colors(reference).use { c ->
+        val transparent = c.fixed("clear", black)
+        val left = transparent.on(c.surface("page"), opacity = 0.0)
+        val right = transparent.on(c.surface("rail"), opacity = 0.0)
+        c.separate(left, right)
+        c.compile(listOf(left)).use { program ->
+            program.resolve(reference).use { check(it.state() == "ready") }
+            program.resolve(mapOf("page" to white, "rail" to white)).use { failed ->
+                val issue = failed.violations(right).single().detail as ProgramDiagnostic.HardConstraint
+                failed.snapshot().use { snapshot ->
+                    val range = requireNotNull(snapshot.pairSeparationRange(issue.constraintId))
+                    check(range.minimum in 0.99..1.01 && range.maximum == 2.0)
                 }
             }
         }
@@ -609,6 +632,8 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
         "contextual" to contextual, "backdropTone" to backdropTone, "fixedOnly" to fixed, "encodingOnly" to encodingOnly,
         "visiblePairSeparation" to ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304u,
             0x10203040u, UInt.MAX_VALUE, -0.0, 0.75).finish(),
+        "referencePairSeparation" to ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304u,
+            0x10203040u, UInt.MAX_VALUE).finish(),
         "referenceSingleton" to referenceProgram(false), "referenceHierarchy" to referenceProgram(true),
         "referenceEmpty" to ProgramWireBuilderV3().assignment(emptyList(), ProgramWireAssignmentOptionsV3(emptyList())).finish())) {
         bytesEqual(requireNotNull(fixtures[name]) { "missing independent wire fixture $name" }.wireBytes(), actual)
@@ -639,6 +664,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     rejects { builder.computedTarget(2u, ProgramWireDomainV3.Gray(0u, 255u), rgb(1, 2, 3), Double.MAX_VALUE) }
     rejects { builder.visibleSeparationHard(3u, 61u, 0.5, 0.4) }
     rejects { builder.visiblePairSeparationHard(3u, 61u, 61u, 0.0, 2.0) }
+    rejects { builder.visiblePairSeparationHard(3u, 61u, 61u) }
     for ((minimum, maximum) in listOf(-0.01 to 2.0, 0.0 to 2.01, 1.0 to 0.5, Double.NaN to 2.0, 0.0 to Double.POSITIVE_INFINITY)) {
         rejects { builder.visiblePairSeparationHard(3u, 61u, 62u, minimum, maximum) }
     }
