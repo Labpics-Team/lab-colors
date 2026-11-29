@@ -16,6 +16,7 @@ struct Projection<'a> {
     next_occurrence: u32,
     occurrences: Vec<Occurrence>,
     edges: Vec<Surface>,
+    authored_surfaces: Vec<SurfaceId>,
 }
 
 fn surface_id(surface: Surface) -> SurfaceId {
@@ -97,6 +98,7 @@ impl Projection<'_> {
                     },
                 };
                 self.surfaces.insert(surface_key, id);
+                self.authored_surfaces.push(declared.against);
                 self.edges.push(edge);
                 id
             };
@@ -164,6 +166,7 @@ impl CoreProgramDraftV1 {
             ports: HashMap::new(),
             occurrences: Vec::new(),
             edges: Vec::new(),
+            authored_surfaces: Vec::new(),
         };
         let mut path = Vec::new();
         for &occurrence in &program.occurrences {
@@ -235,6 +238,7 @@ impl CoreProgramDraftV1 {
         program.observation_group.surface_input_ports =
             ports.into_iter().map(|(_, id)| id).collect();
         let (occurrences, surfaces) = (projection.occurrences, projection.edges);
+        program.authored_surfaces = projection.authored_surfaces;
         program.occurrences = occurrences;
         program.surfaces = surfaces;
         Ok(bindings)

@@ -1215,6 +1215,8 @@ where
     joint_selection: Option<MaterialisedSelectionV1>,
     assignment: Option<ComputedSelectionPolicyV1>,
     reference_inputs: Option<Vec<(SurfaceInputPortId, Srgb8)>>,
+    /// For a renderer projection, each backdrop still belongs to one authored surface.
+    authored_surfaces: Vec<SurfaceId>,
     #[cfg(test)]
     computed_budget: Option<u64>,
     observation_group: ObservationGroup,
@@ -1256,6 +1258,7 @@ where
             joint_selection: None,
             assignment: None,
             reference_inputs: None,
+            authored_surfaces: Vec::new(),
             #[cfg(test)]
             computed_budget: None,
             observation_group,
@@ -5727,11 +5730,12 @@ where
                             pair[1],
                         )
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-                        let measurement = hierarchy.measure_pair(
+                        let measurement = hierarchy.measure_local_pair(
                             index,
                             Srgb8::new(stronger.visible()),
                             Srgb8::new(weaker.visible()),
                             Srgb8::new(stronger.certificate().backdrop_rgb()),
+                            Srgb8::new(weaker.certificate().backdrop_rgb()),
                         );
                         let decision = if measurement.satisfied() {
                             ProgramRelationMemberDecisionV1::Pass(
@@ -7169,10 +7173,15 @@ where
                             constraint: constraint.id,
                             occurrence,
                         })?;
-                    if common_surface.is_some_and(|surface| surface != declared.against) {
+                    let authored = program
+                        .authored_surfaces
+                        .get(declared.against.value() as usize)
+                        .copied()
+                        .unwrap_or(declared.against);
+                    if common_surface.is_some_and(|surface| surface != authored) {
                         return Err(invalid());
                     }
-                    common_surface = Some(declared.against);
+                    common_surface = Some(authored);
                     let (visible, background) =
                         reference.occurrence(occurrence).ok_or_else(invalid)?;
                     backdrop = Some(background);

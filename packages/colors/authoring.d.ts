@@ -75,7 +75,19 @@ export interface ColorPixelSurface {
   readonly region: ColorPixelRegion;
 }
 
+export interface ColorPixelArea {
+  readonly [colorHandle]: "pixel-area";
+}
 export interface ColorPixelGrid {
+  rectangle(region: ColorPixelRegion): ColorPixelArea;
+  /** Включает все пиксели с ненулевой alpha ImageData или с ненулевым байтом маски. */
+  mask(source: ImageData | Uint8Array | Uint8ClampedArray): ColorPixelArea;
+  /** Чередующиеся абсолютные x, y в порядке соответствия renderer. */
+  points(coordinates: Int32Array): ColorPixelArea;
+  /** Связывает i-й пиксель каждой области. Размеры последовательностей должны совпадать. */
+  correspond(areas: Iterable<ColorPixelArea>): readonly ColorPixelArea[];
+  scene(inputs: Readonly<Record<string, AuthoredColor | ColorPixelSurface | null | undefined>>,
+    placements: Iterable<readonly [ColorUse, ColorPixelArea]>): ColorContext;
   readonly region: ColorPixelRegion;
   /** Сохраняет плоскость encoded sRGB RGBA8 в порядке строк. Все пиксели должны быть непрозрачными. */
   surface(source: ImageData | Uint8Array | Uint8ClampedArray): ColorPixelSurface;
@@ -90,11 +102,13 @@ type ResolvedPixelContext = Readonly<Record<string, readonly [number, number, nu
 export type ResolvedColorContext = ResolvedFieldContext | ResolvedPixelContext;
 
 type ObservedPixelScope = Readonly<{
-  scope: "observed-pixels";
   region: ColorPixelRegion;
   rendering: "unknown";
   context: ResolvedPixelContext;
-}>;
+}> & (Readonly<{scope: "observed-pixels"; placements?: never}> | Readonly<{
+  scope: "observed-pixel-areas";
+  placements: readonly Readonly<{use: ColorUse; area: ColorPixelArea}>[];
+}>);
 
 export interface ColorFieldWitness {
   /** Индекс первого stop сегмента для кусочно-аффинного поля. */
@@ -215,7 +229,7 @@ export interface ResolvedColor {
 }
 
 type NamedFieldWitness = Readonly<ColorFieldWitness & { input: string }>;
-type FieldDiagnostic = Readonly<{
+type FieldDiagnostic = (Readonly<{
   fieldWitness?: NamedFieldWitness;
   fieldWitnesses?: never;
   pixelWitness?: never;
@@ -229,6 +243,11 @@ type FieldDiagnostic = Readonly<{
   fieldWitnesses?: never;
   /** Первый пиксель с этим совместным набором входов, в зарегистрированных координатах. */
   pixelWitness: Readonly<{x: number; y: number}>;
+}>) & {readonly pixelWitnesses?: never} | Readonly<{
+  fieldWitness?: never;
+  fieldWitnesses?: never;
+  pixelWitness?: never;
+  pixelWitnesses: readonly Readonly<{use: ColorUse; x: number; y: number}>[];
 }>;
 
 export type ColorDiagnostic =

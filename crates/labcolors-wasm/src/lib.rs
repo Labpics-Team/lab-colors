@@ -1284,6 +1284,14 @@ impl ProgramSnapshot {
     }
 }
 
+#[wasm_bindgen(js_name=compileColorProgram)]
+pub fn compile_color_program(bytes: &[u8], stream_id: u32) -> Result<ProgramRuntime, JsValue> {
+    labcolors_core::program_wire::compile_color_program(bytes)
+        .and_then(|program| program.instantiate(stream_id))
+        .map(|inner| ProgramRuntime { inner })
+        .map_err(|e| to_program_js_error(e, ProgramOperation::CompileProgramWire))
+}
+
 /// Компилирует canonical Program wire bytes и создаёт одну runtime Session.
 #[wasm_bindgen(js_name = compileProgramWire)]
 pub fn compile_program_wire(

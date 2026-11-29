@@ -2,10 +2,63 @@ use super::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::observation::pixels::CapturedInput;
+
+// Keep immutable planes and occupied footprints for idempotency on the current
+// revision. The solver can deduplicate colors, but two physical frames with the
+// same representatives can have different geometry.
+pub(super) struct PhysicalFrame {
+    inputs: Vec<CapturedInput>,
+    areas: Vec<(u32, ProgramPixelAreaV1)>,
+}
+impl PhysicalFrame {
+    fn capture(
+        inputs: &[ProgramPixelInputV1<'_>],
+        areas: &[(u32, &ProgramPixelAreaV1)],
+    ) -> Result<Self, ProgramRuntimeErrorV1> {
+        let mut recorded = Vec::new();
+        let mut placed = Vec::new();
+        recorded
+            .try_reserve_exact(inputs.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        placed
+            .try_reserve_exact(areas.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        for input in inputs {
+            recorded.push(input.capture()?);
+        }
+        placed.extend(areas.iter().map(|&(id, area)| (id, area.clone())));
+        Ok(Self {
+            inputs: recorded,
+            areas: placed,
+        })
+    }
+
+    fn matches(
+        &self,
+        inputs: &[ProgramPixelInputV1<'_>],
+        areas: &[(u32, &ProgramPixelAreaV1)],
+    ) -> bool {
+        inputs.len() == self.inputs.len()
+            && areas.len() == self.areas.len()
+            && self
+                .inputs
+                .iter()
+                .zip(inputs)
+                .all(|(old, new)| new.matches(old))
+            && self
+                .areas
+                .iter()
+                .zip(areas)
+                .all(|((id, old), (key, new))| id == key && old.identity() == new.identity())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Head {
     active: Option<usize>,
     revision: Option<u64>,
+    frame: Option<Arc<PhysicalFrame>>,
 }
 impl Head {
     pub(super) fn check(
@@ -21,7 +74,13 @@ impl Head {
         }
         Ok(())
     }
-    pub(super) fn publish(&mut self, revision: u64, active: Option<usize>) {
+    pub(super) fn publish(
+        &mut self,
+        revision: u64,
+        active: Option<usize>,
+        frame: Option<Arc<PhysicalFrame>>,
+    ) {
+        self.frame = frame;
         self.revision = Some(revision);
         self.active = active;
     }
@@ -47,14 +106,21 @@ impl ProgramSessionV1 {
         placed: &[(u32, &ProgramPixelAreaV1)],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         let programs = self.scenes.as_mut().ok_or(ProgramRuntimeErrorV1::Update)?;
-        let mut placed = placed.to_vec();
+        let exhausted = |_| ProgramRuntimeErrorV1::ResourceExhausted;
+        let mut sorted = Vec::new();
+        sorted.try_reserve_exact(placed.len()).map_err(exhausted)?;
+        sorted.extend_from_slice(placed);
+        let mut placed = sorted;
         placed.sort_unstable_by_key(|&(occurrence, _)| occurrence);
         if placed.is_empty() || placed.windows(2).any(|a| a[0].0 == a[1].0) {
             return Err(ProgramRuntimeErrorV1::Update);
         }
         let mut sites = HashMap::new();
-        let mut shape = Vec::with_capacity(placed.len());
+        sites.try_reserve(placed.len()).map_err(exhausted)?;
+        let mut shape = Vec::new();
+        shape.try_reserve_exact(placed.len()).map_err(exhausted)?;
         let mut areas = Vec::new();
+        areas.try_reserve_exact(placed.len()).map_err(exhausted)?;
         for &(occurrence, area) in &placed {
             let next = sites.len() as u32 + 1;
             let site = *sites.entry(area.identity()).or_insert_with(|| {
@@ -75,8 +141,22 @@ impl ProgramSessionV1 {
             }
         });
         self.scene_head.check(revision, Some(slot))?;
+        let frame = if self.scene_head.revision == Some(revision) {
+            self.scene_head
+                .frame
+                .as_ref()
+                .filter(|frame| frame.matches(inputs, &placed))
+                .ok_or(ProgramRuntimeErrorV1::Update)?
+                .clone()
+        } else {
+            Arc::new(PhysicalFrame::capture(inputs, &placed)?)
+        };
         if found.is_none() {
-            let owner = compile_program_at_sites(&programs.bytes, &shape)?;
+            let owner = compile_program_at_sites(
+                &programs.bytes,
+                self.owner.surface_input_port_count(),
+                &shape,
+            )?;
             programs.sessions[slot] =
                 Some((shape, Box::new(owner.instantiate(programs.stream_id)?)));
         }
@@ -84,7 +164,7 @@ impl ProgramSessionV1 {
             .as_mut()
             .ok_or(ProgramRuntimeErrorV1::InternalInvariant)?;
         let mut update = session.prepare_located_pixels(revision, grid, inputs, &areas)?;
-        update.scene_head = Some((&mut self.scene_head, Some(slot)));
+        update.scene_head = Some((&mut self.scene_head, Some(slot), Some(frame)));
         Ok(update)
     }
 }

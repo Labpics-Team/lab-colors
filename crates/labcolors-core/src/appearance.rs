@@ -2210,6 +2210,14 @@ impl CompiledAppearanceGraph {
         Some(CompiledOccurrenceSlotV1 { index, id })
     }
 
+    pub(crate) fn share_backdrop(
+        &self,
+        a: CompiledOccurrenceSlotV1,
+        b: CompiledOccurrenceSlotV1,
+    ) -> bool {
+        self.occurrences[a.index].against == self.occurrences[b.index].against
+    }
+
     /// Находит объявленный subject Paint одного канонического Occurrence.
     ///
     /// Cold compiler lookup не читает вычисленные значения и не создаёт

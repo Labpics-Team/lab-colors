@@ -2,7 +2,7 @@
 use super::*;
 use crate::observation::pixels::ProgramPixelInputV1;
 use std::collections::{BTreeMap, HashSet};
-use std::hash::{Hash, Hasher};
+
 use std::sync::Arc;
 type Error = ProgramRuntimeErrorV1;
 
@@ -12,15 +12,78 @@ type Error = ProgramRuntimeErrorV1;
 pub struct ProgramPixelAreaV1 {
     grid: Arc<ProgramPixelGridV1>,
     spans: Arc<Vec<std::ops::Range<u32>>>,
+    axis: Option<Arc<ProgramPixelAxisV1>>,
 }
 
 impl ProgramPixelAreaV1 {
-    pub(super) fn identity(&self) -> usize {
-        Arc::as_ptr(&self.spans) as usize
+    pub fn grid(&self) -> &ProgramPixelGridV1 {
+        &self.grid
+    }
+
+    pub(super) fn identity(&self) -> (usize, Option<usize>) {
+        (
+            Arc::as_ptr(&self.spans) as usize,
+            self.axis.as_ref().map(|axis| Arc::as_ptr(axis) as usize),
+        )
+    }
+    fn sample_count(&self) -> usize {
+        self.spans.iter().map(|span| span.len()).sum()
+    }
+    /// Create an explicit correspondence in this footprint's declared order.
+    pub fn correspondence(&self) -> Arc<ProgramPixelAxisV1> {
+        Arc::new(ProgramPixelAxisV1 {
+            grid: self.grid.clone(),
+            count: self.sample_count(),
+        })
+    }
+    pub fn on_axis(&self, axis: &Arc<ProgramPixelAxisV1>) -> Result<Self, Error> {
+        if !Arc::ptr_eq(&self.grid, &axis.grid) || self.sample_count() != axis.count {
+            return Err(Error::FieldCorrelationRequired);
+        }
+        Ok(Self {
+            grid: self.grid.clone(),
+            spans: self.spans.clone(),
+            axis: Some(axis.clone()),
+        })
     }
 }
 
+pub struct ProgramPixelAxisV1 {
+    grid: Arc<ProgramPixelGridV1>,
+    count: usize,
+}
+
 impl ProgramPixelGridV1 {
+    /// Ordered signed device coordinates, packed x, y. Order is retained for correspondences.
+    pub fn points(self: &Arc<Self>, xy: &[i32]) -> Result<ProgramPixelAreaV1, Error> {
+        if xy.is_empty() || !xy.len().is_multiple_of(2) || xy.len() / 2 > u32::MAX as usize {
+            return Err(Error::Update);
+        }
+        let region = self.region();
+        let mut spans = Vec::<std::ops::Range<u32>>::new();
+        for point in xy.chunks_exact(2) {
+            let x = u32::try_from(i64::from(point[0]) - i64::from(region.origin().x))
+                .map_err(|_| Error::Update)?;
+            let y = u32::try_from(i64::from(point[1]) - i64::from(region.origin().y))
+                .map_err(|_| Error::Update)?;
+            if x >= region.width() || y >= region.height() {
+                return Err(Error::Update);
+            }
+            let at = y * region.width() + x;
+            if let Some(last) = spans.last_mut().filter(|span| span.end == at) {
+                last.end = at + 1;
+            } else {
+                spans.try_reserve(1).map_err(|_| Error::ResourceExhausted)?;
+                spans.push(at..at + 1);
+            }
+        }
+        Ok(ProgramPixelAreaV1 {
+            grid: self.clone(),
+            axis: None,
+            spans: Arc::new(spans),
+        })
+    }
+
     pub fn rectangle(
         self: &Arc<Self>,
         x: i32,
@@ -55,6 +118,7 @@ impl ProgramPixelGridV1 {
         Ok(ProgramPixelAreaV1 {
             grid: self.clone(),
             spans: Arc::new(spans),
+            axis: None,
         })
     }
 
@@ -83,34 +147,14 @@ impl ProgramPixelGridV1 {
         Ok(ProgramPixelAreaV1 {
             grid: self.clone(),
             spans: Arc::new(spans),
+            axis: None,
         })
-    }
-}
-
-#[derive(Clone, Copy)]
-struct SiteTuple<'a> {
-    ordinal: u32,
-    inputs: &'a [ProgramPixelInputV1<'a>],
-    source_slots: &'a [usize],
-}
-impl PartialEq for SiteTuple<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.source_slots
-            .iter()
-            .all(|&i| self.inputs[i].at(self.ordinal) == other.inputs[i].at(other.ordinal))
-    }
-}
-impl Eq for SiteTuple<'_> {}
-impl Hash for SiteTuple<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        for &i in self.source_slots {
-            state.write(&self.inputs[i].at(self.ordinal).bytes());
-        }
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct SiteDomain {
+    axis: usize,
     site: u32,
     first_pixels: Vec<u32>,
 }
@@ -131,7 +175,9 @@ impl LocatedPixels {
     fn ordinal(&self, row: u32, site: usize) -> u32 {
         let segment = &self.segments[self.segments.partition_point(|segment| segment.end <= row)];
         let domain = &self.sites[site];
-        let coordinate = if let Ok(i) = segment.axes.binary_search_by_key(&site, |&(axis, _)| axis)
+        let coordinate = if let Ok(i) = segment
+            .axes
+            .binary_search_by_key(&domain.axis, |&(axis, _)| axis)
         {
             (row - segment.start) / segment.axes[i].1 % domain.first_pixels.len() as u32
         } else {
@@ -165,7 +211,7 @@ impl SchemaOrderedScenarioSourceV1 for Cases<'_> {
 impl ProgramSessionV1 {
     /// Full local coverage. Separate sites vary independently. Occurrences assigned
     /// the same site read the same device pixel, including overlapping layers.
-    pub fn prepare_located_pixels(
+    pub(super) fn prepare_located_pixels(
         &mut self,
         revision: u64,
         grid: &ProgramPixelGridV1,
@@ -201,32 +247,100 @@ impl ProgramSessionV1 {
         let region = grid.region();
         let full = 0..region.pixel_count();
         let mut sites = Vec::with_capacity(by_site.len());
-        for (site, mut sources) in by_site {
-            sources.sort_unstable();
-            sources.dedup();
-            let spans = if site == 0 {
-                std::slice::from_ref(&full)
+        let mut uses = Vec::with_capacity(by_site.len());
+        let mut axes = BTreeMap::<usize, Vec<usize>>::new();
+        let mut shared = BTreeMap::new();
+        for (site, mut slots) in by_site {
+            let index = sites.len();
+            let (spans, shared_axis) = if site == 0 {
+                (std::slice::from_ref(&full), None)
             } else {
-                offered.get(&site).ok_or(Error::Update)?.spans.as_slice()
+                let area = offered.get(&site).ok_or(Error::Update)?;
+                (
+                    area.spans.as_slice(),
+                    area.axis.as_ref().map(|axis| Arc::as_ptr(axis) as usize),
+                )
             };
-            let mut seen = HashSet::new();
-            let mut first_pixels = Vec::new();
-            for ordinal in spans.iter().flat_map(|span| span.clone()) {
-                let tuple = SiteTuple {
-                    ordinal,
-                    inputs,
-                    source_slots: &sources,
-                };
-                if !seen.contains(&tuple) {
-                    seen.try_reserve(1).map_err(|_| Error::ResourceExhausted)?;
-                    seen.insert(tuple);
-                    first_pixels
+            let axis = shared_axis.map_or(index, |address| *shared.entry(address).or_insert(index));
+            axes.entry(axis).or_default().push(index);
+            slots.sort_unstable();
+            slots.dedup();
+            sites.push(SiteDomain {
+                site,
+                axis,
+                first_pixels: Vec::new(),
+            });
+            uses.push((spans, slots));
+        }
+        for members in axes.values() {
+            if members
+                .iter()
+                .all(|&i| uses[i].1.iter().all(|&slot| inputs[slot].plane().is_none()))
+            {
+                for &i in members {
+                    sites[i].first_pixels.push(uses[i].0[0].start);
+                }
+                continue;
+            }
+            if let &[i] = members.as_slice()
+                && let &[slot] = uses[i].1.as_slice()
+            {
+                // One surface on one footprint is the common glyph/rectangle path.
+                // Keep each distinct color inline; allocate no tuple per device pixel.
+                let mut seen = HashSet::new();
+                for ordinal in uses[i].0.iter().cloned().flatten() {
+                    let color = inputs[slot].at(ordinal);
+                    if !seen.contains(&color) {
+                        seen.try_reserve(1).map_err(|_| Error::ResourceExhausted)?;
+                        sites[i]
+                            .first_pixels
+                            .try_reserve(1)
+                            .map_err(|_| Error::ResourceExhausted)?;
+                        seen.insert(color);
+                        sites[i].first_pixels.push(ordinal);
+                    }
+                }
+                continue;
+            }
+            let mut readers: Vec<_> = members
+                .iter()
+                .map(|&i| uses[i].0.iter().cloned().flatten())
+                .collect();
+            let mut seen = HashSet::<Vec<Srgb8>>::new();
+            let mut colors = Vec::new();
+            let mut ordinals = Vec::with_capacity(members.len());
+            loop {
+                colors.clear();
+                ordinals.clear();
+                for (&i, reader) in members.iter().zip(&mut readers) {
+                    if let Some(ordinal) = reader.next() {
+                        ordinals.push(ordinal);
+                        colors.extend(uses[i].1.iter().map(|&slot| inputs[slot].at(ordinal)));
+                    }
+                }
+                if ordinals.is_empty() {
+                    break;
+                }
+                if ordinals.len() != members.len() {
+                    return Err(Error::FieldCorrelationRequired);
+                }
+                if seen.contains(colors.as_slice()) {
+                    continue;
+                }
+                seen.try_reserve(1).map_err(|_| Error::ResourceExhausted)?;
+                let mut key = Vec::new();
+                key.try_reserve_exact(colors.len())
+                    .map_err(|_| Error::ResourceExhausted)?;
+                key.extend_from_slice(&colors);
+                seen.insert(key);
+                for (&i, &ordinal) in members.iter().zip(&ordinals) {
+                    sites[i]
+                        .first_pixels
                         .try_reserve(1)
                         .map_err(|_| Error::ResourceExhausted)?;
-                    first_pixels.push(ordinal);
+                    sites[i].first_pixels.push(ordinal);
                 }
             }
-            sites.push(SiteDomain { site, first_pixels });
         }
         let index = |site| {
             sites
@@ -243,10 +357,14 @@ impl ProgramSessionV1 {
             let mut count = 1u32;
             let mut axes = Vec::with_capacity(group.len());
             for &site in group {
-                let idx = index(site)?;
-                axes.push((idx, count));
+                axes.push((sites[index(site)?].axis, 0u32));
+            }
+            axes.sort_unstable();
+            axes.dedup();
+            for (axis, stride) in &mut axes {
+                *stride = count;
                 count = count
-                    .checked_mul(sites[idx].first_pixels.len() as u32)
+                    .checked_mul(sites[*axis].first_pixels.len() as u32)
                     .ok_or(Error::ResourceExhausted)?;
             }
             let end = start.checked_add(count).ok_or(Error::ResourceExhausted)?;
@@ -296,7 +414,7 @@ impl ProgramSnapshotV1 {
         self.located_pixels.as_ref().map(|capture| capture.region)
     }
     /// Device coordinate of one endpoint of a reported violation in its own area.
-    pub fn located_pixel_witness(&self, violation: usize, site: u32) -> Option<ProgramPixelV1> {
+    fn located_pixel_witness(&self, violation: usize, site: u32) -> Option<ProgramPixelV1> {
         let coverage = self.located_pixels.as_ref()?;
         let case = self.violation_scenario_id(violation)?.checked_sub(1)?;
         if case >= coverage.segments.last()?.end {

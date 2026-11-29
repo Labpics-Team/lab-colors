@@ -1334,6 +1334,11 @@ fn region_constraints<Evaluation: ProgramConstraintEvaluatorSetV1>(
         } = &constraint.body
         {
             for (pair, &required) in occurrences.windows(2).zip(hierarchy.ratios()) {
+                // The interval proof cancels one physical backdrop. Separate
+                // positions retain their individual backdrops in the point check.
+                if !epoch.graph.share_backdrop(pair[0].slot, pair[1].slot) {
+                    continue;
+                }
                 result.push(RegionConstraintV1::TonalHierarchy {
                     slot: pair[0].slot,
                     weaker: pair[1].slot,

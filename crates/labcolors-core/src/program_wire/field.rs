@@ -423,7 +423,7 @@ impl ProgramSessionV1 {
             &mut self.assessment_scratch,
         )?;
         Ok(PreparedProgramUpdateV1 {
-            scene_head: Some((&mut self.scene_head, None)),
+            scene_head: Some((&mut self.scene_head, None, None)),
             transition,
             snapshot,
         })

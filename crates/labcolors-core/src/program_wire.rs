@@ -600,7 +600,7 @@ pub use field::{
     ProgramDeclaredFieldShapeErrorV1, ProgramDeclaredFieldV1, ProgramFieldAssessmentV1,
     ProgramFieldWitnessV1,
 };
-pub use located_pixels::ProgramPixelAreaV1;
+pub use located_pixels::{ProgramPixelAreaV1, ProgramPixelAxisV1};
 pub use observed_pixels::{
     ProgramObservedPixelRegionV1, ProgramPixelBindingsV1, ProgramPixelGridV1, ProgramPixelInputV1,
     ProgramPixelPlaneV1, ProgramPixelV1,
@@ -627,7 +627,11 @@ pub struct ProgramSessionV1 {
 /// прежнюю ревизию; снимок и все его хранилища подготовлены до внешнего эффекта.
 #[must_use = "commit the prepared update or drop it intentionally"]
 pub struct PreparedProgramUpdateV1<'session> {
-    scene_head: Option<(&'session mut scene_session::Head, Option<usize>)>,
+    scene_head: Option<(
+        &'session mut scene_session::Head,
+        Option<usize>,
+        Option<std::sync::Arc<scene_session::PhysicalFrame>>,
+    )>,
     transition: crate::program::PreparedSessionTransitionV1<'session>,
     snapshot: ProgramSnapshotV1,
 }
@@ -647,8 +651,8 @@ impl PreparedProgramUpdateV1<'_> {
             scene_head,
         } = self;
         transition.commit();
-        if let Some((head, slot)) = scene_head {
-            head.publish(snapshot.revision(), slot);
+        if let Some((head, slot, frame)) = scene_head {
+            head.publish(snapshot.revision(), slot, frame);
         }
         snapshot
     }
@@ -682,8 +686,8 @@ impl PreparedProgramUpdateV1<'_> {
         let (value, accepted) = decide(snapshot)?;
         if accepted {
             transition.commit();
-            if let Some((head, slot)) = scene_head {
-                head.publish(revision, slot);
+            if let Some((head, slot, frame)) = scene_head {
+                head.publish(revision, slot, frame);
             }
         }
         Ok((value, accepted))
@@ -1950,9 +1954,9 @@ pub fn compile_color_program(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramR
 /// One source input in the coordinate space of an authored site. Slot 0 is the
 /// common site of occurrences with no explicitly assigned location.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProgramPlacementInputV1 {
-    pub source_index: usize,
-    pub site: u32,
+pub(crate) struct ProgramPlacementInputV1 {
+    pub(crate) source_index: usize,
+    pub(crate) site: u32,
 }
 
 struct ProgramPlacementV1 {
@@ -1962,25 +1966,14 @@ struct ProgramPlacementV1 {
     groups: Vec<Vec<u32>>,
 }
 
-impl CompiledProgramV1 {
-    pub fn placement_inputs(&self) -> Option<&[ProgramPlacementInputV1]> {
-        self.placement
-            .as_ref()
-            .map(|layout| layout.inputs.as_slice())
-    }
-}
-
 /// Specialize occurrence backdrops for renderer-owned sampling sites.
 /// Each pair is (occurrence id, nonzero site id). All appearances of a paint
-/// retain their shared target. A tonal hierarchy still requires a common site.
-pub fn compile_program_at_sites(
+/// retain their shared target. The ordinary owner has already validated the graph.
+fn compile_program_at_sites(
     bytes: &[u8],
+    source_count: usize,
     placements: &[(u32, u32)],
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    // Validate the unspecialized graph before walking its ancestor chains.
-    let source_count = compile_program_wire(bytes)?
-        .owner
-        .surface_input_port_count();
     let mut draft = decode_program_wire(bytes).map_err(|_| ProgramRuntimeErrorV1::Wire)?;
     let inputs = draft.place(placements)?;
     let mut compiled = compile_draft(Ok(draft))?;
@@ -2167,7 +2160,7 @@ impl ProgramSessionV1 {
                 .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)
         }?;
         Ok(PreparedProgramUpdateV1 {
-            scene_head: Some((&mut self.scene_head, None)),
+            scene_head: Some((&mut self.scene_head, None, None)),
             transition,
             snapshot,
         })
@@ -2223,7 +2216,7 @@ impl ProgramSessionV1 {
                 .as_mut()
                 .ok_or(ProgramRuntimeErrorV1::InternalInvariant)?;
             let mut update = session.prepare_unknown_base(revision, reason_id)?;
-            update.scene_head = Some((&mut self.scene_head, active));
+            update.scene_head = Some((&mut self.scene_head, active, None));
             return Ok(update);
         }
         self.prepare_unknown_base(revision, reason_id)
@@ -2258,7 +2251,7 @@ impl ProgramSessionV1 {
                 .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)
         }?;
         Ok(PreparedProgramUpdateV1 {
-            scene_head: Some((&mut self.scene_head, None)),
+            scene_head: Some((&mut self.scene_head, None, None)),
             transition,
             snapshot,
         })

@@ -108,7 +108,7 @@ impl<'a> ProgramPixelInputV1<'a> {
         }
     }
 
-    fn matches(self, accepted: &CapturedInput) -> bool {
+    pub(crate) fn matches(self, accepted: &CapturedInput) -> bool {
         match (self.0, accepted) {
             (Input::Solid(value), CapturedInput::Solid(previous)) => value == *previous,
             (Input::Registered(plane), CapturedInput::Plane(bytes)) => {
@@ -119,7 +119,7 @@ impl<'a> ProgramPixelInputV1<'a> {
         }
     }
 
-    fn capture(self) -> Result<CapturedInput, ProgramRuntimeErrorV1> {
+    pub(crate) fn capture(self) -> Result<CapturedInput, ProgramRuntimeErrorV1> {
         Ok(match self.0 {
             Input::Solid(value) => CapturedInput::Solid(value),
             Input::Registered(plane) => CapturedInput::Plane(plane.bytes.clone()),
@@ -216,7 +216,7 @@ fn color_at(bytes: &[u8], ordinal: u32) -> Srgb8 {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum CapturedInput {
+pub(crate) enum CapturedInput {
     Solid(Srgb8),
     Plane(Arc<Vec<u8>>),
 }

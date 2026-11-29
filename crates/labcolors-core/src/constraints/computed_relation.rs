@@ -50,7 +50,7 @@ impl TonalHierarchyPairMeasurementV1 {
     pub const fn required_ratio(self) -> f64 {
         f64::from_bits(self.required_ratio_bits)
     }
-    /// Конечное отношение CRstrong / CRweak на общем фактическом фоне.
+    /// Конечное отношение CRstrong / CRweak по фактическим фонам участников.
     #[must_use]
     pub const fn actual_ratio(self) -> f64 {
         f64::from_bits(self.actual_ratio_bits)
@@ -139,6 +139,7 @@ impl CompiledTonalHierarchyV1 {
 
     /// Смежные пары разделяют endpoints. Истинность всех пар доказывает общую
     /// ненулевую polarity всей группы, включая полный разворот относительно ref.
+    #[cfg(test)]
     pub(crate) fn measure_pair(
         &self,
         index: usize,
@@ -146,13 +147,30 @@ impl CompiledTonalHierarchyV1 {
         weaker: Srgb8,
         backdrop: Srgb8,
     ) -> TonalHierarchyPairMeasurementV1 {
-        let [stronger, weaker, backdrop] = [stronger, weaker, backdrop].map(luminance);
-        let actual_ratio = contrast_multiplier(stronger, weaker, backdrop);
+        self.measure_local_pair(index, stronger, weaker, backdrop, backdrop)
+    }
+
+    pub(crate) fn measure_local_pair(
+        &self,
+        index: usize,
+        stronger: Srgb8,
+        weaker: Srgb8,
+        stronger_backdrop: Srgb8,
+        weaker_backdrop: Srgb8,
+    ) -> TonalHierarchyPairMeasurementV1 {
+        let [stronger, weaker, strong_bg, weak_bg] =
+            [stronger, weaker, stronger_backdrop, weaker_backdrop].map(luminance);
+        let actual_ratio = if strong_bg == weak_bg {
+            contrast_multiplier(stronger, weaker, strong_bg)
+        } else {
+            relative_luminance_ratio(stronger, strong_bg)
+                / relative_luminance_ratio(weaker, weak_bg)
+        };
         TonalHierarchyPairMeasurementV1 {
             required_ratio_bits: self.ratios[index].to_bits(),
             actual_ratio_bits: actual_ratio.to_bits(),
-            stronger_polarity: luminance_polarity(stronger, backdrop),
-            weaker_polarity: luminance_polarity(weaker, backdrop),
+            stronger_polarity: luminance_polarity(stronger, strong_bg),
+            weaker_polarity: luminance_polarity(weaker, weak_bg),
         }
     }
 

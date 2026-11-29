@@ -589,9 +589,7 @@ mod tests {
     use super::*;
     use crate::cleanliness::assessment::ProgramCleanlinessStatusV1;
     use crate::program;
-    use crate::program_wire::{
-        CompiledProgramV1, ProgramScenarioV1, ProgramSessionV1, ProgramSnapshotStateV1,
-    };
+    use crate::program_wire::{ProgramScenarioV1, ProgramSessionV1, ProgramSnapshotStateV1};
 
     fn runtime(nominal_profile: bool) -> Result<ProgramSessionV1, String> {
         let source = program::SourceIdV1::new(1);
@@ -628,13 +626,10 @@ mod tests {
         }
         draft.push_output(program::OutputSlotIdV1::new(12), material);
         draft.set_assignment(Vec::new());
-        CompiledProgramV1 {
-            owner: draft
-                .compile()
-                .map_err(|error| format!("compile: {error:?}"))?,
-        }
-        .instantiate(1)
-        .map_err(|error| format!("instantiate: {error:?}"))
+        super::super::compile_draft(Ok(draft))
+            .map_err(|error| format!("compile: {error:?}"))?
+            .instantiate(1)
+            .map_err(|error| format!("instantiate: {error:?}"))
     }
 
     fn scenario(id: u32, rgb: [u8; 3]) -> ProgramScenarioV1 {
