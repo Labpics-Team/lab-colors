@@ -193,6 +193,95 @@ fn changed_component_only_searches_its_own_inputs() {
 }
 
 #[test]
+fn material_history_reuses_independent_nested_paints_and_rechecks_the_frame() {
+    use crate::observation::{ObservedOpacitiesV1, SchemaOrderedScenarioSourceV1};
+
+    struct WhiteSurface(ObservedOpacitiesV1);
+    impl SchemaOrderedScenarioSourceV1 for WhiteSurface {
+        fn materials(&self) -> Option<&ObservedOpacitiesV1> {
+            Some(&self.0)
+        }
+        fn scenario_count(&self) -> usize {
+            1
+        }
+        fn scenario_id(&self, _: usize) -> ScenarioId {
+            ScenarioId::new(9)
+        }
+        fn value_count(&self, _: usize) -> usize {
+            1
+        }
+        fn value(&self, _: usize, _: usize) -> Srgb8 {
+            Srgb8::new([255; 3])
+        }
+    }
+
+    let calls = crate::constraints::CountingProgramWcag22Srgb8V1::default();
+    let mut p = independent_program(calls.clone(), true);
+    p.targets[1] = target(20, 150, 0, 255, 1);
+    // A's changing input is inside another opacity constructor. B shares
+    // the same backdrop but has a distinct observed material.
+    for (source, paint, port) in [(3, 30, 2), (30, 31, 3), (13, 32, 1)] {
+        p.paints.push(Paint::Opacity {
+            id: PaintId::new(paint),
+            source: PaintId::new(source),
+            opacity: OpacityInputId::new(port),
+        });
+        p.opacities
+            .push(OpacityInput::observed(OpacityInputId::new(port), 1.0));
+    }
+    p.occurrences[0].subject = PaintId::new(31);
+    p.occurrences[1].subject = PaintId::new(32);
+    let owner = compile_assignment(p, 300).expect("independent materials");
+    let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
+    let mut order = Vec::new();
+    let mut resolve = |revision, alphas: [f64; 3]| {
+        let surface = WhiteSurface(
+            alphas
+                .map(|value| AdmittedOpacityV1::new(value).unwrap())
+                .as_slice()
+                .into(),
+        );
+        let before = calls.calls().len();
+        session
+            .prepare_schema_ordered(Revision::new(revision), &surface, &mut order)
+            .unwrap()
+            .commit();
+        let values = session
+            .state()
+            .current_verified()
+            .map(|frame| frame.computed_for_test().values.clone());
+        (values, calls.calls().len() - before)
+    };
+    let (first, _) = resolve(1, [1.0, 1.0, 1.0]);
+    let first = first.unwrap();
+    let (a, work_a) = resolve(2, [1.0, 0.8, 1.0]);
+    let a = a.unwrap();
+    assert_ne!(a[0], first[0]);
+    assert_eq!(a[1], first[1]);
+    let (b, work_b) = resolve(3, [0.8, 0.8, 1.0]);
+    let b = b.unwrap();
+    assert_eq!(b[0], a[0]);
+    assert_ne!(b[1], a[1]);
+    assert_eq!(
+        work_a, work_b,
+        "one equal physical search and one final check per paint"
+    );
+    assert!(work_b > 2);
+    // This complete combination has never occurred. A's original solution
+    // is historical, while B is reused from the preceding committed frame.
+    let (mixed, work) = resolve(4, [0.8, 1.0, 1.0]);
+    assert_eq!(mixed.unwrap().as_ref(), &[first[0], b[1]]);
+    assert_eq!(work, 2, "only the two final physical checks");
+    assert!(resolve(5, [0.8, 1.0, 0.0]).0.is_none());
+    let (recovered, work) = resolve(6, [1.0, 0.8, 1.0]);
+    assert_eq!(recovered.unwrap(), a);
+    assert_eq!(
+        work, 2,
+        "reuse after refusal still certifies the recovered frame"
+    );
+}
+
+#[test]
 fn shared_observed_input_invalidates_each_dependent_component() {
     let calls = crate::constraints::CountingProgramWcag22Srgb8V1::default();
     let owner = compile_assignment(independent_program(calls.clone(), true), 300)

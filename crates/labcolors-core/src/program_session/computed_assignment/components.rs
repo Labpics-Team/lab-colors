@@ -69,6 +69,9 @@ struct VisibleDependenciesV1 {
     surface_inputs: Vec<Option<usize>>,
     input_seen: Vec<bool>,
     inputs: Vec<usize>,
+    material_by_paint: Vec<Option<usize>>,
+    material_seen: Vec<bool>,
+    materials: Vec<usize>,
 }
 
 impl VisibleDependenciesV1 {
@@ -76,6 +79,7 @@ impl VisibleDependenciesV1 {
         program: &Program<E>,
         graph: &CompiledAppearanceGraph,
         bindings: &AdmittedAppearanceBindings,
+        material_ports: &[OpacityInputId],
     ) -> Result<Self, ProgramCompileError> {
         // Alpha belongs to the existing physical graph. Evaluating its admitted
         // bindings also handles nested opacity and underflow by the same law.
@@ -137,7 +141,24 @@ impl VisibleDependenciesV1 {
         inputs
             .try_reserve_exact(input_count)
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+        let mut material_by_paint = Vec::new();
+        if !material_ports.is_empty() {
+            material_by_paint
+                .try_reserve_exact(program.paints.len())
+                .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+            material_by_paint.extend(program.paints.iter().map(|paint| match paint {
+                Paint::Opacity { opacity, .. } => material_ports.binary_search(opacity).ok(),
+                Paint::Solid { .. } => None,
+            }));
+        }
+        let mut materials = Vec::new();
+        materials
+            .try_reserve_exact(material_ports.len())
+            .map_err(|_| ProgramCompileError::ResourceExhausted)?;
         Ok(Self {
+            material_by_paint,
+            material_seen: false_slots(material_ports.len())?,
+            materials,
             layers,
             seen: false_slots(program.occurrences.len())?,
             queue,
@@ -148,6 +169,9 @@ impl VisibleDependenciesV1 {
     }
 
     fn clear_inputs(&mut self) {
+        for material in self.materials.drain(..) {
+            self.material_seen[material] = false;
+        }
         for input in self.inputs.drain(..) {
             self.input_seen[input] = false;
         }
@@ -160,8 +184,27 @@ impl VisibleDependenciesV1 {
         }
     }
 
+    fn material(&mut self, paint: usize) {
+        if let Some(&Some(input)) = self.material_by_paint.get(paint) {
+            if !self.material_seen[input] {
+                self.material_seen[input] = true;
+                self.materials.push(input);
+            }
+        }
+    }
+
+    fn paint_materials(&mut self, index: &IndexedProgramDependenciesV1, mut paint: usize) {
+        while let IndexedPaintDependencyV1::Paint(source) = index.paint_dependencies[paint] {
+            self.material(paint);
+            paint = source;
+        }
+    }
+
     fn declared_inputs(&mut self, scratch: &ProgramDependencyScratchV1) {
         for node in &scratch.queue {
+            if let IndexedDependencyNodeV1::Paint(paint) = node {
+                self.material(*paint);
+            }
             if let IndexedDependencyNodeV1::Surface(surface) = node {
                 if let Some(input) = self.surface_inputs[*surface] {
                     self.input(input);
@@ -185,6 +228,9 @@ impl VisibleDependenciesV1 {
         while let Some(&occurrence) = self.queue.get(cursor) {
             cursor += 1;
             let layer = self.layers[occurrence];
+            if layer.fixed_opacity.is_none() {
+                self.paint_materials(index, index.occurrence_paints[occurrence]);
+            }
             if layer.source {
                 mark_target(index.occurrence_target(occurrence));
             }
@@ -395,11 +441,13 @@ pub(in crate::program_session) struct ComponentPartitionV1 {
     visible: VisibleDependenciesV1,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvaluatorSetV1>(
     selection: &mut ComputedSelectionV1,
     program: &Program<E>,
     graph: &CompiledAppearanceGraph,
     bindings: &AdmittedAppearanceBindings,
+    material_ports: &[OpacityInputId],
     constraints: &[CompiledPointConstraint<ProgramConstraintInvocationOf<E>>],
     index: &IndexedProgramDependenciesV1,
     scratch: &mut ProgramDependencyScratchV1,
@@ -419,7 +467,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         selected[index] = Some(ordinal);
     }
     let mut marked = FactorTargetsV1::new(program.targets.len())?;
-    let mut visible = VisibleDependenciesV1::new(program, graph, bindings)?;
+    let mut visible = VisibleDependenciesV1::new(program, graph, bindings, material_ports)?;
     for occurrence in 0..visible.layers.len() {
         let layer = visible.layers[occurrence];
         if !layer.source {
@@ -782,6 +830,22 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                     visible.backdrop(index, appearance, &mut |_| {})?;
                 }
             }
+            // An unconstrained repeat can expose the pigment and select its
+            // chromatic objective even outside the primary appearance.
+            for comparison in target.shared_paint.observed() {
+                for opacity in comparison
+                    .independent_primary
+                    .into_iter()
+                    .chain([comparison.repeat])
+                {
+                    if let ExposureOpacityV1::Bound(slot) = opacity {
+                        let paint = index
+                            .paint(slot.id())
+                            .ok_or(ProgramCompileError::InternalInvariant)?;
+                        visible.paint_materials(index, paint);
+                    }
+                }
+            }
             if let Some(ToneSourceV1::Input(input)) = target.tone_input {
                 visible.input(input);
             }
@@ -795,6 +859,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                 &mut |_| {},
             )?;
         }
+        let material_inputs = Arc::from(visible.materials.as_slice());
         for &input in &visible.inputs {
             required_inputs[input] = true;
         }
@@ -837,6 +902,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
             }
         }
         components.push(ComputedComponentV1 {
+            material_inputs,
             peer_graph: None,
             point_equivalence: None,
             backdrop_order: None,
@@ -1138,6 +1204,7 @@ pub(super) fn conditioned<E: ProgramConstraintEvaluatorSetV1>(
             seen_inputs[input] = false;
         }
         components.push(ComputedComponentV1 {
+            material_inputs: component.material_inputs.clone(),
             peer_graph: None,
             point_equivalence: None,
             backdrop_order: None,
@@ -1203,6 +1270,7 @@ pub(super) fn leading<E: ProgramConstraintEvaluatorSetV1>(
         }
     }
     Ok(Some(ComputedComponentV1 {
+        material_inputs: component.material_inputs.clone(),
         peer_graph: None,
         point_equivalence: None,
         backdrop_order: None,
@@ -1246,8 +1314,14 @@ pub(super) fn merge_evidence(
     Ok(())
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ComponentSupportV1 {
+    colors: Arc<[ColorSignal]>,
+    materials: Arc<[AdmittedOpacityV1]>,
+}
+
 pub(super) struct VerifiedComponentV1 {
-    support: std::sync::Arc<[ColorSignal]>,
+    support: ComponentSupportV1,
     search: SearchEvidenceV1,
     reports: std::ops::Range<usize>,
 }
@@ -1265,8 +1339,7 @@ pub(in crate::program_session) struct ComponentReuseHistoryV1 {
 
 struct ComponentReuseEntryV1 {
     component: usize,
-    materials: Option<crate::observation::ObservedOpacitiesV1>,
-    support: Arc<[ColorSignal]>,
+    support: ComponentSupportV1,
     values: Vec<Srgb8>,
     search: SearchEvidenceV1,
     reports: Option<Arc<[ProgramReferenceSelectionV1]>>,
@@ -1304,9 +1377,7 @@ impl ComponentReuseHistoryV1 {
         debug_assert!(self.retired.is_empty());
         while let Some(entry) = self.pending.pop_front() {
             if let Some(index) = self.committed.iter().position(|committed| {
-                committed.component == entry.component
-                    && committed.support == entry.support
-                    && committed.materials == entry.materials
+                committed.component == entry.component && committed.support == entry.support
             }) {
                 if let Some(retired) = self.committed.remove(index) {
                     self.retire(retired);
@@ -1333,14 +1404,12 @@ impl ComponentReuseHistoryV1 {
     fn lookup(
         &mut self,
         component: usize,
-        support: &[ColorSignal],
-        materials: Option<&crate::observation::ObservedOpacitiesV1>,
+        support: &ComponentSupportV1,
     ) -> Option<&ComponentReuseEntryV1> {
-        let index = self.committed.iter().position(|entry| {
-            entry.component == component
-                && entry.support.as_ref() == support
-                && entry.materials.as_ref() == materials
-        })?;
+        let index = self
+            .committed
+            .iter()
+            .position(|entry| entry.component == component && &entry.support == support)?;
         let entry = self.committed.remove(index)?;
         self.committed.push_back(entry);
         self.committed.back()
@@ -1349,8 +1418,7 @@ impl ComponentReuseHistoryV1 {
     fn record(
         &mut self,
         component: usize,
-        support: Arc<[ColorSignal]>,
-        materials: Option<crate::observation::ObservedOpacitiesV1>,
+        support: ComponentSupportV1,
         values: &[Srgb8],
         search: SearchEvidenceV1,
         reports: Option<Arc<[ProgramReferenceSelectionV1]>>,
@@ -1366,7 +1434,6 @@ impl ComponentReuseHistoryV1 {
         self.pending.push_back(ComponentReuseEntryV1 {
             component,
             support,
-            materials,
             values: stored,
             search,
             reports,
@@ -1547,17 +1614,37 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
         }
     }
     let shared_paints = exposed_shared_paints(selection, runtime, epoch)?;
+    let observed = observation
+        .materials()
+        .map(AsRef::as_ref)
+        .unwrap_or_default();
     for (index, component) in selection.components.iter().enumerate() {
         let mut local_observation =
             contextual::LocalObservationV1::prepare::<E>(component, scenarios)?;
         local_observation.shared_paints = &shared_paints;
-        let support = local_observation.support::<E>()?;
-        let reusable =
-            previous.filter(|previous| previous.components[index].support.as_ref() == support);
-        let support = reusable.map_or_else(
-            || support.into(),
-            |previous| previous.components[index].support.clone(),
-        );
+        let colors = local_observation.support::<E>()?;
+        let materials = component
+            .material_inputs
+            .iter()
+            .map(|&input| observed[input]);
+        let reusable = previous.filter(|previous| {
+            let support = &previous.components[index].support;
+            support.colors.as_ref() == colors
+                && materials.clone().eq(support.materials.iter().copied())
+        });
+        let support = if let Some(previous) = reusable {
+            previous.components[index].support.clone()
+        } else {
+            let mut projected = Vec::new();
+            projected
+                .try_reserve_exact(materials.len())
+                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+            projected.extend(materials);
+            ComponentSupportV1 {
+                colors: colors.into(),
+                materials: projected.into(),
+            }
+        };
         let mut recorded = true;
         let selected = if let Some(previous) = reusable {
             let cached = &previous.components[index];
@@ -1593,9 +1680,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 evidence: cached.search,
                 reference_selections,
             }
-        } else if let Some(cached) =
-            reuse_history.lookup(index, support.as_ref(), observation.materials())
-        {
+        } else if let Some(cached) = reuse_history.lookup(index, &support) {
             let mut local = Vec::new();
             local
                 .try_reserve_exact(cached.values.len())
@@ -1696,7 +1781,6 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             reuse_history.record(
                 index,
                 support.clone(),
-                observation.materials().cloned(),
                 &local,
                 selected.evidence,
                 selected.reference_selections.clone(),
@@ -1742,8 +1826,10 @@ mod reuse_history_tests {
         let color = Srgb8::new([value; 3]);
         ComponentReuseEntryV1 {
             component,
-            support: Arc::from(vec![ColorSignal::from_srgb8(support)]),
-            materials: None,
+            support: ComponentSupportV1 {
+                colors: Arc::from(vec![ColorSignal::from_srgb8(support)]),
+                materials: Arc::default(),
+            },
             values: vec![color],
             search: SearchEvidenceV1 {
                 completion: CompletionV1::Complete,

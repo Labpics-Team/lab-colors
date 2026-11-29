@@ -838,6 +838,12 @@ pub(crate) struct CompiledPaintSlotV1 {
     id: PaintId,
 }
 
+impl CompiledPaintSlotV1 {
+    pub(crate) const fn id(self) -> PaintId {
+        self.id
+    }
+}
+
 /// Cold-bound canonical Paint-input position used by finite Program targets.
 /// The nominal ID is retained and rechecked on every overwrite. This rejects
 /// stale or mismatched index/ID pairs, but does not claim graph-instance
