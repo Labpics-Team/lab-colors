@@ -73,6 +73,27 @@ pub struct ColorPixelPlane {
 }
 
 #[wasm_bindgen]
+impl ColorPixelPlane {
+    #[wasm_bindgen(js_name = patchRgba8)]
+    pub fn patch_rgba8(
+        &self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        rgba: &Uint8Array,
+    ) -> Result<ColorPixelPlane, JsValue> {
+        let op = ProgramOperation::UpdateObservedPixels;
+        let bytes = copy_input(rgba.length(), op, |dst| rgba.copy_to(dst))?;
+        let plane = self
+            .plane
+            .patch_rgba8(x, y, width, height, &bytes)
+            .map_err(|e| to_program_js_error(e, op))?;
+        Ok(Self { plane })
+    }
+}
+
+#[wasm_bindgen]
 pub struct RegisteredPixelInputs {
     bindings: ProgramPixelBindingsV1,
 }

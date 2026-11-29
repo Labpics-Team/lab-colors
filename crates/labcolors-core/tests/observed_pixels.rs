@@ -318,3 +318,127 @@ fn immutable_capture_advances_with_shared_measurements_only_on_commit()
     );
     Ok(())
 }
+
+#[test]
+fn removing_a_limiting_pixel_reopens_the_adaptive_choice() -> Result<(), ProgramRuntimeErrorV1> {
+    let grid = std::sync::Arc::new(ProgramPixelGridV1::new(-3, 18, 2, 1)?);
+    let first = grid.own_rgba8(rgba(&[0, 255]))?;
+    let peer = grid.own_rgba8(rgba(&[255, 0]))?;
+    let mut session = checker_program(true)?;
+    let old = session
+        .prepare_observed_pixels(1, &grid, &[first.input(), peer.input()])?
+        .commit();
+    let changed = first.patch_rgba8(-3, 18, 1, 1, &rgba(&[255]))?;
+    let changed_peer = peer.patch_rgba8(-3, 18, 1, 1, &rgba(&[0]))?;
+    let latest = session
+        .prepare_observed_pixels(2, &grid, &[changed.input(), changed_peer.input()])?
+        .commit();
+    let gray = |snapshot: &labcolors_core::program_wire::ProgramSnapshotV1| {
+        snapshot
+            .outputs()
+            .iter()
+            .find(|p| p.opacity() == 0.5)
+            .expect("fade")
+            .source()
+            .bytes()[0]
+    };
+    assert_eq!(gray(&old), 84);
+    assert_ne!(gray(&latest), gray(&old));
+    let mut fresh = checker_program(true)?;
+    let oracle = fresh
+        .prepare_observed_pixels(
+            2,
+            &grid,
+            &[grid.rgba8(&rgba(&[255, 255]))?, grid.rgba8(&rgba(&[0, 0]))?],
+        )?
+        .commit();
+    assert_eq!(latest, oracle);
+    assert_eq!(
+        session
+            .prepare_observed_pixels(3, &grid, &[first.input(), peer.input()])?
+            .commit()
+            .outputs(),
+        old.outputs()
+    );
+    for (x, y, width, height, bytes) in [
+        (-4, 18, 1, 1, rgba(&[0])),
+        (-3, 19, 1, 1, rgba(&[0])),
+        (-3, 18, 0, 1, vec![]),
+        (-2, 18, 2, 1, rgba(&[0, 0])),
+        (-3, 18, 1, 1, vec![0; 4]),
+        (-3, 18, 1, 1, vec![255; 3]),
+    ] {
+        assert!(matches!(
+            first.patch_rgba8(x, y, width, height, &bytes),
+            Err(ProgramRuntimeErrorV1::Update)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn patched_coincidences_and_first_witnesses_match_full_images() -> Result<(), ProgramRuntimeErrorV1>
+{
+    // Non-page-aligned rows, repeated tuples across pages, two interleaving edit histories.
+    let (w, h) = (263usize, 7usize);
+    let grid = std::sync::Arc::new(ProgramPixelGridV1::new(-89, 7, w as u32, h as u32)?);
+    let mut left: Vec<_> = (0..w * h)
+        .map(|i| [0, 12, 25, 40][(i / 9 + i % 7) % 4])
+        .collect();
+    let mut right: Vec<_> = (0..w * h)
+        .map(|i| [214, 228, 241, 255][(i / 5 + i % 11) % 4])
+        .collect();
+    let mut a = grid.own_rgba8(rgba(&left))?;
+    let mut b = grid.own_rgba8(rgba(&right))?;
+    let mut session = checker_program(false)?;
+    let mut oracle = checker_program(false)?;
+    for iteration in 0usize..60 {
+        let rev = iteration as u64 + 1;
+        let frame = session
+            .prepare_observed_pixels(rev, &grid, &[a.input(), b.input()])?
+            .commit();
+        let fresh = oracle
+            .prepare_observed_pixels(
+                rev,
+                &grid,
+                &[grid.rgba8(&rgba(&left))?, grid.rgba8(&rgba(&right))?],
+            )?
+            .commit();
+        assert_eq!(frame, fresh, "patch {iteration}");
+        if let Some(witness) = frame.diagnostics().and_then(|d| d.witness()) {
+            for i in 0..witness.violations().len() {
+                assert_eq!(
+                    frame.observed_pixel_witness(i),
+                    fresh.observed_pixel_witness(i)
+                );
+            }
+        }
+        let width = 1 + iteration * 17 % 201;
+        let height = 1 + iteration * 3 % h;
+        let x = iteration * 19 % (w - width + 1);
+        let y = iteration * 7 % (h - height + 1);
+        let mut bytes = Vec::new();
+        let source = if iteration % 3 == 0 {
+            &mut left
+        } else {
+            &mut right
+        };
+        for row in y..y + height {
+            for col in x..x + width {
+                let pixel = row * w + col;
+                let value = ((pixel * 41 + iteration * 67) % 256) as u8;
+                source[pixel] = value;
+                bytes.extend([value, value, value, 255]);
+            }
+        }
+        let plane = if iteration % 3 == 0 { &mut a } else { &mut b };
+        *plane = plane.patch_rgba8(
+            x as i32 - 89,
+            y as i32 + 7,
+            width as u32,
+            height as u32,
+            &bytes,
+        )?;
+    }
+    Ok(())
+}

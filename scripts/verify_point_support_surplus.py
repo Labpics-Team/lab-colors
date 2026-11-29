@@ -24,6 +24,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 POINT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/point_support.rs"
 OBSERVATION_SOURCE = REPO_ROOT / "crates/labcolors-core/src/observation.rs"
 PIXEL_CAPTURE_SOURCE = REPO_ROOT / "crates/labcolors-core/src/observation/pixels.rs"
+PIXEL_INDEX_SOURCE = PIXEL_CAPTURE_SOURCE.with_suffix("") / "index.rs"
+PIXEL_STORAGE_SOURCE = PIXEL_CAPTURE_SOURCE.with_suffix("") / "storage.rs"
 FIELD_CONTEXT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context.rs"
 FIELD_JOINT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context/joint.rs"
 GRADIENT_DOMAIN_SOURCE = REPO_ROOT / "crates/labcolors-core/src/gradient_domain.rs"
@@ -99,6 +101,8 @@ SOURCE_CONE_PATHS = (
     POINT_SOURCE,
     OBSERVATION_SOURCE,
     PIXEL_CAPTURE_SOURCE,
+    PIXEL_INDEX_SOURCE,
+    PIXEL_STORAGE_SOURCE,
     FIELD_CONTEXT_SOURCE,
     FIELD_JOINT_SOURCE,
     GRADIENT_DOMAIN_SOURCE,
@@ -191,7 +195,9 @@ def mutate_source(
 
 def source_mutations() -> tuple[tuple[Path, bytes, bytes], ...]:
     return (
-        (PIXEL_CAPTURE_SOURCE, b"color_at(bytes, self.capture.first_pixels[row])", b"color_at(bytes, 0)"),
+        (PIXEL_CAPTURE_SOURCE, b".at(self.capture.index.first[row])", b".at(0)"),
+        (PIXEL_INDEX_SOURCE, b"first.extend(replacement);", b"first.extend(None::<u32>);"),
+        (PIXEL_STORAGE_SOURCE, b".copy_from_slice(replacement);", b".fill(0);"),
         (POINT_SOURCE, b"matches!(self.decision, PointSupportStabilityDecisionV1::NotRetained)", b"false"),
         (POINT_SOURCE, b"matches!(self, Self::RequiredFailure(_))", b"false"),
         (POINT_SOURCE, b"matches!(self, Self::Failure(_))", b"false"),

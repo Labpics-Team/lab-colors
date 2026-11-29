@@ -337,11 +337,19 @@ impl ObservedScenarioSet {
     }
 
     fn values(&self, case_index: usize) -> Option<&[ColorSignal]> {
+        if let Some(capture) = &self.pixel_capture {
+            let columns = capture.columns();
+            let offset = case_index.checked_mul(columns)?;
+            return self.values.get(offset..offset.checked_add(columns)?);
+        }
         let values = &self.cases.get(case_index)?.values;
         self.values.get(values.start..values.end)
     }
 
     fn provenance(&self, case_index: usize) -> Option<&[ScenarioId]> {
+        if self.pixel_capture.is_some() {
+            return self.provenance.get(case_index).map(std::slice::from_ref);
+        }
         let provenance = &self.cases.get(case_index)?.provenance;
         self.provenance.get(provenance.start..provenance.end)
     }
@@ -574,6 +582,9 @@ impl RevisionBoundObservationV1 {
 
     pub(crate) fn physical_case_count(&self) -> usize {
         match self.backing.context() {
+            AdmittedContextV1::Observations(set) if set.pixel_capture.is_some() => {
+                set.provenance.len()
+            }
             AdmittedContextV1::Observations(set) => set.cases.len(),
             AdmittedContextV1::Field(field) => field.physical_case_count(),
         }
@@ -609,6 +620,10 @@ impl RevisionBoundObservationV1 {
 
     pub(crate) fn pixel_capture(&self) -> Option<&Shared<PixelCapture>> {
         self.backing.set()?.pixel_capture.as_ref()
+    }
+
+    pub(crate) fn added_pixel_cases_since(&self, previous: &Self) -> Option<&[usize]> {
+        self.pixel_capture()?.added_since(previous.pixel_capture()?)
     }
 
     pub(crate) fn shares_observation_backing(&self, other: &Self) -> bool {
@@ -1062,6 +1077,39 @@ pub(crate) fn prepare_schema_ordered_observation<
                 }));
             }
         }
+        let count = source.scenario_count();
+        let columns = schema.as_slice().len();
+        if count == 0 || source.value_count(0) != columns {
+            return Err(ObservationError::InternalInvariant);
+        }
+        // Captures construct one earliest witness per distinct tuple in canonical order.
+        // No external scenario IDs or arbitrary schema-ordered sources enter this path.
+        let backing = arenas.materialize_into(|set| {
+            let cells = count
+                .checked_mul(columns)
+                .ok_or(ObservationError::ResourceExhausted)?;
+            try_reserve_total(&mut set.values, cells)?;
+            try_reserve_total(&mut set.provenance, count)?;
+            set.values.clear();
+            set.cases.clear();
+            set.provenance.clear();
+            for case in 0..count {
+                set.provenance.push(source.scenario_id(case));
+                set.values.extend(
+                    (0..columns).map(|column| ColorSignal::from_srgb8(source.value(case, column))),
+                );
+            }
+            set.pixel_capture = Some(capture.clone());
+            Ok(())
+        })?;
+        return Ok(PreparedObservationUpdateV1::Observed(PreparedObservedV1 {
+            owner,
+            observation: RevisionBoundObservationV1 {
+                stream,
+                revision,
+                backing,
+            },
+        }));
     }
     let scenario_count = source.scenario_count();
     if scenario_count == 0 {

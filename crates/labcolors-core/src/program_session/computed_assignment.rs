@@ -2031,6 +2031,14 @@ where
                     )
                     .map_err(map_program_execution_binding_error)?;
             }
+            let previous_rows = reusable
+                .filter(|accepted| {
+                    accepted.values.as_ref() == values.as_slice()
+                        && observation
+                            .added_pixel_cases_since(&accepted.observation)
+                            .is_some()
+                })
+                .map(|accepted| (&accepted.observation, &accepted.arena.storage));
             let origin = CandidateOriginV1::Computed {
                 identity,
                 values: values.into_boxed_slice(),
@@ -2043,7 +2051,7 @@ where
                 0,
                 arena.storage_mut(),
                 counts,
-                None,
+                previous_rows,
             )?;
             let ProgramEvaluationOutcomeV1::Verified { origin } = result else {
                 return Err(ProgramSessionEvaluationError::InternalInvariant);

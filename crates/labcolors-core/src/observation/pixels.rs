@@ -4,9 +4,12 @@ use crate::Srgb8;
 use crate::field_effect::FieldExtentV1;
 use crate::program_wire::ProgramRuntimeErrorV1;
 use crate::shared::Shared;
-use std::collections::HashSet;
+mod index;
+use index::TupleIndex;
+mod storage;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use storage::{PAGE_PIXELS, PixelRect, PixelStorage};
 
 /// Целочисленный адрес пикселя в системе координат предоставленной сетки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,12 +66,29 @@ pub struct ProgramPixelGridV1 {
 #[derive(Clone)]
 pub struct ProgramPixelPlaneV1 {
     grid: Arc<ProgramPixelGridV1>,
-    bytes: Arc<Vec<u8>>,
+    bytes: Arc<PixelStorage>,
 }
 
 impl ProgramPixelPlaneV1 {
     pub fn grid(&self) -> &ProgramPixelGridV1 {
         &self.grid
+    }
+
+    /// Создаёт новую плоскость, заменяя только прямоугольник в абсолютных координатах этой сетки.
+    pub fn patch_rgba8(
+        &self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<Self, ProgramRuntimeErrorV1> {
+        let region = self.grid.region();
+        let rect = PixelRect::within(region, x, y, width, height, rgba)?;
+        Ok(Self {
+            grid: self.grid.clone(),
+            bytes: self.bytes.patch(region.width() as usize, rect, rgba)?,
+        })
     }
 
     pub fn input(&self) -> ProgramPixelInputV1<'_> {
@@ -92,19 +112,11 @@ impl<'a> ProgramPixelInputV1<'a> {
         Self(Input::Solid(value))
     }
 
-    fn plane(self) -> Option<(&'a ProgramPixelGridV1, &'a [u8])> {
+    fn grid(self) -> Option<&'a ProgramPixelGridV1> {
         match self.0 {
             Input::Solid(_) => None,
-            Input::Rgba8(grid, bytes) => Some((grid, bytes)),
-            Input::Registered(plane) => Some((&plane.grid, &plane.bytes)),
-        }
-    }
-
-    fn at(self, ordinal: u32) -> Srgb8 {
-        match self.0 {
-            Input::Solid(value) => value,
-            Input::Rgba8(_, bytes) => color_at(bytes, ordinal),
-            Input::Registered(plane) => color_at(&plane.bytes, ordinal),
+            Input::Rgba8(grid, _) => Some(grid),
+            Input::Registered(plane) => Some(&plane.grid),
         }
     }
 
@@ -112,9 +124,10 @@ impl<'a> ProgramPixelInputV1<'a> {
         match (self.0, accepted) {
             (Input::Solid(value), CapturedInput::Solid(previous)) => value == *previous,
             (Input::Registered(plane), CapturedInput::Plane(bytes)) => {
-                Arc::ptr_eq(&plane.bytes, bytes) || plane.bytes.as_slice() == bytes.as_slice()
+                Arc::ptr_eq(&plane.bytes, bytes)
+                    || (plane.bytes.changed_from(bytes).is_none() && *plane.bytes == **bytes)
             }
-            (Input::Rgba8(_, input), CapturedInput::Plane(bytes)) => input == bytes.as_slice(),
+            (Input::Rgba8(_, input), CapturedInput::Plane(bytes)) => bytes.matches_bytes(input),
             _ => false,
         }
     }
@@ -128,7 +141,7 @@ impl<'a> ProgramPixelInputV1<'a> {
                 copy.try_reserve_exact(bytes.len())
                     .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
                 copy.extend_from_slice(bytes);
-                CapturedInput::Plane(Arc::new(copy))
+                CapturedInput::Plane(Arc::new(PixelStorage::new(copy)))
             }
         })
     }
@@ -177,7 +190,7 @@ impl ProgramPixelGridV1 {
         self.rgba8(&bytes)?;
         Ok(ProgramPixelPlaneV1 {
             grid: self.clone(),
-            bytes: Arc::new(bytes),
+            bytes: Arc::new(PixelStorage::new(bytes)),
         })
     }
 }
@@ -185,7 +198,7 @@ impl ProgramPixelGridV1 {
 /// Ключ заимствует все плоскости. Коллизия хеша сравнивается по точным RGB.
 #[derive(Clone, Copy)]
 struct PixelTuple<'a> {
-    inputs: &'a [ProgramPixelInputV1<'a>],
+    inputs: &'a [CapturedInput],
     ordinal: u32,
 }
 
@@ -218,7 +231,23 @@ fn color_at(bytes: &[u8], ordinal: u32) -> Srgb8 {
 #[derive(Debug, PartialEq, Eq)]
 enum CapturedInput {
     Solid(Srgb8),
-    Plane(Arc<Vec<u8>>),
+    Plane(Arc<PixelStorage>),
+}
+
+impl CapturedInput {
+    fn at(&self, ordinal: u32) -> Srgb8 {
+        match self {
+            Self::Solid(value) => *value,
+            Self::Plane(plane) => plane.at(ordinal),
+        }
+    }
+
+    fn equal_pages(&self, a: usize, b: usize) -> bool {
+        match self {
+            Self::Solid(_) => true,
+            Self::Plane(plane) => plane.page(a) == plane.page(b),
+        }
+    }
 }
 
 /// Исходные пиксели и регистрация определяют наблюдение. Первые представители
@@ -228,7 +257,8 @@ pub(crate) struct PixelCapture {
     region: ProgramObservedPixelRegionV1,
     registration: Option<Arc<()>>,
     inputs: Vec<CapturedInput>,
-    first_pixels: Vec<u32>,
+    index: TupleIndex,
+    previous: crate::shared::Weak<Self>,
 }
 
 impl PartialEq for PixelCapture {
@@ -241,6 +271,15 @@ impl PartialEq for PixelCapture {
 impl Eq for PixelCapture {}
 
 impl PixelCapture {
+    pub(crate) fn added_since<'a>(&'a self, previous: &Shared<Self>) -> Option<&'a [usize]> {
+        std::ptr::eq(self.previous.as_ptr(), Shared::as_ptr(previous))
+            .then_some(self.index.added.as_deref())
+            .flatten()
+    }
+
+    pub(super) fn columns(&self) -> usize {
+        self.inputs.len()
+    }
     pub(crate) fn region(&self) -> ProgramObservedPixelRegionV1 {
         self.region
     }
@@ -260,7 +299,7 @@ impl PixelCapture {
         previous: Option<&Shared<Self>>,
     ) -> Result<Shared<Self>, ProgramRuntimeErrorV1> {
         let mut has_plane = false;
-        for (registration, _) in inputs.iter().filter_map(|input| input.plane()) {
+        for registration in inputs.iter().filter_map(|input| input.grid()) {
             if !std::ptr::eq(registration, grid) {
                 return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
             }
@@ -282,39 +321,6 @@ impl PixelCapture {
             return Ok(current.clone());
         }
         let exhausted = |_| ProgramRuntimeErrorV1::ResourceExhausted;
-        let mut tuples = HashSet::new();
-        let width = grid.region.width();
-        let row_bytes = width as usize * 4;
-        for row in 0..grid.region.height() {
-            let start = row * width;
-            if row > 0
-                && inputs
-                    .iter()
-                    .filter_map(|input| input.plane())
-                    .all(|(_, bytes)| {
-                        let offset = start as usize * 4;
-                        bytes[offset..offset + row_bytes] == bytes[offset - row_bytes..offset]
-                    })
-            {
-                continue;
-            }
-            for ordinal in start..start + width {
-                if ordinal > start
-                    && inputs
-                        .iter()
-                        .all(|input| input.at(ordinal) == input.at(ordinal - 1))
-                {
-                    continue;
-                }
-                tuples.try_reserve(1).map_err(exhausted)?;
-                tuples.insert(PixelTuple { inputs, ordinal });
-            }
-        }
-        let mut first_pixels = Vec::new();
-        first_pixels
-            .try_reserve_exact(tuples.len())
-            .map_err(exhausted)?;
-        first_pixels.extend(tuples.into_iter().map(|tuple| tuple.ordinal));
         let mut captured = Vec::new();
         captured
             .try_reserve_exact(inputs.len())
@@ -322,11 +328,43 @@ impl PixelCapture {
         for input in inputs {
             captured.push(input.capture()?);
         }
+        let mut rectangles = Vec::new();
+        rectangles
+            .try_reserve_exact(captured.len())
+            .map_err(exhausted)?;
+        let parent = previous.filter(|old| {
+            old.region == grid.region
+                && old.same_registration(registration)
+                && old.inputs.len() == captured.len()
+                && old
+                    .inputs
+                    .iter()
+                    .zip(&captured)
+                    .all(|(before, after)| match (before, after) {
+                        (CapturedInput::Solid(a), CapturedInput::Solid(b)) => a == b,
+                        (CapturedInput::Plane(a), CapturedInput::Plane(b)) if Arc::ptr_eq(a, b) => {
+                            true
+                        }
+                        (CapturedInput::Plane(a), CapturedInput::Plane(b)) => b
+                            .changed_from(a)
+                            .or_else(|| a.changed_from(b))
+                            .is_some_and(|rect| {
+                                rectangles.push(rect);
+                                true
+                            }),
+                        _ => false,
+                    })
+        });
+        let index = match parent {
+            Some(parent) => TupleIndex::patch(parent, &captured, &rectangles)?,
+            None => TupleIndex::build(&captured, grid.region.pixel_count() as usize)?,
+        };
         Ok(Shared::new(Self {
             region: grid.region,
             registration: registration.cloned(),
             inputs: captured,
-            first_pixels,
+            index,
+            previous: parent.map_or_else(crate::shared::Weak::new, Shared::downgrade),
         }))
     }
 }
@@ -341,18 +379,15 @@ impl SchemaOrderedScenarioSourceV1 for PixelCases {
         Some((&self.capture, self.share_verified))
     }
     fn scenario_count(&self) -> usize {
-        self.capture.first_pixels.len()
+        self.capture.index.first.len()
     }
     fn scenario_id(&self, index: usize) -> ScenarioId {
-        ScenarioId::new(self.capture.first_pixels[index] + 1)
+        ScenarioId::new(self.capture.index.first[index] + 1)
     }
     fn value_count(&self, _: usize) -> usize {
         self.capture.inputs.len()
     }
     fn value(&self, row: usize, column: usize) -> Srgb8 {
-        match &self.capture.inputs[column] {
-            CapturedInput::Solid(value) => *value,
-            CapturedInput::Plane(bytes) => color_at(bytes, self.capture.first_pixels[row]),
-        }
+        self.capture.inputs[column].at(self.capture.index.first[row])
     }
 }
