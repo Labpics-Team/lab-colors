@@ -2162,11 +2162,7 @@ impl ProgramSessionV1 {
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         self.scene_head.check(revision, None)?;
         let computed = self.owner.snapshot_version() == 2;
-        if computed
-            && !source
-                .pixel_capture()
-                .is_some_and(|(_, share_verified)| share_verified)
-        {
+        if computed && source.verified_observation().is_none() {
             Self::reserve_computed_snapshot(
                 &self.owner,
                 &mut self.outputs_scratch,

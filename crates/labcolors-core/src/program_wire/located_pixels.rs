@@ -180,6 +180,30 @@ pub(super) struct LocatedPixels {
     columns: Vec<Column>,
 }
 impl LocatedPixels {
+    /// Check every occupied span of each read, including sites without explicit
+    /// placement and materials projected to another occurrence's coordinates.
+    pub(super) fn matches_inputs(
+        &self,
+        inputs: &[ProgramPixelInputV1<'_>],
+        previous: &[crate::observation::pixels::CapturedInput],
+        areas: &[(u32, &ProgramPixelAreaV1)],
+    ) -> bool {
+        self.columns.iter().all(|&column| {
+            let Column::Color { source, site } = column else {
+                // Equal addresses follow from the identical footprint and correspondence.
+                return true;
+            };
+            let key = self.sites[site].site;
+            if key == 0 {
+                let full = 0..self.region.pixel_count();
+                inputs[source].matches_spans(&previous[source], std::slice::from_ref(&full))
+            } else {
+                let area = areas[(key - 1) as usize].1;
+                inputs[source].matches_spans(&previous[source], &area.spans)
+            }
+        })
+    }
+
     fn ordinal(&self, row: u32, site: usize) -> u32 {
         let segment = &self.segments[self.segments.partition_point(|segment| segment.end <= row)];
         let domain = &self.sites[site];
@@ -222,10 +246,14 @@ impl Column {
     }
 }
 struct Cases<'a> {
+    verified: Option<crate::observation::RevisionBoundObservationV1>,
     coverage: Arc<LocatedPixels>,
     inputs: &'a [ProgramPixelInputV1<'a>],
 }
 impl SchemaOrderedScenarioSourceV1 for Cases<'_> {
+    fn verified_observation(&self) -> Option<&crate::observation::RevisionBoundObservationV1> {
+        self.verified.as_ref()
+    }
     fn scenario_count(&self) -> usize {
         self.coverage
             .segments
@@ -349,7 +377,7 @@ fn compact_independent_overlap(
     Ok(())
 }
 
-fn sample_coverage(
+pub(super) fn sample_coverage(
     layout: &ProgramPlacementV1,
     grid: &ProgramPixelGridV1,
     inputs: &[ProgramPixelInputV1<'_>],
@@ -645,27 +673,15 @@ fn sample_coverage(
 }
 
 impl ProgramSessionV1 {
-    /// Full local coverage. Separate sites vary independently. Occurrences assigned
-    /// the same site read the same device pixel, including overlapping layers.
-    pub(super) fn prepare_located_pixels(
-        &mut self,
-        revision: u64,
-        grid: &ProgramPixelGridV1,
-        inputs: &[ProgramPixelInputV1<'_>],
-        areas: &[(u32, &ProgramPixelAreaV1)],
-    ) -> Result<PreparedProgramUpdateV1<'_>, Error> {
-        let layout = self.placement.as_ref().ok_or(Error::Update)?;
-        let coverage = sample_coverage(layout, grid, inputs, areas)?;
-        self.prepare_pixel_coverage(revision, inputs, coverage)
-    }
-
     pub(super) fn prepare_pixel_coverage(
         &mut self,
         revision: u64,
         inputs: &[ProgramPixelInputV1<'_>],
         coverage: Arc<LocatedPixels>,
+        verified: Option<crate::observation::RevisionBoundObservationV1>,
     ) -> Result<PreparedProgramUpdateV1<'_>, Error> {
         let cases = Cases {
+            verified,
             coverage: coverage.clone(),
             inputs,
         };

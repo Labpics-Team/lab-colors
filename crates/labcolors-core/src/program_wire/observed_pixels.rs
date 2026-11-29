@@ -209,16 +209,14 @@ impl ProgramSessionV1 {
             .observation()
             .and_then(|observed| observed.pixel_capture());
         let capture = PixelCapture::resolve(grid, inputs, registered, previous)?;
-        let share_verified = self.owner.snapshot_version() == 2
-            && current.current_verified().is_some()
-            && previous.is_some_and(|old| crate::shared::Shared::ptr_eq(old, &capture));
-        self.prepare_observed_source(
-            revision,
-            &PixelCases {
-                capture,
-                share_verified,
-            },
-        )
+        let verified = if self.owner.snapshot_version() == 2
+            && previous.is_some_and(|old| crate::shared::Shared::ptr_eq(old, &capture))
+        {
+            current.verified_observation()
+        } else {
+            None
+        };
+        self.prepare_observed_source(revision, &PixelCases { capture, verified })
     }
 }
 
