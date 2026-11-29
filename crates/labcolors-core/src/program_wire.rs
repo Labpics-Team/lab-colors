@@ -13,14 +13,15 @@ pub use crate::constraints::{
     ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
 };
 use crate::observation::{ScenarioId, SchemaOrderedScenarioSourceV1};
-pub use crate::program::wire::authoring::{
-    AuthoredColorGraph, AuthoredColorNode, AuthoredColorRelation, AuthoredColorRole,
-    AuthoredToneCurve, ColorToneCoordinate, EncodedColorComposition,
-};
+mod authoring;
 use crate::program::wire::{ProgramWireErrorV1, decode_program_wire, decode_program_wire_v1};
 pub use crate::program_diagnostics::{
     ProgramAttemptTargetV1, ProgramAttemptWitnessV1, ProgramDiagnosticSubjectV1,
     ProgramDiagnosticV1, ProgramDiagnosticsV1, ProgramFieldCaseV1,
+};
+pub use authoring::{
+    AuthoredColorGraph, AuthoredColorNode, AuthoredColorRelation, AuthoredColorRole,
+    AuthoredToneCurve, ColorToneCoordinate, EncodedColorComposition,
 };
 
 /// Имя wire-секции в публичной диагностике.

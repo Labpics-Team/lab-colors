@@ -28,7 +28,7 @@ fn curve() -> ColorToneCurve {
 struct Reject(Arc<Mutex<Option<Arc<ColorFrame>>>>);
 impl ColorUpdateHost for Reject {
     fn accept(&self, frame: Arc<ColorFrame>) -> Result<bool, ColorUpdateError> {
-        *self.0.lock().unwrap() = Some(frame);
+        *self.0.lock().map_err(|_| ColorUpdateError::Failed)? = Some(frame);
         Ok(false)
     }
 }
@@ -61,7 +61,13 @@ fn hierarchy_reaches_an_unexported_peer_and_preserves_the_reference() -> TestRes
     c.preserve_tonal_hierarchy(vec![title.clone(), caption.clone()])?;
     let program = c.compile(vec![title.clone()])?;
     let first = program.resolve(reference)?;
-    assert_eq!(first.paint(title.clone())?.unwrap().rgb, gray(68));
+    assert_eq!(
+        first
+            .paint(title.clone())?
+            .ok_or("missing reference title")?
+            .rgb,
+        gray(68)
+    );
     let second = program.resolve(HashMap::from([("sheet".into(), gray(0))]))?;
     assert_eq!(second.state(), "ready");
     let snapshot = second.snapshot();
@@ -71,7 +77,10 @@ fn hierarchy_reaches_an_unexported_peer_and_preserves_the_reference() -> TestRes
     assert!(
         matches!(second.paint(caption), Err(LabColorsError::Refused { code, .. }) if code == "color_unexported_use")
     );
-    assert_ne!(second.paint(title)?.unwrap().rgb, gray(68));
+    assert_ne!(
+        second.paint(title)?.ok_or("missing new title")?.rgb,
+        gray(68)
+    );
     Ok(())
 }
 
@@ -100,11 +109,11 @@ fn same_roles_as_javascript_keep_separate_paints_nested_tones_and_frame_history(
     let js = compile_program_wire(wire.to_vec(), 1)?;
     let first = program.resolve(context(255, 0))?;
     assert_eq!(first.state(), "ready");
-    let light = first.paint(body.clone())?.unwrap();
-    let dark = first.paint(label.clone())?.unwrap();
+    let light = first.paint(body.clone())?.ok_or("missing body")?;
+    let dark = first.paint(label.clone())?.ok_or("missing label")?;
     assert_ne!(light, dark);
     assert_eq!(
-        first.paint(panel.clone())?.unwrap(),
+        first.paint(panel.clone())?.ok_or("missing panel")?,
         ColorPaint {
             rgb: gray(32),
             opacity: 0.5
@@ -139,7 +148,11 @@ fn same_roles_as_javascript_keep_separate_paints_nested_tones_and_frame_history(
     assert!(program.resolve(HashMap::new()).is_err());
     let capture = Arc::new(Mutex::new(None));
     assert!(!program.resolve_with(context(0, 255), Box::new(Reject(capture.clone())))?);
-    let retained = capture.lock().unwrap().take().unwrap();
+    let retained = capture
+        .lock()
+        .map_err(|_| "poisoned capture")?
+        .take()
+        .ok_or("missing rejected frame")?;
     assert!(matches!(
         program.resolve_with(context(0, 255), Box::new(FailingHost(program.clone()))),
         Err(LabColorsError::Refused { code, operation }) if code == "program_host_protocol" && operation == "ColorUpdateHost.accept"
