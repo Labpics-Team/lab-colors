@@ -387,7 +387,7 @@ private fun verifyManagedMaterialOpacities() {
             })
             check(!refusal.accepted)
             refusal.frame.use { frame ->
-                check(frame.state() == "conflict" && frame.violations(title).first().requirement == ColorRequirement.CONTRAST)
+                check(frame.state() == "unsatisfied" && frame.violations(title).first().requirement == ColorRequirement.CONTRAST)
             }
             p.resolve(surfaces, current).use { restored ->
                 check(restored.paint(title) == old.paint(title) && restored.paint(film) == old.paint(film))

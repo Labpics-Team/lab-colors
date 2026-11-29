@@ -29,7 +29,7 @@ final class ColorSystemTests: XCTestCase {
         let failed = try program.resolveWith(surfaces: surfaces, opacities: ["secondary": 0, "film": 1],
                                              host: UnexpectedColorInstall())
         XCTAssertFalse(failed.accepted)
-        XCTAssertEqual(failed.frame.state(), "conflict")
+        XCTAssertEqual(failed.frame.state(), "unsatisfied")
         XCTAssertEqual(try failed.frame.violations(application: title).first?.requirement, .contrast)
         let restored = try program.resolve(surfaces: surfaces, opacities: current)
         XCTAssertEqual(restored.snapshot().revision(), old.snapshot().revision() + 1)
