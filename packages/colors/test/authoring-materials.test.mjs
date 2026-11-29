@@ -201,10 +201,20 @@ test("an alias, an identical application and an invisible repeat preserve the se
     const grid = pixelGrid({width: 2, height: 1});
     const pixels = grid.surface(new Uint8Array([180,181,181,255,180,181,181,255]));
     const [first, second] = grid.correspond([grid.points(Int32Array.of(0,0)), grid.points(Int32Array.of(1,0))]);
-    const placed = program.resolve(grid.scene({page: pixels, panel: pixels, fraction: 0.1},
-      [[film, first], [copy, second]]));
+    const place = fraction => grid.scene({page: pixels, panel: pixels, fraction},
+      [[film, first], [copy, second]]);
+    const placed = program.resolve(place(0.1));
     assert.equal(placed.scope, "observed-pixel-areas");
     assert.deepEqual(placed.values.film, expected.values.film);
     assert.deepEqual(placed.values.copy.rgb, expected.values.film.rgb);
+    // Only the unconstrained repeat changes. Exposing the pigment selects
+    // the neutral paint for both placements, even on the same captured pixels.
+    const exposed = program.resolve(place(1));
+    const [r, g, b] = exposed.values.film.rgb;
+    assert.equal(r, g);
+    assert.equal(g, b);
+    assert.notDeepEqual(exposed.values.film.rgb, placed.values.film.rgb);
+    assert.deepEqual(exposed.values.copy.rgb, exposed.values.film.rgb);
+    assert.deepEqual(program.resolve(place(0.1)).values, placed.values);
   } finally {for (const program of programs) program.dispose();}
 });

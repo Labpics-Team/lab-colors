@@ -965,6 +965,7 @@ struct ComputedComponentV1 {
     constraints: Box<[usize]>,
     inputs: Box<[usize]>,
     physical: CompiledAppearanceConeV1,
+    material_inputs: Arc<[usize]>,
     mode: ProgramSelectionModeV1,
     point_equivalence: Option<PointEquivalenceV1>,
     backdrop_order: Option<PointBackdropOrderV1>,
@@ -2134,8 +2135,6 @@ where
     epoch
         .bind_materials(&mut plan.bindings, &observation)
         .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
-    let previous =
-        previous.filter(|accepted| accepted.observation.materials() == observation.materials());
     if let Some(accepted) = previous.filter(|accepted| {
         accepted.identity == identity
             && accepted.execution_profile == selection.execution_profile
@@ -2176,7 +2175,8 @@ where
             && observation.shares_schema_backing_with(&epoch.observation_group.schema)
     });
     let unchanged = reusable.filter(|previous| {
-        previous.observation.physical_case_count() == scenarios.len().get()
+        previous.observation.materials() == observation.materials()
+            && previous.observation.physical_case_count() == scenarios.len().get()
             && observation
                 .added_pixel_cases_since(&previous.observation)
                 .map_or_else(
