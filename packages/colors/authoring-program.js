@@ -1,4 +1,5 @@
-import init, { compileProgramWire } from "./index.js";
+import init from "./index.js";
+import { compileColorProgram } from "./pkg/labcolors.js";
 import { authoringError } from "./authoring.js";
 import { lowerColorSystem } from "./authoring-graph.js";
 import { parseColorContext, resolveColorContext } from "./authoring-frame.js";
@@ -18,7 +19,7 @@ export async function compileColorSystem(entries, options) {
   const graph = lowerColorSystem(entries, options);
   await init();
   // Compilation validates Core once. The first independent owner consumes this session.
-  let reserved = compileProgramWire(graph.wire, 1), headless;
+  let reserved = compileColorProgram(graph.wire, 1), headless;
   let disposed = false, busy = false, revision = 0n;
   const ensureLive = () => {
     if (disposed) authoringError("program", "program is disposed", "color_disposed");
@@ -31,7 +32,7 @@ export async function compileColorSystem(entries, options) {
         reserved = undefined;
         return runtime;
       }
-      return compileProgramWire(graph.wire, 1);
+      return compileColorProgram(graph.wire, 1);
     } });
   const program = Object.freeze({
     inputs: Object.freeze(graph.inputs.map((input) => input.name)),
@@ -54,7 +55,7 @@ export async function compileColorSystem(entries, options) {
       try {
         return captureRasterReference(draw, options.reference, graph, ordinary, (proposal) => {
           const constrained = lowerColorSystem(entries, options, proposal);
-          return { graph: constrained, runtime: compileProgramWire(constrained.wire, 1) };
+          return { graph: constrained, runtime: compileColorProgram(constrained.wire, 1) };
         });
       } catch (error) {
         ordinary.free();

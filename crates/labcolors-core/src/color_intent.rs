@@ -300,6 +300,10 @@ impl ToneCurveV1 {
         Ok(Self { source, stops })
     }
 
+    pub(crate) fn replace_input(&mut self, port: u32) {
+        self.source = ToneSourceV1::Input(port);
+    }
+
     pub(crate) const fn source(&self) -> ToneSourceV1<u32> {
         self.source
     }

@@ -1,5 +1,5 @@
 import { authoringError, authoredRgb } from "./authoring.js";
-import { observedPixelScope, pixelObservation, updateObservedPixels } from "./authoring-pixels.js";
+import { observedPixelScope, pixelObservation, pixelScene, retainPixelScene, updateObservedPixels } from "./authoring-pixels.js";
 
 function contextValue(value, path) {
   try {
@@ -44,6 +44,19 @@ function contextValue(value, path) {
   }
 }
 
+function placedUses(graph, placed) {
+  return placed.proposed.map(({use, area, data}) => {
+    const occurrence = graph.occurrenceByUse.get(use);
+    if (occurrence === undefined) authoringError("context.scene", "expected a reachable use of this program", "color_foreign_reference");
+    return {use, occurrence, area, data};
+  });
+}
+
+export function rebindColorContext(graph, context) {
+  if (!context.scene) return context;
+  return {...context, scene: {...context.scene, placements: placedUses(graph, context.scene.definition)}};
+}
+
 export function parseColorContext(graph, values) {
   if (values === null || typeof values !== "object") authoringError("context", "expected an input map", "color_invalid_context");
   let keys;
@@ -55,7 +68,13 @@ export function parseColorContext(graph, values) {
   }
   const rgb = new Uint8Array(graph.inputs.length * 3), colors = [], unknown = [];
   const fields = [], pixels = [];
-  let namedCoordinates;
+  let namedCoordinates, scene;
+  const placed = pixelScene(values);
+  if (placed) {
+    const placements = placedUses(graph, placed);
+    scene = {definition: placed, region: placed.region, storage: placed.storage, placements,
+      readout: Object.freeze(placements.map(({use, area}) => Object.freeze({use, area})))};
+  }
   for (let index = 0; index < graph.inputs.length; index++) {
     const { name } = graph.inputs[index];
     let value;
@@ -67,7 +86,7 @@ export function parseColorContext(graph, values) {
     }
     const observation = pixelObservation(value);
     if (observation !== undefined) {
-      if (pixels.length && pixels[0].region !== observation.region) {
+      if ((scene ?? pixels[0]) && (scene ?? pixels[0]).region !== observation.region) {
         authoringError(`context.${name}`, "pixel surfaces must share one registered grid", "color_unsupported_context");
       }
       pixels.push({inputIndex: index, ...observation});
@@ -89,10 +108,10 @@ export function parseColorContext(graph, values) {
     rgb.set(Array.isArray(copied) ? copied : copied.from ?? copied.stops[0].color, index * 3);
     colors.push(Object.freeze({ name, value: copied, css: cssContextValue(copied) }));
   }
-  if (pixels.length && fields.length) {
+  if ((scene || pixels.length) && fields.length) {
     authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
   }
-  return { rgb, colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels };
+  return { rgb, colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
 }
 
 /** Transport only. Core derives physical cases and selects one assignment. */
@@ -165,11 +184,12 @@ export function cssContextValue(value) {
 }
 
 function copiedContext(context) {
-  return Object.freeze(Object.fromEntries(context.colors.map(({ name, value }) => [name, value])));
+  const values = Object.freeze(Object.fromEntries(context.colors.map(({ name, value }) => [name, value])));
+  return retainPixelScene(values, context.scene?.definition);
 }
 
 function declaredContext(context) {
-  return context.fields.length || context.pixels.length ? { context: copiedContext(context) } : {};
+  return context.fields.length || context.pixels.length || context.scene ? { context: copiedContext(context) } : {};
 }
 
 export function unknownColorFrame(revision, inputs, context) {
@@ -305,7 +325,7 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
     return [name, value];
   });
   return Object.freeze({ state: field === undefined ? "ready" : "modeled", revision: snapshot.revision,
-    optimality, cleanliness, reference, selection, ...fieldScope(field, "complete"), ...observedPixelScope(snapshot, context.pixels),
+    optimality, cleanliness, reference, selection, ...fieldScope(field, "complete"), ...observedPixelScope(snapshot, context),
     ...(field === undefined ? {} : {
       contextCss: Object.freeze(Object.fromEntries(context.colors.map(({ name, css }) => [name, css]))),
     }),
@@ -317,7 +337,7 @@ const scenario = new Uint32Array([1]);
 
 export function updateColorSnapshot(runtime, graph, context, revision, accept) {
   if (context.unknown.length > 0) return runtime.updateUnknown(revision, 1);
-  if (context.pixels.length) return updateObservedPixels(runtime, revision, context, accept);
+  if (context.scene || context.pixels.length) return updateObservedPixels(runtime, revision, context, accept);
   if (context.fields.length) return updateColorField(runtime, revision, context, accept);
   return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length)
     : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept);
@@ -340,8 +360,8 @@ export function copyColorFrame(snapshot, graph, context) {
       Object.freeze({ kind: "stale-context", revision }),
     ]) });
   const field = copyFieldAssessment(snapshot, context);
-  const pixelScope = observedPixelScope(snapshot, context.pixels);
-  const diagnostics = copyDiagnostics(snapshot, graph, field, pixelScope.region);
+  const pixelScope = observedPixelScope(snapshot, context);
+  const diagnostics = copyDiagnostics(snapshot, graph, field, pixelScope.region, context.scene);
   if (snapshot.state === "incomplete") return Object.freeze({ state: "unresolved", reason: "search-limit", revision, diagnostics,
     ...declaredContext(context), ...fieldScope(field, "incomplete"), ...pixelScope });
   if (snapshot.state === "unsatisfied" || snapshot.state === "failed") {
@@ -351,7 +371,7 @@ export function copyColorFrame(snapshot, graph, context) {
   authoringError("resolution.state", "Core returned an unknown lifecycle state", "color_core_contract");
 }
 
-function copyDiagnostics(snapshot, graph, field, pixelRegion) {
+function copyDiagnostics(snapshot, graph, field, pixelRegion, scene) {
   const report = snapshot.diagnostics();
   const items = [];
   if (snapshot.state === "incomplete" && report !== null) {
@@ -359,7 +379,7 @@ function copyDiagnostics(snapshot, graph, field, pixelRegion) {
   }
   for (const [index, violation] of (report?.witness?.violations ?? []).entries()) {
     let coordinates = {};
-    if (pixelRegion && violation.caseIndex !== undefined) {
+    if (pixelRegion && !scene && violation.caseIndex !== undefined) {
       const pixelWitness = snapshot.observedPixelWitness(index);
       if (!pixelWitness) authoringError("resolution.diagnostics", "Core omitted the observed pixel for this violation", "color_core_contract");
       coordinates = { pixelWitness };
@@ -390,6 +410,20 @@ function copyDiagnostics(snapshot, graph, field, pixelRegion) {
     }
     const constraint = violation.kind === "hard-constraint" || violation.kind === "tonal-hierarchy"
       ? graph.constraints.get(violation.constraintId) : undefined;
+    if (scene && violation.caseIndex !== undefined) {
+      let nodes;
+      if (violation.kind === "tonal-hierarchy") nodes = [graph.occurrences.get(violation.strongerOccurrenceId), graph.occurrences.get(violation.weakerOccurrenceId)];
+      else nodes = constraint?.nodes ?? [constraint?.node ?? graph.targets.get(violation.targetId)];
+      const witnesses = nodes.map(node => {
+        const occurrence = graph.occurrenceByUse.get(node?.handle);
+        const pixel = snapshot.placedPixelWitness(index, occurrence);
+        if (!pixel) authoringError("resolution.diagnostics", "Core omitted the device position of a placed use", "color_core_contract");
+        return Object.freeze({use: node.handle, x: pixel.x, y: pixel.y});
+      });
+      coordinates = witnesses.length === 1
+        ? {pixelWitness: Object.freeze({x: witnesses[0].x, y: witnesses[0].y})}
+        : {pixelWitnesses: Object.freeze(witnesses)};
+    }
     if (violation.kind === "tonal-hierarchy") {
       const stronger = graph.occurrences.get(violation.strongerOccurrenceId);
       const weaker = graph.occurrences.get(violation.weakerOccurrenceId);

@@ -3,13 +3,28 @@ use super::{
     ProgramOperation, ProgramRuntime, ProgramSnapshot, accept_program_update, checked_u32,
     report_pixel, report_pixel_region, to_program_js_error,
 };
-use js_sys::{Float64Array, Uint8Array, Uint32Array};
+use js_sys::{Float64Array, Int32Array, Uint8Array, Uint32Array};
 use labcolors_core::program_wire::{
     PreparedProgramUpdateV1, ProgramPixelBindingsV1, ProgramPixelGridV1, ProgramPixelPlaneV1,
     ProgramRuntimeErrorV1, ProgramSessionV1,
 };
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
+
+fn invalid_pixels() -> JsValue {
+    to_program_js_error(
+        ProgramRuntimeErrorV1::Update,
+        ProgramOperation::UpdateObservedPixels,
+    )
+}
+
+fn signed_coordinate(value: JsValue) -> Result<i32, JsValue> {
+    let value = value
+        .as_f64()
+        .filter(|n| n.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n))
+        .ok_or_else(invalid_pixels)?;
+    Ok(value as i32)
+}
 
 // Keep typed arrays in JS until the allocation has succeeded. wasm-bindgen's
 // slice ABI calls its infallible allocator before entering the Rust function.
@@ -45,9 +60,19 @@ pub struct ColorPixelGrid {
 #[wasm_bindgen]
 impl ColorPixelGrid {
     #[wasm_bindgen(constructor)]
-    pub fn new(x: i32, y: i32, width: u32, height: u32) -> Result<Self, JsValue> {
-        let grid = ProgramPixelGridV1::new(x, y, width, height)
-            .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))?;
+    pub fn new(
+        #[wasm_bindgen(unchecked_param_type = "number")] x: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] width: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] height: JsValue,
+    ) -> Result<Self, JsValue> {
+        let grid = ProgramPixelGridV1::new(
+            signed_coordinate(x)?,
+            signed_coordinate(y)?,
+            checked_u32(width).ok_or_else(invalid_pixels)?,
+            checked_u32(height).ok_or_else(invalid_pixels)?,
+        )
+        .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))?;
         Ok(Self {
             grid: Arc::new(grid),
         })
@@ -56,6 +81,45 @@ impl ColorPixelGrid {
     pub fn rgba8(&self, rgba: &Uint8Array) -> Result<ColorPixelPlane, JsValue> {
         let plane = capture_plane(&self.grid, rgba, ProgramOperation::UpdateObservedPixels)?;
         Ok(ColorPixelPlane { plane })
+    }
+
+    pub fn rectangle(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] x: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] width: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] height: JsValue,
+    ) -> Result<ColorPixelArea, JsValue> {
+        self.grid
+            .rectangle(
+                signed_coordinate(x)?,
+                signed_coordinate(y)?,
+                checked_u32(width).ok_or_else(invalid_pixels)?,
+                checked_u32(height).ok_or_else(invalid_pixels)?,
+            )
+            .map(|area| ColorPixelArea { area })
+            .map_err(|error| to_program_js_error(error, ProgramOperation::UpdateObservedPixels))
+    }
+
+    pub fn points(&self, xy: &Int32Array) -> Result<ColorPixelArea, JsValue> {
+        if !xy.is_instance_of::<Int32Array>() {
+            return Err(invalid_pixels());
+        }
+        let op = ProgramOperation::UpdateObservedPixels;
+        let points = copy_input(xy.length(), op, |dst| xy.copy_to(dst))?;
+        self.grid
+            .points(&points)
+            .map(|area| ColorPixelArea { area })
+            .map_err(|e| to_program_js_error(e, op))
+    }
+
+    pub fn mask(&self, bytes: &Uint8Array) -> Result<ColorPixelArea, JsValue> {
+        let op = ProgramOperation::UpdateObservedPixels;
+        let bytes = copy_input(bytes.length(), op, |dst| bytes.copy_to(dst))?;
+        self.grid
+            .mask(&bytes)
+            .map(|area| ColorPixelArea { area })
+            .map_err(|error| to_program_js_error(error, op))
     }
 
     pub fn observation(&self, solids: &Uint8Array) -> Result<RegisteredPixelInputs, JsValue> {
@@ -70,6 +134,31 @@ impl ColorPixelGrid {
 #[wasm_bindgen]
 pub struct ColorPixelPlane {
     plane: ProgramPixelPlaneV1,
+}
+
+#[wasm_bindgen]
+pub struct ColorPixelArea {
+    area: labcolors_core::program_wire::ProgramPixelAreaV1,
+}
+
+#[wasm_bindgen]
+pub struct ColorPixelAxis {
+    axis: Arc<labcolors_core::program_wire::ProgramPixelAxisV1>,
+}
+#[wasm_bindgen]
+impl ColorPixelArea {
+    pub fn correspondence(&self) -> ColorPixelAxis {
+        ColorPixelAxis {
+            axis: self.area.correspondence(),
+        }
+    }
+    #[wasm_bindgen(js_name=onAxis)]
+    pub fn on_axis(&self, axis: &ColorPixelAxis) -> Result<ColorPixelArea, JsValue> {
+        self.area
+            .on_axis(&axis.axis)
+            .map(|area| ColorPixelArea { area })
+            .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))
+    }
 }
 
 #[wasm_bindgen]
@@ -104,9 +193,27 @@ pub struct RegisteredPixelInputs {
 
 #[wasm_bindgen]
 impl RegisteredPixelInputs {
-    pub fn bind(&mut self, slot: u32, plane: &ColorPixelPlane) -> Result<(), JsValue> {
+    #[wasm_bindgen(js_name=place)]
+    pub fn place(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] occurrence: JsValue,
+        area: &ColorPixelArea,
+    ) -> Result<(), JsValue> {
         self.bindings
-            .bind(slot, &plane.plane)
+            .bind_area(
+                checked_u32(occurrence).ok_or_else(invalid_pixels)?,
+                &area.area,
+            )
+            .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))
+    }
+
+    pub fn bind(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] slot: JsValue,
+        plane: &ColorPixelPlane,
+    ) -> Result<(), JsValue> {
+        self.bindings
+            .bind(checked_u32(slot).ok_or_else(invalid_pixels)?, &plane.plane)
             .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))
     }
 }
@@ -258,6 +365,48 @@ impl ProgramRuntime {
 
 #[wasm_bindgen]
 impl ProgramSnapshot {
+    #[wasm_bindgen(js_name=placedPixelWitness,unchecked_return_type="Readonly<{x: number; y: number}> | null")]
+    pub fn placed_pixel_witness(
+        &self,
+        violation: JsValue,
+        occurrence: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        let Some((violation, occurrence)) = checked_u32(violation).zip(checked_u32(occurrence))
+        else {
+            return Ok(JsValue::NULL);
+        };
+        let Some(pixel) = self
+            .inner
+            .placed_pixel_witness(violation as usize, occurrence)
+        else {
+            return Ok(JsValue::NULL);
+        };
+        report_pixel(pixel.x, pixel.y).map_err(|_| {
+            to_program_js_error(
+                ProgramRuntimeErrorV1::ResourceExhausted,
+                ProgramOperation::Diagnostics,
+            )
+        })
+    }
+
+    #[wasm_bindgen(js_name=locatedPixelRegion,unchecked_return_type="Readonly<{x: number; y: number; width: number; height: number}> | null")]
+    pub fn located_pixel_region(&self) -> Result<JsValue, JsValue> {
+        let Some(region) = self.inner.located_pixel_region() else {
+            return Ok(JsValue::NULL);
+        };
+        report_pixel_region(
+            region.origin().x,
+            region.origin().y,
+            region.width(),
+            region.height(),
+        )
+        .map_err(|_| {
+            to_program_js_error(
+                ProgramRuntimeErrorV1::ResourceExhausted,
+                ProgramOperation::Diagnostics,
+            )
+        })
+    }
     /// Physical extent of the supplied pixel observations on this revision.
     #[wasm_bindgen(js_name = observedPixelRegion, unchecked_return_type = "Readonly<{x: number; y: number; width: number; height: number}> | null")]
     pub fn observed_pixel_region(&self) -> Result<JsValue, JsValue> {

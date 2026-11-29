@@ -9,7 +9,7 @@ use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
     AuthoredColorGraph, AuthoredColorNode, AuthoredColorOrigin, AuthoredColorRelation,
     AuthoredColorRole, AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate,
-    EncodedColorComposition,
+    EncodedColorComposition, EncodedColorGraph,
 };
 use crate::wcag22::Wcag22CriterionV1;
 
@@ -105,7 +105,8 @@ impl AuthoredColorGraph {
         outputs: &[usize],
         reference: bool,
         preferences: Option<&std::collections::HashMap<usize, ColorRolePreference>>,
-    ) -> Result<EncodedColorComposition, Error> {
+        include_occurrences: bool,
+    ) -> Result<EncodedColorGraph, Error> {
         let reachable = self.reachable(outputs)?;
         let mut next_id = 0u32;
         let mut id = || {
@@ -272,11 +273,23 @@ impl AuthoredColorGraph {
         let bytes = wire
             .finish_with_selection(PROGRAM_WIRE_VERSION_V3, 1, &selection)
             .map_err(|_| Error::ResourceExhausted)?;
-        Ok(EncodedColorComposition {
-            bytes,
-            inputs,
-            outputs: output_slots,
-            origins,
+        let occurrences = if include_occurrences {
+            addresses
+                .into_iter()
+                .enumerate()
+                .filter_map(|(node, address)| address.occurrence.map(|id| (node, id)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(EncodedColorGraph {
+            composition: EncodedColorComposition {
+                bytes,
+                inputs,
+                outputs: output_slots,
+                origins,
+            },
+            occurrences,
         })
     }
 }

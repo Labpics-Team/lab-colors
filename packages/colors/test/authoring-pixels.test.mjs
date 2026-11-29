@@ -139,3 +139,95 @@ test("mismatched registrations, transparency and invalid input cannot become a f
     assert.equal(program.resolve({a, b}).state, "ready");
   } finally { program.dispose(); }
 });
+
+test("renderer areas preserve independent and ordered pairs through material and glyph moves", async () => {
+  const c = colors(), paper = c.surface("paper");
+  const text = c.fixed("text", "#000000").on(paper, {contrast: "wcag22-text"});
+  const sheet = c.fixed("material", "#ffffff").on(paper, {opacity: 0.5});
+  const mark = c.fixed("mark", "#505050").on(sheet, {opacity: 0});
+  c.separate(sheet, mark, [0.14, 2]);
+  const program = await c.compile({text, sheet, mark});
+  try {
+    const grid = pixelGrid({x: -1, y: 9, width: 5, height: 1});
+    const a = grid.rectangle({x: 0, y: 9, width: 2, height: 1});
+    const b = grid.points(Int32Array.of(2, 9, 3, 9));
+    const glyph = grid.mask(Uint8Array.of(64, 0, 0, 0, 0));
+    const captured = grid.surface(rgba([255, 0, 255, 255, 0]));
+    const place = (left, right, title = glyph, surface = captured) =>
+      grid.scene({paper: surface}, [[text, title], [sheet, left], [mark, right]]);
+
+    const independent = program.resolve(place(a, b));
+    assert.equal(independent.state, "conflict");
+    const pair = independent.diagnostics.find(item => item.requirement === "visible-pair-separation");
+    assert.deepEqual(pair.pixelWitnesses.map(witness => witness.use), [sheet, mark]);
+    assert.ok([0, 1].includes(pair.pixelWitnesses[0].x));
+    assert.ok([2, 3].includes(pair.pixelWitnesses[1].x));
+
+    const [left, right] = grid.correspond([a, b]);
+    const accepted = program.resolve(place(left, right));
+    assert.equal(accepted.state, "ready");
+    assert.equal(accepted.scope, "observed-pixel-areas");
+    assert.deepEqual(accepted.placements.map(item => item.use), [text, sheet, mark]);
+    assert.ok(Object.isFrozen(accepted.placements));
+    const replay = program.resolve(accepted.context);
+    assert.equal(replay.state, "ready");
+    assert.equal(replay.scope, "observed-pixel-areas");
+    assert.deepEqual(replay.placements, accepted.placements);
+    const changed = captured.patch({x: -1, y: 9, width: 1, height: 1}, rgba([0]));
+    const covered = program.resolve(place(left, right, glyph, changed));
+    assert.equal(covered.state, "conflict");
+    assert.deepEqual(covered.diagnostics.find(item => item.requirement === "contrast").pixelWitness, {x: -1, y: 9});
+    const shifted = grid.mask(Uint8Array.of(0, 0, 255, 0, 0));
+    assert.equal(program.resolve(place(left, right, shifted, changed)).state, "ready");
+    assert.equal(program.resolve(accepted.context).state, "ready");
+    assert.throws(() => grid.scene({paper: captured}, null), {code: "color_invalid_context"});
+    assert.throws(() => grid.correspond(null), {code: "color_invalid_context"});
+
+    const moved = grid.rectangle({x: 0, y: 9, width: 1, height: 1});
+    const bad = program.resolve(place(left, right, moved));
+    assert.equal(bad.state, "conflict");
+    assert.deepEqual(bad.diagnostics.find(item => item.requirement === "contrast").pixelWitness, {x: 0, y: 9});
+    assert.equal(program.resolve(place(left, right)).state, "ready");
+    assert.equal(program.resolve({}).state, "stale");
+    assert.equal(accepted.state, "ready");
+
+    const foreign = pixelGrid(grid.region).rectangle({x: -1, y: 9, width: 1, height: 1});
+    assert.throws(() => place(foreign, b), {code: "color_invalid_context"});
+    assert.throws(() => grid.mask(new Uint8Array(5)), {code: "color_invalid_context"});
+    assert.throws(() => program.resolve(place(...grid.correspond([a, moved]))), {code: "color_unsupported_context"});
+    const alien = c.fixed("unreachable", "#ffffff").on(paper);
+    assert.throws(() => program.resolve(grid.scene({paper: captured}, [[alien, glyph]])),
+      {code: "color_foreign_reference"});
+  } finally { program.dispose(); }
+});
+
+test("raw scene admission preserves the JS numeric domain before placement", async () => {
+  const {ColorPixelGrid, compileColorProgram} = await import("../pkg/labcolors.js");
+  const c = colors(), paper = c.surface("paper"), ink = c.fixed("ink", "#000000").on(paper);
+  const bytes = c.encode({ink}).bytes;
+  const grid = new ColorPixelGrid(0, 0, 2, 1);
+  const area = grid.rectangle(0, 0, 1, 1), inputs = grid.observation(new Uint8Array(3));
+  try {
+    for (const invalid of [-1, 0.5, undefined, 2 ** 32]) {
+      assert.throws(() => compileColorProgram(bytes, invalid), {code: "program_instantiate"});
+      assert.throws(() => inputs.place(invalid, area), {code: "program_update"});
+    }
+    assert.throws(() => grid.rectangle(0.5, 0, 1, 1), {code: "program_update"});
+    assert.throws(() => grid.points(new Float64Array([0, 0])), {code: "program_update"});
+  } finally { inputs.free(); area.free(); grid.free(); }
+});
+
+test("two independent overlapping material areas preserve shared and separate pixels on a flat plane", async () => {
+  const c = colors(), base = c.surface("base");
+  const layer = c.fixed("layer", "#000000").on(base, {opacity: 0.5});
+  const clear = c.fixed("clear", "#000000").on(layer, {opacity: 0});
+  c.separate(layer, clear, [0, 0.15]);
+  const program = await c.compile({layer, clear});
+  try {
+    const rect = {x: 0, y: 0, width: 256, height: 256}, grid = pixelGrid(rect);
+    const a = grid.rectangle(rect), b = grid.rectangle(rect);
+    const frame = program.resolve(grid.scene({base: "#ffffff"}, [[layer, a], [clear, b]]));
+    assert.equal(frame.state, "ready");
+    assert.equal(frame.scope, "observed-pixel-areas");
+  } finally { program.dispose(); }
+});

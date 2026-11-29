@@ -57,7 +57,7 @@ impl PixelRect {
 }
 
 #[derive(Debug)]
-pub(super) struct PixelStorage {
+pub(crate) struct PixelStorage {
     base: Arc<Vec<u8>>,
     pages: Vec<Option<Arc<Vec<u8>>>>,
 }

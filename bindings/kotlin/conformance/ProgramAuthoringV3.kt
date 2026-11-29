@@ -288,6 +288,7 @@ private fun verifyLocalColorApplications() {
     verifyExplicitToneRoleReport()
     verifyUnavailableColorApplication()
     verifyRegisteredPixels()
+    verifyPlacedPixelViews()
     fun gray(v: UByte) = ProgramRgb8(v, v, v)
     val day = mapOf("page" to gray(255u), "rail" to gray(0u))
     val night = mapOf("page" to gray(0u), "rail" to gray(255u))
@@ -360,6 +361,46 @@ private fun verifyHalfOpaqueRolePreference() {
                     check(paint.opacity == 0.5 && paint.rgb == expected)
                 }
             }
+        }
+    }
+}
+
+private fun verifyPlacedPixelViews() {
+    val c = colors()
+    val paper = c.surface("paper")
+    val clear = c.fixed("clear", ProgramRgb8(0u, 0u, 0u))
+    val left = clear.on(paper, opacity = 0.0)
+    val right = clear.on(paper, opacity = 0.0)
+    c.separate(left, right, minimum = 0.5, maximum = 2.0)
+    val grid = ColorPixelGrid(3, -2, 4u, 1u)
+    val bytes = listOf(0, 255, 0, 255).flatMap { listOf(it, it, it, 255) }.map { it.toByte() }.toByteArray()
+    val planes = mapOf("paper" to grid.rgba8(bytes))
+    val a = grid.mask(byteArrayOf(1, 1, 0, 0))
+    val axis = a.correspondence()
+    val first = left.at(a.onAxis(axis))
+    val reversed = grid.points(listOf(ColorDevicePixel(6, -2), ColorDevicePixel(5, -2)))
+    val good = grid.scene(planes, listOf(first, right.at(reversed.onAxis(axis))))
+    val same = grid.rectangle(5, -2, 2u, 1u).onAxis(axis)
+    val bad = grid.scene(planes, listOf(first, right.at(same)))
+    c.compile(listOf(left, right)).use { program ->
+        program.resolveScene(good).use { accepted ->
+            check(accepted.state() == "ready")
+            val rejected = program.resolveSceneWith(bad, object : ColorUpdateHost {
+                override fun accept(frame: ColorFrame): Boolean = error("an unsatisfied frame reached the host")
+            })
+            check(!rejected.accepted)
+            rejected.frame.use { frame ->
+                val violations = frame.placedPixelViolations(right)
+                check(violations.isNotEmpty())
+                for (violation in violations) {
+                    val p = violation.pixels.single { it.application.sameAs(left) }.pixel
+                    val q = violation.pixels.single { it.application.sameAs(right) }.pixel
+                    check(p.x in 3..4 && p.y == -2 && q == ColorDevicePixel(p.x + 2, -2))
+                }
+            }
+            check(accepted.locatedPixelRegion()?.origin == ColorDevicePixel(3, -2))
+            check(accepted.paint(left) != null)
+            program.resolveScene(good).use { next -> next.snapshot().use { check(it.revision() == 2uL) } }
         }
     }
 }

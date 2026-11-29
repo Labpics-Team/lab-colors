@@ -87,6 +87,7 @@ use crate::wcag22::Wcag22CriterionV1;
 pub(crate) mod computed_assignment;
 mod search_probe;
 use search_probe::{SearchCell, SearchProbe};
+mod placement;
 mod reference;
 
 #[path = "program_identity.rs"]
@@ -1214,6 +1215,9 @@ where
     joint_selection: Option<MaterialisedSelectionV1>,
     assignment: Option<ComputedSelectionPolicyV1>,
     reference_inputs: Option<Vec<(SurfaceInputPortId, Srgb8)>>,
+    /// For a renderer projection, each backdrop still belongs to one authored surface.
+    authored_surfaces: Vec<SurfaceId>,
+    placed_coincidences: Vec<(ConstraintId, usize)>,
     #[cfg(test)]
     computed_budget: Option<u64>,
     observation_group: ObservationGroup,
@@ -1255,6 +1259,8 @@ where
             joint_selection: None,
             assignment: None,
             reference_inputs: None,
+            authored_surfaces: Vec::new(),
+            placed_coincidences: Vec::new(),
             #[cfg(test)]
             computed_budget: None,
             observation_group,
@@ -1996,6 +2002,7 @@ enum CompiledProgramConstraintBodyV1<Invocation> {
 }
 
 struct CompiledPointConstraint<Invocation> {
+    same_pixel_input: Option<usize>,
     id: ConstraintId,
     mode: CompiledConstraintModeV1,
     body: CompiledProgramConstraintBodyV1<Invocation>,
@@ -2408,6 +2415,14 @@ where
                 selection.accepts_field_coordinates(coordinate)
             }
             _ => false,
+        }
+    }
+
+    pub(crate) fn sampling_dependencies(&self, visit: impl FnMut(&[usize], Option<[u32; 2]>)) {
+        if let CompiledTargetSelectionV1::Computed(selection) =
+            &self.owner_generation.target_selection
+        {
+            selection.placed_dependencies(&self.owner_generation.constraints, visit);
         }
     }
 
@@ -5698,7 +5713,14 @@ where
                             .assess(
                                 Srgb8::new(reference_pixel.visible()),
                                 Srgb8::new(candidate_pixel.visible()),
-                                reference_pixel.distance_radii(candidate_pixel),
+                                if constraint
+                                    .same_pixel_input
+                                    .is_some_and(|slot| values[slot].srgb8() == Srgb8::new([1; 3]))
+                                {
+                                    [0; 2]
+                                } else {
+                                    reference_pixel.distance_radii(candidate_pixel)
+                                },
                                 runtime.family_artifacts,
                             )
                             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
@@ -5751,11 +5773,12 @@ where
                             pair[1],
                         )
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-                        let measurement = hierarchy.measure_pair(
+                        let measurement = hierarchy.measure_local_pair(
                             index,
                             Srgb8::new(stronger.visible()),
                             Srgb8::new(weaker.visible()),
                             Srgb8::new(stronger.certificate().backdrop_rgb()),
+                            Srgb8::new(weaker.certificate().backdrop_rgb()),
                         );
                         let decision = if measurement.satisfied() {
                             ProgramRelationMemberDecisionV1::Pass(
@@ -7204,10 +7227,15 @@ where
                             constraint: constraint.id,
                             occurrence,
                         })?;
-                    if common_surface.is_some_and(|surface| surface != declared.against) {
+                    let authored = program
+                        .authored_surfaces
+                        .get(declared.against.value() as usize)
+                        .copied()
+                        .unwrap_or(declared.against);
+                    if common_surface.is_some_and(|surface| surface != authored) {
                         return Err(invalid());
                     }
-                    common_surface = Some(declared.against);
+                    common_surface = Some(authored);
                     let (visible, background) =
                         reference.occurrence(occurrence).ok_or_else(invalid)?;
                     backdrop = Some(background);
@@ -7456,6 +7484,10 @@ where
             }
         };
         compiled.push(CompiledPointConstraint {
+            same_pixel_input: program
+                .placed_coincidences
+                .iter()
+                .find_map(|&(id, slot)| (id == constraint.id).then_some(slot)),
             id: constraint.id,
             mode: constraint.mode,
             body,

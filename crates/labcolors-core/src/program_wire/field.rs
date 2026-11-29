@@ -397,6 +397,7 @@ impl ProgramSessionV1 {
         revision: u64,
         field: ProgramDeclaredFieldV1<'_>,
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.scene_head.check(revision, None)?;
         // Existing legacy point certificates do not describe continuous fields.
         if let FieldSources::Multiple {
             inputs,
@@ -436,6 +437,7 @@ impl ProgramSessionV1 {
             &mut self.assessment_scratch,
         )?;
         Ok(PreparedProgramUpdateV1 {
+            scene_head: Some((&mut self.scene_head, None, None)),
             transition,
             snapshot,
         })

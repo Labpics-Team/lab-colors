@@ -225,6 +225,9 @@ impl VisibleDependenciesV1 {
         constraint: &CompiledPointConstraint<ProgramConstraintInvocationOf<E>>,
         mark_target: &mut impl FnMut(usize),
     ) -> Result<(), ProgramCompileError> {
+        if let Some(slot) = constraint.same_pixel_input {
+            self.input(slot);
+        }
         match &constraint.body {
             CompiledProgramConstraintBodyV1::ComputedVisibleRelation { occurrences, .. } => {
                 for endpoint in occurrences {

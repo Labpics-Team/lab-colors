@@ -113,6 +113,23 @@ program.resolvePixels(planes).use { frame ->
 на первое наблюдавшееся место этого сочетания цветов. Новая позиция, фаза
 или кадр требуют актуальных наблюдений.
 
+### Проверить текст там, где он нарисован
+
+Передайте маску глифа из рендерера. Каждый ненулевой байт включает пиксель,
+на котором Core проверяет одну общую краску надписи.
+
+```kotlin
+val glyphs = grid.mask(glyphCoverage)
+val scene = grid.scene(mapOf("paper" to paper), listOf(label.at(glyphs)))
+program.resolveScene(scene).use { frame -> frame.paint(label)?.let(::drawLabel) }
+```
+
+Область также можно задать через `rectangle` или упорядоченные `points`.
+Разные области сравниваются независимо. Если соответствие точек известно,
+создайте ось вызовом `a.correspondence()` и передайте её в `onAxis` обеих
+областей. В `placedPixelViolations()` у каждого участника свои координаты.
+Для управляемого обновления используйте `resolveSceneWith(scene, host)`.
+
 ## Работать с явной wire-программой
 
 ```kotlin
