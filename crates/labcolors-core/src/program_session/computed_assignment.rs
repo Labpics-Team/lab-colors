@@ -5,6 +5,7 @@ use super::*;
 use crate::appearance::SourceOverCertificateV1;
 use crate::color_intent::character::HueChromaReferenceV1;
 use crate::color_intent::{ColorIdentityDomainV1, ToneCurveV1, ToneSourceV1};
+use crate::composition::AdmittedOpacityV1;
 use crate::program_wire::{ProgramSelectionComponentV1, ProgramSelectionModeV1};
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -458,14 +459,35 @@ struct CompiledComputedTargetV1 {
 
 #[derive(PartialEq, Eq)]
 enum SharedPaintExposureV1 {
-    Opaque,
-    Observed(Vec<CompiledPaintSlotV1>),
+    Always,
+    Observed(Vec<PaintExposureComparisonV1>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PaintExposureComparisonV1 {
+    independent_primary: Option<ExposureOpacityV1>,
+    repeat: ExposureOpacityV1,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExposureOpacityV1 {
+    Fixed(AdmittedOpacityV1),
+    Bound(CompiledPaintSlotV1),
+}
+
+impl ExposureOpacityV1 {
+    fn read(self, paints: &PreparedAppearancePaints<'_, '_, '_>) -> Option<AdmittedOpacityV1> {
+        match self {
+            Self::Fixed(value) => Some(value),
+            Self::Bound(slot) => paints.paint_opacity(slot),
+        }
+    }
 }
 
 impl SharedPaintExposureV1 {
-    fn observed(&self) -> &[CompiledPaintSlotV1] {
+    fn observed(&self) -> &[PaintExposureComparisonV1] {
         match self {
-            Self::Opaque => &[],
+            Self::Always => &[],
             Self::Observed(slots) => slots,
         }
     }

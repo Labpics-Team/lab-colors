@@ -876,7 +876,9 @@ fn shared_paint_preserves_a_feasible_neutral_and_allows_compensation() -> Result
         None,
     ));
     // One unit of red offsets the reddish-channel deficit of the primary
-    // backdrop. Only a fully opaque repeat exposes the material itself.
+    // backdrop. The primary spans one byte over every backdrop. A repeat
+    // that still spans one preserves that compensation; one spanning two
+    // codes distinguishes more of the pigment even just below full opacity.
     let below_opaque = f64::from_bits(1.0_f64.to_bits() - 1);
     for repeat in [0.0, 0.5, below_opaque, 1.0] {
         cases.push((
@@ -885,7 +887,11 @@ fn shared_paint_preserves_a_feasible_neutral_and_allows_compensation() -> Result
             0.5,
             0,
             cube([0; 3], [2; 3]),
-            if repeat == 1.0 { [1; 3] } else { [1, 0, 0] },
+            if repeat >= below_opaque {
+                [1; 3]
+            } else {
+                [1, 0, 0]
+            },
             Some(repeat),
         ));
     }

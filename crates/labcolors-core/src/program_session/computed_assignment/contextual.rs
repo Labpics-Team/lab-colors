@@ -506,7 +506,7 @@ impl<'a> ContextV1<'a> {
         let mut shared_characters = Vec::new();
         for (local, target) in targets.iter().enumerate() {
             let global = targets.indices.map_or(local, |indices| indices[local]);
-            let exposed = target.shared_paint == SharedPaintExposureV1::Opaque
+            let exposed = target.shared_paint == SharedPaintExposureV1::Always
                 || shared_paints.get(global) == Some(&true);
             let representative = target_representatives
                 .as_ref()

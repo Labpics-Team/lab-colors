@@ -134,6 +134,15 @@ test("a shared neutral paint keeps a readable gray as its first application fade
       assert.equal(frame.state, "ready");
       assert.deepEqual(frame.values.visible.rgb, first.values.visible.rgb);
     }
+    for (const markAlpha of [1 - Number.EPSILON / 2, 0.99, 0.8, 0.5, 1]) {
+      const frame = program.resolve({...context, mainAlpha: 0.001, markAlpha});
+      assert.equal(frame.state, "ready");
+      const [red, green, blue] = frame.values.visible.rgb;
+      assert.equal(red, green);
+      assert.equal(green, blue);
+      assert.ok(Math.round(red * markAlpha) >= 117);
+      assert.deepEqual(frame.values.main.rgb, frame.values.visible.rgb);
+    }
     assert.equal(program.resolve({...context, mainAlpha:1, markAlpha:0}).state, "conflict");
     const next = program.resolve({...context, dark:"#ffffff"});
     assert.equal(next.state, "ready");
