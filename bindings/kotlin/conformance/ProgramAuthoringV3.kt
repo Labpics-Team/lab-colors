@@ -576,6 +576,21 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     val composeTargets = listOf(0x01020304u, 0xffffffffu, 0u)
     val composeReference = listOf(ProgramWireReferenceInputV3(0x10203040u, rgb(1, 128, 255)),
         ProgramWireReferenceInputV3(0xffffffffu, rgb(254, 129, 0)))
+    val materials = listOf(UInt.MAX_VALUE, 3u)
+    val materialBuilder = ProgramWireBuilderV3()
+    check(runCatching { materialBuilder.composeReference(composeTargets, composeReference, listOf(3u, 3u)) }
+        .exceptionOrNull() is ProgramWireException.InvalidDeclaration)
+    val materialPeers = materialBuilder.composeReference(composeTargets, composeReference, materials).finish()
+    check(materialPeers[26].toInt() == 23)
+    materialPeers[26] = 22
+    val materialReference = requireNotNull(fixtures["composeMaterialsReference"]).wireBytes()
+    bytesEqual(materialReference, materialPeers)
+    bytesEqual(materialReference, ProgramWireBuilderV3().compose(composeTargets,
+        ProgramWireComposeOptionsV3(composeReference), materials).finish())
+    bytesEqual(requireNotNull(fixtures["composeMaterials"]).wireBytes(),
+        ProgramWireBuilderV3().compose(composeTargets, opacities = materials).finish())
+    bytesEqual(requireNotNull(fixtures["compose"]).wireBytes(),
+        ProgramWireBuilderV3().compose(composeTargets, opacities = emptyList()).finish())
     val peers = ProgramWireBuilderV3().composeReference(composeTargets, composeReference).finish()
     check(peers[26].toInt() == 7)
     peers[26] = 6

@@ -530,18 +530,35 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
     /// declaration order only preserves compatibility for implicit-reference components.
     @discardableResult public func compose(_ targets: [UInt32],
         options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3()) throws -> Self {
-        try selectionV3(targets, reference: options.reference, tag: 5)
+        try compose(targets, options: options, opacities: [])
+    }
+
+    @discardableResult public func compose(_ targets: [UInt32], options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3(),
+        opacities: [UInt32]) throws -> Self {
+        try selectionV3(targets, reference: options.reference, tag: 5, opacities: opacities)
     }
 
     /// Balances reference uses on physically independent backdrops.
     @discardableResult public func composeReference(_ targets: [UInt32], reference: [ProgramWireReferenceInputV3]) throws -> Self {
-        try selectionV3(targets, reference: reference, tag: 6)
+        try composeReference(targets, reference: reference, opacities: [])
     }
 
-    private func selectionV3(_ targets: [UInt32], reference: [ProgramWireReferenceInputV3]?, tag: UInt8) throws -> Self {
-        guard targets.count <= maximumEntries else { throw ProgramWireError.tooManyEntries }
+    @discardableResult public func composeReference(_ targets: [UInt32], reference: [ProgramWireReferenceInputV3],
+        opacities: [UInt32]) throws -> Self {
+        try selectionV3(targets, reference: reference, tag: 6, opacities: opacities)
+    }
+
+    private func selectionV3(_ targets: [UInt32], reference: [ProgramWireReferenceInputV3]?,
+        tag: UInt8, opacities: [UInt32] = []) throws -> Self {
+        guard targets.count <= maximumEntries, opacities.count <= maximumEntries else { throw ProgramWireError.tooManyEntries }
+        let materials = opacities.sorted()
+        guard !zip(materials, materials.dropFirst()).contains(where: { $0.0 == $0.1 }) else {
+            throw ProgramWireError.invalidDeclaration("duplicate material port")
+        }
         try selection { b in
-            b.u8(reference == nil ? tag : tag + 1); b.u8(0); b.u32(UInt32(targets.count))
+            let selectionTag = reference == nil ? tag : tag + 1
+            b.u8(materials.isEmpty ? selectionTag : selectionTag | 0x10)
+            b.u8(0); b.u32(UInt32(targets.count))
             for target in targets { b.u32(target) }
             if let reference = reference {
                 guard reference.count <= maximumEntries else { throw ProgramWireError.tooManyEntries }
@@ -553,6 +570,10 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
                     }
                     b.u32(input.port); try b.rgb(input.rgb)
                 }
+            }
+            if !materials.isEmpty {
+                b.u32(UInt32(materials.count))
+                for port in materials { b.u32(port) }
             }
         }
         return self
