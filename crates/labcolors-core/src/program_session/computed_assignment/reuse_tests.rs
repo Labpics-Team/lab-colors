@@ -192,29 +192,53 @@ fn changed_component_only_searches_its_own_inputs() {
     );
 }
 
+use crate::observation::{ObservedOpacitiesV1, SchemaOrderedScenarioSourceV1};
+
+struct WhiteSurface(ObservedOpacitiesV1);
+impl SchemaOrderedScenarioSourceV1 for WhiteSurface {
+    fn materials(&self) -> Option<&ObservedOpacitiesV1> {
+        Some(&self.0)
+    }
+    fn scenario_count(&self) -> usize {
+        1
+    }
+    fn scenario_id(&self, _: usize) -> ScenarioId {
+        ScenarioId::new(9)
+    }
+    fn value_count(&self, _: usize) -> usize {
+        1
+    }
+    fn value(&self, _: usize, _: usize) -> Srgb8 {
+        Srgb8::new([255; 3])
+    }
+}
+
+fn resolve_materials<const N: usize>(
+    session: &mut Session<ProgramSessionPlan<crate::constraints::CountingProgramWcag22Srgb8V1>>,
+    calls: &crate::constraints::CountingProgramWcag22Srgb8V1,
+    revision: u64,
+    alphas: [f64; N],
+) -> (Option<Box<[Srgb8]>>, usize) {
+    let surface = WhiteSurface(
+        alphas
+            .map(|value| AdmittedOpacityV1::new(value).unwrap())
+            .as_slice()
+            .into(),
+    );
+    let before = calls.calls().len();
+    session
+        .prepare_schema_ordered(Revision::new(revision), &surface, &mut Vec::new())
+        .unwrap()
+        .commit();
+    let values = session
+        .state()
+        .current_verified()
+        .map(|frame| frame.computed_for_test().values.clone());
+    (values, calls.calls().len() - before)
+}
+
 #[test]
 fn material_history_reuses_independent_nested_paints_and_rechecks_the_frame() {
-    use crate::observation::{ObservedOpacitiesV1, SchemaOrderedScenarioSourceV1};
-
-    struct WhiteSurface(ObservedOpacitiesV1);
-    impl SchemaOrderedScenarioSourceV1 for WhiteSurface {
-        fn materials(&self) -> Option<&ObservedOpacitiesV1> {
-            Some(&self.0)
-        }
-        fn scenario_count(&self) -> usize {
-            1
-        }
-        fn scenario_id(&self, _: usize) -> ScenarioId {
-            ScenarioId::new(9)
-        }
-        fn value_count(&self, _: usize) -> usize {
-            1
-        }
-        fn value(&self, _: usize, _: usize) -> Srgb8 {
-            Srgb8::new([255; 3])
-        }
-    }
-
     let calls = crate::constraints::CountingProgramWcag22Srgb8V1::default();
     let mut p = independent_program(calls.clone(), true);
     p.targets[1] = target(20, 150, 0, 255, 1);
@@ -233,25 +257,7 @@ fn material_history_reuses_independent_nested_paints_and_rechecks_the_frame() {
     p.occurrences[1].subject = PaintId::new(32);
     let owner = compile_assignment(p, 300).expect("independent materials");
     let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
-    let mut order = Vec::new();
-    let mut resolve = |revision, alphas: [f64; 3]| {
-        let surface = WhiteSurface(
-            alphas
-                .map(|value| AdmittedOpacityV1::new(value).unwrap())
-                .as_slice()
-                .into(),
-        );
-        let before = calls.calls().len();
-        session
-            .prepare_schema_ordered(Revision::new(revision), &surface, &mut order)
-            .unwrap()
-            .commit();
-        let values = session
-            .state()
-            .current_verified()
-            .map(|frame| frame.computed_for_test().values.clone());
-        (values, calls.calls().len() - before)
-    };
+    let mut resolve = |revision, alphas| resolve_materials(&mut session, &calls, revision, alphas);
     let (first, _) = resolve(1, [1.0, 1.0, 1.0]);
     let first = first.unwrap();
     let (a, work_a) = resolve(2, [1.0, 0.8, 1.0]);
@@ -671,4 +677,174 @@ fn failed_final_recheck_does_not_publish_pending_history() -> Result<(), String>
         "a failed final recheck must not publish its pending component"
     );
     Ok(())
+}
+
+fn covered_text(
+    calls: crate::constraints::CountingProgramWcag22Srgb8V1,
+    reuse_lower_on_text: bool,
+) -> Program<crate::constraints::CountingProgramWcag22Srgb8V1> {
+    let mut p = program(
+        target(10, 150, 0, 255, 0),
+        Wcag22CriterionV1::Sc143TextDefault,
+        calls,
+    );
+    let mut parent = SurfaceId::new(4);
+    for (base, gray, alpha_port) in [(30, 0, 1), (40, 255, 2)] {
+        p.sources.push(Source::new(
+            SourceId::new(base),
+            ColorSignal::from_srgb8(Srgb8::new([gray; 3])),
+        ));
+        p.targets
+            .push(Target::fixed(TargetId::new(base), SourceId::new(base)));
+        p.paints.push(Paint::Solid {
+            id: PaintId::new(base),
+            target: TargetId::new(base),
+        });
+        p.opacities
+            .push(OpacityInput::observed(OpacityInputId::new(alpha_port), 1.0));
+        p.paints.push(Paint::Opacity {
+            id: PaintId::new(base + 1),
+            source: PaintId::new(base),
+            opacity: OpacityInputId::new(alpha_port),
+        });
+        p.occurrences.push(Occurrence::new(
+            OccurrenceId::new(base),
+            PaintId::new(base + 1),
+            parent,
+            CompositionProfile::EncodedSrgb8SourceOverV1,
+            p.occurrences[0].context,
+        ));
+        parent = SurfaceId::new(base);
+        p.surfaces.push(Surface::FromOccurrence {
+            id: parent,
+            occurrence: OccurrenceId::new(base),
+        });
+    }
+    p.occurrences[0].against = parent;
+    // A second observed multiplier belongs to the cover paint itself.
+    p.opacities
+        .push(OpacityInput::observed(OpacityInputId::new(3), 1.0));
+    p.paints.push(Paint::Opacity {
+        id: PaintId::new(42),
+        source: PaintId::new(41),
+        opacity: OpacityInputId::new(3),
+    });
+    p.occurrences[2].subject = PaintId::new(42);
+    if reuse_lower_on_text {
+        p.paints.push(Paint::Opacity {
+            id: PaintId::new(61),
+            source: PaintId::new(3),
+            opacity: OpacityInputId::new(1),
+        });
+        p.occurrences[0].subject = PaintId::new(61);
+    }
+    p
+}
+
+#[test]
+fn an_observed_opaque_cover_hides_a_material_until_it_opens() {
+    let calls = crate::constraints::CountingProgramWcag22Srgb8V1::default();
+    let owner = compile_assignment(covered_text(calls.clone(), false), 300).unwrap();
+    let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
+    let mut resolve = |revision, alphas| resolve_materials(&mut session, &calls, revision, alphas);
+    let (white, first_work) = resolve(1, [0.25, 1.0, 1.0]);
+    assert!(white.is_some() && first_work > 1);
+    let (still_white, work) = resolve(2, [0.75, 1.0, 1.0]);
+    assert_eq!(still_white, white);
+    assert_eq!(work, 1, "only final WCAG certification on the opaque card");
+    let almost = AdmittedOpacityV1::OPAQUE.predecessor().unwrap().value();
+    assert!(
+        resolve(3, [0.75, 1.0, almost]).1 > 1,
+        "the exact opacity product decides"
+    );
+    let (on_dark, work) = resolve(4, [0.75, 0.0, 1.0]);
+    assert!(work > 1 && on_dark.is_some());
+    assert_ne!(on_dark, white);
+    let (on_light, work) = resolve(5, [0.25, 0.0, 1.0]);
+    assert!(work > 1 && on_light.is_some());
+    assert_ne!(on_light, on_dark);
+    let (restored, work) = resolve(6, [0.5, 1.0, 1.0]);
+    assert_eq!(restored, white);
+    assert_eq!(work, 1, "reuse historical evidence from the opaque card");
+}
+
+#[test]
+fn a_material_read_on_the_text_survives_an_opaque_backdrop_cover() {
+    let calls = crate::constraints::CountingProgramWcag22Srgb8V1::default();
+    let owner = compile_assignment(covered_text(calls.clone(), true), 300).unwrap();
+    let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
+    let mut resolve = |revision, alphas| resolve_materials(&mut session, &calls, revision, alphas);
+    let (solid, _) = resolve(1, [1.0, 1.0, 1.0]);
+    let (faded, work) = resolve(2, [0.8, 1.0, 1.0]);
+    assert!(work > 1 && faded.is_some());
+    assert_ne!(solid, faded);
+    assert!(resolve(3, [0.0, 1.0, 1.0]).0.is_none());
+    let (restored, work) = resolve(4, [0.8, 1.0, 1.0]);
+    assert_eq!(restored, faded);
+    assert_eq!(work, 1);
+}
+
+#[test]
+fn nested_and_separate_opaque_cards_cover_each_path_to_a_shared_material() {
+    for nested in [true, false] {
+        let calls = crate::constraints::CountingProgramWcag22Srgb8V1::default();
+        let mut p = covered_text(calls.clone(), false);
+        // The additional white card either covers the existing card, or reads
+        // the same lower layer on a separate path to a second text occurrence.
+        p.opacities
+            .push(OpacityInput::observed(OpacityInputId::new(4), 1.0));
+        p.paints.push(Paint::Opacity {
+            id: PaintId::new(50),
+            source: PaintId::new(40),
+            opacity: OpacityInputId::new(4),
+        });
+        let card = OccurrenceId::new(50);
+        let on_card = SurfaceId::new(50);
+        p.occurrences.push(Occurrence::new(
+            card,
+            PaintId::new(50),
+            SurfaceId::new(if nested { 40 } else { 30 }),
+            CompositionProfile::RasterSrgb8SourceOverV1,
+            p.occurrences[0].context,
+        ));
+        p.surfaces.push(Surface::FromOccurrence {
+            id: on_card,
+            occurrence: card,
+        });
+        if nested {
+            p.occurrences[0].against = on_card;
+        } else {
+            let second = OccurrenceId::new(51);
+            p.occurrences.push(Occurrence::new(
+                second,
+                PaintId::new(3),
+                on_card,
+                CompositionProfile::RasterSrgb8SourceOverV1,
+                p.occurrences[0].context,
+            ));
+            p.constraints
+                .hard
+                .push(ConstraintInvocation::visible_unary_hard(
+                    ConstraintId::new(51),
+                    second,
+                    Wcag22CriterionV1::Sc143TextDefault,
+                ));
+        }
+        let final_checks = if nested { 1 } else { 2 };
+        let owner = compile_assignment(p, 300).unwrap();
+        let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
+        let first_alpha = if nested { 0.25 } else { 1.0 };
+        let (first, _) = resolve_materials(&mut session, &calls, 1, [0.25, first_alpha, 1.0, 1.0]);
+        assert!(first.is_some());
+        let (covered, work) =
+            resolve_materials(&mut session, &calls, 2, [0.75, first_alpha, 1.0, 1.0]);
+        assert_eq!(covered, first);
+        assert_eq!(work, final_checks);
+        let revealed = [0.75, first_alpha, 1.0, 0.5];
+        let (actual, work) = resolve_materials(&mut session, &calls, 3, revealed);
+        assert!(work > final_checks);
+        let mut cold = owner.instantiate(ObservationStreamId::new(8)).unwrap();
+        let (expected, _) = resolve_materials(&mut cold, &calls, 1, revealed);
+        assert_eq!(actual, expected, "one open path must expose its material");
+    }
 }
