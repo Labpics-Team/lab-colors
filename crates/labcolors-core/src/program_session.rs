@@ -2400,16 +2400,20 @@ impl<E: ProgramConstraintEvaluatorSetV1> ProgramEpochV1<E> {
         Ok(())
     }
 
-    fn authored_materials(&self, observation: &RevisionBoundObservationV1) -> bool {
-        self.material_ports
-            .iter()
-            .zip(
-                observation
-                    .materials()
-                    .map(AsRef::as_ref)
-                    .unwrap_or_default(),
-            )
-            .all(|(&port, alpha)| self.binding_template.opacity_bits(port) == Some(alpha.bits()))
+    fn authored_materials(
+        &self,
+        observation: &RevisionBoundObservationV1,
+        inputs: &[usize],
+    ) -> bool {
+        let values = observation
+            .materials()
+            .map(AsRef::as_ref)
+            .unwrap_or_default();
+        inputs.iter().all(|&input| {
+            self.binding_template
+                .opacity_bits(self.material_ports[input])
+                == Some(values[input].bits())
+        })
     }
 }
 
@@ -6150,12 +6154,31 @@ where
         &point_presentations,
         reference.as_ref(),
     )?;
+    let mut material_ports = Vec::new();
+    material_ports
+        .try_reserve_exact(
+            program
+                .opacities
+                .iter()
+                .filter(|input| input.observed)
+                .count(),
+        )
+        .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+    material_ports.extend(
+        program
+            .opacities
+            .iter()
+            .filter(|input| input.observed)
+            .map(|input| input.id),
+    );
+    material_ports.sort_unstable();
     let partition = if let CompiledTargetSelectionV1::Computed(selection) = &mut target_selection {
         Some(computed_assignment::partition_components(
             selection,
             &program,
             &graph,
             &binding_template,
+            &material_ports,
             &constraints,
             &dependency_index,
             &mut dependency_scratch,
@@ -6239,24 +6262,6 @@ where
         }
     }
     let families = program.families.into_boxed_slice();
-    let mut material_ports = Vec::new();
-    material_ports
-        .try_reserve_exact(
-            program
-                .opacities
-                .iter()
-                .filter(|input| input.observed)
-                .count(),
-        )
-        .map_err(|_| ProgramCompileError::ResourceExhausted)?;
-    material_ports.extend(
-        program
-            .opacities
-            .iter()
-            .filter(|input| input.observed)
-            .map(|input| input.id),
-    );
-    material_ports.sort_unstable();
     let mut epoch = ProgramEpochV1 {
         content_identity,
         evaluator: program.evaluator,
