@@ -28,7 +28,8 @@ export async function verifyObservedPixels(api, host, nonce) {
   }
   let view;
   try {
-    view = program.attach(root, undefined, {nonce});
+    view = program.attach(root, {a: "#000000", b: "#ffffff"}, {nonce});
+    if (!getComputedStyle(root).getPropertyValue("--a")) throw new Error("the initial CSS surface was not installed");
     function present(left, right) {
       const update = view.set({a: grid.surface(left), b: grid.surface(right)});
       if (update.state === "committed") {
@@ -45,16 +46,26 @@ export async function verifyObservedPixels(api, host, nonce) {
     const accepted = present(left, right);
     const capture = () => screen.getImageData(0, 0, canvas.width, height).data;
     const initial = capture();
+    const paints = () => {
+      const style = getComputedStyle(root);
+      return [style.getPropertyValue("--ink"), style.getPropertyValue("--clear")].join("|");
+    };
+    const initialPaints = paints();
     if (accepted.state !== "committed" || accepted.frame.scope !== "observed-pixels"
-      || accepted.frame.rendering !== "unknown" || accepted.frame.values.ink.rgb.join() !== "84,84,84") {
+      || accepted.frame.rendering !== "unknown" || accepted.frame.values.ink.rgb.join() !== "84,84,84"
+      || getComputedStyle(root).getPropertyValue("--a") || getComputedStyle(root).getPropertyValue("--b")) {
       throw new Error("missing observed-pixel adaptation");
     }
     // Verify the actual compositor for all pixels and both displayed materials.
     for (let i = 0; i < width * height; i++) {
       const pos = 4 * (Math.floor(i / width) * canvas.width + i % width);
       const expected = (left.data[i * 4] + 84) / 2;
-      if (Math.abs(initial[pos] - expected) > 1 || initial[pos + 4 * width] !== right.data[i * 4]) {
-        throw new Error("rendered materials differ from the accepted textures and paint");
+      for (let channel = 0; channel < 4; channel++) {
+        const ink = channel === 3 ? 255 : expected;
+        if (Math.abs(initial[pos + channel] - ink) > (channel === 3 ? 0 : 1)
+          || initial[pos + 4 * width + channel] !== right.data[i * 4 + channel]) {
+          throw new Error("rendered materials differ from the accepted textures and paint");
+        }
       }
     }
     const changed = texture(true);
@@ -78,7 +89,8 @@ export async function verifyObservedPixels(api, host, nonce) {
     const captureAfter = capture();
     const witness = rejected.proposed?.diagnostics?.find(d => d.requirement === "visible-pair-separation")?.pixelWitness;
     if (rejected.state !== "rejected" || witness?.x !== x + width - 1 || witness.y !== y + height - 1
-      || view.current !== accepted.frame || !initial.every((byte, i) => byte === captureAfter[i])) {
+      || view.current !== accepted.frame || paints() !== initialPaints
+      || !initial.every((byte, i) => byte === captureAfter[i])) {
       throw new Error("a rejected single pixel changed the installed composition or lost its coordinate");
     }
     const reversed = present(right, left);
