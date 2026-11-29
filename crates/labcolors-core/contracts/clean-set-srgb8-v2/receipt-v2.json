@@ -153,11 +153,11 @@
       "sha256": "23da1c953e58ddbb876421c2b8b964d32a4b9e75da5dac7c07bba9654f150725"
     },
     {
-      "bytes": 54071,
+      "bytes": 54297,
       "license": "MIT",
       "path": "crates/labcolors-core/src/observation.rs",
       "role": "observation_runtime_source",
-      "sha256": "f64580136ddeccace8f51b2a8ad7d2d823dfef946589e2f6e5a4f9192e74447e"
+      "sha256": "265defa9640aae5bf1b87345c476d8d34bd39f24978307d90055921ddcc89bbd"
     },
     {
       "bytes": 13246,

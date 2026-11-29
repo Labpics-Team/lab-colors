@@ -478,6 +478,12 @@ mod arena {
             }
         }
 
+        #[cfg(kani)]
+        pub(super) fn distinct_backings(&self) -> [Shared<ObservationBackingV1>; 2] {
+            let [first, second, _] = &self.slots;
+            [Shared::clone(first), Shared::clone(second)]
+        }
+
         pub(super) fn materialize_into(
             &mut self,
             materialize: impl FnOnce(&mut ObservedScenarioSet) -> Result<(), ObservationError>,
