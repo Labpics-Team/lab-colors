@@ -594,14 +594,35 @@ fn point_backdrop_order(
     component: &ComputedComponentV1,
     graph: &CompiledAppearanceGraph,
 ) -> Result<Option<PointBackdropOrderV1>, ProgramCompileError> {
-    if !component.targets.iter().any(|&index| {
+    let mut dependent_tone = false;
+    for &index in &component.targets {
         let target = &selection.targets[index];
-        target.backdrop_curve().is_some() && !target.independent_backdrop
-    }) {
+        // Distinct source bytes can have indistinguishable visible profiles
+        // through a material. Preserve which witness its bounded search finds.
+        if !target.opaque {
+            return Ok(None);
+        }
+        dependent_tone |= target.backdrop_curve().is_some() && !target.independent_backdrop;
+    }
+    if !dependent_tone {
         return Ok(None);
     }
 
     let variables = component.point_variable_count();
+    // A wide search can spend its entire budget after the coordinate sweeps.
+    // Changing their start can discard an attainable material profile.
+    // Leaf count only chooses the small tree. Its stack proves completion.
+    let leaves = (0..variables).try_fold(1_u64, |product, ordinal| {
+        let local = component.point_variable(ordinal);
+        product.checked_mul(
+            selection.targets[component.targets[local]]
+                .search_domain()
+                .cardinality()?,
+        )
+    });
+    if leaves.is_none_or(|leaves| leaves > selection.budget) {
+        return Ok(None);
+    }
     let mut locals = Vec::new();
     locals
         .try_reserve_exact(variables)
@@ -618,32 +639,17 @@ fn point_backdrop_order(
         )
     });
 
-    // Leaf count chooses where a conditioned tree is economical. Internal
-    // nodes still consume visits; only exhausting the actual stack proves
-    // that a byte search has completed.
-    let leaves = locals.iter().try_fold(1_u64, |product, &local| {
-        product.checked_mul(
-            selection.targets[component.targets[local]]
-                .search_domain()
-                .cardinality()?,
-        )
-    });
-    let tree_rank = if leaves.is_some_and(|leaves| leaves <= selection.budget) {
-        let mut ranks = buffer(component.targets.len(), 0)
-            .map_err(|_| ProgramCompileError::ResourceExhausted)?;
-        for (rank, &local) in locals.iter().enumerate() {
-            ranks[local] = rank;
-        }
-        for local in 0..ranks.len() {
-            ranks[local] = ranks[component.point_representative(local)];
-        }
-        Some(ranks.into_boxed_slice())
-    } else {
-        None
-    };
+    let mut ranks =
+        buffer(component.targets.len(), 0).map_err(|_| ProgramCompileError::ResourceExhausted)?;
+    for (rank, &local) in locals.iter().enumerate() {
+        ranks[local] = rank;
+    }
+    for local in 0..ranks.len() {
+        ranks[local] = ranks[component.point_representative(local)];
+    }
     Ok(Some(PointBackdropOrderV1 {
         locals: locals.into_boxed_slice(),
-        tree_rank,
+        ranks: ranks.into_boxed_slice(),
     }))
 }
 

@@ -845,6 +845,37 @@ fn nested_tone_curves() -> Program<Wcag22Srgb8V1> {
 }
 
 #[test]
+fn affordable_leaf_count_does_not_prove_the_byte_tree_complete() -> Result<(), String> {
+    let mut p = nested_tone_curves();
+    p.opacities[0] = OpacityInput::new(OpacityInputId::new(1), 1.0);
+    for target in &mut p.targets {
+        let TargetIntentV1::Computed(value) = &mut target.intent else {
+            unreachable!()
+        };
+        let anchor = value.anchor.bytes()[0];
+        value.domain = AssignmentDomainV1::Gray {
+            lower: anchor,
+            upper: anchor + 2,
+        };
+    }
+    let budget = 3 * 3;
+    let owner = compile(p, budget, false);
+    let mut session = owner
+        .instantiate(ObservationStreamId::new(8))
+        .map_err(fixture_error)?;
+    session.commit(update(1, 151)).map_err(fixture_error)?;
+    let current = session
+        .state()
+        .current_verified()
+        .expect("the authored tuple is feasible")
+        .computed_for_test();
+    assert_eq!(current.search.completion, CompletionV1::BudgetExhausted);
+    assert!(current.search.visited <= budget && current.search.open_regions > 0);
+    assert_eq!(current.optimality(), ComputedOptimalityV1::Unfinished);
+    Ok(())
+}
+
+#[test]
 fn nested_backdrop_tones_reach_the_byte_minimum_within_one_axis_scan() -> Result<(), String> {
     let knots = [
         [0.0, 0.18],

@@ -64,7 +64,7 @@ pub(super) fn measured<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 pub(in crate::program_session) fn execution_profile_identity(budget: u64) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.composition-point.v13.conditioned-domain-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
+    const DOMAIN: &[u8] = b"labcolors.composition-point.v13.bounded-opaque-backdrop-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
     execution_identity_with_budget(DOMAIN, budget)
 }
 
@@ -734,13 +734,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             .try_reserve(count)
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
     }
-    let order = component.backdrop_order.as_ref();
-    let tree_order = order.and_then(|order| {
-        order
-            .tree_rank
-            .as_deref()
-            .map(|ranks| (&*order.locals, ranks))
-    });
+    let tree_order = component.backdrop_order.as_ref();
     let mut state = SearchV1 {
         context: &context,
         component,
@@ -810,7 +804,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             if origin > 0 {
                 let case = context.local_cases.order[origin - 1];
                 for ordinal in 0..variables {
-                    let local = order.map_or_else(
+                    let local = tree_order.map_or_else(
                         || component.point_variable(ordinal),
                         |order| order.locals[ordinal],
                     );
@@ -963,7 +957,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                     Ok(context.preferred[seed * count + local])
                 }
             };
-        let first = tree_order.map_or_else(|| component.point_variable(0), |(locals, _)| locals[0]);
+        let first = tree_order.map_or_else(|| component.point_variable(0), |order| order.locals[0]);
         let preferred = branch_preference(first, &state.buffers.values, runtime)?;
         if let Some(node) = region_node(
             first,
@@ -985,7 +979,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             let Some(ordinal) = node.ordinal else {
                 let region = PointRegionV1 {
                     node,
-                    order: tree_order.map(|(_, ranks)| ranks),
+                    order: tree_order.map(|order| &*order.ranks),
                 };
                 let may_pass =
                     bounds.may_pass_domains(&context, runtime, epoch, scenarios, |local| {
@@ -1049,7 +1043,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             state.buffers.values[depth] = node.domain.value(ordinal);
             let next = tree_order.map_or_else(
                 || (depth + 1..count).find(|&local| component.point_representative(local) == local),
-                |(locals, ranks)| locals.get(ranks[depth] + 1).copied(),
+                |order| order.locals.get(order.ranks[depth] + 1).copied(),
             );
             if let Some(local) = next {
                 state.evidence.visited += 1;

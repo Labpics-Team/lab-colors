@@ -802,7 +802,7 @@ struct ComputedComponentV1 {
 /// comparison. Only variables with their own source appear in `locals`.
 struct PointBackdropOrderV1 {
     locals: Box<[usize]>,
-    tree_rank: Option<Box<[usize]>>,
+    ranks: Box<[usize]>,
 }
 
 /// A substitution proof, not graph symmetry: every grouped source has the
