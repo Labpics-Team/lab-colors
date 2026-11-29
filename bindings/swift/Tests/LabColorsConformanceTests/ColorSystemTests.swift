@@ -1,5 +1,8 @@
 import LabColors
 import XCTest
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 private final class UnexpectedColorInstall: ColorUpdateHost {
     func accept(frame: ColorFrame) throws -> Bool {
@@ -9,6 +12,50 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    #if canImport(CoreGraphics)
+    func testSharedInkStaysNeutralAndReadableInTheRenderedLabel() throws {
+        let black = ProgramRgb8(red: 0, green: 0, blue: 0)
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let c = colors()
+        let ink = try c.role(name: "ink", anchor: black, neutral: true)
+        let coverage = try c.opacity(name: "coverage", reference: 0)
+        let strength = try c.opacity(name: "strength", reference: 1)
+        let film = try ink.on(surface: c.surface(name: "paper"), opacity: coverage)
+        let label = try c.reapply(application: film, surface: c.surface(name: "panel"),
+                                  opacity: strength, contrast: .sc143TextDefault)
+        let program = try c.compile(outputs: [film, label])
+
+        let srgb = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let format = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                             bytesPerRow: 4, space: srgb, bitmapInfo: format))
+        let pixel = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let backdrop = try XCTUnwrap(CGColor(colorSpace: srgb, components: [0, 0, 0, 1]))
+        for alpha in [1.0, Double(1).nextDown, 0.8, 0.5] {
+            let frame = try program.resolve(surfaces: ["paper": white, "panel": black],
+                                            opacities: ["coverage": 0.001, "strength": alpha])
+            let shared = try XCTUnwrap(frame.paint(application: film))
+            let lettering = try XCTUnwrap(frame.paint(application: label))
+            XCTAssertEqual(shared.rgb, lettering.rgb)
+            XCTAssertEqual(shared.opacity, 0.001)
+            XCTAssertEqual(lettering.opacity, alpha)
+            let rgb = lettering.rgb
+            let components = [rgb.red, rgb.green, rgb.blue].map { CGFloat($0) / 255 }
+            let paint = try XCTUnwrap(CGColor(colorSpace: srgb, components: components + [CGFloat(lettering.opacity)]))
+            bitmap.setFillColor(backdrop)
+            bitmap.fill(pixel)
+            bitmap.setFillColor(paint)
+            bitmap.fill(pixel)
+            let rgba = try XCTUnwrap(bitmap.data).assumingMemoryBound(to: UInt8.self)
+            XCTAssertEqual(rgba[3], 255)
+            XCTAssertEqual(rgba[0], rgba[1], "Red and green differ at opacity \(alpha)")
+            XCTAssertEqual(rgba[1], rgba[2], "Green and blue differ at opacity \(alpha)")
+            // 117 is the first neutral sRGB8 code reaching WCAG 4.5:1 on black.
+            XCTAssertGreaterThanOrEqual(rgba[0], 117, "Rendered text contrast at opacity \(alpha)")
+        }
+    }
+    #endif
+
     func testMaterialOpacitiesUpdateAndRejectOneWholeFrame() throws {
         let white = ProgramRgb8(red: 255, green: 255, blue: 255)
         let c = colors(reference: ["paper": white])

@@ -101,17 +101,20 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                             return Ok(false);
                         }
                     } else {
-                        let minimum = match selection.targets[target].preferred_intent() {
-                            CompiledPreferredIntentV1::Point {
-                                tone: None,
-                                anchor: PreferredPointAnchorV1::AuthoredSource,
-                            } => visible.proves_equal(source(target)?),
-                            CompiledPreferredIntentV1::Point {
-                                tone: None,
-                                anchor: PreferredPointAnchorV1::ReferenceVisible,
-                            } => {
-                                self.epoch.authored_materials(&self.observation)
-                                    && self.epoch.reference_inputs.as_ref().is_some_and(
+                        let minimum =
+                            match selection.targets[target].preferred_intent() {
+                                CompiledPreferredIntentV1::Point {
+                                    tone: None,
+                                    anchor: PreferredPointAnchorV1::AuthoredSource,
+                                } => visible.proves_equal(source(target)?),
+                                CompiledPreferredIntentV1::Point {
+                                    tone: None,
+                                    anchor: PreferredPointAnchorV1::ReferenceVisible,
+                                } => {
+                                    self.epoch.authored_materials(
+                                        &self.observation,
+                                        &component.material_inputs,
+                                    ) && self.epoch.reference_inputs.as_ref().is_some_and(
                                         |reference| {
                                             selection.factors[storage.uses[target].factor]
                                                 .inputs
@@ -121,9 +124,9 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                                                 })
                                         },
                                     )
-                            }
-                            _ => false,
-                        };
+                                }
+                                _ => false,
+                            };
                         storage.authored_minimum_rows.push(minimum);
                     }
                 }
