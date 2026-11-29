@@ -53,7 +53,6 @@ function readRegion(options, path, requireOrigin = false) {
     const defaultOrigin = requireOrigin ? undefined : 0;
     ({x = defaultOrigin, y = defaultOrigin, width, height} = options);
   } catch { invalid(path, "expected a readable device-pixel region"); }
-  if (requireOrigin && (!keys.includes("x") || !keys.includes("y"))) invalid(path, "expected absolute x and y coordinates");
   if (keys.some(k => !["x", "y", "width", "height"].includes(k))) invalid(path, "unknown region member");
   const originInRange = n => Number.isInteger(n) && n >= -0x80000000 && n <= 0x7fffffff;
   if (!originInRange(x) || !originInRange(y) || !Number.isInteger(width) || !Number.isInteger(height)

@@ -108,6 +108,10 @@ test("a rectangle captures its own bytes and preserves the prior surface and wit
     assert.equal(program.resolve({a, b}).state, "ready");
     const failed = program.resolve({a, b: changed});
     assert.deepEqual(failed.diagnostics[0].pixelWitness, {x: -2, y: 18});
+    // DOMRect and DOMRectReadOnly expose the four region coordinates on their prototype.
+    const inherited = Object.create(rect);
+    const fromPrototype = b.patch(inherited, rgba([0]));
+    assert.deepEqual(program.resolve({a, b: fromPrototype}).diagnostics[0].pixelWitness, {x: -2, y: 18});
     assert.equal(program.resolve({a, b}).state, "ready");
     assert.throws(() => b.patch({...rect, x: -4}, source), {code: "color_invalid_context"});
     assert.throws(() => b.patch({width: 1, height: 1}, source), {code: "color_invalid_context"});
