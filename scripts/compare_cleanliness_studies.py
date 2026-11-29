@@ -62,7 +62,7 @@ def shirts():
 
 
 def shirt_pair(palette, responses, before, after):
-    """Compare the same panel's ordinal ratings under every profile-compatible linkage."""
+    """Compare the archived marginal ratings and, conditionally, the linked rows."""
     if before == after or not all(0 <= g < len(palette) for g in (before, after)):
         raise ValueError("Expected two distinct zero-based Jiang Group values")
     profiles = defaultdict(lambda: defaultdict(list))
@@ -72,7 +72,7 @@ def shirt_pair(palette, responses, before, after):
     roster = {p: len(scores) for p, scores in profiles[before].items()}
     if (sum(roster.values()) != 34 or set(profiles) != set(range(len(palette)))
             or any({p: len(v) for p, v in group.items()} != roster for group in profiles.values())):
-        raise ValueError("Inconsistent repeated panel across Jiang stimuli")
+        raise ValueError("Inconsistent archive profile counts across Jiang stimuli")
 
     # The CSV has a row index but no participant identifier. It is enough to
     # track attainable counts; duplicate permutations still count as linkages.
@@ -97,19 +97,34 @@ def shirt_pair(palette, responses, before, after):
 
     def stimulus(group):
         row = palette[group]
-        return {"group": group, "id": int(row["ID"]), "source_rgb": [float(row[k]) for k in "RGB"]}
+        scores = Counter(score for values in profiles[group].values() for score in values)
+        return {"group": group, "id": int(row["ID"]), "source_rgb": [float(row[k]) for k in "RGB"],
+                "score_counts": dict(sorted(scores.items()))}
 
     outcomes = counts(roster)
     p = max(map(sign_p, outcomes))
     family = math.comb(len(palette), 2)
+    left, right = stimulus(before), stimulus(after)
+    # At most as many low-rated left rows can stay low as there are low right
+    # rows. All excess rows must increase for every possible bijection.
+    thresholds = sorted(left["score_counts"].keys() | right["score_counts"].keys())
+    excess = accumulate(left["score_counts"].get(t, 0) - right["score_counts"].get(t, 0)
+                        for t in thresholds)
     return {
-        "before": stimulus(before), "after": stimulus(after),
-        "compatible_linkages": math.prod(math.factorial(n) for n in roster.values()),
-        "higher_equal_lower": outcomes,
-        "by_gender": {name: counts(p for p in roster if p[0] == g)
-                      for name, g in (("female", "女"), ("male", "男"))},
-        "worst_two_sided_sign_p": p,
-        "dirty_clean_unordered_pairs": family, "bonferroni_upper_p": min(1, family * p),
+        "before": left, "after": right,
+        "archive_age_counts_per_stimulus": Counter(row["Age"] for row in responses if int(row["Group"]) == before),
+        "paper_panel": "Section 3.5 reports ages 18–33; its panel is not identified with the archive.",
+        "strict_increases_lower_bound_any_linkage": max(excess),
+        "conditional_on_stable_profile_fields": {
+            "fields": ["Gender", "Age", "Figure", "Job"],
+            "compatible_linkages": math.prod(math.factorial(n) for n in roster.values()),
+            "higher_equal_lower": outcomes,
+            "by_gender": {name: counts(p for p in roster if p[0] == g)
+                          for name, g in (("female", "女"), ("male", "男"))},
+            "sign_test_assumptions": "Independent people, equally likely directions among non-ties under the null.",
+            "worst_two_sided_sign_p": p,
+            "dirty_clean_unordered_pairs": family, "bonferroni_upper_p": min(1, family * p),
+        },
     }
 
 
@@ -265,7 +280,7 @@ def main():
         before, after = args.jiang_pair
         if before == after or not all(0 <= g <= 40 for g in (before, after)):
             cli.error("expected two distinct Jiang Group values (0–40)")
-        print(json.dumps(shirt_pair(*shirt_source_rows(), before, after), indent=2, ensure_ascii=False))
+        print(json.dumps(shirt_pair(*shirt_source_rows(), before, after), indent=2))
         return
     if args.pdf is None:
         cli.error("provide the You dissertation PDF or use --jiang-pair")
