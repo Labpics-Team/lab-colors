@@ -118,11 +118,11 @@
       "sha256": "07d96c7663f7c60dbf37cf94579958ab23fd34eaf42baa140cef867f6827a310"
     },
     {
-      "bytes": 7870,
+      "bytes": 7956,
       "license": "MIT",
       "path": "crates/labcolors-core/src/field_context/joint/distinct.rs",
       "role": "field_distinct_grid_partition_source",
-      "sha256": "b17169982ac83563dc22b6d1828dc7dfb61fb5507b270f706148d7c727fc2037"
+      "sha256": "0711e78b0a59f4d400a4915ab701794deb3a9a14871883dfc85d400c50680b73"
     },
     {
       "bytes": 24334,

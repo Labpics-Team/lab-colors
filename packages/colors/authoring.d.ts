@@ -137,11 +137,11 @@ export type ColorFieldModelScope<Model extends "complete" | "violated" | "incomp
     readonly model: Model;
     readonly rendering: "unknown";
   }>;
-}> & (Readonly<{ readonly field: ColorFieldAssessment; readonly fields?: never }> |
+}> & (Readonly<{ readonly field: ColorFieldAssessment; readonly fields?: never; readonly sharedRegions?: never }> |
   Readonly<{
     readonly fields: readonly ColorFieldAssessment[];
     readonly field?: never;
-    /** Координаты совместных цветов по имени оси и локальному индексу в field.witnesses. */
+    /** Общие координаты только для осей с различающимися сетками остановок, в порядке field.witnesses. */
     readonly sharedRegions?: Readonly<Record<string, readonly ColorGradientRegion[]>>;
   }>);
 

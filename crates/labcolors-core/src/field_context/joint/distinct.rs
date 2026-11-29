@@ -16,8 +16,10 @@ pub struct ProgramGradientEventV1 {
     pub denominator: u16,
 }
 
-/// A point, or the open interval between consecutive source stops or byte transitions.
-/// Every position inside such an interval produces the same complete tuple.
+/// A point, or the open interval between two consecutive partition events.
+/// Events include every field's original stops and byte transitions inside
+/// each original segment. Every position inside an interval produces the same
+/// complete tuple.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramGradientRegionV1 {
     /// The exact event position.
