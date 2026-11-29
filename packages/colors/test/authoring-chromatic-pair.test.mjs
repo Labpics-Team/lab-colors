@@ -71,3 +71,37 @@ test("a wide pair range fits within unequal source movement limits", async () =>
     assert.ok(oklabDistance(frame.values.b.rgb, source) <= 0.14, "flexible result exceeds maxChange");
   } finally { program.dispose(); }
 });
+
+test("a wide chromatic product retains an attainable nested-tone profile", async () => {
+  const c = colors({ reference: { canvas: "#ffffff" } });
+  const ground = c.fixed("veil", "#191919").on(c.surface("canvas"), { opacity: 0.375 });
+  const anchors = [[127, 89, 108], [124, 162, 160]];
+  const L = (rgb) => oklab(rgb)[0];
+  const curve = [[0, L([36, 74, 112])], [L([0, 0, 255]), 0.89], [0.51, L([34, 34, 34])],
+    [L([255, 0, 0]), L([192, 240, 232])], [1, L([67, 67, 67])]];
+  const panel = c.role("panel", anchors[0]).on(ground, { tone: { curve } });
+  const chip = c.role("chip", anchors[1]).on(panel, { tone: { curve } });
+  c.separate(panel, chip, [0.07, 0.41]);
+  const program = await c.compile({ panel, chip });
+  try {
+    const frame = program.resolve({ canvas: "#b5b5b5" });
+    assert.equal(frame.state, "ready");
+    const profile = ([parent, child]) => {
+      const grounds = [Array(3).fill(25 * 0.375 + 181 * 0.625), parent];
+      const losses = [parent, child].map((rgb, i) => {
+        const x = L(grounds[i]), upper = curve.findIndex(([knot]) => knot >= x);
+        const [x0, y0] = curve[upper - 1], [x1, y1] = curve[upper];
+        const target = oklab(anchors[i]);
+        target[0] = y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+        return Math.hypot(...oklab(rgb).map((v, axis) => v - target[axis]));
+      });
+      return losses.sort((a, b) => b - a);
+    };
+    const witness = [[171, 131, 151], [185, 225, 223]];
+    const distance = oklabDistance(...witness);
+    assert.ok(distance >= 0.07 && distance <= 0.41);
+    const [worst, next] = profile([frame.values.panel.rgb, frame.values.chip.rgb]);
+    const [worstWitness, nextWitness] = profile(witness);
+    assert.ok(worst < worstWitness || (worst === worstWitness && next <= nextWitness));
+  } finally { program.dispose(); }
+});

@@ -8,6 +8,44 @@ use super::reference_completion::{
 use super::*;
 use crate::certified_numeric::{CertifiedScalarV1, sort_descending_profile};
 
+#[derive(Clone, Copy)]
+pub(super) struct PointRegionV1<'a> {
+    node: RegionNodeV1,
+    order: Option<&'a [usize]>,
+}
+
+impl PointRegionV1<'_> {
+    fn position(self, local: usize) -> Ordering {
+        self.order.map_or_else(
+            || local.cmp(&self.node.depth),
+            |ranks| ranks[local].cmp(&ranks[self.node.depth]),
+        )
+    }
+
+    pub(super) fn is_fixed(self, local: usize) -> bool {
+        self.position(local) == Ordering::Less
+    }
+
+    pub(super) fn domain(
+        self,
+        local: usize,
+        values: &[Srgb8],
+        whole: AssignmentDomainV1,
+    ) -> AssignmentDomainV1 {
+        match self.position(local) {
+            Ordering::Less => {
+                let point = values[local].bytes();
+                AssignmentDomainV1::Cube {
+                    lower: point,
+                    upper: point,
+                }
+            }
+            Ordering::Equal => self.node.domain,
+            Ordering::Greater => whole,
+        }
+    }
+}
+
 pub(super) fn measured<E: ProgramConstraintEvaluatorSetV1>(
     value: Result<(), reference_completion::ReferenceCompletionErrorV1<ProgramEvaluatorError<E>>>,
 ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
@@ -26,7 +64,7 @@ pub(super) fn measured<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 pub(in crate::program_session) fn execution_profile_identity(budget: u64) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.composition-point.v12.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
+    const DOMAIN: &[u8] = b"labcolors.composition-point.v13.conditioned-domain-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
     execution_identity_with_budget(DOMAIN, budget)
 }
 
@@ -167,7 +205,7 @@ fn compare_primary<E: ProgramConstraintEvaluatorSetV1>(
     context: &ContextV1<'_>,
     component: &ComputedComponentV1,
     buffers: &mut BuffersV1,
-    region: Option<RegionNodeV1>,
+    region: Option<PointRegionV1<'_>>,
 ) -> Option<Ordering> {
     // The same tiers as reference composition, with no transport losses.
     // Each use contributes its worst loss across all of its observed contexts.
@@ -205,7 +243,7 @@ fn compare<E: ProgramConstraintEvaluatorSetV1>(
     context: &ContextV1<'_>,
     component: &ComputedComponentV1,
     buffers: &mut BuffersV1,
-    region: Option<RegionNodeV1>,
+    region: Option<PointRegionV1<'_>>,
 ) -> Option<Ordering> {
     match compare_primary(prepared, context, component, buffers, region)? {
         Ordering::Equal => {}
@@ -215,7 +253,7 @@ fn compare<E: ProgramConstraintEvaluatorSetV1>(
     buffers.right.clear();
     for variable in 0..component.point_variable_count() {
         let local = component.point_variable(variable);
-        if region.is_none_or(|node| local < node.depth)
+        if region.is_none_or(|node| node.is_fixed(local))
             && buffers.values[local] == buffers.best[local]
         {
             continue;
@@ -240,7 +278,7 @@ struct SearchV1<'a, 'context, 'program, 'scratch, E: ProgramConstraintEvaluatorS
 impl<E: ProgramConstraintEvaluatorSetV1> SearchV1<'_, '_, '_, '_, E> {
     fn measure_current(
         &mut self,
-        region: Option<RegionNodeV1>,
+        region: Option<PointRegionV1<'_>>,
         precision: PointMeasurementPrecisionV1,
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         #[cfg(test)]
@@ -289,7 +327,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> SearchV1<'_, '_, '_, '_, E> {
 
     fn refine_current(
         &mut self,
-        region: Option<RegionNodeV1>,
+        region: Option<PointRegionV1<'_>>,
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         // The screened enclosure is still valid when refinement fails.
         std::mem::swap(&mut self.buffers.primary, &mut self.buffers.refined_primary);
@@ -304,7 +342,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> SearchV1<'_, '_, '_, '_, E> {
 
     fn assess_profile(
         &mut self,
-        region: Option<RegionNodeV1>,
+        region: Option<PointRegionV1<'_>>,
     ) -> Result<
         (bool, PointMeasurementPrecisionV1, Option<Ordering>),
         ProgramSessionEvaluationError<ProgramEvaluatorError<E>>,
@@ -567,16 +605,17 @@ impl<E: ProgramConstraintEvaluatorSetV1> SearchV1<'_, '_, '_, '_, E> {
 
     fn region_worse(
         &mut self,
-        node: RegionNodeV1,
+        node: PointRegionV1<'_>,
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         if self.incumbent.precision().is_none() {
             return Ok(false);
         }
         if self.initial_precision == PointMeasurementPrecisionV1::Screened {
             // This box includes the tuple itself, so it cannot strictly lose.
-            if self.buffers.values[..node.depth] == self.buffers.best[..node.depth]
-                && node.domain.contains(self.buffers.best[node.depth])
-            {
+            if (0..self.component.targets.len()).all(|local| {
+                node.domain(local, &self.buffers.values, self.context.domains[local])
+                    .contains(self.buffers.best[local])
+            }) {
                 return Ok(false);
             }
             let witnessed = measured::<E>(self.prepared.measure_point_component(
@@ -630,6 +669,26 @@ pub(in crate::program_session) fn select_component<E: ProgramConstraintEvaluator
     result
 }
 
+/// Rounding the physical backdrop and inverting a material produce only a
+/// priority. Full-point measurements always interpret the continuous composition.
+fn projected_source<E: ProgramConstraintEvaluatorSetV1>(
+    context: &ContextV1<'_>,
+    local: usize,
+    case: usize,
+    runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+    epoch: &ProgramEpochV1<E>,
+    scenarios: NonEmptyScenarioSetV1<'_>,
+) -> Result<Srgb8, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let target = &context.targets[local];
+    let (backdrop, alpha) =
+        physical_context(target, context.physical, runtime, epoch, scenarios, case)?;
+    let desired = target.backdrop_curve().map_or_else(
+        || context.preferred_rgb[case * context.targets.len() + local],
+        |curve| curve.preferred_color(target.effective_anchor(), Srgb8::new(backdrop)),
+    );
+    Ok(inverse_hint(desired, backdrop, alpha))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn search<E: ProgramConstraintEvaluatorSetV1>(
     selection: &ComputedSelectionV1,
@@ -675,6 +734,13 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             .try_reserve(count)
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
     }
+    let order = component.backdrop_order.as_ref();
+    let tree_order = order.and_then(|order| {
+        order
+            .tree_rank
+            .as_deref()
+            .map(|ranks| (&*order.locals, ranks))
+    });
     let mut state = SearchV1 {
         context: &context,
         component,
@@ -743,37 +809,24 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                 .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
             if origin > 0 {
                 let case = context.local_cases.order[origin - 1];
-                for (local, target) in context.targets.iter().enumerate() {
-                    if component.point_representative(local) != local {
-                        continue;
-                    }
-                    apply_targets::<E>(context.targets, runtime, &state.buffers.values)?;
-                    let (backdrop, alpha) = physical_context(
-                        target,
-                        context.physical,
-                        runtime,
-                        epoch,
-                        scenarios,
-                        case,
-                    )?;
-                    state.buffers.values[local] = inverse_hint(
-                        target.backdrop_curve().map_or_else(
-                            || context.preferred_rgb[case * count + local],
-                            |curve| {
-                                curve.preferred_color(
-                                    target.effective_anchor(),
-                                    Srgb8::new(backdrop),
-                                )
-                            },
-                        ),
-                        backdrop,
-                        alpha,
+                for ordinal in 0..variables {
+                    let local = order.map_or_else(
+                        || component.point_variable(ordinal),
+                        |order| order.locals[ordinal],
                     );
+                    apply_targets::<E>(context.targets, runtime, &state.buffers.values)?;
+                    state.buffers.values[local] =
+                        projected_source(&context, local, case, runtime, epoch, scenarios)?;
                 }
             }
             let Some((mut failures, _)) = state.assess(runtime, epoch, scenarios, arena)? else {
                 break;
             };
+            // The physical seed and its containing branch still undergo the full
+            // assessment. A feasible bound lets a small tree skip local sweeps.
+            if tree_order.is_some() && state.incumbent.has_value() {
+                continue;
+            }
             copy(&mut state.buffers.working, &state.buffers.values)
                 .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
             let mut heuristic = state.buffers.scores.iter().copied().fold(0.0_f64, f64::max);
@@ -896,17 +949,33 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             .try_reserve_exact(capacity)
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
         let seed = context.local_cases.order[0];
+        // A prefix changes only upon descent. Keep its priority with the
+        // region, so siblings share it and backtracking cannot leave a stale
+        // hint from a different physical backdrop.
+        let branch_preference =
+            |local: usize, values: &[Srgb8], runtime: &mut ProgramEvaluationRuntimeV1| {
+                if tree_order.is_some() && context.targets[local].backdrop_curve().is_some() {
+                    apply_targets::<E>(context.targets, runtime, values)?;
+                    let source =
+                        projected_source(&context, local, seed, runtime, epoch, scenarios)?;
+                    Ok(crate::spaces::oklab::srgb8_to_oklab(source))
+                } else {
+                    Ok(context.preferred[seed * count + local])
+                }
+            };
+        let first = tree_order.map_or_else(|| component.point_variable(0), |(locals, _)| locals[0]);
+        let preferred = branch_preference(first, &state.buffers.values, runtime)?;
         if let Some(node) = region_node(
-            0,
-            context.domains[0],
+            first,
+            context.domains[first],
             tree_limit,
-            context.preferred[seed * count],
+            preferred,
             &mut state.evidence,
         ) {
-            stack.push(node);
+            stack.push((node, preferred));
         }
         let mut complete = !stack.is_empty();
-        while let Some(mut node) = stack.pop() {
+        while let Some((mut node, preferred)) = stack.pop() {
             state.synchronize();
             let depth = node.depth;
             let volume = node
@@ -914,16 +983,16 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                 .cardinality()
                 .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
             let Some(ordinal) = node.ordinal else {
-                let may_pass = bounds.may_pass(
-                    &context,
-                    runtime,
-                    epoch,
-                    scenarios,
+                let region = PointRegionV1 {
                     node,
-                    &state.buffers.values,
-                )?;
+                    order: tree_order.map(|(_, ranks)| ranks),
+                };
+                let may_pass =
+                    bounds.may_pass_domains(&context, runtime, epoch, scenarios, |local| {
+                        region.domain(local, &state.buffers.values, context.domains[local])
+                    })?;
                 state.evidence.endpoint_evaluations = bounds.evaluations;
-                if !may_pass || state.region_worse(node)? {
+                if !may_pass || state.region_worse(region)? {
                     state
                         .evidence
                         .close_region()
@@ -932,7 +1001,6 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                 }
                 if volume > 16 {
                     let (a, b) = node.domain.split();
-                    let preferred = context.preferred[seed * count + depth];
                     let Some(a) = region_node(depth, a, tree_limit, preferred, &mut state.evidence)
                     else {
                         complete = false;
@@ -952,11 +1020,11 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                     } else {
                         (b, a)
                     };
-                    stack.push(second);
-                    stack.push(first);
+                    stack.push((second, preferred));
+                    stack.push((first, preferred));
                 } else {
                     node.ordinal = Some(0);
-                    stack.push(node);
+                    stack.push((node, preferred));
                 }
                 continue;
             };
@@ -965,10 +1033,13 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                 break;
             }
             if ordinal + 1 < volume {
-                stack.push(RegionNodeV1 {
-                    ordinal: Some(ordinal + 1),
-                    ..node
-                });
+                stack.push((
+                    RegionNodeV1 {
+                        ordinal: Some(ordinal + 1),
+                        ..node
+                    },
+                    preferred,
+                ));
             } else {
                 state
                     .evidence
@@ -976,19 +1047,22 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                     .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
             }
             state.buffers.values[depth] = node.domain.value(ordinal);
-            let next_depth =
-                (depth + 1..count).find(|&local| component.point_representative(local) == local);
-            if let Some(next_depth) = next_depth {
+            let next = tree_order.map_or_else(
+                || (depth + 1..count).find(|&local| component.point_representative(local) == local),
+                |(locals, ranks)| locals.get(ranks[depth] + 1).copied(),
+            );
+            if let Some(local) = next {
                 state.evidence.visited += 1;
                 state.evidence.points += 1;
+                let preferred = branch_preference(local, &state.buffers.values, runtime)?;
                 if let Some(next) = region_node(
-                    next_depth,
-                    context.domains[next_depth],
+                    local,
+                    context.domains[local],
                     tree_limit,
-                    context.preferred[seed * count + next_depth],
+                    preferred,
                     &mut state.evidence,
                 ) {
-                    stack.push(next);
+                    stack.push((next, preferred));
                 } else {
                     complete = false;
                     break;

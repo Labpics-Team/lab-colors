@@ -589,6 +589,64 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     })
 }
 
+fn point_backdrop_order(
+    selection: &ComputedSelectionV1,
+    component: &ComputedComponentV1,
+    graph: &CompiledAppearanceGraph,
+) -> Result<Option<PointBackdropOrderV1>, ProgramCompileError> {
+    if !component.targets.iter().any(|&index| {
+        let target = &selection.targets[index];
+        target.backdrop_curve().is_some() && !target.independent_backdrop
+    }) {
+        return Ok(None);
+    }
+
+    let variables = component.point_variable_count();
+    let mut locals = Vec::new();
+    locals
+        .try_reserve_exact(variables)
+        .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+    locals.extend((0..variables).map(|ordinal| component.point_variable(ordinal)));
+    locals.sort_unstable_by_key(|&local| {
+        let target = &selection.targets[component.targets[local]];
+        (
+            target
+                .appearance
+                .and_then(|slot| graph.occurrence_dependency_depth(slot))
+                .unwrap_or(usize::MAX),
+            local,
+        )
+    });
+
+    // Leaf count chooses where a conditioned tree is economical. Internal
+    // nodes still consume visits; only exhausting the actual stack proves
+    // that a byte search has completed.
+    let leaves = locals.iter().try_fold(1_u64, |product, &local| {
+        product.checked_mul(
+            selection.targets[component.targets[local]]
+                .search_domain()
+                .cardinality()?,
+        )
+    });
+    let tree_rank = if leaves.is_some_and(|leaves| leaves <= selection.budget) {
+        let mut ranks = buffer(component.targets.len(), 0)
+            .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+        for (rank, &local) in locals.iter().enumerate() {
+            ranks[local] = rank;
+        }
+        for local in 0..ranks.len() {
+            ranks[local] = ranks[component.point_representative(local)];
+        }
+        Some(ranks.into_boxed_slice())
+    } else {
+        None
+    };
+    Ok(Some(PointBackdropOrderV1 {
+        locals: locals.into_boxed_slice(),
+        tree_rank,
+    }))
+}
+
 pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluatorSetV1>(
     selection: &mut ComputedSelectionV1,
     partition: ComponentPartitionV1,
@@ -688,6 +746,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
         components.push(ComputedComponentV1 {
             peer_graph: None,
             point_equivalence: None,
+            backdrop_order: None,
             mode,
             physical: physical_cone(
                 selection,
@@ -748,6 +807,9 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                 &factors,
                 index,
             )?;
+        }
+        if component.mode == ProgramSelectionModeV1::JointPointV1 {
+            component.backdrop_order = point_backdrop_order(selection, component, graph)?;
         }
     }
     let mut component_of = buffer(selection.targets.len(), usize::MAX)
@@ -961,6 +1023,7 @@ pub(super) fn conditioned<E: ProgramConstraintEvaluatorSetV1>(
         components.push(ComputedComponentV1 {
             peer_graph: None,
             point_equivalence: None,
+            backdrop_order: None,
             mode: component.mode,
             physical: physical_cone(
                 selection,
@@ -1025,6 +1088,7 @@ pub(super) fn leading<E: ProgramConstraintEvaluatorSetV1>(
     Ok(Some(ComputedComponentV1 {
         peer_graph: None,
         point_equivalence: None,
+        backdrop_order: None,
         mode: component.mode,
         physical: physical_cone(
             selection,

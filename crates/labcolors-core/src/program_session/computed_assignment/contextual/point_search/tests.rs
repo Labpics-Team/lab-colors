@@ -845,6 +845,121 @@ fn nested_tone_curves() -> Program<Wcag22Srgb8V1> {
 }
 
 #[test]
+fn nested_backdrop_tones_reach_the_byte_minimum_within_one_axis_scan() -> Result<(), String> {
+    let knots = [
+        [0.0, 0.18],
+        [0.45, 0.89],
+        [0.51, 0.25],
+        [0.63, 0.88],
+        [1.0, 0.38],
+    ];
+    // On the gray axis Oklab L is the cube root of linear sRGB intensity.
+    let axis: [f64; 256] = std::array::from_fn(|i| {
+        let x = i as f64 / 255.0;
+        if x <= 0.04045 {
+            (x / 12.92).cbrt()
+        } else {
+            ((x + 0.055) / 1.055).powf(0.8)
+        }
+    });
+    let preferred = |l: f64| {
+        let pair = knots.windows(2).find(|pair| l <= pair[1][0]).unwrap();
+        let [[x, y], [u, v]] = [pair[0], pair[1]];
+        y + (v - y) * (l - x) / (u - x)
+    };
+    for reverse in [false, true] {
+        let mut p = joint_gray();
+        p.constraints = ConstraintSet::new(vec![], vec![]);
+        for (index, (id, anchor, occurrence)) in
+            [(10, 119, 5), (20, 153, 15)].into_iter().enumerate()
+        {
+            p.targets[index] = target(id, anchor, 0, 255, index as u64);
+            let TargetIntentV1::Computed(value) = &mut p.targets[index].intent else {
+                unreachable!()
+            };
+            value.intent = Some(ColorUseIntentV1 {
+                identity: ColorIdentityDomainV1::new(
+                    value.anchor,
+                    true,
+                    IdentityOptionsV1::default(),
+                )
+                .map_err(fixture_error)?,
+                appearance: Some(OccurrenceId::new(occurrence)),
+                tone: Some(
+                    ToneCurveV1::with_source(ToneSourceV1::Backdrop, knots.to_vec())
+                        .map_err(fixture_error)?,
+                ),
+            });
+        }
+
+        if reverse {
+            // Rename the two source IDs without changing the paint wired to
+            // each occurrence. Their registration and output order are arbitrary.
+            p.targets.swap(0, 1);
+            let first = p.targets[0].id;
+            p.targets[0].id = p.targets[1].id;
+            p.targets[1].id = first;
+            for paint in &mut p.paints {
+                if let Paint::Solid { target, .. } = paint {
+                    *target = if *target == first {
+                        p.targets[0].id
+                    } else {
+                        first
+                    };
+                }
+            }
+            p.outputs.reverse();
+        }
+        let owner = compile(p, 65_536, reverse);
+        let mut session = owner
+            .instantiate(ObservationStreamId::new(8))
+            .map_err(fixture_error)?;
+        for (revision, ground) in [95_u8, 120, 95].into_iter().enumerate() {
+            let mut best = [f64::INFINITY; 2];
+            let mut expected = [0; 2];
+            let parent_target = preferred(axis[usize::from(ground)]);
+            for parent in 0..=255_u8 {
+                let parent_l = axis[usize::from(parent)];
+                let parent_loss = (parent_l - parent_target).abs();
+                let child_target = preferred(parent_l);
+                for child in 0..=255_u8 {
+                    let child_loss = (axis[usize::from(child)] - child_target).abs();
+                    let profile = [parent_loss.max(child_loss), parent_loss.min(child_loss)];
+                    if profile < best {
+                        best = profile;
+                        expected = [parent, child];
+                    }
+                }
+            }
+            session
+                .commit(update(revision as u64 + 1, ground))
+                .map_err(fixture_error)?;
+            let current = session
+                .state()
+                .current_verified()
+                .unwrap()
+                .computed_for_test();
+            let paints: Vec<_> = current
+                .arena
+                .storage
+                .outputs
+                .iter()
+                .map(|o| o.paint.source().bytes()[0])
+                .collect();
+            assert_eq!(paints, expected);
+            assert!(
+                current.search.visited < axis.len() as u64,
+                "{} visits",
+                current.search.visited
+            );
+            assert_eq!(current.search.completion, CompletionV1::Complete);
+            assert_eq!(current.optimality(), ComputedOptimalityV1::Unfinished);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn screened_search_preserves_refined_tuple_and_every_budget_counter() -> Result<(), String> {
     let mut totals = [0_u64; 5];
     for (p, budget, backdrops) in [
