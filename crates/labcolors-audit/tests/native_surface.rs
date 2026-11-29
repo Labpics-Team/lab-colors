@@ -232,7 +232,7 @@ fn optional_material_input_requires_both_native_signatures() {
         }
     "#,
     )
-    .unwrap();
+    .expect("the optional WASM signature is valid Rust");
     let ffi = syn::parse_file(
         r#"
         #[uniffi::export] impl Runtime {
@@ -241,7 +241,7 @@ fn optional_material_input_requires_both_native_signatures() {
         }
     "#,
     )
-    .unwrap();
+    .expect("the native callback and material signatures are valid Rust");
     let mut portable = Surface::new();
     let mut native = Surface::new();
     exported_items(&wasm.items, "wasm_bindgen", &mut portable);

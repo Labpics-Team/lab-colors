@@ -1138,7 +1138,7 @@ fn transparent_child_on_variable_parent_keeps_its_visible_loss() -> Result<(), S
     };
     let expected = (0..=255)
         .min_by(|&a, &b| loss(a).total_cmp(&loss(b)))
-        .unwrap();
+        .ok_or("the gray byte domain must contain a minimum")?;
     assert_eq!(rgb(&session), Srgb8::new([expected; 3]));
     Ok(())
 }
