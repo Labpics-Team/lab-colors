@@ -49,7 +49,7 @@
 
 Откройте [официальный полный текст Koo](https://unist.dcollection.net/common/orgView/000001583130) и сохраните PDF. Проверена версия на 128 страницах размером 3 905 425 байт с SHA-256 `44bd74515079976d49b18cc207aeb1812bc75a1a6b55167e903b70e36c8ebb30`. Нумерация PDF включает обложку, поэтому Table 7 находится на странице 59 файла, Appendix B — на странице 125. Исходная позиция light yellow в XYZ и строка Table S1 не совпадают по цветности; общая связь кодов Sato с именами и Table S1 восстановлена по ответам на называние. [Реконструкция соответствия](../../proof/clean-set-srgb8/v2/primary/colors-sato-input-identity-20261002/STIMULUS-JOIN.json)
 
-Из корня репозитория в отдельном окружении Python 3.11+ выполните
+Из корня репозитория в отдельном окружении Python 3.11–3.14 выполните
 
 ```sh
 python -m pip install colour-science==0.4.7 numpy pymupdf
