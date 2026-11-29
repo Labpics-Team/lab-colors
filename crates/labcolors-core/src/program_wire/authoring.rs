@@ -57,6 +57,32 @@ pub enum AuthoredColorNode {
         /// Предпочтительная светлота этого применения.
         tone: Option<AuthoredToneCurve>,
     },
+    /// Повторное нанесение выбранной краски с собственным материалом и подложкой.
+    Reapply {
+        /// Предшествующее применение, с которым совпадают выбранные RGB.
+        application: usize,
+        /// Видимая подложка повторного нанесения.
+        backdrop: usize,
+        /// Абсолютная непрозрачность этого слоя.
+        opacity: f64,
+        /// Обязательная проверка локальной читаемости.
+        contrast: Option<Wcag22CriterionV1>,
+    },
+}
+
+impl AuthoredColorNode {
+    /// Подложка и непрозрачность локального применения.
+    pub fn material(&self) -> Option<(usize, f64)> {
+        match self {
+            Self::Use {
+                backdrop, opacity, ..
+            }
+            | Self::Reapply {
+                backdrop, opacity, ..
+            } => Some((*backdrop, *opacity)),
+            Self::Input { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug)]

@@ -54,7 +54,7 @@ impl CompiledApplications {
         graph_encoding: core::EncodedColorGraph,
     ) -> Result<Self> {
         let encoded = graph_encoding.composition;
-        let mut descriptions = HashMap::new();
+        let mut descriptions: HashMap<usize, Description> = HashMap::new();
         for node in encoded
             .inputs
             .into_iter()
@@ -66,7 +66,7 @@ impl CompiledApplications {
                 }
             }))
         {
-            if let std::collections::hash_map::Entry::Vacant(entry) = descriptions.entry(node) {
+            if !descriptions.contains_key(&node) {
                 let description = match graph.nodes.get(node).ok_or_else(invariant)? {
                     core::AuthoredColorNode::Input { name, .. } => Description {
                         name: name.clone(),
@@ -76,8 +76,20 @@ impl CompiledApplications {
                         name: graph.roles.get(*role).ok_or_else(invariant)?.name.clone(),
                         backdrop: Some(*backdrop),
                     },
+                    core::AuthoredColorNode::Reapply {
+                        application,
+                        backdrop,
+                        ..
+                    } => Description {
+                        name: descriptions
+                            .get(application)
+                            .ok_or_else(invariant)?
+                            .name
+                            .clone(),
+                        backdrop: Some(*backdrop),
+                    },
                 };
-                entry.insert(description);
+                descriptions.insert(node, description);
             }
         }
         Ok(Self {

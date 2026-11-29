@@ -74,6 +74,50 @@ fn gray(g: u8) -> ProgramRgb8 {
 fn context(page: u8, rail: u8) -> HashMap<String, ProgramRgb8> {
     HashMap::from([("page".into(), gray(page)), ("rail".into(), gray(rail))])
 }
+
+#[test]
+fn reused_paint_has_one_selected_rgb_and_a_local_material_and_witness() -> TestResult {
+    let c = colors(Some(context(255, 238)));
+    let page = c.clone().surface("page".into())?;
+    let rail = c.clone().surface("rail".into())?;
+    let text = Some(Wcag22Criterion::Sc143TextDefault);
+    let ink = c.clone().role("ink".into(), gray(32), true)?;
+    let body = ink.on(page.clone(), 0.9, text, None)?;
+    let strip = c.reapply(body.clone(), rail.clone(), Some(0.03), None)?;
+    let caption = c.reapply(strip.clone(), strip.surface(), Some(1.0), text)?;
+    let repeated = c.reapply(strip.clone(), page, None, None)?;
+    let p = c.compile(vec![
+        body.clone(),
+        strip.clone(),
+        caption.clone(),
+        repeated.clone(),
+    ])?;
+    let first = p.resolve(context(255, 238))?;
+    let dark = p.resolve(context(21, 56))?;
+    for frame in [&first, &dark] {
+        let selected = frame.paint(body.clone())?.ok_or("missing source")?;
+        assert_eq!(selected.opacity, 0.9);
+        for (material, alpha) in [(&strip, 0.03), (&caption, 1.0), (&repeated, 0.03)] {
+            let paint = frame.paint(material.clone())?.ok_or("missing material")?;
+            assert_eq!(paint.rgb, selected.rgb);
+            assert_eq!(paint.opacity, alpha);
+        }
+    }
+    assert_ne!(first.paint(body.clone())?, dark.paint(body.clone())?);
+    let invisible = c.reapply(body, rail, Some(0.0), text)?;
+    let refused = c
+        .compile(vec![invisible.clone()])?
+        .resolve(context(21, 56))?;
+    let issues = refused.violations(Some(invisible.clone()))?;
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].requirement, ColorRequirement::Contrast);
+    let participant = &issues[0].participants[0];
+    assert!(participant.application.same_as(invisible));
+    assert_eq!(participant.role, "ink");
+    assert_eq!(participant.backdrop, ["rail"]);
+    Ok(())
+}
+
 fn curve() -> ColorToneCurve {
     let stop = |a, b| ColorToneStop {
         input: ColorToneValue::Swatch { color: gray(a) },

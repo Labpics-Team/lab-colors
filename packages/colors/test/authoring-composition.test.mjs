@@ -11,6 +11,35 @@ const textPasses = (foreground, background) =>
 const grayL = (gray) => Math.cbrt(gray <= 10.31475
   ? gray / (255 * 12.92) : ((gray / 255 + 0.055) / 1.055) ** 2.4);
 
+test("reapplied paint keeps shared RGB and checks each occurrence on its own substrate", async () => {
+  const light = { page: "#ffffff", panel: "#eeeeee" }, dark = { page: "#151515", panel: "#383838" };
+  const c = colors({ reference: light }), page = c.surface("page"), panel = c.surface("panel");
+  const ink = c.role("ink", "#202020", { domain: "neutral" });
+  const body = ink.on(page, { opacity: 0.9, contrast: "wcag22-text" });
+  const strip = c.reapply(body, panel, { opacity: 0.03 });
+  const caption = c.reapply(strip, strip, { opacity: 1, contrast: "wcag22-text" });
+  const repeated = c.reapply(strip, page);
+  const bad = c.reapply(body, panel, { opacity: 0, contrast: "wcag22-text" });
+  const programs = await Promise.all([c.compile({ body, strip, caption, repeated }), c.compile({ bad })]);
+  try {
+    const frames = [light, dark].map((ctx) => programs[0].resolve(ctx));
+    for (const frame of frames) {
+      assert.equal(frame.state, "ready");
+      assert.deepEqual(frame.selection.flatMap(group => group.uses.map(({ use }) => use)), [body]);
+      for (const [name, opacity] of Object.entries({ body: 0.9, strip: 0.03, caption: 1, repeated: 0.03 })) {
+        assert.deepEqual(frame.values[name].rgb, frame.values.body.rgb);
+        assert.equal(frame.values[name].opacity, opacity);
+      }
+    }
+    assert.notDeepEqual(frames[0].values.body.rgb, frames[1].values.body.rgb);
+    const rejected = programs[1].resolve(dark);
+    assert.equal(rejected.state, "conflict");
+    assert.ok(rejected.diagnostics.some(item => item.requirement === "contrast" && item.use === bad));
+    assert.throws(() => c.reapply(body, colors().surface("foreign")), { code: "color_foreign_reference" });
+    assert.throws(() => c.reapply(body, panel, { tone: { curve: [[0, 1], [1, 0]] } }), { path: "reapply.policy.tone" });
+  } finally { for (const program of programs) program.dispose(); }
+});
+
 test("a redundant relation cannot change the continuous tone of translucent material", async () => {
   const tone = 0.6012;
   const loss = (source) => Math.abs(grayL((source + 255) / 2) - tone);

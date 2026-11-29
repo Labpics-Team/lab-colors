@@ -25,6 +25,7 @@ struct Addresses {
     surface: Option<u32>,
     port: Option<u32>,
     occurrence: Option<u32>,
+    base_paint: Option<u32>,
     paint: Option<u32>,
 }
 
@@ -42,7 +43,12 @@ impl AuthoredColorGraph {
         }
         let mut exported = vec![false; self.nodes.len()];
         for &node in outputs {
-            if !matches!(self.nodes.get(node), Some(AuthoredColorNode::Use { .. })) {
+            if self
+                .nodes
+                .get(node)
+                .and_then(AuthoredColorNode::material)
+                .is_none()
+            {
                 return Err(Error::Compile);
             }
             exported[node] = true;
@@ -50,7 +56,12 @@ impl AuthoredColorGraph {
         let mut incident = vec![Vec::new(); self.nodes.len()];
         for (i, relation) in self.relations.iter().enumerate() {
             for &member in relation.members() {
-                if !matches!(self.nodes.get(member), Some(AuthoredColorNode::Use { .. })) {
+                if self
+                    .nodes
+                    .get(member)
+                    .and_then(AuthoredColorNode::material)
+                    .is_none()
+                {
                     return Err(Error::Compile);
                 }
                 incident[member].push(i);
@@ -64,12 +75,27 @@ impl AuthoredColorGraph {
                 continue;
             }
             reachable[node] = true;
-            if let AuthoredColorNode::Use { backdrop, tone, .. } = &self.nodes[node] {
-                if *backdrop >= node {
+            let declaration = &self.nodes[node];
+            if let Some((backdrop, _)) = declaration.material() {
+                if backdrop >= node {
                     return Err(Error::Compile);
                 }
-                pending.push(*backdrop);
-                if let Some(input) = tone.as_ref().and_then(|curve| curve.input) {
+                pending.push(backdrop);
+                if let AuthoredColorNode::Reapply { application, .. } = declaration {
+                    if *application >= node || self.nodes[*application].material().is_none() {
+                        return Err(Error::Compile);
+                    }
+                    pending.push(*application);
+                }
+                if let AuthoredColorNode::Use {
+                    tone:
+                        Some(AuthoredToneCurve {
+                            input: Some(input), ..
+                        }),
+                    ..
+                } = declaration
+                {
+                    let input = *input;
                     if input >= node
                         || !matches!(self.nodes[input], AuthoredColorNode::Input { .. })
                     {
@@ -123,7 +149,7 @@ impl AuthoredColorGraph {
             .enumerate()
             .filter(|(i, _)| reachable.nodes[*i])
         {
-            match declaration {
+            let (base, occurrence, backdrop, opacity, contrast) = match declaration {
                 AuthoredColorNode::Input {
                     reference: value, ..
                 } => {
@@ -136,6 +162,7 @@ impl AuthoredColorGraph {
                     if reference {
                         references.push((port, value.ok_or(Error::Compile)?));
                     }
+                    continue;
                 }
                 AuthoredColorNode::Use {
                     role,
@@ -145,14 +172,13 @@ impl AuthoredColorGraph {
                     tone,
                 } => {
                     let source = self.roles.get(*role).ok_or(Error::Compile)?;
-                    if !(0.0..=1.0).contains(opacity) || (source.fixed && tone.is_some()) {
+                    if source.fixed && tone.is_some() {
                         return Err(Error::Compile);
                     }
                     let target = id();
                     let base = id();
                     let occurrence = id();
                     origins.push((target, AuthoredColorOrigin::Use(node)));
-                    origins.push((occurrence, AuthoredColorOrigin::Use(node)));
                     if source.fixed {
                         let anchor = *sources[*role].get_or_insert_with(|| {
                             let anchor = id();
@@ -172,38 +198,56 @@ impl AuthoredColorGraph {
                         targets.push(target);
                     }
                     wire.solid_paint(base, target);
-                    let paint = if *opacity == 1.0 {
-                        base
-                    } else {
-                        let alpha = id();
-                        let paint = id();
-                        wire.opacity_input(alpha, *opacity)
-                            .opacity_paint(paint, base, alpha);
-                        paint
-                    };
-                    let parent = &mut addresses[*backdrop];
-                    let surface = if let Some(surface) = parent.surface {
-                        surface
-                    } else {
-                        let surface = id();
-                        wire.occurrence_surface(surface, parent.occurrence.ok_or(Error::Compile)?);
-                        parent.surface = Some(surface);
-                        surface
-                    };
-                    wire.source_over_occurrence(occurrence, paint, surface, 0.0, 0.0, 0);
-                    addresses[node].paint = Some(paint);
-                    addresses[node].occurrence = Some(occurrence);
-                    if let Some(criterion) = contrast {
-                        let tag = Wcag22CriterionV1::ALL
-                            .iter()
-                            .position(|c| c == criterion)
-                            .ok_or(Error::Compile)? as u8
-                            + 1;
-                        let constraint = id();
-                        wire.wcag22_visible_unary(true, constraint, occurrence, tag);
-                        origins.push((constraint, AuthoredColorOrigin::Contrast(node)));
-                    }
+                    (base, occurrence, backdrop, opacity, contrast)
                 }
+                AuthoredColorNode::Reapply {
+                    application,
+                    backdrop,
+                    opacity,
+                    contrast,
+                } => (
+                    addresses[*application].base_paint.ok_or(Error::Compile)?,
+                    id(),
+                    backdrop,
+                    opacity,
+                    contrast,
+                ),
+            };
+            if !(0.0..=1.0).contains(opacity) {
+                return Err(Error::Compile);
+            }
+            origins.push((occurrence, AuthoredColorOrigin::Use(node)));
+            addresses[node].base_paint = Some(base);
+            let paint = if *opacity == 1.0 {
+                base
+            } else {
+                let alpha = id();
+                let paint = id();
+                wire.opacity_input(alpha, *opacity)
+                    .opacity_paint(paint, base, alpha);
+                paint
+            };
+            let parent = &mut addresses[*backdrop];
+            let surface = if let Some(surface) = parent.surface {
+                surface
+            } else {
+                let surface = id();
+                wire.occurrence_surface(surface, parent.occurrence.ok_or(Error::Compile)?);
+                parent.surface = Some(surface);
+                surface
+            };
+            wire.source_over_occurrence(occurrence, paint, surface, 0.0, 0.0, 0);
+            addresses[node].paint = Some(paint);
+            addresses[node].occurrence = Some(occurrence);
+            if let Some(criterion) = contrast {
+                let tag = Wcag22CriterionV1::ALL
+                    .iter()
+                    .position(|c| c == criterion)
+                    .ok_or(Error::Compile)? as u8
+                    + 1;
+                let constraint = id();
+                wire.wcag22_visible_unary(true, constraint, occurrence, tag);
+                origins.push((constraint, AuthoredColorOrigin::Contrast(node)));
             }
         }
         for (_, relation) in self

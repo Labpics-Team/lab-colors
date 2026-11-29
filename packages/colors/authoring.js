@@ -137,13 +137,12 @@ function localUse(value, owner, path) {
   return node;
 }
 
-function usePolicy(value = {}, owner) {
-  const path = "role.on.policy";
+function usePolicy(value = {}, owner, path = "role.on.policy", defaultOpacity = 1) {
   allowedKeys(value, ["contrast", "opacity", "tone", "separation"], path);
   const contrast = read(value, "contrast", path);
   if (contrast !== undefined && !contrastCriteria.has(contrast)) authoringError(`${path}.contrast`, "unknown contrast criterion");
   const authoredOpacity = read(value, "opacity", path);
-  const opacity = number(authoredOpacity === undefined ? 1 : authoredOpacity, `${path}.opacity`, 0, 1);
+  const opacity = number(authoredOpacity === undefined ? defaultOpacity : authoredOpacity, `${path}.opacity`, 0, 1);
   const tone = read(value, "tone", path);
   const separation = read(value, "separation", path);
   let copiedTone;
@@ -219,6 +218,13 @@ export function colors(options = {}) {
     }
   }
 
+  function declareUse(role, against, parent, policy, source) {
+    const use = Object.freeze({ role, against });
+    uses.set(use, Object.freeze({ kind: "use", owner, ordinal: nextOrdinal++, handle: use,
+      role: roles.get(role), against: parent, policy, source }));
+    return use;
+  }
+
   const declareRole = (id, anchor, options, adaptive) => {
     const checkedId = roleId(id);
     const copiedAnchor = authoredRgb(anchor, "role.anchor");
@@ -232,10 +238,7 @@ export function colors(options = {}) {
         const parent = surface(against, owner, "role.on.surface");
         const copiedPolicy = usePolicy(policy, owner);
         if (!adaptive && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
-        const use = Object.freeze({ role: handle, against });
-        uses.set(use, Object.freeze({ kind: "use", owner, ordinal: nextOrdinal++, handle: use,
-          role: roles.get(handle), against: parent, policy: copiedPolicy }));
-        return use;
+        return declareUse(handle, against, parent, copiedPolicy);
       },
     });
     roles.set(handle, Object.freeze({ kind: "role", owner, id: checkedId, anchor: copiedAnchor, adaptive, options: copiedOptions }));
@@ -254,6 +257,13 @@ export function colors(options = {}) {
     },
     role(id, anchor, options) { return declareRole(id, anchor, options, true); },
     fixed(id, anchor) { return declareRole(id, anchor, undefined, false); },
+    reapply(application, against, policy) {
+      const source = localUse(application, owner, "reapply.application");
+      const parent = surface(against, owner, "reapply.surface");
+      const copied = usePolicy(policy, owner, "reapply.policy", source.policy.opacity);
+      if (copied.tone !== undefined) authoringError("reapply.policy.tone", "tone belongs to the original selection");
+      return declareUse(application.role, against, parent, copied, source);
+    },
     separate(left, right, bounds) {
       const first = localUse(left, owner, "separate.left"), second = localUse(right, owner, "separate.right");
       if (first === second) authoringError("separate", "members must be distinct uses");
