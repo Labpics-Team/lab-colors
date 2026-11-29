@@ -7,9 +7,8 @@ use super::*;
 #[kani::unwind(5)]
 fn equality_requires_the_same_observation_allocation() {
     let schema = CanonicalObservationSchemaV1(Shared::from([SurfaceInputPortId::new(1)]));
-    let mut pool = ObservationArenaPoolV1::new(&schema);
-    let first_backing = pool.materialize_into(|_| Ok(())).unwrap();
-    let other_backing = pool.materialize_into(|_| Ok(())).unwrap();
+    let pool = ObservationArenaPoolV1::new(&schema);
+    let [first_backing, other_backing] = pool.distinct_backings();
     let same_allocation: bool = kani::any();
     let first_stream: u32 = kani::any();
     let second_stream: u32 = kani::any();
@@ -30,7 +29,6 @@ fn equality_requires_the_same_observation_allocation() {
         revision: Revision::new(second_revision),
         backing: other_backing,
     };
-    // Choose a borrow so every Arc keeps fixed ownership through payload teardown.
     let second = if same_allocation { &alias } else { &foreign };
     let coordinates_match = first_stream == second_stream && first_revision == second_revision;
     let expected = same_allocation && coordinates_match;
@@ -54,4 +52,7 @@ fn equality_requires_the_same_observation_allocation() {
         same_allocation && first_revision != second_revision,
         "foreign revision rejected"
     );
+    // Identity is evaluated while both allocations are live. Destructors would pull
+    // every field and raster storage variant into a proof that never reads a payload.
+    std::mem::forget((first, alias, foreign, pool));
 }

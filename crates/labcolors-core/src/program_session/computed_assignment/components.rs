@@ -1314,6 +1314,19 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
     if !selection.fixed_constraints.is_empty() || selection.components.is_empty() {
         // No adjustable source can repair these conditions. Check once before
         // search instead of spending each component's budget on the same refusal.
+        let scope = match previous
+            .and_then(|accepted| observation.added_pixel_cases_since(&accepted.observation))
+        {
+            Some(cases) => ProgramCandidateScanV1::Cases {
+                indices: Some(&selection.fixed_constraints),
+                physical: None,
+                cases,
+            },
+            None => ProgramCandidateScanV1::Constraints {
+                indices: &selection.fixed_constraints,
+                physical: None,
+            },
+        };
         let failed = scan_program_candidate_scoped(
             runtime,
             epoch,
@@ -1321,10 +1334,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             0,
             ProgramEvaluationPhaseV1::Hard,
             ProgramCandidateCollectionV1::none(),
-            ProgramCandidateScanV1::Constraints {
-                indices: &selection.fixed_constraints,
-                physical: None,
-            },
+            scope,
         )?;
         evidence.visited = 1;
         evidence.points = 1;

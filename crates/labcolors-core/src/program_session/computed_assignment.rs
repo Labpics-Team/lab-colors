@@ -2080,9 +2080,19 @@ where
     });
     let unchanged = reusable.filter(|previous| {
         previous.observation.physical_case_count() == scenarios.len().get()
-            && (0..scenarios.len().get()).all(|index| {
-                previous.observation.physical_values(index) == observation.physical_values(index)
-            })
+            && observation
+                .added_pixel_cases_since(&previous.observation)
+                .map_or_else(
+                    || {
+                        (0..scenarios.len().get()).all(|index| {
+                            previous.observation.physical_values(index)
+                                == observation.physical_values(index)
+                        })
+                    },
+                    // These are distinct canonical tuples. Equal cardinality and no additions
+                    // prove set equality even when retained tuples acquire earlier witnesses.
+                    <[usize]>::is_empty,
+                )
     });
     let (selected, components) = if let Some(previous) = unchanged {
         // Only this stronger equality preserves global report case indexes.
@@ -2135,6 +2145,14 @@ where
                     )
                     .map_err(map_program_execution_binding_error)?;
             }
+            let previous_rows = reusable
+                .filter(|accepted| {
+                    accepted.values.as_ref() == values.as_slice()
+                        && observation
+                            .added_pixel_cases_since(&accepted.observation)
+                            .is_some()
+                })
+                .map(|accepted| (&accepted.observation, &accepted.arena.storage));
             let origin = CandidateOriginV1::Computed {
                 identity,
                 values: values.into_boxed_slice(),
@@ -2147,7 +2165,7 @@ where
                 0,
                 arena.storage_mut(),
                 counts,
-                None,
+                previous_rows,
             )?;
             let ProgramEvaluationOutcomeV1::Verified { origin } = result else {
                 return Err(ProgramSessionEvaluationError::InternalInvariant);

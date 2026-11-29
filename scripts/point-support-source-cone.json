@@ -1,9 +1,19 @@
 {
   "negative_controls": [
     {
-      "after": "color_at(bytes, 0)",
-      "before": "color_at(bytes, self.capture.first_pixels[row])",
+      "after": ".at(0)",
+      "before": ".at(self.capture.index.first[row])",
       "path": "crates/labcolors-core/src/observation/pixels.rs"
+    },
+    {
+      "after": "first.extend(None::<u32>);",
+      "before": "first.extend(replacement);",
+      "path": "crates/labcolors-core/src/observation/pixels/index.rs"
+    },
+    {
+      "after": ".fill(0);",
+      "before": ".copy_from_slice(replacement);",
+      "path": "crates/labcolors-core/src/observation/pixels/storage.rs"
     },
     {
       "after": "false",
@@ -298,6 +308,8 @@
     "crates/labcolors-core/src/numerics.rs",
     "crates/labcolors-core/src/observation.rs",
     "crates/labcolors-core/src/observation/pixels.rs",
+    "crates/labcolors-core/src/observation/pixels/index.rs",
+    "crates/labcolors-core/src/observation/pixels/storage.rs",
     "crates/labcolors-core/src/point_support.rs",
     "crates/labcolors-core/src/session.rs",
     "crates/labcolors-core/src/srgb8.rs",
