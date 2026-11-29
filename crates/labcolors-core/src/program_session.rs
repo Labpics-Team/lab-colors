@@ -2373,6 +2373,7 @@ where
     constraints: Box<[CompiledPointConstraint<ProgramConstraintInvocationOf<Evaluation>>]>,
     constraint_phases: CompiledConstraintPhasesV1,
     relation_members_per_case: usize,
+    tonal_hierarchy_pairs_per_case: usize,
     point_presentations: CompiledPointPresentationsV1,
     outputs: Box<[CompiledOutputBinding]>,
     #[expect(
@@ -2591,8 +2592,8 @@ where
         &self.owner_generation.required_family_releases
     }
 
-    pub(crate) fn relation_member_bound(&self, scenario_count: usize) -> Option<usize> {
-        scenario_count.checked_mul(self.owner_generation.relation_members_per_case)
+    pub(crate) fn tonal_hierarchy_pair_bound(&self, scenario_count: usize) -> Option<usize> {
+        scenario_count.checked_mul(self.owner_generation.tonal_hierarchy_pairs_per_case)
     }
 
     pub(crate) fn evidence_cell_bounds(&self, scenario_count: usize) -> Option<(usize, usize)> {
@@ -6128,11 +6129,21 @@ where
     )?;
     let constraint_phases = CompiledConstraintPhasesV1::from_authored(&program.constraints);
     // Арены каждой ревизии имеют ту же неизменяемую структуру отношений.
-    let relation_members_per_case = constraints
-        .iter()
-        .map(compiled_relation_member_count)
-        .try_fold(0_usize, usize::checked_add)
-        .ok_or(ProgramCompileError::ResourceExhausted)?;
+    let mut relation_members_per_case = 0_usize;
+    let mut tonal_hierarchy_pairs_per_case = 0;
+    for constraint in &constraints {
+        let members = compiled_relation_member_count(constraint);
+        relation_members_per_case = relation_members_per_case
+            .checked_add(members)
+            .ok_or(ProgramCompileError::ResourceExhausted)?;
+        if matches!(
+            constraint.body,
+            CompiledProgramConstraintBodyV1::ComputedVisibleRelation { .. }
+        ) {
+            // В отдельную таблицу отчёта попадают только соседние пары иерархии.
+            tonal_hierarchy_pairs_per_case += members;
+        }
+    }
     let occurrence_contexts =
         compact_constraint_contexts(&all_occurrence_contexts, &mut constraints)?;
     let outputs = compile_outputs(&graph, &mut program.outputs)?;
@@ -6196,6 +6207,7 @@ where
         constraints,
         constraint_phases,
         relation_members_per_case,
+        tonal_hierarchy_pairs_per_case,
         point_presentations,
         outputs,
         field,
