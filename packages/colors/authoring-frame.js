@@ -1,4 +1,5 @@
 import { authoringError, authoredRgb } from "./authoring.js";
+import { observedPixelScope, pixelObservation, updateObservedPixels } from "./authoring-pixels.js";
 
 function contextValue(value, path) {
   try {
@@ -53,7 +54,7 @@ export function parseColorContext(graph, values) {
     if (!names.has(key)) authoringError(`context.${key}`, "unknown input", "color_invalid_context");
   }
   const rgb = new Uint8Array(graph.inputs.length * 3), colors = [], unknown = [];
-  const fields = [];
+  const fields = [], pixels = [];
   let namedCoordinates;
   for (let index = 0; index < graph.inputs.length; index++) {
     const { name } = graph.inputs[index];
@@ -62,6 +63,15 @@ export function parseColorContext(graph, values) {
     catch { authoringError(`context.${name}`, "input could not be read", "color_invalid_context"); }
     if (value === undefined || value === null) {
       unknown.push(name);
+      continue;
+    }
+    const observation = pixelObservation(value);
+    if (observation !== undefined) {
+      if (pixels.length && pixels[0].region !== observation.region) {
+        authoringError(`context.${name}`, "pixel surfaces must share one registered grid", "color_unsupported_context");
+      }
+      pixels.push({inputIndex: index, ...observation});
+      colors.push(Object.freeze({name, value}));
       continue;
     }
     const copied = contextValue(value, `context.${name}`);
@@ -79,7 +89,10 @@ export function parseColorContext(graph, values) {
     rgb.set(Array.isArray(copied) ? copied : copied.from ?? copied.stops[0].color, index * 3);
     colors.push(Object.freeze({ name, value: copied, css: cssContextValue(copied) }));
   }
-  return { rgb, colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields) };
+  if (pixels.length && fields.length) {
+    authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
+  }
+  return { rgb, colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels };
 }
 
 /** Transport only. Core derives physical cases and selects one assignment. */
@@ -156,7 +169,7 @@ function copiedContext(context) {
 }
 
 function declaredContext(context) {
-  return context.fields.length === 0 ? {} : { context: copiedContext(context) };
+  return context.fields.length || context.pixels.length ? { context: copiedContext(context) } : {};
 }
 
 export function unknownColorFrame(revision, inputs, context) {
@@ -257,7 +270,7 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
     return [name, value];
   });
   return Object.freeze({ state: field === undefined ? "ready" : "modeled", revision: snapshot.revision,
-    optimality, cleanliness, reference, selection, ...fieldScope(field, "complete"),
+    optimality, cleanliness, reference, selection, ...fieldScope(field, "complete"), ...observedPixelScope(snapshot, context.pixels),
     ...(field === undefined ? {} : {
       contextCss: Object.freeze(Object.fromEntries(context.colors.map(({ name, css }) => [name, css]))),
     }),
@@ -267,10 +280,12 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
 
 const scenario = new Uint32Array([1]);
 
-export function updateColorSnapshot(runtime, graph, context, revision) {
+export function updateColorSnapshot(runtime, graph, context, revision, accept) {
   if (context.unknown.length > 0) return runtime.updateUnknown(revision, 1);
-  if (context.fields.length === 0) return runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length);
-  return updateColorField(runtime, revision, context);
+  if (context.pixels.length) return updateObservedPixels(runtime, revision, context, accept);
+  if (context.fields.length) return updateColorField(runtime, revision, context, accept);
+  return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length)
+    : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept);
 }
 
 export function resolveColorContext(runtime, graph, context, revision) {
@@ -290,24 +305,30 @@ export function copyColorFrame(snapshot, graph, context) {
       Object.freeze({ kind: "stale-context", revision }),
     ]) });
   const field = copyFieldAssessment(snapshot, context);
-  const diagnostics = copyDiagnostics(snapshot, graph, field);
+  const pixelScope = observedPixelScope(snapshot, context.pixels);
+  const diagnostics = copyDiagnostics(snapshot, graph, field, pixelScope.region);
   if (snapshot.state === "incomplete") return Object.freeze({ state: "unresolved", reason: "search-limit", revision, diagnostics,
-    ...declaredContext(context), ...fieldScope(field, "incomplete") });
+    ...declaredContext(context), ...fieldScope(field, "incomplete"), ...pixelScope });
   if (snapshot.state === "unsatisfied" || snapshot.state === "failed") {
     return Object.freeze({ state: "conflict", revision, diagnostics,
-      ...declaredContext(context), ...fieldScope(field, "violated") });
+      ...declaredContext(context), ...fieldScope(field, "violated"), ...pixelScope });
   }
   authoringError("resolution.state", "Core returned an unknown lifecycle state", "color_core_contract");
 }
 
-function copyDiagnostics(snapshot, graph, field) {
+function copyDiagnostics(snapshot, graph, field, pixelRegion) {
   const report = snapshot.diagnostics();
   const items = [];
   if (snapshot.state === "incomplete" && report !== null) {
     items.push(Object.freeze({ kind: "search-limit", visited: report.searchVisited, budget: report.searchBudget }));
   }
-  for (const violation of report?.witness?.violations ?? []) {
+  for (const [index, violation] of (report?.witness?.violations ?? []).entries()) {
     let coordinates = {};
+    if (pixelRegion && violation.caseIndex !== undefined) {
+      const pixelWitness = snapshot.observedPixelWitness(index);
+      if (!pixelWitness) authoringError("resolution.diagnostics", "Core omitted the observed pixel for this violation", "color_core_contract");
+      coordinates = { pixelWitness };
+    }
     if (violation.fieldCase !== null && violation.fieldCase !== undefined) {
       const { inputIndex, caseIndex } = violation.fieldCase;
       const name = Number.isSafeInteger(inputIndex) && inputIndex >= 0 ? graph.inputs[inputIndex]?.name : undefined;

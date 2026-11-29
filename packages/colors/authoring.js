@@ -1,5 +1,6 @@
 import { MAX_SECTION_ENTRIES_V1 } from "./program-wire/encoding.js";
 import { lowerColorSystem } from "./authoring-graph.js";
+export { pixelGrid } from "./authoring-pixels.js";
 
 const surfaces = new WeakMap();
 const roles = new WeakMap();

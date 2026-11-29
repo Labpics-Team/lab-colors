@@ -5,6 +5,7 @@
 //! effects принадлежат npm-приложению, не WASM.
 
 mod error;
+mod observed_pixels;
 mod program_diagnostics_projection;
 mod program_report_projection;
 mod raster_reference;
@@ -460,6 +461,12 @@ export function reportFieldWitness(segmentIndex, numerator, denominator, red, gr
   return reportFreeze({...(segmentIndex === undefined ? {} : {segmentIndex}), coordinate: reportFreeze([numerator, denominator]),
     nominal: reportFreeze([red, green, blue])});
 }
+export function reportPixelRegion(x, y, width, height) {
+  return reportFreeze({x, y, width, height});
+}
+export function reportPixel(x, y) {
+  return reportFreeze({x, y});
+}
 export function reportField(inputIndex, coordinateInputIndex, caseOffset, colors, sourceModel, domain, rendering, regionCount, witnesses, stops) {
   return reportFreeze({inputIndex, coordinateInputIndex,
     caseOffset,
@@ -552,6 +559,10 @@ extern "C" {
         green: u8,
         blue: u8,
     ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = reportPixelRegion)]
+    fn report_pixel_region(x: i32, y: i32, width: u32, height: u32) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = reportPixel)]
+    fn report_pixel(x: i32, y: i32) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = reportField)]
     fn report_field(
         input_index: usize,
@@ -806,6 +817,8 @@ enum ProgramOperation {
     Diagnostics,
     CompileProgramWire,
     UpdateObserved,
+    UpdateObservedPixels,
+    UpdateObservedPixelsWith,
     UpdateDeclaredField,
     UpdateDeclaredFieldWith,
     UpdateGradient,
@@ -835,6 +848,8 @@ impl ProgramOperation {
             Self::Diagnostics => "diagnostics",
             Self::CompileProgramWire => "compileProgramWire",
             Self::UpdateObserved => "updateObserved",
+            Self::UpdateObservedPixels => "updateObservedPixels",
+            Self::UpdateObservedPixelsWith => "updateObservedPixelsWith",
             Self::UpdateDeclaredField => "updateDeclaredField",
             Self::UpdateDeclaredFieldWith => "updateDeclaredFieldWith",
             Self::UpdateGradient => "updateGradient",

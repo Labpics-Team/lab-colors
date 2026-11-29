@@ -9,6 +9,33 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testRegisteredPixelsSelectOnTheSameDeviceSample() throws {
+        func rgba(_ values: [UInt8]) -> Data { Data(values.flatMap { [$0, $0, $0, 255] }) }
+        let c = colors()
+        let ink = try c.fixed(name: "clear", anchor: ProgramRgb8(red: 0, green: 0, blue: 0))
+        let left = try ink.on(surface: c.surface(name: "left"), opacity: 0)
+        let right = try ink.on(surface: c.surface(name: "right"), opacity: 0)
+        try c.separate(left: left, right: right, minimum: 0.5, maximum: 2)
+        let program = try c.compile(outputs: [left, right])
+        let grid = try ColorPixelGrid(x: -4, y: 7, width: 2, height: 2)
+        let a = try grid.rgba8(bytes: rgba([0, 255, 255, 0]))
+        let b = try grid.rgba8(bytes: rgba([255, 0, 0, 255]))
+        let old = try program.resolvePixels(planes: ["left": a, "right": b])
+        XCTAssertEqual(old.state(), "ready")
+        let changed = try grid.rgba8(bytes: rgba([255, 0, 0, 0]))
+        let issue = try program.resolvePixelsWith(planes: ["left": a, "right": changed], host: UnexpectedColorInstall())
+        XCTAssertFalse(issue.accepted)
+        let found = try XCTUnwrap(issue.frame.pixelViolations(application: right).first)
+        XCTAssertEqual(found.pixel, ColorDevicePixel(x: -3, y: 8))
+        XCTAssertEqual(found.violation.requirement, .pairSeparation)
+        XCTAssertEqual(old.observedPixelRegion()?.width, 2)
+        XCTAssertNotNil(try old.paint(application: left))
+        XCTAssertEqual(try program.resolvePixels(planes: ["left": a, "right": b]).snapshot().revision(), 2)
+        let unrelated = try ColorPixelGrid(x: -4, y: 7, width: 2, height: 2)
+        let foreign = try unrelated.rgba8(bytes: rgba([255, 0, 0, 255]))
+        XCTAssertThrowsError(try program.resolvePixels(planes: ["left": a, "right": foreign]))
+    }
+
     func testConflictNamesOneApplicationAndMissingInputRevokesTheExternalFrame() throws {
         let white = ProgramRgb8(red: 255, green: 255, blue: 255)
         let black = ProgramRgb8(red: 0, green: 0, blue: 0)

@@ -3540,13 +3540,15 @@ impl<E: ProgramConstraintEvaluatorSetV1> ProgramVerifiedOutcomeV1<E> {
         }
     }
 
-    fn into_arena(self) -> ProgramEvaluationArenaReturnV1<E> {
+    fn into_arena(self) -> Option<ProgramEvaluationArenaReturnV1<E>> {
         match self {
-            Self::Legacy(value) => value.into_arena(),
-            Self::Computed(value) => ProgramEvaluationArenaReturnV1 {
-                slot: value.observation.arena_slot(),
-                storage: value.arena.storage,
-            },
+            Self::Legacy(value) => Some(value.into_arena()),
+            Self::Computed(value) => crate::shared::Shared::into_inner(value.proof).map(|proof| {
+                ProgramEvaluationArenaReturnV1 {
+                    slot: value.observation.arena_slot(),
+                    storage: proof.arena.storage,
+                }
+            }),
         }
     }
 }
@@ -4605,7 +4607,9 @@ where
     }
 
     fn retire_verified(&mut self, evidence: Self::Verified) {
-        self.evaluation_arenas.restore(evidence.into_arena());
+        if let Some(arena) = evidence.into_arena() {
+            self.evaluation_arenas.restore(arena);
+        }
     }
 
     fn retire_violation(&mut self, evidence: Self::Violation) {
