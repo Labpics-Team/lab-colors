@@ -276,7 +276,7 @@ for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredFie
       }
       const materialSlot = acceptIndex !== undefined ? acceptIndex + 1
         : buffers !== undefined ? buffers.length + 1 : method === "updateObserved" ? 4 : 5;
-      if (method !== "updateUnknown" && method !== "free" && args[materialSlot] !== undefined) {
+      if (method !== "updateUnknown" && method !== "free" && args[materialSlot] != null) {
         args[materialSlot] = copyProgramInput(args[materialSlot], positionStorage, operation, "program_update");
       }
       if (acceptIndex !== undefined) args[acceptIndex] = borrowForAcceptance(args[acceptIndex]);

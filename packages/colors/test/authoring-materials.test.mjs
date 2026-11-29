@@ -87,6 +87,9 @@ test("unchanged surfaces, gradients and registered pixels still observe the enti
         assert.throws(() => runtime.updateObserved(revision, rows, rgb, 1, column(0)), {code: "program_update"});
         assert.equal(accepted.outputOpacity(0), 1);
       } finally { accepted.free(); }
+      const absent = runtime.updateObserved(revision + 1n, rows, rgb, 1, null);
+      assert.equal(typeof absent.free, "function");
+      absent.free();
     } finally { runtime.free(); }
   } finally { program.dispose(); }
 });
