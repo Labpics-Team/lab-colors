@@ -232,19 +232,21 @@ fn material_history_reuses_independent_nested_paints_and_rechecks_the_frame() {
     p.occurrences[0].subject = PaintId::new(31);
     p.occurrences[1].subject = PaintId::new(32);
     let owner = compile_assignment(p, 300).expect("independent materials");
-    let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
+    let mut session = owner
+        .instantiate(ObservationStreamId::new(8))
+        .expect("session with independent materials");
     let mut order = Vec::new();
     let mut resolve = |revision, alphas: [f64; 3]| {
         let surface = WhiteSurface(
             alphas
-                .map(|value| AdmittedOpacityV1::new(value).unwrap())
+                .map(|value| AdmittedOpacityV1::new(value).expect("fixture opacity in [0, 1]"))
                 .as_slice()
                 .into(),
         );
         let before = calls.calls().len();
         session
             .prepare_schema_ordered(Revision::new(revision), &surface, &mut order)
-            .unwrap()
+            .expect("complete material observation")
             .commit();
         let values = session
             .state()
@@ -253,13 +255,13 @@ fn material_history_reuses_independent_nested_paints_and_rechecks_the_frame() {
         (values, calls.calls().len() - before)
     };
     let (first, _) = resolve(1, [1.0, 1.0, 1.0]);
-    let first = first.unwrap();
+    let first = first.expect("both initial paints verified");
     let (a, work_a) = resolve(2, [1.0, 0.8, 1.0]);
-    let a = a.unwrap();
+    let a = a.expect("verified after changing the first material");
     assert_ne!(a[0], first[0]);
     assert_eq!(a[1], first[1]);
     let (b, work_b) = resolve(3, [0.8, 0.8, 1.0]);
-    let b = b.unwrap();
+    let b = b.expect("verified after changing the second material");
     assert_eq!(b[0], a[0]);
     assert_ne!(b[1], a[1]);
     assert_eq!(
@@ -270,11 +272,11 @@ fn material_history_reuses_independent_nested_paints_and_rechecks_the_frame() {
     // This complete combination has never occurred. A's original solution
     // is historical, while B is reused from the preceding committed frame.
     let (mixed, work) = resolve(4, [0.8, 1.0, 1.0]);
-    assert_eq!(mixed.unwrap().as_ref(), &[first[0], b[1]]);
+    assert_eq!(mixed.expect("verified combination").as_ref(), &[first[0], b[1]]);
     assert_eq!(work, 2, "only the two final physical checks");
     assert!(resolve(5, [0.8, 1.0, 0.0]).0.is_none());
     let (recovered, work) = resolve(6, [1.0, 0.8, 1.0]);
-    assert_eq!(recovered.unwrap(), a);
+    assert_eq!(recovered.expect("verified after refusal"), a);
     assert_eq!(
         work, 2,
         "reuse after refusal still certifies the recovered frame"
