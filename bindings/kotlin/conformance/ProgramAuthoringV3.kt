@@ -343,10 +343,13 @@ private fun verifyPlacedPixelViews() {
             })
             check(!rejected.accepted)
             rejected.frame.use { frame ->
-                val endpoints = frame.placedPixelViolations(right).single().pixels
-                val p = endpoints.single { it.application.sameAs(left) }.pixel
-                val q = endpoints.single { it.application.sameAs(right) }.pixel
-                check(q == ColorDevicePixel(p.x + 2, -2))
+                val violations = frame.placedPixelViolations(right)
+                check(violations.isNotEmpty())
+                for (violation in violations) {
+                    val p = violation.pixels.single { it.application.sameAs(left) }.pixel
+                    val q = violation.pixels.single { it.application.sameAs(right) }.pixel
+                    check(p.x in 3..4 && p.y == -2 && q == ColorDevicePixel(p.x + 2, -2))
+                }
             }
             check(accepted.locatedPixelRegion()?.origin == ColorDevicePixel(3, -2))
             check(accepted.paint(left) != null)

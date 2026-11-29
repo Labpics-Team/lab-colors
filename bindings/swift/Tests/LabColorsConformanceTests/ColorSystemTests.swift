@@ -30,10 +30,15 @@ final class ColorSystemTests: XCTestCase {
         let bad = try grid.scene(planes: ["paper": capture], placements: [first, right.at(area: same)])
         let rejected = try program.resolveSceneWith(scene: bad, host: UnexpectedColorInstall())
         XCTAssertFalse(rejected.accepted)
-        let pixels = try XCTUnwrap(rejected.frame.placedPixelViolations(application: right).first).pixels
-        let p = try XCTUnwrap(pixels.first { $0.application.sameAs(other: left) }).pixel
-        let q = try XCTUnwrap(pixels.first { $0.application.sameAs(other: right) }).pixel
-        XCTAssertEqual(q, ColorDevicePixel(x: p.x + 2, y: -2))
+        let violations = try rejected.frame.placedPixelViolations(application: right)
+        XCTAssertFalse(violations.isEmpty)
+        for violation in violations {
+            let p = try XCTUnwrap(violation.pixels.first { $0.application.sameAs(other: left) }).pixel
+            let q = try XCTUnwrap(violation.pixels.first { $0.application.sameAs(other: right) }).pixel
+            XCTAssertTrue((3...4).contains(p.x))
+            XCTAssertEqual(p.y, -2)
+            XCTAssertEqual(q, ColorDevicePixel(x: p.x + 2, y: -2))
+        }
         XCTAssertEqual(accepted.locatedPixelRegion()?.origin, ColorDevicePixel(x: 3, y: -2))
         XCTAssertNotNil(try accepted.paint(application: left))
         XCTAssertEqual(try program.resolveScene(scene: good).snapshot().revision(), 2)
