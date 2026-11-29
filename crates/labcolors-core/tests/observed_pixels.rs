@@ -2,7 +2,7 @@ use labcolors_core::Srgb8;
 use labcolors_core::program_wire::{
     AuthoredColorGraph, AuthoredColorNode, AuthoredColorRelation, AuthoredColorRole,
     ProgramPixelGridV1, ProgramPixelInputV1, ProgramPixelV1, ProgramRuntimeErrorV1,
-    ProgramSessionV1, ProgramSnapshotStateV1, compile_program_wire,
+    ProgramScenarioV1, ProgramSessionV1, ProgramSnapshotStateV1, compile_program_wire,
 };
 
 fn checker_program(adaptive: bool) -> Result<ProgramSessionV1, ProgramRuntimeErrorV1> {
@@ -197,5 +197,124 @@ fn actual_coincidences_admit_an_adapted_paint_impossible_across_all_marginal_pai
         )?
         .commit();
     assert_eq!(crossed.state(), ProgramSnapshotStateV1::Unsatisfied);
+    Ok(())
+}
+
+#[test]
+fn revision_identifies_all_observed_pixels_and_their_domain() -> Result<(), ProgramRuntimeErrorV1> {
+    let mut session = checker_program(false)?;
+    let grid = ProgramPixelGridV1::new(-2, 5, 4, 1)?;
+    let moved = ProgramPixelGridV1::new(70, 80, 4, 1)?;
+    let reshaped = ProgramPixelGridV1::new(-2, 5, 2, 2)?;
+    let raw = rgba(&[0, 255, 0, 255]).repeat(2);
+    // The first ordinals of both distinct tuples, including their colors, are unchanged.
+    let rearranged = rgba(&[0, 255, 255, 0]).repeat(2);
+    let raw_update =
+        |session: &mut ProgramSessionV1, revision, grid: &ProgramPixelGridV1, bytes: &[u8]| {
+            session
+                .prepare_packed_observed_pixels(revision, grid, &[0; 6], &[0, 1], bytes)
+                .map(|proposal| proposal.commit())
+        };
+    let first = raw_update(&mut session, 1, &grid, &raw)?;
+    assert_eq!(first.state(), ProgramSnapshotStateV1::Unsatisfied);
+    assert_eq!(raw_update(&mut session, 1, &grid, &raw)?, first);
+    for (domain, bytes) in [(&moved, &raw), (&reshaped, &raw), (&grid, &rearranged)] {
+        assert!(matches!(
+            raw_update(&mut session, 1, domain, bytes),
+            Err(ProgramRuntimeErrorV1::Update)
+        ));
+    }
+    let plain = [
+        ProgramScenarioV1::new(1, vec![Srgb8::new([0; 3]); 2]),
+        ProgramScenarioV1::new(2, vec![Srgb8::new([255; 3]); 2]),
+    ];
+    assert!(matches!(
+        session.update_observed(1, &plain),
+        Err(ProgramRuntimeErrorV1::Update)
+    ));
+    assert!(matches!(
+        session.update_unknown(1, 12),
+        Err(ProgramRuntimeErrorV1::Update)
+    ));
+    let relocated = raw_update(&mut session, 2, &moved, &rearranged)?;
+    assert_eq!(
+        relocated.observed_pixel_witness(0),
+        Some(ProgramPixelV1 { x: 70, y: 80 })
+    );
+    assert_eq!(
+        first.observed_pixel_witness(0),
+        Some(ProgramPixelV1 { x: -2, y: 5 })
+    );
+    assert_eq!(
+        session.update_observed(3, &plain)?.observed_pixel_region(),
+        None
+    );
+    assert!(matches!(
+        raw_update(&mut session, 3, &grid, &raw),
+        Err(ProgramRuntimeErrorV1::Update)
+    ));
+    assert_eq!(session.update_unknown(4, 12)?.observed_pixel_region(), None);
+    assert!(matches!(
+        raw_update(&mut session, 4, &grid, &raw),
+        Err(ProgramRuntimeErrorV1::Update)
+    ));
+    Ok(())
+}
+
+#[test]
+fn immutable_capture_advances_with_shared_measurements_only_on_commit()
+-> Result<(), ProgramRuntimeErrorV1> {
+    let mut session = checker_program(true)?;
+    let grid = std::sync::Arc::new(ProgramPixelGridV1::new(0, 0, 2, 1)?);
+    let a = grid.own_rgba8(rgba(&[0, 255]))?;
+    let b = grid.own_rgba8(rgba(&[255, 0]))?;
+    let inputs = [a.input(), b.input()];
+    let first = session
+        .prepare_observed_pixels(10, &grid, &inputs)?
+        .commit();
+    let report = first.assessment_report().expect("valid adaptive pair");
+    assert_eq!(report.revision(), 10);
+    let also_grid = std::sync::Arc::new(ProgramPixelGridV1::new(0, 0, 2, 1)?);
+    let also_a = also_grid.own_rgba8(rgba(&[0, 255]))?;
+    let also_b = also_grid.own_rgba8(rgba(&[255, 0]))?;
+    assert!(matches!(
+        session.prepare_observed_pixels(10, &also_grid, &[also_a.input(), also_b.input()]),
+        Err(ProgramRuntimeErrorV1::Update)
+    ));
+    let provisional = session.prepare_observed_pixels(12, &grid, &inputs)?;
+    let next = provisional
+        .snapshot()
+        .assessment_report()
+        .expect("same physical capture");
+    assert_eq!(next.revision(), 12);
+    assert!(std::ptr::eq(next.cells(), report.cells()));
+    assert_eq!(provisional.commit_with(|_| Ok::<_, ()>(false)), Ok(false));
+    assert!(matches!(
+        session.update_unknown(10, 12),
+        Err(ProgramRuntimeErrorV1::Update)
+    ));
+    for revision in 11..=14 {
+        let current = session
+            .prepare_observed_pixels(revision, &grid, &inputs)?
+            .commit();
+        let next = current.assessment_report().expect("same physical capture");
+        assert_eq!((current.revision(), next.revision()), (revision, revision));
+        assert!(std::ptr::eq(next.cells(), report.cells()));
+        assert!(std::ptr::eq(
+            next.scenario_provenance(),
+            report.scenario_provenance()
+        ));
+    }
+    assert_eq!(report.revision(), 10);
+    let stale = session.update_unknown(15, 4)?;
+    assert_eq!(stale.state(), ProgramSnapshotStateV1::Stale);
+    assert_eq!(stale.observed_pixel_region(), None);
+    assert_eq!(
+        session
+            .prepare_observed_pixels(16, &grid, &inputs)?
+            .commit()
+            .state(),
+        ProgramSnapshotStateV1::Ready
+    );
     Ok(())
 }

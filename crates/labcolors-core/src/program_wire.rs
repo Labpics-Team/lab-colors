@@ -2027,7 +2027,11 @@ impl ProgramSessionV1 {
         source: &dyn SchemaOrderedScenarioSourceV1,
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         let computed = self.owner.snapshot_version() == 2;
-        if computed {
+        if computed
+            && !source
+                .pixel_capture()
+                .is_some_and(|(_, share_verified)| share_verified)
+        {
             Self::reserve_computed_snapshot(
                 &self.owner,
                 &mut self.outputs_scratch,
@@ -2185,7 +2189,10 @@ fn snapshot_from_evidence_into(
         if outputs.len() == 1 {
             if let Some(output) = outputs.next() {
                 return Ok(ProgramSnapshotV1 {
-                    observed_pixel_region: None,
+                    observed_pixel_region: evidence
+                        .observation()
+                        .and_then(|observed| observed.pixel_capture())
+                        .map(|capture| capture.region()),
                     field_assessment: Vec::new(),
                     diagnostics: None,
                     state,
@@ -2203,7 +2210,10 @@ fn snapshot_from_evidence_into(
         outputs_scratch.extend(outputs);
     }
     Ok(ProgramSnapshotV1 {
-        observed_pixel_region: None,
+        observed_pixel_region: evidence
+            .observation()
+            .and_then(|observed| observed.pixel_capture())
+            .map(|capture| capture.region()),
         field_assessment: Vec::new(),
         diagnostics: None,
         state,
@@ -2264,7 +2274,10 @@ fn snapshot_from_computed_evidence_into(
         assessment_report = Some(assessment_scratch.copy_verified(verified));
     }
     Ok(ProgramSnapshotV1 {
-        observed_pixel_region: None,
+        observed_pixel_region: evidence
+            .observation()
+            .and_then(|observed| observed.pixel_capture())
+            .map(|capture| capture.region()),
         field_assessment: field::copy_field_assessment(evidence)?,
         diagnostics: evidence
             .diagnostics()
