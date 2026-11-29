@@ -823,10 +823,36 @@ fn small_alpha_program() -> Program<Wcag22Srgb8V1> {
     p
 }
 
+fn nested_tone_curves() -> Program<Wcag22Srgb8V1> {
+    let mut p = translucent_child_over_variable_parent();
+    for target in &mut p.targets {
+        let TargetIntentV1::Computed(value) = &mut target.intent else {
+            continue;
+        };
+        let usage = value
+            .intent
+            .as_mut()
+            .expect("both nested targets have a visible occurrence");
+        usage.tone = Some(
+            ToneCurveV1::with_source(
+                ToneSourceV1::Backdrop,
+                vec![[0.0, 0.89], [0.5, 0.15], [1.0, 0.80]],
+            )
+            .expect("normalized non-monotone curve"),
+        );
+    }
+    p
+}
+
 #[test]
 fn screened_search_preserves_refined_tuple_and_every_budget_counter() -> Result<(), String> {
     let mut totals = [0_u64; 5];
     for (p, budget, backdrops) in [
+        (
+            nested_tone_curves(),
+            83,
+            vec![[0; 3], [128; 3], [255; 3], [0; 3]],
+        ),
         (joint_gray(), 128, vec![[255; 3]]),
         (small_alpha_program(), 64, vec![[128; 3]]),
         (translucent_child_over_variable_parent(), 1, vec![[192; 3]]),
