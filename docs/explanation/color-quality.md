@@ -286,6 +286,8 @@ Lab Colors должна сохранять и улучшать целую цве
   [Смотровой кабинет, таблицы 2–5](https://www.jstage.jst.go.jp/article/jasis/31/0/31_37/_pdf/-char/en) ·
   [Палата, таблица 3](https://www.jstage.jst.go.jp/article/jasis/31/0/31_43/_pdf/-char/en)
 
+[Исследование чистоты композиции](composition-cleanliness-research.md) продолжает #929: межэкспериментальная проверка моделей, границы пространственно-слепых оценок и план различающих психофизических опытов. Производственная модель не меняется.
+
 Историю решений можно проследить от [контракта частичного порядка](../decisions/0004-cleanliness-relation-order.md)
 до [подбора по номинальной модели](https://github.com/Labpics-Team/lab-colors/pull/889)
 и [выбора краски по фактическому растру](https://github.com/Labpics-Team/lab-colors/pull/904).
