@@ -49,7 +49,7 @@ pub struct ColorPixelPlane {
 /// Registered samples occupied by one use in the renderer.
 #[derive(uniffi::Object)]
 pub struct ColorPixelArea {
-    area: core::ProgramPixelAreaV1,
+    pub(crate) area: core::ProgramPixelAreaV1,
 }
 
 #[derive(uniffi::Object)]
@@ -241,7 +241,7 @@ pub struct ColorPlacedViolation {
 #[uniffi::export]
 impl ColorFrame {
     pub fn located_pixel_region(&self) -> Option<ColorObservedPixelRegion> {
-        self.snapshot.inner.located_pixel_region().map(Into::into)
+        self.snapshot.located_pixel_region()
     }
 
     /// Each endpoint is reported at its own device address.
