@@ -157,17 +157,84 @@ pub trait ProgramUpdateHost: Send + Sync {
     fn accept(&self, snapshot: Arc<ProgramSnapshot>) -> Result<bool, LabColorsError>;
 }
 
+fn host_accepts(
+    accept: &dyn ProgramUpdateHost,
+    snapshot: Arc<ProgramSnapshot>,
+    operation: &str,
+) -> Result<bool, LabColorsError> {
+    // Foreign exceptions use UniFFI conversion. Rust callbacks may also unwind.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| accept.accept(snapshot)))
+        .map_err(|_| LabColorsError::new("program_host_protocol", operation))?
+}
+
 fn commit_with_host(
     prepared: core::PreparedProgramUpdateV1<'_>,
     accept: Box<dyn ProgramUpdateHost>,
     operation: &str,
 ) -> Result<bool, LabColorsError> {
     prepared.commit_with(|inner| {
-        let snapshot = Arc::new(ProgramSnapshot { inner });
-        // Foreign exceptions use UniFFI conversion. Rust callbacks may also unwind.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| accept.accept(snapshot)))
-            .map_err(|_| LabColorsError::new("program_host_protocol", operation))?
+        host_accepts(
+            accept.as_ref(),
+            Arc::new(ProgramSnapshot { inner }),
+            operation,
+        )
     })
+}
+
+/// Ссылки на неизменяемые зарегистрированные плоскости для низкоуровневой схемы.
+#[derive(uniffi::Object)]
+pub struct RegisteredPixelInputs {
+    bindings: Mutex<core::ProgramPixelBindingsV1>,
+}
+
+impl RegisteredPixelInputs {
+    pub(crate) fn new(bindings: core::ProgramPixelBindingsV1) -> Self {
+        Self {
+            bindings: Mutex::new(bindings),
+        }
+    }
+}
+
+#[uniffi::export]
+impl RegisteredPixelInputs {
+    pub fn bind(
+        &self,
+        slot: u32,
+        plane: Arc<crate::ColorPixelPlane>,
+    ) -> Result<(), LabColorsError> {
+        let operation = "updateObservedPixels";
+        enter(&self.bindings, operation, "program_busy")?
+            .bind(slot, &plane.plane)
+            .map_err(|error| runtime_error(error, operation))
+    }
+
+    #[uniffi::method(default(accept = None))]
+    pub fn update(
+        &self,
+        runtime: Arc<ProgramRuntime>,
+        revision: u64,
+        accept: Option<Box<dyn ProgramUpdateHost>>,
+    ) -> Result<Option<Arc<ProgramSnapshot>>, LabColorsError> {
+        let operation = if accept.is_some() {
+            "updateObservedPixelsWith"
+        } else {
+            "updateObservedPixels"
+        };
+        let mut runtime = enter(&runtime.inner, operation, "program_busy")?;
+        let prepared = enter(&self.bindings, operation, "program_busy")?
+            .prepare(&mut runtime, revision)
+            .map_err(|error| runtime_error(error, operation))?;
+        if let Some(host) = accept {
+            return prepared
+                .commit_with_result(|inner| {
+                    let snapshot = Arc::new(ProgramSnapshot { inner });
+                    let accepted = host_accepts(host.as_ref(), snapshot.clone(), operation)?;
+                    Ok((accepted.then_some(snapshot), accepted))
+                })
+                .map(|(snapshot, _)| snapshot);
+        }
+        Ok(Some(commit_snapshot(prepared)))
+    }
 }
 
 fn prepare_field<'s>(
@@ -438,6 +505,48 @@ impl ProgramRuntime {
             .map_err(|e| runtime_error(e, operation))
     }
 
+    /// Одна общая зарегистрированная область и построчные RGBA8-плоскости в порядке plane_slots.
+    pub fn update_observed_pixels(
+        &self,
+        revision: u64,
+        region: crate::ColorObservedPixelRegion,
+        solids: Vec<u8>,
+        plane_slots: Vec<u32>,
+        rgba: Vec<u8>,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        let operation = "updateObservedPixels";
+        let mut inner = enter(&self.inner, operation, "program_busy")?;
+        let grid = region
+            .grid()
+            .map_err(|error| runtime_error(error, operation))?;
+        let proposal = inner
+            .prepare_packed_observed_pixels(revision, &grid, &solids, &plane_slots, &rgba)
+            .map_err(|error| runtime_error(error, operation))?;
+        Ok(Arc::new(ProgramSnapshot {
+            inner: proposal.commit(),
+        }))
+    }
+
+    pub fn update_observed_pixels_with(
+        &self,
+        revision: u64,
+        region: crate::ColorObservedPixelRegion,
+        solids: Vec<u8>,
+        plane_slots: Vec<u32>,
+        rgba: Vec<u8>,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
+        let operation = "updateObservedPixelsWith";
+        let mut inner = enter(&self.inner, operation, "program_busy")?;
+        let grid = region
+            .grid()
+            .map_err(|error| runtime_error(error, operation))?;
+        let proposal = inner
+            .prepare_packed_observed_pixels(revision, &grid, &solids, &plane_slots, &rgba)
+            .map_err(|error| runtime_error(error, operation))?;
+        commit_with_host(proposal, accept, operation)
+    }
+
     /// Поиск, final recheck и создание owned-снимка завершаются до callback.
     /// true принимает уже подготовленный переход; false сохраняет прежний.
     /// Host удерживает нужный ему снимок из callback. Примитивный bool проходит
@@ -518,6 +627,16 @@ fn copy_snapshot_outputs(snapshot: &core::ProgramSnapshotV1) -> Result<Vec<f64>,
 
 #[uniffi::export]
 impl ProgramSnapshot {
+    pub fn observed_pixel_region(&self) -> Option<crate::ColorObservedPixelRegion> {
+        self.inner.observed_pixel_region().map(Into::into)
+    }
+
+    pub fn observed_pixel_witness(&self, violation: u32) -> Option<crate::ColorDevicePixel> {
+        self.inner
+            .observed_pixel_witness(violation as usize)
+            .map(Into::into)
+    }
+
     /// Per-input assessments in schema order.
     pub fn field_assessments(
         &self,

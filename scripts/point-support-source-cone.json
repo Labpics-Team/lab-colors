@@ -1,6 +1,11 @@
 {
   "negative_controls": [
     {
+      "after": "color_at(bytes, 0)",
+      "before": "color_at(bytes, self.capture.first_pixels[row])",
+      "path": "crates/labcolors-core/src/observation/pixels.rs"
+    },
+    {
       "after": "false",
       "before": "matches!(self.decision, PointSupportStabilityDecisionV1::NotRetained)",
       "path": "crates/labcolors-core/src/point_support.rs"
@@ -280,6 +285,7 @@
     "crates/labcolors-core/src/lib.rs",
     "crates/labcolors-core/src/numerics.rs",
     "crates/labcolors-core/src/observation.rs",
+    "crates/labcolors-core/src/observation/pixels.rs",
     "crates/labcolors-core/src/point_support.rs",
     "crates/labcolors-core/src/session.rs",
     "crates/labcolors-core/src/srgb8.rs",

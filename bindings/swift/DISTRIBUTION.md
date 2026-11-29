@@ -51,6 +51,28 @@ for paper in [UInt8(255), UInt8(0)] {
 `try frame.violations(application: title)`. При потере наблюдения
 `frame.missingInputs()` содержит имена отсутствующих поверхностей.
 
+### Сравнить совмещённые текстуры
+
+Прочитайте обе видимые подложки из одного кадра, в единой системе координат
+устройства и с одной пиксельной фазой. Передайте построчные непрозрачные
+данные RGBA8 sRGB из общего прямоугольника.
+
+```swift
+let grid = try ColorPixelGrid(x: x, y: y, width: width, height: height)
+let planes = ["left": try grid.rgba8(bytes: leftRgba), "right": try grid.rgba8(bytes: rightRgba)]
+let frame = try program.resolvePixels(planes: planes)
+if let paint = try frame.paint(application: label) { drawLabel(paint) }
+for issue in try frame.pixelViolations(application: label) {
+    if let pixel = issue.pixel { highlight(x: pixel.x, y: pixel.y) }
+}
+```
+
+Параметр `surfaces:` принимает дополнительные однотонные подложки.
+Для общей установки краски и подложек используйте `resolvePixelsWith(planes:host:)`.
+Область `frame.observedPixelRegion()` описывает предоставленные дискретные пиксели.
+Свидетельство указывает первое место этого сочетания цветов в порядке строк.
+При смене кадра или расположения подложек передайте новое наблюдение.
+
 ## Работать с явной wire-программой
 
 ```swift

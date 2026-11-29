@@ -1,6 +1,6 @@
 /// <reference lib="esnext.disposable" />
 
-export { colors, ColorAuthoringError } from "./authoring.js";
+export { colors, pixelGrid, ColorAuthoringError } from "./authoring.js";
 export type {
   AuthoredColor, ColorAuthoringErrorCode, ColorIdentity, ColorRoleOptions,
   ColorInputSurface, ColorSurface, ColorTonePolicy, ColorUsePolicy, ColorRole,
@@ -9,6 +9,7 @@ export type {
   ColorContext, ColorAttachOptions, ColorViewUpdate, ColorViewReplacement, ColorView, ColorProgram, ColorSystem, EncodedColorSystem,
   ColorSystemOptions, ColorCleanlinessAssessment, ColorReferenceSelection, ColorSelectionComponent, ColorRasterResult, ColorRasterReference,
   ColorAffineSrgb8Field, ResolvedColorAffineSrgb8Field, ColorLinearSrgb8Field, ResolvedColorLinearSrgb8Field, ResolvedColorContext,
+  ColorPixelGrid, ColorPixelSurface, ColorPixelRegion, ObservedPixelColorFrame,
   ColorFieldWitness, ColorFieldAssessment, ColorFieldModelScope, ModeledColorFrame,
 } from "./authoring.js";
 
@@ -91,12 +92,12 @@ export type ProgramMaterializationErrorCode =
   | "program_materialization_missing_point_absence_proof"
   | "program_materialization_ambiguous_observation_cases"
   | "program_attachment_busy";
-type MultiGradientUpdate = "updateIndependentGradients" | "updateIndependentGradientsWith" | "updateCoordinateGradients" | "updateCoordinateGradientsWith";
-export type ProgramUpdateOperation = "updateObserved" | "updateUnknown" | "updateObservedWith" | "updateDeclaredField" | "updateDeclaredFieldWith" | "updateGradient" | "updateGradientWith" | MultiGradientUpdate;
+type FieldUpdate = "updateObservedPixels" | "updateObservedPixelsWith" | "updateIndependentGradients" | "updateIndependentGradientsWith" | "updateCoordinateGradients" | "updateCoordinateGradientsWith";
+export type ProgramUpdateOperation = "updateObserved" | "updateUnknown" | "updateObservedWith" | "updateDeclaredField" | "updateDeclaredFieldWith" | "updateGradient" | "updateGradientWith" | FieldUpdate;
 export type ProgramError = Error & (
   | Readonly<{ code: ProgramCompileErrorCode; operation: "compileProgramWire" }>
   | Readonly<{ code: ProgramUpdateErrorCode; operation: ProgramUpdateOperation }>
-  | Readonly<{ code: "program_field_correlation_required"; operation: MultiGradientUpdate }>
+  | Readonly<{ code: "program_field_correlation_required"; operation: FieldUpdate }>
   | Readonly<{ code: ProgramTransactionErrorCode; operation: Extract<ProgramUpdateOperation, `${string}With`> }>
   | Readonly<{ code: "program_busy"; operation: "runtimeFree" | "snapshotFree" }>
   | Readonly<{ code: "program_resource_exhausted"; operation: "copyOutputTable" | "assessmentReport" | "cleanlinessAssessment" | "referenceSelections" | "selectionComponents" | "fieldAssessment" | "diagnostics" }>

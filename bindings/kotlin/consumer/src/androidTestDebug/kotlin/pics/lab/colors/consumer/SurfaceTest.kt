@@ -30,6 +30,16 @@ class SurfaceTest {
         val result = mutableMapOf<String, MutableSet<Int>>()
         for (owner in expected.keys.map { it.substringBefore("::") }.toSet()) {
             val type = Class.forName("pics.lab.colors." + if (owner == "fn") "LabcolorsKt" else owner)
+            if (expected.containsKey(owner + "::init")) {
+                for (constructor in type.constructors) {
+                    val parameters = constructor.parameterTypes
+                    if (parameters.firstOrNull()?.name in setOf("pics.lab.colors.UniffiWithHandle", "pics.lab.colors.NoHandle")) continue
+                    // Kotlin exposes value-class parameters through a public synthetic bridge.
+                    val marker = parameters.lastOrNull()?.name == "kotlin.jvm.internal.DefaultConstructorMarker"
+                    val arity = parameters.size - if (marker) 1 else 0
+                    result.getOrPut(owner + "::init") { mutableSetOf() }.add(arity)
+                }
+            }
             for (method in type.methods) {
                 if (!Modifier.isPublic(method.modifiers) || Modifier.isStatic(method.modifiers) != (owner == "fn")) continue
                 val name = method.name.substringBefore('-')

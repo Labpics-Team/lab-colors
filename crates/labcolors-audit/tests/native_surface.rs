@@ -24,8 +24,13 @@ fn test_only(attributes: &[Attribute]) -> bool {
     })
 }
 
-fn insert(output: &mut Surface, owner: &str, signature: &Signature) {
-    let key = format!("{owner}::{}", signature.ident);
+fn insert(output: &mut Surface, owner: &str, signature: &Signature, primary_constructor: bool) {
+    let name = if primary_constructor {
+        "init".to_string()
+    } else {
+        signature.ident.to_string()
+    };
+    let key = format!("{owner}::{name}");
     let arity = signature
         .inputs
         .iter()
@@ -45,7 +50,7 @@ fn exported_items(items: &[Item], binding: &str, output: &mut Surface) {
                     && !test_only(&function.attrs)
                     && matches!(function.vis, Visibility::Public(_)) =>
             {
-                insert(output, "fn", &function.sig);
+                insert(output, "fn", &function.sig, false);
             }
             Item::Impl(implementation)
                 if attribute(&implementation.attrs, binding)
@@ -65,7 +70,19 @@ fn exported_items(items: &[Item], binding: &str, output: &mut Surface) {
                     if let ImplItem::Fn(method) = item {
                         if matches!(method.vis, Visibility::Public(_)) && !test_only(&method.attrs)
                         {
-                            insert(output, &owner, &method.sig);
+                            // Both bindings expose a primary constructor in the target language.
+                            let primary = method.sig.ident == "new"
+                                && method.attrs.iter().any(|attr| {
+                                    attr.path()
+                                        .segments
+                                        .last()
+                                        .is_some_and(|part| part.ident == "constructor")
+                                        || (attr.path().is_ident("wasm_bindgen")
+                                            && attr
+                                                .parse_args::<syn::Ident>()
+                                                .is_ok_and(|name| name == "constructor"))
+                                });
+                            insert(output, &owner, &method.sig, primary);
                         }
                     }
                 }

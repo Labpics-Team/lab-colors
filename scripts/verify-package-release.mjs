@@ -1167,6 +1167,7 @@ assert.deepEqual(Object.keys(colors).sort(), [
   "isProgramError",
   "issueSourceCertificateEnvelope",
   "numericalCapabilityManifest",
+  "pixelGrid",
 ]);
 for (const retired of ["LabColors", "resolveTheme", "applyTheme", "watchTheme", "adaptTheme"]) {
   assert.equal(retired in colors, false, retired + " must be absent from the terminal root");
