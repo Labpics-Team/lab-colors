@@ -23,6 +23,8 @@ use crate::observation::{
     ObservationUpdateInput, ObservedScenarioSetInput, Revision, RevisionBoundObservationV1,
     ScenarioId, ScenarioInput, SurfaceInputBinding, canonicalize_observation_schema,
 };
+use crate::output_slot::OutputSlotId;
+use crate::program_session::ProgramFieldOutputBindingV1;
 use crate::session::{
     Session, SessionDecision, SessionEvidenceV1, SessionObservationBindingPermitV1, SessionPlanV1,
     SessionUpdateError, private as session_private,
@@ -939,6 +941,49 @@ fn scratch_storage_is_caller_owned_and_reused_without_capacity_growth() {
 }
 
 #[test]
+fn pointwise_field_evaluation_skips_gaussian_scratch_and_retains_it_when_needed() {
+    let geometry = extent(4, 4);
+    let source_pixels = vec![pixel(32, 16, 8, 64); 16];
+    let destination_pixels = vec![pixel(8, 16, 32, 128); 16];
+    let pointwise = request(
+        81,
+        geometry,
+        dpr(1),
+        reference_capability(FieldOutputCapabilityV1::PremultipliedRgba8V1),
+        1,
+        CarrierIntentV1::Contributes,
+        FieldOperationV1::PremultipliedSourceOver {
+            source: premultiplied_raster(1, geometry, &source_pixels),
+            destination: premultiplied_raster(2, geometry, &destination_pixels),
+        },
+    );
+    let gaussian = request(
+        82,
+        geometry,
+        dpr(1),
+        reference_capability(FieldOutputCapabilityV1::PremultipliedRgba8V1),
+        2,
+        CarrierIntentV1::Contributes,
+        FieldOperationV1::GaussianBlur {
+            source: premultiplied_raster(1, geometry, &source_pixels),
+            kernel: GaussianKernelV1::canonical_one_css_pixel(dpr(1)),
+            edge_mode: GaussianEdgeModeV1::ClampToEdgeV1,
+        },
+    );
+
+    let mut scratch = FieldEvaluationScratchV1::new();
+    evaluate_reference_full(&pointwise, &mut scratch).unwrap();
+    assert_eq!(scratch.capacity_snapshot_for_test(), (16, 0));
+
+    evaluate_reference_full(&gaussian, &mut scratch).unwrap();
+    let gaussian_capacity = scratch.capacity_snapshot_for_test();
+    assert_eq!(gaussian_capacity, (16, 16));
+
+    evaluate_reference_full(&pointwise, &mut scratch).unwrap();
+    assert_eq!(scratch.capacity_snapshot_for_test(), gaussian_capacity);
+}
+
+#[test]
 fn carrier_presence_contribution_and_variation_fail_closed() {
     let geometry = extent(2, 1);
     let transparent = [screen_pixel([255, 255, 255], 0.0); 2];
@@ -1378,6 +1423,19 @@ fn declared_gaussian(
     )
 }
 
+fn compile_test_field_program(
+    declarations: &mut FieldDeclarationsV1,
+    operators: &[FieldOperatorInstanceIdV1],
+) -> Result<crate::field_effect::CompiledFieldProgramV1, FieldProgramCompileErrorV1> {
+    let mut operators = operators.to_vec();
+    operators.sort_unstable();
+    let outputs = operators
+        .into_iter()
+        .enumerate()
+        .map(|(index, operator)| (OutputSlotId::new(index as u32), operator));
+    compile_field_program_v1(declarations, outputs)
+}
+
 #[test]
 fn field_program_compile_canonicalizes_dependency_order_and_rejects_duplicate_namespaces() {
     let input = FieldInputPortIdV1::new(1);
@@ -1391,7 +1449,7 @@ fn field_program_compile_canonicalizes_dependency_order_and_rejects_duplicate_na
     declarations.push_operator(declared_gaussian(3, FieldValueRefV1::Operator(first), 1));
     declarations.push_operator(declared_gaussian(2, FieldValueRefV1::Input(input), 1));
 
-    let compiled = compile_field_program_v1(&mut declarations, &[second]).unwrap();
+    let compiled = compile_test_field_program(&mut declarations, &[second]).unwrap();
     assert_eq!(
         compiled
             .operators()
@@ -1412,7 +1470,7 @@ fn field_program_compile_canonicalizes_dependency_order_and_rejects_duplicate_na
     ));
     duplicate_input.push_operator(declared_gaussian(2, FieldValueRefV1::Input(input), 1));
     assert_eq!(
-        compile_field_program_v1(&mut duplicate_input, &[first]),
+        compile_test_field_program(&mut duplicate_input, &[first]),
         Err(FieldProgramCompileErrorV1::DuplicateInput { input })
     );
 
@@ -1424,13 +1482,14 @@ fn field_program_compile_canonicalizes_dependency_order_and_rejects_duplicate_na
     duplicate_operator.push_operator(declared_gaussian(2, FieldValueRefV1::Input(input), 1));
     duplicate_operator.push_operator(declared_gaussian(2, FieldValueRefV1::Input(input), 1));
     assert_eq!(
-        compile_field_program_v1(&mut duplicate_operator, &[first]),
+        compile_test_field_program(&mut duplicate_operator, &[first]),
         Err(FieldProgramCompileErrorV1::DuplicateOperator { operator: first })
     );
 }
 
 #[test]
-fn field_program_retains_operand_multiplicity_and_derives_exact_dependency_cones() {
+fn field_program_retains_operand_multiplicity_and_derives_exact_dependency_cones()
+-> Result<(), FieldProgramCompileErrorV1> {
     use crate::compiled_dependency_plan::NodeIndexV1;
 
     let first_input = FieldInputPortIdV1::new(1);
@@ -1484,7 +1543,7 @@ fn field_program_retains_operand_multiplicity_and_derives_exact_dependency_cones
         1,
     ));
 
-    let compiled = compile_field_program_v1(&mut declarations, &[lighter, independent]).unwrap();
+    let compiled = compile_test_field_program(&mut declarations, &[lighter, independent])?;
     let instructions = compiled.operators();
     assert_eq!(
         instructions
@@ -1493,7 +1552,9 @@ fn field_program_retains_operand_multiplicity_and_derives_exact_dependency_cones
             .collect::<Vec<_>>(),
         [independent, blur, blend, lighter],
     );
-    let plan = compiled.dependency_plan().unwrap();
+    let plan = compiled
+        .dependency_plan()
+        .ok_or(FieldProgramCompileErrorV1::InternalInvariant)?;
     assert_eq!(plan.node_count(), 6);
     let slot = NodeIndexV1::new;
     // The slot IDs follow canonical input/operator declaration order, while the
@@ -1511,7 +1572,10 @@ fn field_program_retains_operand_multiplicity_and_derives_exact_dependency_cones
             .collect::<Vec<_>>();
         unique.sort_unstable();
         unique.dedup();
-        assert_eq!(plan.dependencies_of(instruction.output()).unwrap(), unique);
+        assert_eq!(
+            plan.dependencies_of(instruction.output()),
+            Some(unique.as_slice())
+        );
     }
     assert_eq!(
         plan.affected_nodes(&[slot(0)]),
@@ -1519,9 +1583,31 @@ fn field_program_retains_operand_multiplicity_and_derives_exact_dependency_cones
     );
     assert_eq!(plan.affected_nodes(&[slot(1)]), [slot(1), slot(4)]);
     assert_eq!(
-        compile_field_program_v1(&mut declarations, &[independent, lighter]).unwrap(),
+        compile_test_field_program(&mut declarations, &[independent, lighter])?,
         compiled,
     );
+    // Both an intermediate value and its dependent can be published, and
+    // several authored output identities can observe the same physical value.
+    let published = compile_field_program_v1(
+        &mut declarations,
+        [
+            ProgramFieldOutputBindingV1::new(OutputSlotId::new(1), blend),
+            ProgramFieldOutputBindingV1::new(OutputSlotId::new(7), lighter),
+            ProgramFieldOutputBindingV1::new(OutputSlotId::new(9), independent),
+            ProgramFieldOutputBindingV1::new(OutputSlotId::new(22), blend),
+        ]
+        .into_iter()
+        .map(|binding| (binding.output(), binding.operator())),
+    )?;
+    assert_eq!(
+        published
+            .outputs()
+            .iter()
+            .map(|binding| (binding.output().value(), binding.slot()))
+            .collect::<Vec<_>>(),
+        [(1, slot(3)), (7, slot(2)), (9, slot(4)), (22, slot(3))]
+    );
+    Ok(())
 }
 
 #[test]
@@ -1534,7 +1620,7 @@ fn field_program_compile_rejects_every_invalid_reference_and_reachability_class(
     let mut missing_input = FieldDeclarationsV1::new();
     missing_input.push_operator(declared_gaussian(10, FieldValueRefV1::Input(input), 1));
     assert_eq!(
-        compile_field_program_v1(&mut missing_input, &[first]),
+        compile_test_field_program(&mut missing_input, &[first]),
         Err(FieldProgramCompileErrorV1::MissingInput {
             operator: first,
             input,
@@ -1548,7 +1634,7 @@ fn field_program_compile_rejects_every_invalid_reference_and_reachability_class(
     ));
     wrong_kind.push_operator(declared_gaussian(10, FieldValueRefV1::Input(input), 1));
     assert_eq!(
-        compile_field_program_v1(&mut wrong_kind, &[first]),
+        compile_test_field_program(&mut wrong_kind, &[first]),
         Err(FieldProgramCompileErrorV1::InputKindMismatch {
             operator: first,
             expected: FieldInputKindV1::PremultipliedRgba8V1,
@@ -1560,7 +1646,7 @@ fn field_program_compile_rejects_every_invalid_reference_and_reachability_class(
     cycle.push_operator(declared_gaussian(10, FieldValueRefV1::Operator(second), 1));
     cycle.push_operator(declared_gaussian(11, FieldValueRefV1::Operator(first), 1));
     assert_eq!(
-        compile_field_program_v1(&mut cycle, &[second]),
+        compile_test_field_program(&mut cycle, &[second]),
         Err(FieldProgramCompileErrorV1::Cycle)
     );
 
@@ -1572,7 +1658,7 @@ fn field_program_compile_rejects_every_invalid_reference_and_reachability_class(
     unrouted.push_operator(declared_gaussian(10, FieldValueRefV1::Input(input), 1));
     unrouted.push_operator(declared_gaussian(11, FieldValueRefV1::Input(input), 1));
     assert_eq!(
-        compile_field_program_v1(&mut unrouted, &[second]),
+        compile_test_field_program(&mut unrouted, &[second]),
         Err(FieldProgramCompileErrorV1::UnroutedOperator { operator: first })
     );
 
@@ -1587,7 +1673,7 @@ fn field_program_compile_rejects_every_invalid_reference_and_reachability_class(
     ));
     unused_input.push_operator(declared_gaussian(10, FieldValueRefV1::Input(input), 1));
     assert_eq!(
-        compile_field_program_v1(&mut unused_input, &[first]),
+        compile_test_field_program(&mut unused_input, &[first]),
         Err(FieldProgramCompileErrorV1::UnusedInput { input: other_input })
     );
 
@@ -1598,15 +1684,79 @@ fn field_program_compile_rejects_every_invalid_reference_and_reachability_class(
     ));
     invalid_radius.push_operator(declared_gaussian(10, FieldValueRefV1::Input(input), 0));
     assert_eq!(
-        compile_field_program_v1(&mut invalid_radius, &[first]),
+        compile_test_field_program(&mut invalid_radius, &[first]),
         Err(FieldProgramCompileErrorV1::InvalidGaussianRadius { operator: first })
     );
 
     let mut missing_terminal = FieldDeclarationsV1::new();
     assert_eq!(
-        compile_field_program_v1(&mut missing_terminal, &[first]),
-        Err(FieldProgramCompileErrorV1::MissingTerminalOperator { operator: first })
+        compile_test_field_program(&mut missing_terminal, &[first]),
+        Err(FieldProgramCompileErrorV1::MissingOutputOperator { operator: first })
     );
+}
+
+#[test]
+fn field_program_numeric_admission_matches_runtime_laws() {
+    let input = FieldInputPortIdV1::new(1);
+    let operator = FieldOperatorInstanceIdV1::new(10);
+    let mut declarations = FieldDeclarationsV1::new();
+    declarations.push_input(FieldInputDeclarationV1::new(
+        input,
+        FieldInputKindV1::PremultipliedRgba8V1,
+    ));
+    for radius in [1, 16, 0, 17, u32::MAX] {
+        let mut graph = declarations.clone();
+        graph.push_operator(declared_gaussian(10, FieldValueRefV1::Input(input), radius));
+        let result = compile_test_field_program(&mut graph, &[operator]);
+        if (1..=16).contains(&radius) {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(
+                result,
+                Err(FieldProgramCompileErrorV1::InvalidGaussianRadius { operator })
+            );
+        }
+    }
+    let working = FieldWorkingSpaceV1::EncodedSrgb8PremultipliedV1;
+    let precision = FieldPrecisionV1::FixedQ32V1;
+    let quantization = FieldQuantizationV1::RoundHalfUpSrgb8V1;
+    for (space, precision, quantization, reason) in [
+        (
+            FieldWorkingSpaceV1::LinearSrgbQ31PremultipliedV1,
+            precision,
+            quantization,
+            FieldEvaluationErrorV1::UnsupportedWorkingSpace,
+        ),
+        (
+            working,
+            FieldPrecisionV1::Binary32V1,
+            quantization,
+            FieldEvaluationErrorV1::UnsupportedPrecision,
+        ),
+        (
+            working,
+            precision,
+            FieldQuantizationV1::RoundTiesToEvenSrgb8V1,
+            FieldEvaluationErrorV1::UnsupportedQuantization,
+        ),
+    ] {
+        let mut graph = declarations.clone();
+        graph.push_operator(FieldOperatorDeclarationV1::new(
+            operator,
+            FieldExecutionProfileV1::PremultipliedSourceOver {
+                source: FieldValueRefV1::Input(input),
+                destination: FieldValueRefV1::Input(input),
+            },
+            space,
+            precision,
+            quantization,
+            CarrierIntentV1::Contributes,
+        ));
+        assert_eq!(
+            compile_test_field_program(&mut graph, &[operator]),
+            Err(FieldProgramCompileErrorV1::UnsupportedNumericProfile { operator, reason }),
+        );
+    }
 }
 
 #[path = "field_effect/raster_tests.rs"]
