@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Lab Colors — исследование восприятия</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;font:16px/1.5 system-ui,sans-serif;color:#181818;background:#808080}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px}
+main{width:min(640px,100%);margin:auto}
+[hidden]{display:none!important}
+.sheet{background:#f5f5f5;border:1px solid #d5d5d5;border-radius:20px;padding:32px}
+h1{font-size:28px;line-height:1.15;letter-spacing:-.03em;margin:8px 0 16px}
+h2{font-size:21px;line-height:1.3;margin:0 0 12px}
+p{margin:0 0 14px}
+.eyebrow{font-size:13px;font-weight:650;letter-spacing:.025em}
+.muted{color:#454545;font-size:14px}
+button,input{font:inherit;color:inherit}
+button{border:1px solid #353535;border-radius:9px;background:#ededed;min-height:46px;padding:10px 15px;cursor:pointer;font-weight:600}
+button.primary{background:#242424;color:#fff;border-color:#242424}
+button:disabled{opacity:.55;cursor:not-allowed}
+button:focus-visible,input:focus-visible{outline:2px solid #181818;outline-offset:3px}
+.wide{width:100%;margin-top:16px}
+.check{display:flex;align-items:flex-start;gap:12px;margin:18px 0}
+input[type=checkbox]{width:20px;height:20px;margin-top:3px;flex-shrink:0;accent-color:#222}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.fields label{font-size:14px;font-weight:600}
+.fields input{width:100%;margin-top:6px;border:1px solid #777;border-radius:8px;background:#fff;padding:10px}
+#reference,#stage{background:#808080;display:grid;place-items:center;position:relative}
+#reference{min-height:110px;padding:12px;margin:12px 0;border-radius:8px}
+#stage{min-height:270px;margin:20px 0}
+canvas{display:block;position:relative;image-rendering:pixelated}
+#test{width:100%;text-align:center}
+.choices{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:auto;max-width:530px}
+#skip{border:0;background:transparent;text-decoration:underline;font-weight:500;min-height:44px;margin-top:12px}
+#progress{width:100%;height:4px;accent-color:#282828;margin:0 0 14px}
+#status{min-height:1.5em;font-size:14px;text-align:center}
+.error{background:#f5f5f5;color:#181818;padding:16px;border-radius:10px;margin-bottom:12px}
+#fixture{padding:10px;border:2px dashed #333;margin-bottom:12px;background:#eee;font-size:13px;font-weight:700}
+@media(max-width:600px){body{padding:16px}.sheet{padding:24px}.fields{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<div id="fixture" hidden>Техническая проверка — ответы не принимаются как исследовательские данные.</div>
+<section id="intro" class="sheet">
+<div class="eyebrow">Lab Colors · Исследование восприятия</div>
+<h1>Какое цветовое поле выглядит чище?</h1>
+<p>Вам предстоит 20 коротких сравнений. Выбирайте по собственному восприятию чистоты, а не по привлекательности, читаемости или удобству.</p>
+<p class="muted">Цель Labpics — изучить восприятие цветовых сочетаний. Участие добровольное, только для взрослых (18+). Можно прекратить в любой момент. В файле будут случайный код приглашения, параметры показа и ответы, без имени, контактов и истории просмотров. Файл остаётся у вас, пока вы сами не передадите его организатору Labpics, выдавшему приглашение. По протоколу исходные ответы хранятся до 90 дней, затем удаляются; до удаления можно отозвать свой ответ по коду через канал приглашения. Обезличенные сводки могут сохраняться дольше.</p>
+<label class="check"><input id="consent" type="checkbox"><span>Мне 18 лет или больше. Я согласен(на) добровольно участвовать и понимаю, для чего используются ответы.</span></label>
+<button id="prepare" class="primary wide" disabled>Продолжить</button>
+<p id="setupError" role="status" class="muted" style="margin-top:10px;margin-bottom:0"></p>
+</section>
+<section id="setup" class="sheet" hidden>
+<h2>Подготовьте экран</h2>
+<p>Откройте эксперимент на компьютере в Chrome или Edge. Установите обычный масштаб браузера, отключите ночной режим и автоматические изменения яркости и цветовой температуры. Не меняйте экран, масштаб и расстояние до конца.</p>
+<p class="muted">Если есть линейка, измерьте ширину квадрата ниже и расстояние от глаз до экрана. Без измерений можно продолжить: такие ответы останутся разведочными.</p>
+<div id="reference"><canvas id="sample" aria-label="Измерительный квадрат"></canvas></div>
+<div class="fields">
+<label>Ширина квадрата, мм<input id="width" type="number" min="10" max="500" step="any" inputmode="decimal" placeholder="Необязательно"></label>
+<label>Расстояние до экрана, см<input id="distance" type="number" min="15" max="200" step="any" inputmode="decimal" placeholder="Необязательно"></label>
+</div>
+<label class="check"><input id="prepared" type="checkbox"><span>Экран подготовлен; положение и условия показа сохраняю.</span></label>
+<button id="start" class="primary wide" disabled>Начать сравнения</button>
+<p id="calError" role="status" class="muted" style="margin-top:10px;margin-bottom:0"></p>
+</section>
+<section id="test" hidden>
+<progress id="progress" max="20" value="0" aria-label="Прогресс исследования"></progress>
+<div id="counter" class="eyebrow"></div>
+<h2 style="margin-top:8px">Какое поле выглядит чище?</h2>
+<div id="stage"><canvas id="pair" aria-label="Два сравниваемых цветовых поля"></canvas></div>
+<div class="choices">
+<button data-answer="left">Левое</button>
+<button data-answer="tie">Одинаково</button>
+<button data-answer="right">Правое</button>
+</div>
+<button id="skip" data-answer="missing">Пропустить</button>
+<p id="status" role="status"></p>
+</section>
+<section id="finish" class="sheet" hidden>
+<h2>Спасибо за участие</h2>
+<p>Все сравнения завершены. Сохраните файл ответов и передайте его организатору, только если хотите. В нём нет имени или контактов.</p>
+<button id="export" class="primary wide">Сохранить ответы (.json)</button>
+<p class="muted" style="margin-top:12px;margin-bottom:0">Если закрыть вкладку до сохранения, ответы будут потеряны. Сохраните файл, чтобы при необходимости отозвать ответ по коду.</p>
+</section>
+<section id="invalid" class="sheet" hidden>
+<h2>Условия показа изменились</h2>
+<p id="invalidMessage"></p>
+<p>Эта сессия не будет экспортирована. Если хотите продолжить, откройте файл заново и сохраните настройки экрана неизменными.</p>
+</section>
+</main>
+<script>
+"use strict";
+const P = __PILOT_PAYLOAD__;
+const $ = id => document.getElementById(id);
+const sections = ["intro","setup","test","finish","invalid"];
+const buttons = [...document.querySelectorAll("[data-answer]")];
+const images = new Map();
+const state = {phase:"intro", index:0, busy:false, interruptions:0, answers:[], conditions:null, participant:null, geometry:null, setupGeometry:null, pending:null, epoch:0};
+const size = P.size_px, gap = P.gap_px, pairWidth = 2*size+gap;
+const background = "rgb("+P.background_rgb8.join(",")+")";
+$("fixture").hidden = P.mode !== "fixture";
+$("progress").max = P.trials.length;
+function show(name) {
+  state.phase = name;
+  for (const id of sections) $(id).hidden = id !== name;
+}
+function geometry() {
+  return {dpr:devicePixelRatio, viewport_width:innerWidth, viewport_height:innerHeight,
+          scale:window.visualViewport?.scale ?? 1};
+}
+function suitable(g) {
+  return g.dpr >= .5 && g.dpr <= 8 && g.viewport_width >= 760 &&
+         g.viewport_height >= 520 && g.scale === 1 &&
+         g.viewport_width*g.dpr >= pairWidth+32;
+}
+function sameGeometry() {
+  const g = geometry(), h = state.geometry;
+  return h && Object.keys(h).every(k => h[k] === g[k]);
+}
+function fit(canvas,w,h) {
+  canvas.width=w; canvas.height=h;
+  canvas.style.width=(w/devicePixelRatio)+"px";
+  canvas.style.height=(h/devicePixelRatio)+"px";
+  canvas.style.left="0"; canvas.style.top="0";
+  const r=canvas.getBoundingClientRect(), d=devicePixelRatio;
+  canvas.style.left=((Math.round(r.left*d)-r.left*d)/d)+"px";
+  canvas.style.top=((Math.round(r.top*d)-r.top*d)/d)+"px";
+}
+function geometryVerified(canvas,w,h,visible=true) {
+  const r=canvas.getBoundingClientRect(), d=devicePixelRatio;
+  return Math.abs(r.width*d-w)<.15 && Math.abs(r.height*d-h)<.15 &&
+         Math.abs(r.left*d-Math.round(r.left*d))<.15 &&
+         Math.abs(r.top*d-Math.round(r.top*d))<.15 &&
+         (!visible || (r.left>=0 && r.top>=0 && r.right<=innerWidth && r.bottom<=innerHeight));
+}
+function ctx(canvas) {
+  const c=canvas.getContext("2d",{alpha:false,colorSpace:"srgb",willReadFrequently:true});
+  if (!c) throw Error("Canvas недоступен");
+  c.imageSmoothingEnabled=false;
+  return c;
+}
+async function pixelHash(context,x,y) {
+  const rgba=context.getImageData(x,y,size,size).data;
+  const rgb=new Uint8Array(size*size*3);
+  for(let i=0,j=0;i<rgba.length;i+=4,j+=3){
+    if(rgba[i+3]!==255) throw Error("Непрозрачность поля изменилась");
+    rgb[j]=rgba[i];rgb[j+1]=rgba[i+1];rgb[j+2]=rgba[i+2];
+  }
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-256",rgb))].map(x=>x.toString(16).padStart(2,"0")).join("");
+}
+async function preload() {
+  const scratch=document.createElement("canvas");
+  scratch.width=scratch.height=size;
+  const c=ctx(scratch);
+  for (const [path, url] of Object.entries(P.images)) {
+    const img=new Image();
+    img.src=url; await img.decode();
+    if(img.naturalWidth!==size || img.naturalHeight!==size) throw Error("Неверный размер изображения");
+    c.drawImage(img,0,0);
+    if(await pixelHash(c,0,0)!==P.pixel_hashes[path]) throw Error("Цветовые значения изменились при декодировании");
+    images.set(path,img);
+  }
+}
+function invalidate(message) {
+  state.busy=true; state.epoch++;
+  clearTimeout(state.pending);
+  $("invalidMessage").textContent=message;
+  show("invalid");
+}
+function checkGeometry() {
+  if(state.phase==="setup") {
+    const g=geometry();
+    if(state.setupGeometry && Object.keys(g).some(k=>g[k]!==state.setupGeometry[k])){
+      $("width").value="";$("distance").value="";$("prepared").checked=false;
+      $("calError").textContent="Условия изменились. Подготовьте экран и повторите измерения.";
+    }
+    state.setupGeometry=g;
+    if(suitable(g)) {
+      fit($("sample"),size,size);
+      const c=ctx($("sample"));c.fillStyle="#b0b0b0";c.fillRect(0,0,size,size);
+    }
+    $("start").disabled=!$("prepared").checked || !suitable(g);
+  }
+  if(state.phase==="test" && !sameGeometry()) invalidate("Размер окна или масштаб изменился. Для сравнимых ответов нужна одна геометрия.");
+}
+$("consent").onchange=()=>{$("prepare").disabled=!$("consent").checked};
+$("prepare").onclick=async()=>{
+  if(!$("consent").checked) return;
+  if(!suitable(geometry())) {$("setupError").textContent="Нужно окно компьютера не меньше 760 × 520 CSS-пикселей без масштабирования жестом.";return}
+  if(!globalThis.crypto?.subtle) {$("setupError").textContent="Откройте файл локально в Chrome или Edge: нужна проверка пикселей.";return}
+  $("prepare").disabled=true;
+  $("setupError").textContent="Проверяем изображения…";
+  try{
+    await preload();
+    show("setup");checkGeometry();
+  }catch(e){$("setupError").textContent=String(e.message);$("prepare").disabled=false}
+};
+$("prepared").onchange=checkGeometry;
+function measured() {
+  const w=$("width"),d=$("distance");
+  if(!w.value&&!d.value) return [null,null];
+  if(!w.value||!d.value||!w.validity.valid||!d.validity.valid) throw Error("Введите оба измерения в указанных единицах или оставьте оба поля пустыми.");
+  return [Number(w.value),Number(d.value)];
+}
+$("start").onclick=()=>{
+  if(state.phase!=="setup"||!$("prepared").checked||!suitable(geometry())) return;
+  try {
+    const [width,distance]=measured();
+    fit($("sample"),size,size);
+    const reference=ctx($("sample"));reference.fillStyle="#b0b0b0";reference.fillRect(0,0,size,size);
+    if(!geometryVerified($("sample"),size,size,false)) throw Error("Не удалось подтвердить размер измерительного квадрата.");
+    state.geometry=geometry();
+    const {dpr,viewport_width,viewport_height}=state.geometry;
+    state.conditions={dpr,viewport_width,viewport_height,width_mm:width,distance_cm:distance,
+                      display_settings_confirmed:true,interruptions:0,canvas_verified:true};
+    state.participant=P.participant_id;
+    show("test");
+    display();
+  }catch(e){$("calError").textContent=e.message}
+};
+function lock(locked) {
+  state.busy=locked;
+  for(const b of buttons)b.disabled=locked;
+}
+async function display() {
+  if(state.phase!=="test") return;
+  const epoch=++state.epoch;
+  lock(true);
+  if(!sameGeometry()) {invalidate("Масштаб или окно изменились.");return}
+  if(document.hidden){$("status").textContent="Вернитесь во вкладку, чтобы продолжить.";return}
+  if(state.index===P.trials.length){show("finish");return}
+  $("counter").textContent="Сравнение "+(state.index+1)+" из "+P.trials.length;
+  $("progress").value=state.index;
+  $("status").textContent="";
+  const trial=P.trials[state.index], canvas=$("pair");
+  fit(canvas,pairWidth,size);
+  if(!geometryVerified(canvas,pairWidth,size)){invalidate("Не удалось подтвердить размер цветовых полей.");return}
+  const c=ctx(canvas);
+  c.fillStyle=background;c.fillRect(0,0,pairWidth,size);
+  c.drawImage(images.get(trial.left),0,0);
+  c.drawImage(images.get(trial.right),size+gap,0);
+  try {
+    const h=await Promise.all([pixelHash(c,0,0),pixelHash(c,size+gap,0)]);
+    if(h[0]!==P.pixel_hashes[trial.left]||h[1]!==P.pixel_hashes[trial.right]) throw Error("Пиксели изменились");
+    if(epoch!==state.epoch || state.phase!=="test" || document.hidden) return;
+    if(!sameGeometry() || !geometryVerified(canvas,pairWidth,size)) {invalidate("Геометрия показа изменилась.");return}
+    lock(false);
+  }catch(e){if(epoch===state.epoch)invalidate(e.message)}
+}
+function respond(answer) {
+  if(state.phase!=="test"||state.busy||document.hidden) return;
+  if(!sameGeometry()||!geometryVerified($("pair"),pairWidth,size)){invalidate("Изменились условия показа.");return}
+  lock(true); state.epoch++;
+  state.answers.push({trial_id:P.trials[state.index].trial_id,response:answer});
+  state.index++;
+  const c=ctx($("pair"));c.fillStyle=background;c.fillRect(0,0,pairWidth,size);
+  state.pending=setTimeout(display,350);
+}
+for (const b of buttons) b.onclick=()=>respond(b.dataset.answer);
+window.addEventListener("resize",checkGeometry);
+window.visualViewport?.addEventListener("resize",checkGeometry);
+document.addEventListener("visibilitychange",()=>{
+  if(state.phase!=="test")return;
+  if(document.hidden){
+    state.interruptions++;state.epoch++;clearTimeout(state.pending);lock(true);
+    const c=ctx($("pair"));c.fillStyle=background;c.fillRect(0,0,pairWidth,size);
+    $("status").textContent="Вернитесь во вкладку, чтобы продолжить.";
+  }else display();
+});
+$("export").onclick=()=>{
+  if(state.phase!=="finish"||state.answers.length!==P.trials.length)return;
+  const result={schema:P.schema,packet_id:P.packet_id,seed:P.seed,form:P.form,mode:P.mode,
+                participant_id:state.participant,consent:true,
+                conditions:{...state.conditions,interruptions:state.interruptions},
+                responses:state.answers};
+  const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:"application/json"}));
+  const link=document.createElement("a");
+  link.href=url;link.download="lab-colors-"+state.participant+".json";
+  link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+</script>
+</body>
+</html>
