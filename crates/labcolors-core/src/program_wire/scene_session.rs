@@ -37,19 +37,8 @@ impl PhysicalFrame {
         })
     }
 
-    fn matches(
-        &self,
-        exact: bool,
-        inputs: &[ProgramPixelInputV1<'_>],
-        areas: &[(u32, &ProgramPixelAreaV1)],
-    ) -> bool {
-        inputs.len() == self.inputs.len()
-            && areas.len() == self.areas.len()
-            && self
-                .inputs
-                .iter()
-                .zip(inputs)
-                .all(|(old, new)| new.shares_storage(old) || exact && new.matches(old))
+    fn same_geometry(&self, areas: &[(u32, &ProgramPixelAreaV1)]) -> bool {
+        areas.len() == self.areas.len()
             && self
                 .areas
                 .iter()
@@ -149,15 +138,30 @@ impl ProgramSessionV1 {
         });
         self.scene_head.check(revision, Some(slot))?;
         let repeated = self.scene_head.revision == Some(revision);
+        if !std::ptr::eq(grid, placed[0].1.grid())
+            || inputs
+                .iter()
+                .any(|&input| input.grid().is_some_and(|g| !std::ptr::eq(grid, g)))
+        {
+            return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
+        }
         let previous = self
             .scene_head
             .frame
             .as_ref()
-            .filter(|frame| frame.matches(repeated, inputs, &placed))
-            .cloned();
-        if repeated && previous.is_none() {
+            .filter(|f| f.inputs.len() == inputs.len() && f.same_geometry(&placed));
+        let identical = previous.is_some_and(|f| {
+            inputs
+                .iter()
+                .zip(&f.inputs)
+                .all(|(new, old)| new.shares_storage(old) || repeated && new.matches(old))
+        });
+        // A replay of the very same revision still requires the entire physical frame.
+        if repeated && !identical {
             return Err(ProgramRuntimeErrorV1::Update);
         }
+        let unchanged =
+            previous.filter(|f| identical || f.coverage.matches_inputs(inputs, &f.inputs, &areas));
         if found.is_none() {
             let owner = compile_program_at_sites(&programs.bytes, &self.owner, &shape)?;
             programs.sessions[slot] =
@@ -166,28 +170,33 @@ impl ProgramSessionV1 {
         let (_, session) = programs.sessions[slot]
             .as_mut()
             .ok_or(ProgramRuntimeErrorV1::InternalInvariant)?;
-        let (mut update, frame) = if let Some(previous) = previous {
-            if !std::ptr::eq(grid, placed[0].1.grid())
-                || inputs
-                    .iter()
-                    .any(|&input| input.grid().is_some_and(|g| !std::ptr::eq(grid, g)))
-            {
-                return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
-            }
-            let update =
-                session.prepare_pixel_coverage(revision, inputs, previous.coverage.clone())?;
-            (update, previous)
+        let (coverage, verified) = if let Some(previous) = unchanged {
+            let verified = (session.owner.snapshot_version() == 2)
+                .then(|| {
+                    session
+                        .session
+                        .evidence()
+                        .snapshot_evidence()
+                        .verified_observation()
+                })
+                .flatten();
+            (previous.coverage.clone(), verified)
         } else {
-            let update = session.prepare_located_pixels(revision, grid, inputs, &areas)?;
-            let coverage = update
-                .snapshot
-                .located_pixels
-                .clone()
-                .ok_or(ProgramRuntimeErrorV1::InternalInvariant)?;
+            let layout = session
+                .placement
+                .as_ref()
+                .ok_or(ProgramRuntimeErrorV1::Update)?;
             (
-                update,
-                Arc::new(PhysicalFrame::capture(coverage, inputs, &placed)?),
+                located_pixels::sample_coverage(layout, grid, inputs, &areas)?,
+                None,
             )
+        };
+        let mut update =
+            session.prepare_pixel_coverage(revision, inputs, coverage.clone(), verified)?;
+        let frame = if let Some(previous) = previous.filter(|_| identical) {
+            previous.clone()
+        } else {
+            Arc::new(PhysicalFrame::capture(coverage, inputs, &placed)?)
         };
         update.scene_head = Some((&mut self.scene_head, Some(slot), Some(frame)));
         Ok(update)

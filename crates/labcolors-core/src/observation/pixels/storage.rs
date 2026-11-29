@@ -109,6 +109,28 @@ impl PixelStorage {
         std::ptr::eq(self.page(page), other.page(page))
     }
 
+    pub(super) fn matches_span(&self, old: &Self, span: std::ops::Range<u32>) -> bool {
+        let mut at = span.start as usize;
+        let end = span.end as usize;
+        if self.pages.is_empty() && old.pages.is_empty() {
+            let bytes = 4 * at..4 * end;
+            return self.base[bytes.clone()] == old.base[bytes];
+        }
+        while at < end {
+            let page = at / PAGE_PIXELS;
+            let next = end.min((page + 1) * PAGE_PIXELS);
+            if !self.shares_page(old, page) {
+                let start = at % PAGE_PIXELS * 4;
+                let bytes = start..start + (next - at) * 4;
+                if self.page(page)[bytes.clone()] != old.page(page)[bytes] {
+                    return false;
+                }
+            }
+            at = next;
+        }
+        true
+    }
+
     pub(super) fn patch(
         self: &Arc<Self>,
         stride: usize,

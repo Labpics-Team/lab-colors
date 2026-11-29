@@ -154,9 +154,42 @@ fn renderer_coverage_keeps_one_material_and_reports_both_device_sites()
             .state(),
         ProgramSnapshotStateV1::Ready
     );
-    assert_eq!(accepted.revision(), 1);
+    // The last pixel shares a storage page with the material and glyph, but
+    // belongs to neither. The local decision carries forward; the new physical
+    // frame is authoritative for a replay of revision 3.
+    let patch = normal.patch_rgba8(2, 9, 1, 1, &[255; 4])?;
+    let refreshed = runtime
+        .prepare_placed_pixels(3, &grid, &[patch.input()], &sites)?
+        .commit();
+    assert_eq!(refreshed.state(), ProgramSnapshotStateV1::Ready);
+    assert_eq!(refreshed.revision(), 3);
+    assert!(matches!(
+        runtime.prepare_placed_pixels(3, &grid, &[normal.input()], &sites),
+        Err(ProgramRuntimeErrorV1::Update)
+    ));
     assert_eq!(
-        runtime.update_unknown(3, 1)?.state(),
+        runtime
+            .prepare_placed_pixels(3, &grid, &[patch.input()], &sites)?
+            .commit()
+            .revision(),
+        3
+    );
+    // A later edit on the same page changes a *different*, covered pixel.
+    let under_mark = patch.patch_rgba8(1, 9, 1, 1, &[0, 0, 0, 255])?;
+    let changed = runtime.prepare_placed_pixels(4, &grid, &[under_mark.input()], &sites)?;
+    assert_eq!(
+        changed.snapshot().state(),
+        ProgramSnapshotStateV1::Unsatisfied
+    );
+    assert_eq!(
+        changed.snapshot().placed_pixel_witness(0, occurrence(3)),
+        Some(ProgramPixelV1 { x: 1, y: 9 })
+    );
+    drop(changed);
+    assert_eq!(accepted.revision(), 1);
+    assert_eq!(refreshed.state(), ProgramSnapshotStateV1::Ready);
+    assert_eq!(
+        runtime.update_unknown(4, 1)?.state(),
         ProgramSnapshotStateV1::Stale
     );
     Ok(())

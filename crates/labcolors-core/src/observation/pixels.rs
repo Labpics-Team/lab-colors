@@ -138,6 +138,24 @@ impl<'a> ProgramPixelInputV1<'a> {
         }
     }
 
+    /// Compare only the occupied source samples. Shared pages rule out entire
+    /// ranges; independently supplied pixels are compared byte for byte.
+    pub(crate) fn matches_spans(
+        self,
+        accepted: &CapturedInput,
+        spans: &[std::ops::Range<u32>],
+    ) -> bool {
+        if self.shares_storage(accepted) {
+            return true;
+        }
+        match (self.0, accepted) {
+            (Input::Registered(plane), CapturedInput::Plane(old)) => spans
+                .iter()
+                .all(|span| plane.bytes.matches_span(old, span.clone())),
+            _ => false,
+        }
+    }
+
     pub(crate) fn matches(self, accepted: &CapturedInput) -> bool {
         match (self.0, accepted) {
             (Input::Solid(value), CapturedInput::Solid(previous)) => value == *previous,
@@ -374,12 +392,15 @@ impl PixelCapture {
 
 pub(crate) struct PixelCases {
     pub(crate) capture: Shared<PixelCapture>,
-    pub(crate) share_verified: bool,
+    pub(crate) verified: Option<super::RevisionBoundObservationV1>,
 }
 
 impl SchemaOrderedScenarioSourceV1 for PixelCases {
-    fn pixel_capture(&self) -> Option<(&Shared<PixelCapture>, bool)> {
-        Some((&self.capture, self.share_verified))
+    fn pixel_capture(&self) -> Option<&Shared<PixelCapture>> {
+        Some(&self.capture)
+    }
+    fn verified_observation(&self) -> Option<&super::RevisionBoundObservationV1> {
+        self.verified.as_ref()
     }
     fn scenario_count(&self) -> usize {
         self.capture.index.first.len()
