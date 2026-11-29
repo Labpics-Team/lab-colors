@@ -173,6 +173,9 @@ test("an alias, an identical application and an invisible repeat preserve the se
       [c.reapply(film, page), {}],
       [c.reapply(film, page, {opacity: 0.1}), {}],
       [c.reapply(film, page, {opacity: material}), {fraction: 0.1}],
+      [c.reapply(film, panel), {panel: backdrop}],
+      [c.reapply(film, c.fixed("paper-copy", backdrop).on(page)), {}],
+      [c.reapply(film, c.fixed("clear", "#aa3322").on(page, {opacity: 0})), {}],
       [c.reapply(film, panel, {opacity: 0}), {panel: "#000000"}],
       [c.reapply(film, panel, {opacity: material}), {panel: "#000000", fraction: 0}],
     ]) {
@@ -183,5 +186,16 @@ test("an alias, an identical application and an invisible repeat preserve the se
       assert.deepEqual(frame.values.film, expected.values.film);
       assert.deepEqual(frame.values.copy.rgb, expected.values.film.rgb);
     }
+    const copy = c.reapply(film, panel, {opacity: material});
+    const program = await c.compile({film, copy});
+    programs.push(program);
+    const grid = pixelGrid({width: 2, height: 1});
+    const pixels = grid.surface(new Uint8Array([180,181,181,255,180,181,181,255]));
+    const [first, second] = grid.correspond([grid.points(Int32Array.of(0,0)), grid.points(Int32Array.of(1,0))]);
+    const placed = program.resolve(grid.scene({page: pixels, panel: pixels, fraction: 0.1},
+      [[film, first], [copy, second]]));
+    assert.equal(placed.scope, "observed-pixel-areas");
+    assert.deepEqual(placed.values.film, expected.values.film);
+    assert.deepEqual(placed.values.copy.rgb, expected.values.film.rgb);
   } finally {for (const program of programs) program.dispose();}
 });
