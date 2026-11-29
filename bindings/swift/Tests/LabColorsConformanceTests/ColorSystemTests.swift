@@ -21,16 +21,27 @@ final class ColorSystemTests: XCTestCase {
         let left = try transparent.on(surface: c.surface(name: "page"), opacity: 0)
         let right = try transparent.on(surface: c.surface(name: "rail"), opacity: 0)
         try c.separate(left: left, right: right)
+        try c.separate(left: left, right: right, minimum: 0.25, maximum: 2)
+        try c.separate(left: right, right: left)
         let program = try c.compile(outputs: [left])
-        XCTAssertEqual(try program.resolve(surfaces: reference).state(), "ready")
+        let runtime = try compileProgramWire(bytes: bytes(fixtureV3().mixedPairSeparations), streamId: 1)
+        let baseline = try runtime.updateObserved(revision: 1, scenarioIds: [1], surfaces: Data([255, 255, 255, 0, 0, 0]), surfaceCount: 2)
+        let expected = try XCTUnwrap(baseline.assessmentReport()).cells
+        let ready = try program.resolve(surfaces: reference)
+        XCTAssertEqual(try ready.snapshot().assessmentReport()?.cells, expected)
         let failed = try program.resolve(surfaces: ["page": white, "rail": white])
-        let issue = try XCTUnwrap(failed.violations(application: right).first)
-        guard case let .hardConstraint(id, _, _, _) = issue.detail else {
-            return XCTFail("expected the reference pair diagnostic")
+        let issues = try failed.violations(application: right)
+        XCTAssertFalse(issues.isEmpty)
+        for issue in issues {
+            guard case let .hardConstraint(id, _, _, _) = issue.detail,
+                  let cell = expected.first(where: { $0.constraintId == id }),
+                  case let .visiblePairSeparation(_, _, _, _, _, _, minimum, maximum) = cell.assessment else {
+                return XCTFail("expected the reference pair diagnostic")
+            }
+            let range = try XCTUnwrap(failed.snapshot().pairSeparationRange(constraintId: id))
+            XCTAssertEqual(range.minimum, minimum)
+            XCTAssertEqual(range.maximum, maximum)
         }
-        let range = try XCTUnwrap(failed.snapshot().pairSeparationRange(constraintId: id))
-        XCTAssertEqual(range.minimum, 1, accuracy: 0.01)
-        XCTAssertEqual(range.maximum, 2)
     }
 
     #if canImport(CoreGraphics)

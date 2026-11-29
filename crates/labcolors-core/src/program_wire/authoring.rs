@@ -107,8 +107,15 @@ pub struct AuthoredColorOptions {
     /// Ключ — индекс применения, значение — идентификатор входа у автора.
     /// Поле `Use::opacity` задаёт исходную физическую долю этого входа.
     pub opacity_ports: HashMap<usize, usize>,
-    /// Пары применений, сохраняющие нижнюю границу различия в исходной композиции.
-    pub reference_separations: Vec<[usize; 2]>,
+    pub(crate) reference_separations: Vec<(usize, [usize; 2])>,
+}
+
+impl AuthoredColorOptions {
+    /// Добавляет пару вслед за уже объявленными связями этого графа.
+    pub fn separate_from_reference(&mut self, graph: &AuthoredColorGraph, members: [usize; 2]) {
+        self.reference_separations
+            .push((graph.relations.len(), members));
+    }
 }
 
 /// Node indices refer to the author's declaration; slots belong to these bytes.

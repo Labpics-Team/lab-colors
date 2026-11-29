@@ -91,11 +91,9 @@ pub fn separate_reference_colors(
     if system.reference.is_none() {
         return Err(LabColorsError::new("color_invalid_definition", "separate"));
     }
-    system
-        .edit("separate")?
-        .options
-        .reference_separations
-        .push(members);
+    let mut declaration = system.edit("separate")?;
+    let Declaration { graph, options, .. } = &mut *declaration;
+    options.separate_from_reference(graph, members);
     Ok(())
 }
 

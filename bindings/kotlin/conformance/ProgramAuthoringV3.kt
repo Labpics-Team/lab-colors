@@ -284,7 +284,6 @@ private fun verifyRasterReference() {
 
 /** The same external consumer checks run against installed Android and JVM packages. */
 private fun verifyLocalColorApplications() {
-    verifyReferencePairSeparation()
     verifyManagedMaterialOpacities()
     verifyHalfOpaqueRolePreference()
     verifyExplicitToneRoleReport()
@@ -325,7 +324,7 @@ private fun verifyLocalColorApplications() {
     }
 }
 
-private fun verifyReferencePairSeparation() {
+private fun verifyReferencePairSeparation(wire: ByteArray) {
     val white = ProgramRgb8(255u, 255u, 255u)
     val black = ProgramRgb8(0u, 0u, 0u)
     val reference = mapOf("page" to white, "rail" to black)
@@ -334,13 +333,27 @@ private fun verifyReferencePairSeparation() {
         val left = transparent.on(c.surface("page"), opacity = 0.0)
         val right = transparent.on(c.surface("rail"), opacity = 0.0)
         c.separate(left, right)
+        c.separate(left, right, minimum = 0.25, maximum = 2.0)
+        c.separate(right, left)
         c.compile(listOf(left)).use { program ->
-            program.resolve(reference).use { check(it.state() == "ready") }
+            val expected = compileProgramWire(wire, 1u).use { runtime ->
+                runtime.updateObserved(1uL, listOf(1u), rgb(255, 255, 255, 0, 0, 0), 2u).use {
+                    requireNotNull(it.assessmentReport()).cells
+                }
+            }
+            program.resolve(reference).use { ready ->
+                ready.snapshot().use { check(requireNotNull(it.assessmentReport()).cells == expected) }
+            }
             program.resolve(mapOf("page" to white, "rail" to white)).use { failed ->
-                val issue = failed.violations(right).single().detail as ProgramDiagnostic.HardConstraint
                 failed.snapshot().use { snapshot ->
-                    val range = requireNotNull(snapshot.pairSeparationRange(issue.constraintId))
-                    check(range.minimum in 0.99..1.01 && range.maximum == 2.0)
+                    val issues = failed.violations(right)
+                    check(issues.isNotEmpty())
+                    for (violation in issues) {
+                        val id = (violation.detail as ProgramDiagnostic.HardConstraint).constraintId
+                        val pair = expected.single { it.constraintId == id }.assessment as ProgramConstraintAssessment.VisiblePairSeparation
+                        val range = requireNotNull(snapshot.pairSeparationRange(id))
+                        check(range.minimum == pair.minimum && range.maximum == pair.maximum)
+                    }
                 }
             }
         }
@@ -535,6 +548,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
         }
     }
     verifyLocalColorApplications()
+    verifyReferencePairSeparation(requireNotNull(fixtures["mixedPairSeparations"]).wireBytes())
     verifyRasterReference()
     verifyPublishedV03AuthoringAbi()
     verifyAuthoredComposition()

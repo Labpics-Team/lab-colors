@@ -153,21 +153,52 @@ fn reference_separation_survives_native_authoring_and_reports_its_bound() -> Tes
     assert!(matches!(separate_reference_colors(other, a, b),
         Err(LabColorsError::Refused { code, .. }) if code == "color_invalid_definition"));
     separate_reference_colors(c.clone(), left.clone(), right.clone())?;
+    c.separate(left.clone(), right.clone(), 0.25, 2.0)?;
+    separate_reference_colors(c.clone(), right.clone(), left.clone())?;
     let program = c.compile(vec![left])?;
-    assert_eq!(program.resolve(reference.clone())?.state(), "ready");
+    let first = program.resolve(reference.clone())?;
+    let report = first
+        .snapshot()
+        .assessment_report()?
+        .ok_or("missing reference report")?;
+    let mut bounds = Vec::new();
+    for cell in report.cells {
+        let ProgramConstraintAssessment::VisiblePairSeparation {
+            minimum, maximum, ..
+        } = cell.assessment
+        else {
+            return Err("expected a visible pair".into());
+        };
+        bounds.push((cell.constraint_id, minimum, maximum));
+    }
+    assert_eq!(bounds.len(), 3);
+    assert!((0.99..=1.01).contains(&bounds[0].1));
+    assert_eq!(
+        bounds,
+        [
+            (16, bounds[0].1, 2.0),
+            (17, 0.25, 2.0),
+            (18, bounds[0].1, 2.0)
+        ]
+    );
     let failed = program.resolve(context(255, 255))?;
     let problems = failed.violations(Some(right))?;
-    assert_eq!(problems.len(), 1);
-    let ProgramDiagnostic::HardConstraint { constraint_id, .. } = problems[0].detail else {
-        return Err("expected the reference pair diagnostic".into());
-    };
+    assert!(!problems.is_empty());
     assert_eq!(program.resolve(reference)?.state(), "ready");
-    let range = failed
-        .snapshot()
-        .pair_separation_range(constraint_id)
-        .ok_or("missing pair range")?;
-    assert!((0.99..=1.01).contains(&range.minimum));
-    assert_eq!(range.maximum, 2.0);
+    for problem in problems {
+        let ProgramDiagnostic::HardConstraint { constraint_id, .. } = problem.detail else {
+            return Err("expected the reference pair diagnostic".into());
+        };
+        let (_, minimum, maximum) = bounds
+            .iter()
+            .find(|b| b.0 == constraint_id)
+            .ok_or("unknown constraint")?;
+        let range = failed
+            .snapshot()
+            .pair_separation_range(constraint_id)
+            .ok_or("missing pair range")?;
+        assert_eq!((range.minimum, range.maximum), (*minimum, *maximum));
+    }
     assert!(failed.snapshot().pair_separation_range(u32::MAX).is_none());
     Ok(())
 }

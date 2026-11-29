@@ -40,6 +40,26 @@ def encode(sections):
     return b"LCPW" + struct.pack("<HI", 3, 10 + len(payload)) + payload
 
 
+def mixed_pair_program():
+    sections = [[] for _ in range(14)]
+    sections[0].append(u32(6) + bytes([0, 0, 0]))
+    sections[3].append(struct.pack("<HII", 7, 0, 2) + u32(1) + bytes([255] * 3)
+                       + u32(9) + bytes([0] * 3))
+    for port, surface, target, paint, occurrence, alpha, material in [
+        (1, 2, 3, 4, 5, 7, 8), (9, 10, 11, 12, 13, 14, 15),
+    ]:
+        sections[1].append(struct.pack("<IBI", target, 1, 6))
+        sections[4].append(u32(port))
+        sections[5].append(struct.pack("<Id", alpha, 0.0))
+        sections[6].extend([struct.pack("<IBI", paint, 1, target), struct.pack("<IBII", material, 2, paint, alpha)])
+        sections[7].append(struct.pack("<IBI", surface, 1, port))
+        sections[8].append(struct.pack("<IIIddB", occurrence, material, surface, 0.0, 0.0, 0))
+    sections[11] = [struct.pack("<IBII", 16, 15, 5, 13), struct.pack("<IBIIdd", 17, 14, 5, 13, 0.25, 2),
+                    struct.pack("<IBII", 18, 15, 13, 5)]
+    sections[13].append(struct.pack("<II", 19, 8))
+    return encode(sections)
+
+
 def composition(targets, reference=None, materials=()):
     sections = [[] for _ in range(14)]
     tag = 5 if reference is None else 6
@@ -95,6 +115,7 @@ if __name__ == "__main__":
     fixture["visiblePairSeparation"] = encode(pair).hex()
     pair[11] = [struct.pack("<IBII", 0x01020304, 15, 0x10203040, 0xFFFFFFFF)]
     fixture["referencePairSeparation"] = encode(pair).hex()
+    fixture["mixedPairSeparations"] = mixed_pair_program().hex()
     fixture["backdropTone"] = tone_program(bytes([2]) + u32(2) + struct.pack("<dddd", 0, 1, 1, 0)).hex()
     # Three mixed knots: 0 -> white, red -> gray 34, white -> 0.
     knots = (u32(3) + struct.pack("<Bd3B", 2, 0, 255, 255, 255)

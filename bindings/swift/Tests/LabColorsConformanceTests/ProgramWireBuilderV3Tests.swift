@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 import LabColors
 
-private struct AuthoringV3Fixture: Decodable {
+struct AuthoringV3Fixture: Decodable {
     let schemaVersion: Int
     let computedBox: String
     let computedGray: String
@@ -23,6 +23,7 @@ private struct AuthoringV3Fixture: Decodable {
     let composeReferenceEmpty: String
     let visiblePairSeparation: String
     let referencePairSeparation: String
+    let mixedPairSeparations: String
 }
 
 private final class RejectingFieldHost: ProgramUpdateHost, @unchecked Sendable {
@@ -43,14 +44,14 @@ private final class RejectingFieldHost: ProgramUpdateHost, @unchecked Sendable {
     }
 }
 
-final class ProgramWireBuilderV3Tests: XCTestCase {
-    private func fixtureV3() throws -> AuthoringV3Fixture {
-        let url = try XCTUnwrap(Bundle.module.url(forResource: "program-authoring-v3", withExtension: "json", subdirectory: "Fixtures"))
-        let result = try JSONDecoder().decode(AuthoringV3Fixture.self, from: Data(contentsOf: url))
-        XCTAssertEqual(result.schemaVersion, 1)
-        return result
-    }
+func fixtureV3() throws -> AuthoringV3Fixture {
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "program-authoring-v3", withExtension: "json", subdirectory: "Fixtures"))
+    let result = try JSONDecoder().decode(AuthoringV3Fixture.self, from: Data(contentsOf: url))
+    XCTAssertEqual(result.schemaVersion, 1)
+    return result
+}
 
+final class ProgramWireBuilderV3Tests: XCTestCase {
     private func graph(_ builder: ProgramWireBuilderV3, contrast: Bool = true) throws -> ProgramWireBuilderV3 {
         try builder.surfaceInputPort(31).solidPaint(41, target: 21).inputSurface(51, input: 31)
             .pointOccurrence(61, paint: 41, surface: 51)

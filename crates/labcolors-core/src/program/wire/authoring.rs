@@ -28,6 +28,19 @@ impl Relation<'_> {
     }
 }
 
+impl<'a> From<&'a AuthoredColorRelation> for Relation<'a> {
+    fn from(relation: &'a AuthoredColorRelation) -> Self {
+        match relation {
+            AuthoredColorRelation::Separate {
+                members,
+                minimum,
+                maximum,
+            } => Self::Separate(members, Some([*minimum, *maximum])),
+            AuthoredColorRelation::Hierarchy(members) => Self::Hierarchy(members),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Addresses {
     surface: Option<u32>,
@@ -152,24 +165,16 @@ impl AuthoredColorGraph {
         }) {
             return Err(Error::Compile);
         }
-        let relations: Vec<_> = self
-            .relations
-            .iter()
-            .map(|relation| match relation {
-                AuthoredColorRelation::Separate {
-                    members,
-                    minimum,
-                    maximum,
-                } => Relation::Separate(members, Some([*minimum, *maximum])),
-                AuthoredColorRelation::Hierarchy(members) => Relation::Hierarchy(members),
-            })
-            .chain(
-                options
-                    .into_iter()
-                    .flat_map(|o| &o.reference_separations)
-                    .map(|members| Relation::Separate(members, None)),
-            )
-            .collect();
+        let reference_pairs = options.map_or(&[][..], |o| o.reference_separations.as_slice());
+        let mut relations = Vec::with_capacity(self.relations.len() + reference_pairs.len());
+        let mut start = 0;
+        for (position, members) in reference_pairs {
+            let preceding = self.relations.get(start..*position).ok_or(Error::Compile)?;
+            relations.extend(preceding.iter().map(Relation::from));
+            relations.push(Relation::Separate(members, None));
+            start = *position;
+        }
+        relations.extend(self.relations[start..].iter().map(Relation::from));
         let reachable = self.reachable(outputs, shared_paints, &relations)?;
         let mut next_id = 0u32;
         let mut id = || {
