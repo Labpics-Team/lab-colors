@@ -129,6 +129,10 @@ impl CompiledCoreProgramV1 {
     pub(crate) fn shared_emission_relations(&self) -> Result<Vec<(u32, u32, u32)>, Error> {
         let epoch = &self.owner_generation;
         let mut pairs = Vec::new();
+        if !epoch.constraints.iter().any(|constraint| matches!(&constraint.body,
+            CompiledProgramConstraintBodyV1::VisibleRelation { invocation: CompiledCoreRelationInvocationV1::PairSeparation(bounds), .. } if bounds.minimum() == 0.)) {
+            return Ok(pairs);
+        }
         let mut workspace = epoch
             .graph
             .new_workspace()

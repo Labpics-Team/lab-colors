@@ -60,7 +60,7 @@ fn renderer_coverage_keeps_one_material_and_reports_both_device_sites()
         placements
             .iter()
             .find_map(|&(id, index)| (index == node).then_some(id))
-            .unwrap()
+            .expect("the authored example exports this use")
     };
     let grid = Arc::new(ProgramPixelGridV1::new(-1, 9, 4, 1)?);
     let title = grid.mask(&[1, 0, 0, 0])?;

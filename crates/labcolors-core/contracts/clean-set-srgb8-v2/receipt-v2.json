@@ -300,18 +300,18 @@
       "sha256": "121993112f7126bf2464e40a982e7dba8ffd24be8141e1a91c514cd56d25d390"
     },
     {
-      "bytes": 13544,
+      "bytes": 13833,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/placement.rs",
       "role": "program_placed_occurrences_source",
-      "sha256": "50dafa2dda5ae40bc4a0ed08fdcfa187f59df413802df38ab8c3548474f701f7"
+      "sha256": "424e25edaf4777a1cdba8cc47680f65e6e895bc7e5807986674faf858089bacf"
     },
     {
-      "bytes": 18669,
+      "bytes": 18728,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_wire/located_pixels.rs",
       "role": "program_placed_pixels_source",
-      "sha256": "4aa8a1dd1eab43b70150ae4363b1df96cd2356cff3bafb002ff76fb97d724b77"
+      "sha256": "7c9c244e91a435f5b2276441e2c75290bf1876c09f5d1d0cb312a98a98baf264"
     },
     {
       "bytes": 8930,

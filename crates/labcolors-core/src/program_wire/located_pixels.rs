@@ -199,7 +199,10 @@ struct Cases<'a> {
 }
 impl SchemaOrderedScenarioSourceV1 for Cases<'_> {
     fn scenario_count(&self) -> usize {
-        self.coverage.segments.last().unwrap().end as usize
+        self.coverage
+            .segments
+            .last()
+            .map_or(0, |segment| segment.end as usize)
     }
     fn scenario_id(&self, row: usize) -> ScenarioId {
         ScenarioId::new(row as u32 + 1)
