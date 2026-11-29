@@ -205,6 +205,51 @@ impl SchemaOrderedScenarioSourceV1 for PixelCases<'_> {
 }
 
 impl ProgramSessionV1 {
+    /// Принимает транспорт SDK: RGB-точки в порядке схемы и последовательные
+    /// RGBA8-изображения для перечисленных по возрастанию номеров входов.
+    pub fn prepare_packed_observed_pixels(
+        &mut self,
+        revision: u64,
+        grid: &ProgramPixelGridV1,
+        solids: &[u8],
+        plane_slots: &[u32],
+        rgba: &[u8],
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        let invalid = ProgramRuntimeErrorV1::Update;
+        let expected_inputs = self.owner.surface_input_port_count();
+        let plane_bytes = (grid.region.pixel_count() as usize)
+            .checked_mul(4)
+            .ok_or(invalid)?;
+        if expected_inputs.checked_mul(3) != Some(solids.len())
+            || plane_slots.is_empty()
+            || plane_slots.len().checked_mul(plane_bytes) != Some(rgba.len())
+        {
+            return Err(invalid);
+        }
+        let mut inputs = Vec::new();
+        inputs
+            .try_reserve_exact(expected_inputs)
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        let mut planes = plane_slots
+            .iter()
+            .copied()
+            .zip(rgba.chunks_exact(plane_bytes))
+            .peekable();
+        for (index, color) in solids.chunks_exact(3).enumerate() {
+            inputs.push(
+                if let Some((_, bytes)) = planes.next_if(|(slot, _)| *slot as usize == index) {
+                    grid.rgba8(bytes)?
+                } else {
+                    ProgramPixelInputV1::solid(Srgb8::new([color[0], color[1], color[2]]))
+                },
+            );
+        }
+        if planes.next().is_some() {
+            return Err(invalid);
+        }
+        self.prepare_observed_pixels(revision, grid, &inputs)
+    }
+
     /// Все плоскости опрашиваются в одном пикселе. Одинаковые кортежи
     /// имеют один физический case и первое реально встреченное место.
     pub fn prepare_observed_pixels(

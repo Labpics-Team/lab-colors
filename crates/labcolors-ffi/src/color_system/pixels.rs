@@ -60,6 +60,24 @@ pub struct ColorObservedPixelRegion {
     pub height: u32,
 }
 
+impl From<core::ProgramObservedPixelRegionV1> for ColorObservedPixelRegion {
+    fn from(region: core::ProgramObservedPixelRegionV1) -> Self {
+        Self {
+            origin: region.origin().into(),
+            width: region.width(),
+            height: region.height(),
+        }
+    }
+}
+
+impl ColorObservedPixelRegion {
+    pub(crate) fn grid(
+        self,
+    ) -> std::result::Result<core::ProgramPixelGridV1, core::ProgramRuntimeErrorV1> {
+        core::ProgramPixelGridV1::new(self.origin.x, self.origin.y, self.width, self.height)
+    }
+}
+
 #[derive(uniffi::Record)]
 pub struct ColorPixelViolation {
     pub violation: ColorViolation,
@@ -70,14 +88,7 @@ pub struct ColorPixelViolation {
 #[uniffi::export]
 impl ColorFrame {
     pub fn observed_pixel_region(&self) -> Option<ColorObservedPixelRegion> {
-        self.snapshot
-            .inner
-            .observed_pixel_region()
-            .map(|region| ColorObservedPixelRegion {
-                origin: region.origin().into(),
-                width: region.width(),
-                height: region.height(),
-            })
+        self.snapshot.observed_pixel_region()
     }
 
     #[uniffi::method(default(application = None))]

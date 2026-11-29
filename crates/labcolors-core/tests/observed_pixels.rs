@@ -5,7 +5,7 @@ use labcolors_core::program_wire::{
     ProgramSessionV1, ProgramSnapshotStateV1, compile_program_wire,
 };
 
-fn checker_program(adaptive: bool) -> ProgramSessionV1 {
+fn checker_program(adaptive: bool) -> Result<ProgramSessionV1, ProgramRuntimeErrorV1> {
     let node = |name: &str| AuthoredColorNode::Input {
         name: name.into(),
         reference: None,
@@ -37,10 +37,7 @@ fn checker_program(adaptive: bool) -> ProgramSessionV1 {
             maximum: 2.0,
         }],
     };
-    compile_program_wire(&graph.encode(&[1, 3], false).unwrap().bytes)
-        .unwrap()
-        .instantiate(1)
-        .unwrap()
+    compile_program_wire(&graph.encode(&[1, 3], false)?.bytes)?.instantiate(1)
 }
 
 fn rgba(bytes: &[u8]) -> Vec<u8> {
@@ -48,21 +45,21 @@ fn rgba(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn coordinate_follows_the_physical_tuple_after_canonical_sort_and_repeated_pixels() {
-    let mut session = checker_program(false);
-    let grid = ProgramPixelGridV1::new(-3, 17, 2, 2).unwrap();
+fn coordinate_follows_the_physical_tuple_after_canonical_sort_and_repeated_pixels()
+-> Result<(), ProgramRuntimeErrorV1> {
+    let mut session = checker_program(false)?;
+    let grid = ProgramPixelGridV1::new(-3, 17, 2, 2)?;
     let a = rgba(&[0, 255, 255, 0]);
     let b = rgba(&[255, 0, 0, 255]);
-    let left = grid.rgba8(&a).unwrap();
-    let right = grid.rgba8(&b).unwrap();
+    let left = grid.rgba8(&a)?;
+    let right = grid.rgba8(&b)?;
     let first = session
-        .prepare_observed_pixels(1, &grid, &[left, right])
-        .unwrap()
+        .prepare_observed_pixels(1, &grid, &[left, right])?
         .commit();
     assert_eq!(first.state(), ProgramSnapshotStateV1::Ready);
     assert_eq!(first.observed_pixel_region(), Some(grid.region()));
 
-    // All sixteen masks include repeated tuples and swaps of the first representative.
+    // The fifteen nonempty masks include repeated tuples and changes to the first representative.
     for mask in 1..16 {
         let values: Vec<_> = [255, 0, 0, 255]
             .into_iter()
@@ -70,9 +67,7 @@ fn coordinate_follows_the_physical_tuple_after_canonical_sort_and_repeated_pixel
             .map(|(i, v)| if mask & (1 << i) == 0 { v } else { 255 - v })
             .collect();
         let changed = rgba(&values);
-        let frame = session
-            .prepare_observed_pixels(2, &grid, &[left, grid.rgba8(&changed).unwrap()])
-            .unwrap();
+        let frame = session.prepare_observed_pixels(2, &grid, &[left, grid.rgba8(&changed)?])?;
         assert_eq!(
             frame.snapshot().state(),
             ProgramSnapshotStateV1::Unsatisfied
@@ -81,13 +76,16 @@ fn coordinate_follows_the_physical_tuple_after_canonical_sort_and_repeated_pixel
         for i in 0..frame
             .snapshot()
             .diagnostics()
-            .unwrap()
+            .expect("conflict has diagnostics")
             .witness()
-            .unwrap()
+            .expect("a fixed rejected tuple has a witness")
             .violations()
             .len()
         {
-            let witness = frame.snapshot().observed_pixel_witness(i).unwrap();
+            let witness = frame
+                .snapshot()
+                .observed_pixel_witness(i)
+                .expect("every failed visible pair has an observed place");
             let ordinal = ((witness.y - 17) * 2 + witness.x + 3) as usize;
             assert_ne!(mask & (1 << ordinal), 0);
             let gray = a[4 * ordinal];
@@ -96,7 +94,7 @@ fn coordinate_follows_the_physical_tuple_after_canonical_sort_and_repeated_pixel
                 ordinal,
                 (0..4)
                     .find(|&at| a[at * 4] == gray && values[at] == gray)
-                    .unwrap()
+                    .expect("the reported equal pair occurs in the supplied images")
             );
             reported.push(gray);
         }
@@ -118,24 +116,25 @@ fn coordinate_follows_the_physical_tuple_after_canonical_sort_and_repeated_pixel
     }
 
     let restored = session
-        .prepare_observed_pixels(2, &grid, &[left, right])
-        .unwrap()
+        .prepare_observed_pixels(2, &grid, &[left, right])?
         .commit();
     assert_eq!(restored.state(), ProgramSnapshotStateV1::Ready);
-    let stale = session.update_unknown(3, 1).unwrap();
+    let stale = session.update_unknown(3, 1)?;
     assert_eq!(stale.observed_pixel_region(), None);
     assert_eq!(first.observed_pixel_region(), Some(grid.region()));
+    Ok(())
 }
 
 #[test]
-fn registration_alpha_shape_and_bounds_are_admitted_before_the_session_changes() {
-    let mut session = checker_program(false);
-    let grid = ProgramPixelGridV1::new(0, 0, 2, 2).unwrap();
-    let other = ProgramPixelGridV1::new(0, 0, 2, 2).unwrap();
+fn registration_alpha_shape_and_bounds_are_admitted_before_the_session_changes()
+-> Result<(), ProgramRuntimeErrorV1> {
+    let mut session = checker_program(false)?;
+    let grid = ProgramPixelGridV1::new(0, 0, 2, 2)?;
+    let other = ProgramPixelGridV1::new(0, 0, 2, 2)?;
     let pixels = rgba(&[0; 4]);
-    let plane = grid.rgba8(&pixels).unwrap();
+    let plane = grid.rgba8(&pixels)?;
     assert!(matches!(
-        session.prepare_observed_pixels(1, &grid, &[plane, other.rgba8(&pixels).unwrap()]),
+        session.prepare_observed_pixels(1, &grid, &[plane, other.rgba8(&pixels)?]),
         Err(ProgramRuntimeErrorV1::FieldCorrelationRequired)
     ));
     assert!(matches!(
@@ -149,28 +148,28 @@ fn registration_alpha_shape_and_bounds_are_admitted_before_the_session_changes()
     assert!(ProgramPixelGridV1::new(0, 0, 0, 1).is_err());
     let solid = ProgramPixelInputV1::solid(Srgb8::new([255; 3]));
     let frame = session
-        .prepare_observed_pixels(1, &grid, &[plane, solid])
-        .unwrap()
+        .prepare_observed_pixels(1, &grid, &[plane, solid])?
         .commit();
     assert_eq!(frame.state(), ProgramSnapshotStateV1::Ready);
+    Ok(())
 }
 
 #[test]
-fn actual_coincidences_admit_an_adapted_paint_impossible_across_all_marginal_pairs() {
-    let mut session = checker_program(true);
-    let grid = ProgramPixelGridV1::new(0, 0, 2, 2).unwrap();
+fn actual_coincidences_admit_an_adapted_paint_impossible_across_all_marginal_pairs()
+-> Result<(), ProgramRuntimeErrorV1> {
+    let mut session = checker_program(true)?;
+    let grid = ProgramPixelGridV1::new(0, 0, 2, 2)?;
     let left = rgba(&[0, 255, 255, 0]);
     let right = rgba(&[255, 0, 0, 255]);
     let frame = session
-        .prepare_observed_pixels(
-            1,
-            &grid,
-            &[grid.rgba8(&left).unwrap(), grid.rgba8(&right).unwrap()],
-        )
-        .unwrap()
+        .prepare_observed_pixels(1, &grid, &[grid.rgba8(&left)?, grid.rgba8(&right)?])?
         .commit();
     assert_eq!(frame.state(), ProgramSnapshotStateV1::Ready);
-    let paint = frame.outputs().iter().find(|p| p.opacity() == 0.5).unwrap();
+    let paint = frame
+        .outputs()
+        .iter()
+        .find(|p| p.opacity() == 0.5)
+        .expect("declared semi-transparent paint");
     let [gray, green, blue] = paint.source().bytes();
     assert_eq!([gray; 2], [green, blue]);
     assert_ne!(gray, 128);
@@ -194,12 +193,9 @@ fn actual_coincidences_admit_an_adapted_paint_impossible_across_all_marginal_pai
         .prepare_observed_pixels(
             2,
             &grid,
-            &[
-                grid.rgba8(&marginal_left).unwrap(),
-                grid.rgba8(&marginal_right).unwrap(),
-            ],
-        )
-        .unwrap()
+            &[grid.rgba8(&marginal_left)?, grid.rgba8(&marginal_right)?],
+        )?
         .commit();
     assert_eq!(crossed.state(), ProgramSnapshotStateV1::Unsatisfied);
+    Ok(())
 }

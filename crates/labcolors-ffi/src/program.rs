@@ -438,6 +438,48 @@ impl ProgramRuntime {
             .map_err(|e| runtime_error(e, operation))
     }
 
+    /// Одна общая зарегистрированная область и построчные RGBA8-плоскости в порядке plane_slots.
+    pub fn update_observed_pixels(
+        &self,
+        revision: u64,
+        region: crate::ColorObservedPixelRegion,
+        solids: Vec<u8>,
+        plane_slots: Vec<u32>,
+        rgba: Vec<u8>,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        let operation = "updateObservedPixels";
+        let mut inner = enter(&self.inner, operation, "program_busy")?;
+        let grid = region
+            .grid()
+            .map_err(|error| runtime_error(error, operation))?;
+        let proposal = inner
+            .prepare_packed_observed_pixels(revision, &grid, &solids, &plane_slots, &rgba)
+            .map_err(|error| runtime_error(error, operation))?;
+        Ok(Arc::new(ProgramSnapshot {
+            inner: proposal.commit(),
+        }))
+    }
+
+    pub fn update_observed_pixels_with(
+        &self,
+        revision: u64,
+        region: crate::ColorObservedPixelRegion,
+        solids: Vec<u8>,
+        plane_slots: Vec<u32>,
+        rgba: Vec<u8>,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
+        let operation = "updateObservedPixelsWith";
+        let mut inner = enter(&self.inner, operation, "program_busy")?;
+        let grid = region
+            .grid()
+            .map_err(|error| runtime_error(error, operation))?;
+        let proposal = inner
+            .prepare_packed_observed_pixels(revision, &grid, &solids, &plane_slots, &rgba)
+            .map_err(|error| runtime_error(error, operation))?;
+        commit_with_host(proposal, accept, operation)
+    }
+
     /// Поиск, final recheck и создание owned-снимка завершаются до callback.
     /// true принимает уже подготовленный переход; false сохраняет прежний.
     /// Host удерживает нужный ему снимок из callback. Примитивный bool проходит
@@ -518,6 +560,16 @@ fn copy_snapshot_outputs(snapshot: &core::ProgramSnapshotV1) -> Result<Vec<f64>,
 
 #[uniffi::export]
 impl ProgramSnapshot {
+    pub fn observed_pixel_region(&self) -> Option<crate::ColorObservedPixelRegion> {
+        self.inner.observed_pixel_region().map(Into::into)
+    }
+
+    pub fn observed_pixel_witness(&self, violation: u32) -> Option<crate::ColorDevicePixel> {
+        self.inner
+            .observed_pixel_witness(violation as usize)
+            .map(Into::into)
+    }
+
     /// Per-input assessments in schema order.
     pub fn field_assessments(
         &self,
