@@ -34,6 +34,19 @@ impl VisibleSeparationBoundsV1 {
         })
     }
 
+    pub(crate) fn at_least_reference(left: Srgb8, right: Srgb8, radii: [u8; 2]) -> Self {
+        let unbounded = Self {
+            minimum_bits: 0,
+            maximum_bits: 2.0_f64.to_bits(),
+        };
+        let reference =
+            ProgramVisibleSeparationMeasurementV1::between(left, right, radii, unbounded);
+        Self {
+            minimum_bits: reference.distance_bounds()[0].to_bits(),
+            ..unbounded
+        }
+    }
+
     fn contains(self, [lower, upper]: [f64; 2]) -> bool {
         lower >= self.minimum() && upper <= self.maximum()
     }

@@ -96,6 +96,28 @@ fn pair_separation_wire_rejects_invalid_members_bounds_modes_and_versions() -> R
 }
 
 #[test]
+fn reference_pair_wire_requires_an_authored_reference_and_two_distinct_members()
+-> Result<(), String> {
+    for (right, hard) in [(9, true), (8, true), (9, false)] {
+        let mut builder = declaration(0.0, 2.0, true);
+        builder.source_over_occurrence(9, 3, 7, 64.0, 0.2, 1);
+        let section = builder.constraint_section(hard);
+        push_u32(section, 12);
+        section.push(KIND_REFERENCE_PAIR_SEPARATION);
+        push_u32(section, 8);
+        push_u32(section, right);
+        let encoded = wire(builder, &[2])?;
+        let result = compile_program_wire(&encoded);
+        if right != 8 && hard {
+            assert!(matches!(result, Err(ProgramRuntimeErrorV1::Compile)));
+        } else {
+            assert!(matches!(result, Err(ProgramRuntimeErrorV1::Wire)));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn separation_is_v3_only_and_both_bounds_change_content_identity() -> Result<(), String> {
     let make = |minimum, maximum| -> Result<_, String> {
         compile_program_wire(&wire(declaration(minimum, maximum, true), &[2])?)

@@ -1968,7 +1968,7 @@ impl DraftV1 {
         &mut self,
         id: ConstraintIdV1,
         relation: DirectedRelationV1<OccurrenceId>,
-        bounds: VisibleSeparationBoundsV1,
+        bounds: Option<VisibleSeparationBoundsV1>,
     ) {
         self.inner.push_hard_constraint(
             crate::program_session::ConstraintInvocation::pair_separation(

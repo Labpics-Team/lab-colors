@@ -136,9 +136,20 @@ pub struct ProgramAttemptWitnessV1 {
     pub(crate) case_scenario_ids: Vec<Vec<u32>>,
     pub(crate) targets: Vec<ProgramAttemptTargetV1>,
     pub(crate) violations: Vec<ProgramDiagnosticV1>,
+    pub(crate) pair_separations: Vec<(u32, [f64; 2])>,
 }
 
 impl ProgramAttemptWitnessV1 {
+    /// Compiled visible-pair range in this witness, including bounds inferred from the authored material.
+    #[must_use]
+    pub fn pair_separation_range(&self, constraint_id: u32) -> Option<[f64; 2]> {
+        let index = self
+            .pair_separations
+            .binary_search_by_key(&constraint_id, |entry| entry.0)
+            .ok()?;
+        Some(self.pair_separations[index].1)
+    }
+
     /// Каждый внутренний массив — исходные scenario IDs одного canonical case.
     #[must_use]
     pub fn case_scenario_ids(&self) -> &[Vec<u32>] {
@@ -196,6 +207,7 @@ impl ProgramDiagnosticsV1 {
                     case_scenario_ids,
                     targets: copy_slice(&source.targets)?,
                     violations: copy_slice(&source.violations)?,
+                    pair_separations: copy_slice(&source.pair_separations)?,
                 })
             })
             .transpose()?;

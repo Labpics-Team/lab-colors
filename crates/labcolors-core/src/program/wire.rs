@@ -743,6 +743,7 @@ const KIND_VISIBLE_SEPARATION: u8 = 11;
 const KIND_NOMINAL_SRGB8_VISIBLE: u8 = 12;
 const KIND_TONAL_HIERARCHY: u8 = 13;
 const KIND_VISIBLE_PAIR_SEPARATION: u8 = 14;
+const KIND_REFERENCE_PAIR_SEPARATION: u8 = 15;
 
 fn decode_constraint(
     reader: &mut WireReader<'_>,
@@ -755,14 +756,22 @@ fn decode_constraint(
     let kind = reader.read_u8()?;
     let hard = matches!(mode, ConstraintModeV1::Hard);
     match kind {
-        KIND_VISIBLE_PAIR_SEPARATION if hard && version == PROGRAM_WIRE_VERSION_V3 => {
+        KIND_VISIBLE_PAIR_SEPARATION | KIND_REFERENCE_PAIR_SEPARATION
+            if hard && version == PROGRAM_WIRE_VERSION_V3 =>
+        {
             let left = crate::appearance::OccurrenceId::new(reader.read_u32()?);
             let right = crate::appearance::OccurrenceId::new(reader.read_u32()?);
-            let bounds = crate::constraints::VisibleSeparationBoundsV1::new(
-                reader.read_f64_bits()?,
-                reader.read_f64_bits()?,
-            )
-            .ok_or_else(|| reader.declaration_error(entry_offset))?;
+            let bounds = if kind == KIND_VISIBLE_PAIR_SEPARATION {
+                Some(
+                    crate::constraints::VisibleSeparationBoundsV1::new(
+                        reader.read_f64_bits()?,
+                        reader.read_f64_bits()?,
+                    )
+                    .ok_or_else(|| reader.declaration_error(entry_offset))?,
+                )
+            } else {
+                None
+            };
             let mut peer = Vec::new();
             peer.try_reserve_exact(1).map_err(|_| {
                 ProgramWireErrorV1::AssignmentResourceExhausted {
