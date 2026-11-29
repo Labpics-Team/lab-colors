@@ -77,17 +77,21 @@ impl ColorPixelPlane {
     #[wasm_bindgen(js_name = patchRgba8)]
     pub fn patch_rgba8(
         &self,
-        x: i32,
-        y: i32,
-        width: u32,
-        height: u32,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
         rgba: &Uint8Array,
     ) -> Result<ColorPixelPlane, JsValue> {
         let op = ProgramOperation::UpdateObservedPixels;
+        let (left, top, w, h) = (x as i32, y as i32, width as u32, height as u32);
+        if [f64::from(left), f64::from(top), f64::from(w), f64::from(h)] != [x, y, width, height] {
+            return Err(to_program_js_error(ProgramRuntimeErrorV1::Update, op));
+        }
         let bytes = copy_input(rgba.length(), op, |dst| rgba.copy_to(dst))?;
         let plane = self
             .plane
-            .patch_rgba8(x, y, width, height, &bytes)
+            .patch_rgba8(left, top, w, h, &bytes)
             .map_err(|e| to_program_js_error(e, op))?;
         Ok(Self { plane })
     }

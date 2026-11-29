@@ -1,8 +1,6 @@
 //! Индекс реально совмещённых кортежей. Локальная страница хранит первый
 //! адрес каждого своего кортежа; общий индекс указывает первый адрес во всей сетке.
-use super::{
-    CapturedInput, PAGE_PIXELS, PixelCapture, PixelRect, PixelTuple, ProgramRuntimeErrorV1,
-};
+use super::{CapturedInput, PAGE_PIXELS, PixelCapture, PixelTuple, ProgramRuntimeErrorV1};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -154,50 +152,49 @@ impl TupleIndex {
         Ok(ordered)
     }
 
-    pub(super) fn patch(
-        previous: &PixelCapture,
-        inputs: &[CapturedInput],
-        rectangles: &[PixelRect],
-    ) -> Result<Self, Error> {
+    pub(super) fn patch(previous: &PixelCapture, inputs: &[CapturedInput]) -> Result<Self, Error> {
         let old = &previous.index;
-        let stride = previous.region.width() as usize;
         let count = previous.region.pixel_count() as usize;
         let mut pages = Vec::new();
         pages
             .try_reserve_exact(old.pages.len())
             .map_err(|_| Error::ResourceExhausted)?;
-        pages.extend(old.pages.iter().cloned());
         let mut affected = HashMap::new();
         let mut rebuild = false;
-        for rect in rectangles {
-            for row in rect.rows(stride) {
-                for p in row.start / PAGE_PIXELS..=(row.end - 1) / PAGE_PIXELS {
-                    if Arc::ptr_eq(&pages[p], &old.pages[p]) {
-                        pages[p] = local_page(inputs, p, count)?;
-                    }
-                }
-                if rebuild {
+        for (p, saved) in old.pages.iter().enumerate() {
+            let equal = previous
+                .inputs
+                .iter()
+                .zip(inputs)
+                .all(|(a, b)| match (a, b) {
+                    (CapturedInput::Plane(a), CapturedInput::Plane(b)) => a.shares_page(b, p),
+                    _ => true, // resolve has established an identical solid in this slot
+                });
+            if equal {
+                pages.push(saved.clone());
+                continue;
+            }
+            pages.push(local_page(inputs, p, count)?);
+            if rebuild {
+                continue;
+            }
+            for pixel in p * PAGE_PIXELS..((p + 1) * PAGE_PIXELS).min(count) {
+                let ordinal = pixel as u32;
+                let before = key(&previous.inputs, ordinal);
+                let after = key(inputs, ordinal);
+                if before == after {
                     continue;
                 }
-                for ordinal in row {
-                    let ordinal = ordinal as u32;
-                    let before = key(&previous.inputs, ordinal);
-                    let after = key(inputs, ordinal);
-                    if before == after {
-                        continue;
-                    }
-                    affected
-                        .try_reserve(2)
-                        .map_err(|_| Error::ResourceExhausted)?;
-                    affected.entry(before).or_insert(None);
-                    let added = affected.entry(after).or_insert(None);
-                    *added = Some(added.map_or(ordinal, |earlier: u32| earlier.min(ordinal)));
-                    // Each removed first witness can require a search of every page.
-                    // Beyond one page of different keys a single global pass is cheaper.
-                    if affected.len() > PAGE_PIXELS {
-                        rebuild = true;
-                        break;
-                    }
+                affected
+                    .try_reserve(2)
+                    .map_err(|_| Error::ResourceExhausted)?;
+                affected.entry(before).or_insert(None);
+                let added = affected.entry(after).or_insert(None);
+                *added = Some(added.unwrap_or(ordinal).min(ordinal));
+                // A search for first witnesses costs at most one lookup per page and key.
+                if affected.len() > PAGE_PIXELS {
+                    rebuild = true;
+                    break;
                 }
             }
         }

@@ -124,8 +124,7 @@ impl<'a> ProgramPixelInputV1<'a> {
         match (self.0, accepted) {
             (Input::Solid(value), CapturedInput::Solid(previous)) => value == *previous,
             (Input::Registered(plane), CapturedInput::Plane(bytes)) => {
-                Arc::ptr_eq(&plane.bytes, bytes)
-                    || (plane.bytes.changed_from(bytes).is_none() && *plane.bytes == **bytes)
+                Arc::ptr_eq(&plane.bytes, bytes) || *plane.bytes == **bytes
             }
             (Input::Rgba8(_, input), CapturedInput::Plane(bytes)) => bytes.matches_bytes(input),
             _ => false,
@@ -328,35 +327,21 @@ impl PixelCapture {
         for input in inputs {
             captured.push(input.capture()?);
         }
-        let mut rectangles = Vec::new();
-        rectangles
-            .try_reserve_exact(captured.len())
-            .map_err(exhausted)?;
-        let parent = previous.filter(|old| {
-            old.region == grid.region
-                && old.same_registration(registration)
-                && old.inputs.len() == captured.len()
-                && old
-                    .inputs
-                    .iter()
-                    .zip(&captured)
-                    .all(|(before, after)| match (before, after) {
-                        (CapturedInput::Solid(a), CapturedInput::Solid(b)) => a == b,
-                        (CapturedInput::Plane(a), CapturedInput::Plane(b)) if Arc::ptr_eq(a, b) => {
-                            true
+        let parent =
+            previous.filter(|old| {
+                old.region == grid.region
+                    && old.same_registration(registration)
+                    && old.inputs.len() == captured.len()
+                    && old.inputs.iter().zip(&captured).all(|(before, after)| {
+                        match (before, after) {
+                            (CapturedInput::Solid(a), CapturedInput::Solid(b)) => a == b,
+                            (CapturedInput::Plane(a), CapturedInput::Plane(b)) => a.shares_base(b),
+                            _ => false,
                         }
-                        (CapturedInput::Plane(a), CapturedInput::Plane(b)) => b
-                            .changed_from(a)
-                            .or_else(|| a.changed_from(b))
-                            .is_some_and(|rect| {
-                                rectangles.push(rect);
-                                true
-                            }),
-                        _ => false,
                     })
-        });
+            });
         let index = match parent {
-            Some(parent) => TupleIndex::patch(parent, &captured, &rectangles)?,
+            Some(parent) => TupleIndex::patch(parent, &captured)?,
             None => TupleIndex::build(&captured, grid.region.pixel_count() as usize)?,
         };
         Ok(Shared::new(Self {

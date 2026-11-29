@@ -1,7 +1,7 @@
 //! Неизменяемые страницы плоскости. Первый захват сохраняет входной буфер;
 //! прямоугольная правка копирует только пересекающие его страницы.
 use super::{ProgramObservedPixelRegionV1, ProgramRuntimeErrorV1, Srgb8, color_at};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 // Непрерывный отрезок построчного RGBA8. Смежные короткие строки могут делить страницу.
 pub(super) const PAGE_PIXELS: usize = 256;
@@ -60,9 +60,6 @@ impl PixelRect {
 pub(super) struct PixelStorage {
     base: Arc<Vec<u8>>,
     pages: Vec<Option<Arc<Vec<u8>>>>,
-    // Только прямой предок нужен для дельты. Новое изображение само хранит все свои страницы.
-    parent: Weak<Self>,
-    changed: Option<PixelRect>,
 }
 
 impl PixelStorage {
@@ -70,8 +67,6 @@ impl PixelStorage {
         Self {
             base: Arc::new(bytes),
             pages: Vec::new(),
-            parent: Weak::new(),
-            changed: None,
         }
     }
 
@@ -104,10 +99,14 @@ impl PixelStorage {
             })
     }
 
-    pub(super) fn changed_from(&self, previous: &Arc<Self>) -> Option<PixelRect> {
-        std::ptr::eq(self.parent.as_ptr(), Arc::as_ptr(previous))
-            .then_some(self.changed)
-            .flatten()
+    pub(super) fn shares_base(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.base, &other.base)
+    }
+
+    // All pages reference either the original capture or an immutable replacement.
+    // Pointer identity alone is sufficient to exclude every byte outside these pages.
+    pub(super) fn shares_page(&self, other: &Self, page: usize) -> bool {
+        std::ptr::eq(self.page(page), other.page(page))
     }
 
     pub(super) fn patch(
@@ -155,8 +154,6 @@ impl PixelStorage {
         Ok(Arc::new(Self {
             base: self.base.clone(),
             pages,
-            parent: Arc::downgrade(self),
-            changed: Some(rect),
         }))
     }
 }

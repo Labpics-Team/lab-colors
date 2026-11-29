@@ -45,13 +45,14 @@ function readSurface(source, region, path) {
   catch { throw programIngressError("updateObservedPixels", "program_resource_exhausted"); }
 }
 
-function readRegion(options, path) {
+function readRegion(options, path, requireOrigin = false) {
   if (!options || typeof options !== "object") invalid(path, "expected a device-pixel region");
   let keys, x, y, width, height;
   try {
     keys = Object.keys(options);
     ({x = 0, y = 0, width, height} = options);
   } catch { invalid(path, "expected a readable device-pixel region"); }
+  if (requireOrigin && (!keys.includes("x") || !keys.includes("y"))) invalid(path, "expected absolute x and y coordinates");
   if (keys.some(k => !["x", "y", "width", "height"].includes(k))) invalid(path, "unknown region member");
   const originInRange = n => Number.isInteger(n) && n >= -0x80000000 && n <= 0x7fffffff;
   if (!originInRange(x) || !originInRange(y) || !Number.isInteger(width) || !Number.isInteger(height)
@@ -90,7 +91,7 @@ export function pixelGrid(options) {
   function surface(state) {
     const result = Object.freeze({kind: "observed-pixels", region,
       patch(options, source) {
-        const rect = readRegion(options, "pixelSurface.patch");
+        const rect = readRegion(options, "pixelSurface.patch", true);
         if (rect.x < x || rect.y < y || rect.x + rect.width > x + width || rect.y + rect.height > y + height) {
           invalid("pixelSurface.patch", "rectangle lies outside the registered surface");
         }

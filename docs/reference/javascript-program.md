@@ -335,10 +335,9 @@ descriptor в `context`, но не получает `coverage`: поле ещё 
 import { pixelGrid } from "@labpics/colors";
 
 const grid = pixelGrid({ x: -3, y: 17, width, height });
-const update = view.set({
-  card: grid.surface(cardContext.getImageData(0, 0, width, height)),
-  panel: grid.surface(panelContext.getImageData(0, 0, width, height)),
-});
+const card = grid.surface(cardContext.getImageData(0, 0, width, height));
+const panel = grid.surface(panelContext.getImageData(0, 0, width, height));
+const update = view.set({ card, panel });
 if (update.state === "committed") {
   drawTexturesAndPaints(update.frame.values);
 } else if (update.proposed.state === "conflict") {
@@ -370,6 +369,22 @@ alpha ниже 255 дают `color_invalid_context`. Другая цветова
 передаёт ссылку на уже принятую Core плоскость. Нехватка памяти при приёме
 новой плоскости даёт `program_resource_exhausted`. Предыдущий установленный
 кадр остаётся доступен, программу можно использовать для следующего обновления.
+Если перерисована часть подложки, сохраните исходную плоскость и передайте
+заменённый прямоугольник в её координатах. Здесь пиксель (0, 0) холста находится в точке (−3, 17) сетки.
+
+```js
+const nextCard = card.patch(
+  { x: -3, y: 17, width: 1, height: 1 },
+  cardContext.getImageData(0, 0, 1, 1),
+);
+view.set({ card: nextCard, panel });
+```
+
+`patch` возвращает новую плоскость. Исходную можно повторно установить
+или использовать для другого изменения. Размеры, цветовое пространство
+и непрозрачность новых пикселей проверяются по тем же условиям, что при
+полном захвате. На большом числе различных сочетаний формирование отчёта
+по-прежнему зависит от числа физических случаев.
 После перемещения, изменения масштаба или независимой перерисовки подложек
 снимите их заново в общих фактических координатах.
 [Формат и координаты ImageData в HTML](https://html.spec.whatwg.org/multipage/canvas.html#pixel-manipulation).
