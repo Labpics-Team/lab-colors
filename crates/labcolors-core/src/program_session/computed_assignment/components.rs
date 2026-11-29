@@ -589,6 +589,70 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     })
 }
 
+fn point_backdrop_order(
+    selection: &ComputedSelectionV1,
+    component: &ComputedComponentV1,
+    graph: &CompiledAppearanceGraph,
+) -> Result<Option<PointBackdropOrderV1>, ProgramCompileError> {
+    let mut dependent_tone = false;
+    for &index in &component.targets {
+        let target = &selection.targets[index];
+        // Distinct source bytes can have indistinguishable visible profiles
+        // through a material. Preserve which witness its bounded search finds.
+        if !target.opaque {
+            return Ok(None);
+        }
+        dependent_tone |= target.backdrop_curve().is_some() && !target.independent_backdrop;
+    }
+    if !dependent_tone {
+        return Ok(None);
+    }
+
+    let variables = component.point_variable_count();
+    // A wide search can spend its entire budget after the coordinate sweeps.
+    // Changing their start can discard an attainable material profile.
+    // Leaf count only chooses the small tree. Its stack proves completion.
+    let leaves = (0..variables).try_fold(1_u64, |product, ordinal| {
+        let local = component.point_variable(ordinal);
+        product.checked_mul(
+            selection.targets[component.targets[local]]
+                .search_domain()
+                .cardinality()?,
+        )
+    });
+    if leaves.is_none_or(|leaves| leaves > selection.budget) {
+        return Ok(None);
+    }
+    let mut locals = Vec::new();
+    locals
+        .try_reserve_exact(variables)
+        .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+    locals.extend((0..variables).map(|ordinal| component.point_variable(ordinal)));
+    locals.sort_unstable_by_key(|&local| {
+        let target = &selection.targets[component.targets[local]];
+        (
+            target
+                .appearance
+                .and_then(|slot| graph.occurrence_dependency_depth(slot))
+                .unwrap_or(usize::MAX),
+            local,
+        )
+    });
+
+    let mut ranks =
+        buffer(component.targets.len(), 0).map_err(|_| ProgramCompileError::ResourceExhausted)?;
+    for (rank, &local) in locals.iter().enumerate() {
+        ranks[local] = rank;
+    }
+    for local in 0..ranks.len() {
+        ranks[local] = ranks[component.point_representative(local)];
+    }
+    Ok(Some(PointBackdropOrderV1 {
+        locals: locals.into_boxed_slice(),
+        ranks: ranks.into_boxed_slice(),
+    }))
+}
+
 pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluatorSetV1>(
     selection: &mut ComputedSelectionV1,
     partition: ComponentPartitionV1,
@@ -688,6 +752,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
         components.push(ComputedComponentV1 {
             peer_graph: None,
             point_equivalence: None,
+            backdrop_order: None,
             mode,
             physical: physical_cone(
                 selection,
@@ -748,6 +813,9 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                 &factors,
                 index,
             )?;
+        }
+        if component.mode == ProgramSelectionModeV1::JointPointV1 {
+            component.backdrop_order = point_backdrop_order(selection, component, graph)?;
         }
     }
     let mut component_of = buffer(selection.targets.len(), usize::MAX)
@@ -961,6 +1029,7 @@ pub(super) fn conditioned<E: ProgramConstraintEvaluatorSetV1>(
         components.push(ComputedComponentV1 {
             peer_graph: None,
             point_equivalence: None,
+            backdrop_order: None,
             mode: component.mode,
             physical: physical_cone(
                 selection,
@@ -1025,6 +1094,7 @@ pub(super) fn leading<E: ProgramConstraintEvaluatorSetV1>(
     Ok(Some(ComputedComponentV1 {
         peer_graph: None,
         point_equivalence: None,
+        backdrop_order: None,
         mode: component.mode,
         physical: physical_cone(
             selection,
