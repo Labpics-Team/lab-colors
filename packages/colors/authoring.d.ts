@@ -50,7 +50,7 @@ export interface ResolvedColorAffineSrgb8Field {
 /** Opaque stops with strictly increasing positions, starting at 0 and ending at 1. */
 export interface ColorLinearSrgb8Field {
   readonly kind: "linear-srgb8";
-  /** Fields sharing a coordinate use the same stop positions. */
+  /** Fields on the same normalized axis may have different stop positions. */
   readonly coordinate?: string;
   readonly stops: readonly Readonly<{at: number; color: AuthoredColor}>[];
 }
@@ -110,6 +110,18 @@ type ObservedPixelScope = Readonly<{
   placements: readonly Readonly<{use: ColorUse; area: ColorPixelArea}>[];
 }>);
 
+/** Адрес в исходном сегменте именованного входа. */
+export interface ColorGradientEvent {
+  readonly input: string;
+  readonly segmentIndex: number;
+  readonly coordinate: readonly [number, number];
+}
+
+/** В точке или во всём открытом интервале достижимо указанное сочетание цветов. */
+export type ColorGradientRegion =
+  | Readonly<{ kind: "at"; at: ColorGradientEvent }>
+  | Readonly<{ kind: "between"; lower: ColorGradientEvent; upper: ColorGradientEvent }>;
+
 export interface ColorFieldWitness {
   /** Индекс первого stop сегмента для кусочно-аффинного поля. */
   readonly segmentIndex?: number;
@@ -128,7 +140,7 @@ export interface ColorFieldAssessment {
   readonly rendering: "unknown";
   /** Число точных точек и открытых интервалов, выведенных Core. */
   readonly regionCount: number;
-  /** Представители в порядке Core caseIndex; не описание покрытия вместо descriptor. */
+  /** Локальные представители цветов отдельного поля в порядке случаев Core. */
   readonly witnesses: readonly ColorFieldWitness[];
 }
 
@@ -139,8 +151,13 @@ export type ColorFieldModelScope<Model extends "complete" | "violated" | "incomp
     readonly model: Model;
     readonly rendering: "unknown";
   }>;
-}> & (Readonly<{ readonly field: ColorFieldAssessment; readonly fields?: never }> |
-  Readonly<{ readonly fields: readonly ColorFieldAssessment[]; readonly field?: never }>);
+}> & (Readonly<{ readonly field: ColorFieldAssessment; readonly fields?: never; readonly sharedRegions?: never }> |
+  Readonly<{
+    readonly fields: readonly ColorFieldAssessment[];
+    readonly field?: never;
+    /** Общие координаты только для осей с различающимися сетками остановок, в порядке field.witnesses. */
+    readonly sharedRegions?: Readonly<Partial<Record<string, readonly ColorGradientRegion[]>>>;
+  }>);
 
 export type ColorAuthoringErrorCode =
   | "color_invalid_definition"
@@ -232,15 +249,19 @@ type NamedFieldWitness = Readonly<ColorFieldWitness & { input: string }>;
 type FieldDiagnostic = (Readonly<{
   fieldWitness?: NamedFieldWitness;
   fieldWitnesses?: never;
+  sharedRegion?: never;
   pixelWitness?: never;
 }> | Readonly<{
   fieldWitness?: never;
   pixelWitness?: never;
   /** Input colors at one shared coordinate in the failing case. */
   fieldWitnesses: readonly NamedFieldWitness[];
+  /** Точная общая позиция у полей с разными остановками. */
+  sharedRegion?: ColorGradientRegion;
 }> | Readonly<{
   fieldWitness?: never;
   fieldWitnesses?: never;
+  sharedRegion?: never;
   /** Первый пиксель с этим совместным набором входов, в зарегистрированных координатах. */
   pixelWitness: Readonly<{x: number; y: number}>;
 }>) & {readonly pixelWitnesses?: never} | Readonly<{

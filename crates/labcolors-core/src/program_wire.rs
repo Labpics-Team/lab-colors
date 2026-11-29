@@ -589,7 +589,9 @@ pub use crate::cleanliness::raster_reference::{
     OpaqueRasterReference, RasterAction, RasterFieldRelation, RasterReferenceError,
     RasterSelection, RasterTrial, raster_paint_proposal,
 };
-pub use crate::field_context::ProgramGradientStopV1;
+pub use crate::field_context::{
+    ProgramGradientEventV1, ProgramGradientRegionV1, ProgramGradientStopV1,
+};
 pub use assessment_report::{
     ProgramAssessmentCellV1, ProgramAssessmentReportV1, ProgramAssessmentVerdictV1,
     ProgramConstraintAssessmentV1, ProgramReferenceCapacityV1, ProgramReferenceCaseV1,
@@ -2256,9 +2258,6 @@ impl ProgramSessionV1 {
 
 fn map_runtime_update_error(error: crate::program::UpdateErrorV1) -> ProgramRuntimeErrorV1 {
     match error {
-        crate::program::UpdateErrorV1::FieldCoordinatePartitionUnsupported => {
-            ProgramRuntimeErrorV1::FieldCorrelationRequired
-        }
         crate::program::UpdateErrorV1::ResourceExhausted { .. } => {
             ProgramRuntimeErrorV1::ResourceExhausted
         }

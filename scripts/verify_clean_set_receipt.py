@@ -98,6 +98,8 @@ PRODUCT_ARTIFACT_PATHS = {
     "content_digest_source": "crates/labcolors-core/src/sha256.rs",
     "field_context_source": "crates/labcolors-core/src/field_context.rs",
     "field_coordinate_partition_source": "crates/labcolors-core/src/field_context/joint.rs",
+    "field_distinct_grid_partition_source": "crates/labcolors-core/src/field_context/joint/distinct.rs",
+    "gradient_position_source": "crates/labcolors-core/src/gradient_domain/position.rs",
     "gradient_domain_source": "crates/labcolors-core/src/gradient_domain.rs",
     "joint_selection_source": "crates/labcolors-core/src/joint.rs",
     "module_registration_source": "crates/labcolors-core/src/lib.rs",

@@ -906,10 +906,29 @@ fn native_named_gradients_retain_exact_joint_cases_and_atomic_revisions() -> Tes
 
     let mut mismatched = fields.clone();
     mismatched[0].stops.insert(1, stop(0.5, 64));
-    assert!(
-        matches!(runtime.update_gradient_fields(2, surfaces.clone(), mismatched),
-        Err(LabColorsError::Refused { code, .. }) if code == "program_field_correlation_required")
+    let held = Arc::new(Mutex::new(Vec::new()));
+    assert!(!runtime.update_gradient_fields_with(
+        2,
+        surfaces.clone(),
+        mismatched,
+        Box::new(Capture {
+            snapshots: Arc::clone(&held),
+            decision: Decision::Refuse
+        }),
+    )?);
+    let held = held.lock().expect("retained unequal-grid proposal");
+    let changed = &held[0];
+    let regions = changed
+        .shared_gradient_regions(0)?
+        .expect("one physical axis");
+    assert_eq!(
+        regions.len(),
+        changed.coordinate_field_assessments()?[0]
+            .field
+            .witnesses
+            .len()
     );
+    assert!(changed.shared_gradient_regions(1)?.is_none());
     let mut empty_name = fields.clone();
     empty_name[0].coordinate = Some(String::new());
     assert!(

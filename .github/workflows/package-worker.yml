@@ -197,6 +197,22 @@ jobs:
           echo "CHROMEDRIVER_PATH=$CHROMEDRIVER_BIN" >> "$GITHUB_ENV"
           echo "Chrome for Testing $CHROME_FOR_TESTING_VERSION installed"
 
+          # The next step renders through this exact browser and driver. APT
+          # is needed only when their runtime is missing from the runner.
+          check_chrome_runtime() {
+            local missing
+            missing="$(ldd "$CHROME_BIN" "$CHROMEDRIVER_BIN" | awk '/=> not found$/ { print $1 }')" || return 1
+            if [[ -n "$missing" ]]; then
+              printf 'missing Chrome runtime libraries:\n%s\n' "$missing" >&2
+              return 1
+            fi
+            "$CHROME_BIN" --version && "$CHROMEDRIVER_BIN" --version
+          }
+          if check_chrome_runtime; then
+            echo "Verified Chrome and ChromeDriver loaded with the runner's installed libraries"
+            exit 0
+          fi
+
           # -- Extract Chrome shared-lib dependencies from distro .deb (no sudo needed) --
           DEPS_DIR="$RUNNER_TEMP/chrome-deps-$GITHUB_JOB"
           APT_LISTS="$DEPS_DIR/apt-lists"
@@ -277,9 +293,9 @@ jobs:
               DISTRO_KEYRING=/usr/share/keyrings/ubuntu-archive-keyring.gpg
               test -r "$DISTRO_KEYRING"
               printf '%s\n' \
-                "deb [signed-by=$DISTRO_KEYRING] https://archive.ubuntu.com/ubuntu $VERSION_CODENAME main" \
-                "deb [signed-by=$DISTRO_KEYRING] https://archive.ubuntu.com/ubuntu $VERSION_CODENAME-updates main" \
-                "deb [signed-by=$DISTRO_KEYRING] https://security.ubuntu.com/ubuntu $VERSION_CODENAME-security main" \
+                "deb [signed-by=$DISTRO_KEYRING] https://azure.archive.ubuntu.com/ubuntu $VERSION_CODENAME main" \
+                "deb [signed-by=$DISTRO_KEYRING] https://azure.archive.ubuntu.com/ubuntu $VERSION_CODENAME-updates main" \
+                "deb [signed-by=$DISTRO_KEYRING] https://azure.archive.ubuntu.com/ubuntu $VERSION_CODENAME-security main" \
                 > "$APT_SOURCES/sources.list"
               ;;
             *)
@@ -322,24 +338,10 @@ jobs:
             dpkg --extract "$deb" "$DEPS_DIR"
           done
           DEPS_LIB="$(find "$DEPS_DIR/usr/lib" -maxdepth 2 -type d | tr '\n' ':' | sed 's/:$//')"
-          echo "LD_LIBRARY_PATH=${DEPS_LIB}:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          export LD_LIBRARY_PATH="${DEPS_LIB}:${LD_LIBRARY_PATH:-}"
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
           echo "Chrome deps: $DEPS_LIB"
-          assert_elf_closure() {
-            local executable="$1"
-            local missing
-            missing="$(
-              LD_LIBRARY_PATH="${DEPS_LIB}:${LD_LIBRARY_PATH:-}" ldd "$executable" \
-                | awk '/=> not found$/ { print $1 }'
-            )"
-            [[ -z "$missing" ]] || {
-              printf 'unresolved Chrome runtime closure for %s:\n%s\n' "$executable" "$missing" >&2
-              exit 1
-            }
-          }
-          assert_elf_closure "$CHROME_BIN"
-          assert_elf_closure "$CHROMEDRIVER_BIN"
-          LD_LIBRARY_PATH="${DEPS_LIB}:${LD_LIBRARY_PATH:-}" "$CHROME_BIN" --version
-          LD_LIBRARY_PATH="${DEPS_LIB}:${LD_LIBRARY_PATH:-}" "$CHROMEDRIVER_BIN" --version
+          check_chrome_runtime
 
       - name: terminal Program in real browser
         env:
