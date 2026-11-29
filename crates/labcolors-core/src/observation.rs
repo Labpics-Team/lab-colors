@@ -682,9 +682,7 @@ impl RevisionBoundObservationV1 {
     }
 
     pub(crate) fn is_same_binding_as(&self, other: &Self) -> bool {
-        self.stream == other.stream
-            && self.revision == other.revision
-            && Shared::ptr_eq(&self.backing, &other.backing)
+        self.revision == other.revision && self.shares_observation_backing(other)
     }
 
     fn has_canonical_input(

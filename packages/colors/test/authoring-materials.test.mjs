@@ -76,3 +76,24 @@ test("unchanged surfaces, gradients and registered pixels still observe the enti
     } finally { runtime.free(); }
   } finally { program.dispose(); }
 });
+
+test("an invisible first use can supply an adaptive source for a visible reapplication", async () => {
+  const c = colors(), paper = c.surface("paper"), dark = c.surface("dark");
+  const main = c.role("ink", "#000000", {domain: "neutral"}).on(paper, {opacity: c.opacity("mainAlpha", 0)});
+  const visible = c.reapply(main, dark, {opacity: c.opacity("markAlpha", 0), contrast: "wcag22-text"});
+  const program = await c.compile({main, visible});
+  const context = {paper:"#ffffff", dark:"#000000", mainAlpha:0, markAlpha:1};
+  try {
+    const first = program.resolve(context);
+    assert.equal(first.state, "ready");
+    assert.equal(first.values.main.opacity, 0);
+    assert.equal(first.values.visible.opacity, 1);
+    assert.deepEqual(first.values.main.rgb, first.values.visible.rgb);
+    assert.ok(first.values.visible.rgb[0] >= 117, "black background requires a changed source");
+    assert.equal(program.resolve({...context, mainAlpha:1, markAlpha:0}).state, "conflict");
+    const next = program.resolve({...context, dark:"#ffffff"});
+    assert.equal(next.state, "ready");
+    assert.deepEqual(next.values.visible.rgb, [0,0,0]);
+    assert.deepEqual(program.resolve(context).values, first.values);
+  } finally {program.dispose();}
+});

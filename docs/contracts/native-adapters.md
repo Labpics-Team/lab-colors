@@ -38,7 +38,7 @@ RGB-краску на другую поверхность. Явная непро
 В `ColorToneCurve` пары `ColorToneStop` принимают светлоту или образец sRGB8.
 Кривая читает видимую подложку применения. Параметр `from` выбирает внешний вход.
 
-В Swift объявите `let secondary = try c.opacity("secondary", reference: 0.6)`,
+В Swift объявите `let secondary = try c.opacity(name: "secondary", reference: 0.6)`,
 в Kotlin — `val secondary = c.opacity("secondary", 0.6)`. Применение принимает
 этот вход как `opacity`. Для полного кадра передайте в `resolve` поверхности и
 `opacities` с текущей долей по имени. Тот же параметр принимают транзакционный
