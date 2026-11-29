@@ -167,6 +167,15 @@ impl ColorIdentityDomainV1 {
         self.source
     }
 
+    /// A reused pigment may change lightness to meet local conditions. Its
+    /// preferred chromatic family keeps the authored hue and chroma policy.
+    pub(crate) fn chromatic_family(mut self) -> Self {
+        self.options.lightness = None;
+        self.lightness = [0.0, 1.0];
+        self.neutral_extent = self.neutral.then_some([0, 255]);
+        self
+    }
+
     pub(crate) fn contains(&self, rgb: Srgb8) -> bool {
         // Номинальный hue серого от round-off матриц не становится характером.
         if rgb.is_achromatic() {
@@ -424,6 +433,33 @@ mod tests {
         )
         .map_err(|error| format!("expanded authored domain: {error:?}"))?;
         assert!(explicit.contains(expanded));
+        Ok(())
+    }
+
+    #[test]
+    fn pigment_family_retains_authored_hue_and_chroma_across_lightness() -> Result<(), String> {
+        let tint = Srgb8::new([239, 230, 216]);
+        let admitted = Srgb8::new([222, 215, 202]);
+        let expanded = Srgb8::new([222, 216, 189]);
+        for (source, member, nonmember) in [
+            (tint, admitted, expanded),
+            (Srgb8::new([128; 3]), Srgb8::new([117; 3]), admitted),
+        ] {
+            let visible = ColorIdentityDomainV1::new(
+                source,
+                false,
+                IdentityOptionsV1 {
+                    lightness: Some([0.0, 0.1]),
+                    ..Default::default()
+                },
+            )
+            .map_err(|error| format!("authored identity: {error:?}"))?;
+            assert!(!visible.contains(member));
+            let family = visible.chromatic_family();
+            assert!(family.contains(member));
+            assert!(!family.contains(nonmember));
+            assert!(family.may_intersect_rgb_box(member.bytes(), member.bytes()));
+        }
         Ok(())
     }
 

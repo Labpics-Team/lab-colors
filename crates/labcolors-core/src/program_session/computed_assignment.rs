@@ -449,10 +449,18 @@ struct CompiledComputedTargetV1 {
     effective_anchor: Srgb8,
     reference_backdrop: Option<Srgb8>,
     independent_backdrop: bool,
+    reapplications: Vec<ReappliedPaintV1>,
     appearance: Option<CompiledOccurrenceSlotV1>,
     appearance_inputs: Box<[usize]>,
     tone_input: Option<ToneSourceV1<usize>>,
     opaque: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReappliedPaintV1 {
+    primary: CompiledPaintSlotV1,
+    repeat: CompiledPaintSlotV1,
+    same_backdrop: bool,
 }
 
 struct SourceCharacterV1 {
@@ -564,6 +572,19 @@ impl CompiledComputedTargetV1 {
     }
     fn effective_anchor(&self) -> Srgb8 {
         self.effective_anchor
+    }
+
+    fn shared_chromatic_family(&self) -> Option<ColorIdentityDomainV1> {
+        if self.reapplications.is_empty() {
+            return None;
+        }
+        Some(
+            self.declaration
+                .intent
+                .as_ref()?
+                .identity
+                .chromatic_family(),
+        )
     }
 
     // Reference composition describes the use's appearance. It never changes
@@ -1123,6 +1144,7 @@ pub(super) fn compile_selection(
             effective_anchor: declaration.anchor,
             reference_backdrop: None,
             independent_backdrop: false,
+            reapplications: Vec::new(),
             appearance_inputs: Box::new([]),
             source_anchor_lab,
             character,

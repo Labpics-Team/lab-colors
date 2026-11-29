@@ -211,6 +211,21 @@ fn compare_primary<E: ProgramConstraintEvaluatorSetV1>(
     // The same tiers as reference composition, with no transport losses.
     // Each use contributes its worst loss across all of its observed contexts.
     for explicit_tone in [true, false] {
+        if !explicit_tone && !context.shared_characters.is_empty() {
+            let misses = if let Some(region) = region {
+                context.shared_character_misses(|local| {
+                    region
+                        .domain(local, &buffers.values, context.domains[local])
+                        .bounds()
+                })
+            } else {
+                context.shared_point_misses(&buffers.values)
+            };
+            let order = misses.cmp(&context.shared_point_misses(&buffers.best));
+            if order != Ordering::Equal {
+                return Some(order);
+            }
+        }
         buffers.left.clear();
         buffers.right.clear();
         // A shared immutable expression can be cancelled from both multisets.
@@ -758,6 +773,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
     };
     let authored = state.assess(runtime, epoch, scenarios, arena)?;
     let authored_optimal = authored.is_some_and(|(failures, _)| failures == 0)
+        && context.shared_point_misses(&state.buffers.authored) == 0
         && match state
             .prepared
             .authored_continuous_terms_minimal(component, &context.local_cases.order)
