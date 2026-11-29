@@ -33,7 +33,7 @@ function update(state, values, replacement) {
       state.sink.install(prepared);
       return true;
     };
-    if (context.field === undefined) {
+    if (context.fields.length === 0) {
       state.runtime.updateObservedWith(revision, scenario, context.rgb, state.graph.inputs.length, accept);
     } else {
       updateColorField(state.runtime, revision, context, accept);

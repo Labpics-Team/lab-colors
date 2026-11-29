@@ -17,18 +17,25 @@ pub(crate) use crate::field_context::{DeclaredFieldViewV1, SchemaOrderedFieldSou
 use crate::lcs_occurrence::ColorSignal;
 
 /// Schema-ordered values borrowed from one admitted physical case. A declared
-/// field replaces one shared constant slot without materializing a dense tuple.
+/// coordinate changes its participating slots without copying fixed values.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PhysicalValuesV1<'a> {
     fixed: &'a [ColorSignal],
-    replacement: Option<(usize, &'a ColorSignal)>,
+    replacement: FieldReplacement<'a>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FieldReplacement<'a> {
+    None,
+    One(usize, &'a ColorSignal),
+    Joint(&'a DeclaredFieldV1, usize),
 }
 
 impl<'a> PhysicalValuesV1<'a> {
     fn from_slice(fixed: &'a [ColorSignal]) -> Self {
         Self {
             fixed,
-            replacement: None,
+            replacement: FieldReplacement::None,
         }
     }
 
@@ -39,7 +46,14 @@ impl<'a> PhysicalValuesV1<'a> {
     ) -> Self {
         Self {
             fixed,
-            replacement: Some((index, value)),
+            replacement: FieldReplacement::One(index, value),
+        }
+    }
+
+    pub(crate) fn with_field(field: &'a DeclaredFieldV1, row: usize) -> Self {
+        Self {
+            fixed: field.fixed_values(),
+            replacement: FieldReplacement::Joint(field, row),
         }
     }
 
@@ -48,17 +62,17 @@ impl<'a> PhysicalValuesV1<'a> {
     }
 
     pub(crate) fn get(self, index: usize) -> Option<&'a ColorSignal> {
-        let fixed = self.fixed.get(index)?;
-        Some(match self.replacement {
-            Some((replaced, value)) if index == replaced => value,
-            _ => fixed,
-        })
+        match self.replacement {
+            FieldReplacement::One(replaced, value) if index == replaced => Some(value),
+            FieldReplacement::Joint(field, row) => field.value_at(row, index),
+            _ => self.fixed.get(index),
+        }
     }
 
     /// Finite observations retain their original shared, contiguous backing.
     /// A compact field case has no equivalent borrowed contiguous slice.
     pub(crate) fn as_slice(self) -> Option<&'a [ColorSignal]> {
-        self.replacement.is_none().then_some(self.fixed)
+        matches!(self.replacement, FieldReplacement::None).then_some(self.fixed)
     }
 
     pub(crate) fn iter(self) -> PhysicalValuesIterV1<'a> {
@@ -754,6 +768,7 @@ pub(crate) enum ObservationError {
         expected: usize,
         actual: usize,
     },
+    FieldCoordinatePartitionUnsupported,
     DeclaredFieldInputOutOfBounds {
         input_index: usize,
         input_count: usize,

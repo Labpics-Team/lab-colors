@@ -867,3 +867,98 @@ fn native_independent_field_surface_exposes_per_input_reports_and_validates_shap
     }
     Ok(())
 }
+
+#[test]
+fn native_named_gradients_retain_exact_joint_cases_and_atomic_revisions() -> TestResult {
+    let runtime = compile_program_wire(
+        include_bytes!("../../labcolors-core/tests/fixtures/independent-nominal-fields.lcpw")
+            .to_vec(),
+        8,
+    )?;
+    let stop = |at, value| ProgramGradientStop {
+        at,
+        color: rgb(value),
+    };
+    let fields = vec![
+        ProgramGradientField {
+            input_index: 1,
+            stops: vec![stop(0.0, 64), stop(1.0, 63)],
+            coordinate: Some("time".into()),
+        },
+        ProgramGradientField {
+            input_index: 0,
+            stops: vec![stop(0.0, 63), stop(1.0, 64)],
+            coordinate: Some("time".into()),
+        },
+    ];
+    let surfaces = vec![0; 6];
+    let mut independent = fields.clone();
+    independent[0].coordinate = None;
+    let previous = runtime.update_gradient_fields(1, surfaces.clone(), independent)?;
+    let previous_reports = previous.coordinate_field_assessments()?;
+    assert_eq!(
+        previous_reports
+            .iter()
+            .map(|r| (r.coordinate_input_index, r.case_offset))
+            .collect::<Vec<_>>(),
+        [(0, 0), (1, 2)]
+    );
+
+    let mut mismatched = fields.clone();
+    mismatched[0].stops.insert(1, stop(0.5, 64));
+    assert!(
+        matches!(runtime.update_gradient_fields(2, surfaces.clone(), mismatched),
+        Err(LabColorsError::Refused { code, .. }) if code == "program_field_correlation_required")
+    );
+    let mut empty_name = fields.clone();
+    empty_name[0].coordinate = Some(String::new());
+    assert!(
+        matches!(runtime.update_gradient_fields(2, surfaces.clone(), empty_name),
+        Err(LabColorsError::Refused { code, .. }) if code == "program_update")
+    );
+
+    let retained = Arc::new(Mutex::new(Vec::new()));
+    assert!(!runtime.update_gradient_fields_with(
+        2,
+        surfaces.clone(),
+        fields.clone(),
+        Box::new(Capture {
+            snapshots: Arc::clone(&retained),
+            decision: Decision::Refuse,
+        })
+    )?);
+    let modeled = runtime.update_coordinate_gradients(
+        2,
+        surfaces.clone(),
+        vec![0, 1],
+        vec![0, 0],
+        vec![0, 2, 4],
+        vec![0.0, 1.0, 0.0, 1.0],
+        [[63; 3], [64; 3], [64; 3], [63; 3]].concat(),
+    )?;
+    let reports = modeled.coordinate_field_assessments()?;
+    assert_eq!(
+        reports,
+        retained.lock().expect("retained proposal")[0].coordinate_field_assessments()?
+    );
+    assert_eq!(reports.len(), 2);
+    for (i, report) in reports.iter().enumerate() {
+        assert_eq!(report.field.input_index, i as u32);
+        assert_eq!((report.coordinate_input_index, report.case_offset), (0, 0));
+        assert_eq!(report.field.witnesses.len(), 3);
+    }
+    let tuples: Vec<_> = reports[0]
+        .field
+        .witnesses
+        .iter()
+        .zip(&reports[1].field.witnesses)
+        .map(|(first, second)| (first.local.nominal.red, second.local.nominal.red))
+        .collect();
+    assert_eq!(tuples, [(63, 64), (64, 64), (64, 63)]);
+    let tie = &reports[1].field.witnesses[1].local;
+    assert_eq!((tie.numerator, tie.denominator), (1, 2));
+    let replay = runtime.update_gradient_fields(2, surfaces, fields)?;
+    assert_eq!(reports, replay.coordinate_field_assessments()?);
+    assert_eq!(previous.coordinate_field_assessments()?, previous_reports);
+    Ok(())
+}

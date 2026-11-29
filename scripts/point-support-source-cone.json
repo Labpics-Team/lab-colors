@@ -66,19 +66,29 @@
       "path": "crates/labcolors-core/src/observation.rs"
     },
     {
-      "after": "            Some((replaced, _)) if index == replaced => fixed,\n",
-      "before": "            Some((replaced, value)) if index == replaced => value,\n",
+      "after": "            FieldReplacement::One(replaced, _) if index == replaced => self.fixed.get(index),\n",
+      "before": "            FieldReplacement::One(replaced, value) if index == replaced => Some(value),\n",
       "path": "crates/labcolors-core/src/observation.rs"
     },
     {
-      "after": "            .first()?\n",
-      "before": "            .get(row.checked_sub(field.case_offset)?)?\n",
+      "after": "                &field.support[0].value,\n",
+      "before": "                &field.support[local].value,\n",
       "path": "crates/labcolors-core/src/field_context.rs"
     },
     {
-      "after": "            0,\n            value,\n",
-      "before": "            field.input,\n            value,\n",
+      "after": "                0,\n                &field.support[local].value,\n",
+      "before": "                field.input,\n                &field.support[local].value,\n",
       "path": "crates/labcolors-core/src/field_context.rs"
+    },
+    {
+      "after": "            FieldReplacement::Joint(field, _) => field.value_at(0, index),\n",
+      "before": "            FieldReplacement::Joint(field, row) => field.value_at(row, index),\n",
+      "path": "crates/labcolors-core/src/observation.rs"
+    },
+    {
+      "after": "            cells.extend(region.cells_on(&segments[..1]));\n",
+      "before": "            cells.extend(region.cells_on(segments));\n",
+      "path": "crates/labcolors-core/src/field_context/joint.rs"
     },
     {
       "after": "            ((2 * value) / (2 * denominator)) as u8\n",
@@ -86,8 +96,8 @@
       "path": "crates/labcolors-core/src/gradient_domain.rs"
     },
     {
-      "after": "            nominal: self.segment.at(SegmentCoordinate::ZERO),\n",
-      "before": "            nominal: self.segment.at(region.representative()),\n",
+      "after": "            nominal: segment.at(SegmentCoordinate::ZERO),\n",
+      "before": "            nominal: segment.at(region.representative()),\n",
       "path": "crates/labcolors-core/src/gradient_domain.rs"
     },
     {
@@ -263,6 +273,7 @@
     "crates/labcolors-core/src/constraints/mod.rs",
     "crates/labcolors-core/src/constraints/wcag22.rs",
     "crates/labcolors-core/src/field_context.rs",
+    "crates/labcolors-core/src/field_context/joint.rs",
     "crates/labcolors-core/src/gradient_domain.rs",
     "crates/labcolors-core/src/hash.rs",
     "crates/labcolors-core/src/lcs_occurrence.rs",

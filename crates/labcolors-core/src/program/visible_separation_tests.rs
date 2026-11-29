@@ -197,3 +197,126 @@ fn zero_separation_on_fixed_program_accepts_equal_and_rejects_different_backdrop
     }
     Ok(())
 }
+
+#[test]
+fn shared_gradient_relation_accepts_exact_reachable_pairs_and_rejects_an_isolated_tie() {
+    use crate::program_diagnostics::ProgramDiagnosticV1;
+    use crate::program_wire::ProgramDeclaredFieldV1;
+
+    fn session(minimum: f64) -> crate::program_wire::ProgramSessionV1 {
+        let mut b = ProgramWireBuilderV1::new();
+        b.source(1, Srgb8::new([255; 3]))
+            .fixed_target(2, 1)
+            .solid_paint(3, 2)
+            .opacity_input(4, 0.0)
+            .opacity_paint(5, 3, 4)
+            .surface_input_port(6)
+            .input_surface(7, 6)
+            .source_over_occurrence(8, 5, 7, 64.0, 0.2, 1)
+            .surface_input_port(16)
+            .input_surface(17, 16)
+            .source_over_occurrence(18, 5, 17, 64.0, 0.2, 1)
+            .output(20, 5);
+        let constraint = b.constraint_section(true);
+        push_u32(constraint, 21);
+        constraint.push(KIND_VISIBLE_PAIR_SEPARATION);
+        push_u32(constraint, 8);
+        push_u32(constraint, 18);
+        push_f64_bits(constraint, minimum);
+        push_f64_bits(constraint, 2.0);
+        let wire = b.finish_assignment(&[]).expect("no adaptive paints");
+        compile_program_wire(&wire)
+            .expect("pair of transparent occurrences")
+            .instantiate(1)
+            .expect("new session")
+    }
+
+    fn fields<'a>(coordinates: &'a [u32], colors: &'a [u8]) -> ProgramDeclaredFieldV1<'a> {
+        ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
+            &[0; 6],
+            &[0, 1],
+            coordinates,
+            &[0, 2, 4],
+            &[0.0, 1.0, 0.0, 1.0],
+            colors,
+        )
+        .expect("two valid gradient descriptors")
+    }
+
+    let colors = [[48; 3], [112; 3], [80; 3], [144; 3]].concat();
+    let mut p = session(0.08);
+    assert_eq!(
+        p.update_declared_field(1, fields(&[0, 1], &colors)),
+        Err(ProgramRuntimeErrorV1::FieldCorrelationRequired)
+    );
+    let accepted = p
+        .update_declared_field(1, fields(&[0, 0], &colors))
+        .expect("common coordinate known");
+    assert_eq!(accepted.state(), ProgramSnapshotStateV1::Ready);
+    assert_eq!(accepted.field_assessments().len(), 2);
+    for field in accepted.field_assessments() {
+        assert_eq!(
+            (field.coordinate_input_index(), field.case_offset()),
+            (0, 0)
+        );
+        assert_eq!((field.witnesses().len(), field.region_count()), (65, 131));
+    }
+    let mismatched = ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
+        &[0; 6],
+        &[0, 1],
+        &[0, 0],
+        &[0, 3, 6],
+        &[0.0, 0.25, 1.0, 0.0, 0.75, 1.0],
+        &[0; 18],
+    )
+    .expect("different, individually valid stop grids");
+    assert!(matches!(
+        p.prepare_declared_field(2, mismatched),
+        Err(ProgramRuntimeErrorV1::FieldCorrelationRequired)
+    ));
+    assert_eq!(
+        p.update_declared_field(1, fields(&[0, 0], &colors))
+            .expect("previous revision still exact"),
+        accepted
+    );
+    let observed: Vec<_> = (48..=112)
+        .map(|v| {
+            ProgramScenarioV1::new(
+                u32::from(v),
+                vec![Srgb8::new([v; 3]), Srgb8::new([v + 32; 3])],
+            )
+        })
+        .collect();
+    let finite = p.update_observed(2, &observed).expect("all 65 exact pairs");
+    assert_eq!(finite.outputs(), accepted.outputs());
+    assert_eq!(finite.optimality(), accepted.optimality());
+
+    let colors = [[63; 3], [64; 3], [64; 3], [63; 3]].concat();
+    let mut p = session(0.001);
+    let conflict = p
+        .update_declared_field(1, fields(&[0, 0], &colors))
+        .expect("all positions checked");
+    assert_eq!(conflict.state(), ProgramSnapshotStateV1::Unsatisfied);
+    let report = conflict
+        .diagnostics()
+        .expect("conflicting diagnostic")
+        .witness()
+        .expect("real rejected case");
+    let mut found = false;
+    for item in report.violations() {
+        if let ProgramDiagnosticV1::HardConstraint {
+            field_case: Some(case),
+            ..
+        } = item
+        {
+            found = true;
+            assert_eq!(case.input_index(), 0);
+            for field in conflict.field_assessments() {
+                let witness = field.witnesses()[case.case_index()];
+                assert_eq!(witness.coordinate(), (1, 2));
+                assert_eq!(witness.nominal(), Srgb8::new([64; 3]));
+            }
+        }
+    }
+    assert!(found, "the violation must name the joint tie coordinate");
+}

@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 POINT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/point_support.rs"
 OBSERVATION_SOURCE = REPO_ROOT / "crates/labcolors-core/src/observation.rs"
 FIELD_CONTEXT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context.rs"
+FIELD_JOINT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context/joint.rs"
 GRADIENT_DOMAIN_SOURCE = REPO_ROOT / "crates/labcolors-core/src/gradient_domain.rs"
 LCS_OCCURRENCE_SOURCE = REPO_ROOT / "crates/labcolors-core/src/lcs_occurrence.rs"
 NUMERICS_SOURCE = REPO_ROOT / "crates/labcolors-core/src/numerics.rs"
@@ -97,6 +98,7 @@ SOURCE_CONE_PATHS = (
     POINT_SOURCE,
     OBSERVATION_SOURCE,
     FIELD_CONTEXT_SOURCE,
+    FIELD_JOINT_SOURCE,
     GRADIENT_DOMAIN_SOURCE,
     LCS_OCCURRENCE_SOURCE,
     SESSION_SOURCE,
@@ -200,11 +202,13 @@ def source_mutations() -> tuple[tuple[Path, bytes, bytes], ...]:
         (POINT_SOURCE, b"use crate::wcag22::{Wcag22CriterionV1, Wcag22MeasurementV1, measure_wcag22_srgb8};", b"use crate::wcag22::{Wcag22CriterionV1, Wcag22MeasurementV1, measure_wcag22_srgb8 as canonical_measure_wcag22_srgb8};\nfn measure_wcag22_srgb8(foreground: [u8; 3], background: [u8; 3]) -> Wcag22MeasurementV1 { canonical_measure_wcag22_srgb8(background, foreground) }"),
         (OBSERVATION_SOURCE, b"                set.values(case_index).map(PhysicalValuesV1::from_slice)\n", b"                None\n"),
         (OBSERVATION_SOURCE, b"            AdmittedContextV1::Field(field) => field.values(case_index),\n", b"            AdmittedContextV1::Field(_) => None,\n"),
-        (OBSERVATION_SOURCE, b"            Some((replaced, value)) if index == replaced => value,\n", b"            Some((replaced, _)) if index == replaced => fixed,\n"),
-        (FIELD_CONTEXT_SOURCE, b"            .get(row.checked_sub(field.case_offset)?)?\n", b"            .first()?\n"),
-        (FIELD_CONTEXT_SOURCE, b"            field.input,\n            value,\n", b"            0,\n            value,\n"),
+        (OBSERVATION_SOURCE, b"            FieldReplacement::One(replaced, value) if index == replaced => Some(value),\n", b"            FieldReplacement::One(replaced, _) if index == replaced => self.fixed.get(index),\n"),
+        (FIELD_CONTEXT_SOURCE, b"                &field.support[local].value,\n", b"                &field.support[0].value,\n"),
+        (FIELD_CONTEXT_SOURCE, b"                field.input,\n                &field.support[local].value,\n", b"                0,\n                &field.support[local].value,\n"),
+        (OBSERVATION_SOURCE, b"            FieldReplacement::Joint(field, row) => field.value_at(row, index),\n", b"            FieldReplacement::Joint(field, _) => field.value_at(0, index),\n"),
+        (FIELD_JOINT_SOURCE, b"            cells.extend(region.cells_on(segments));\n", b"            cells.extend(region.cells_on(&segments[..1]));\n"),
         (GRADIENT_DOMAIN_SOURCE, b"            ((2 * value + denominator) / (2 * denominator)) as u8\n", b"            ((2 * value) / (2 * denominator)) as u8\n"),
-        (GRADIENT_DOMAIN_SOURCE, b"            nominal: self.segment.at(region.representative()),\n", b"            nominal: self.segment.at(SegmentCoordinate::ZERO),\n"),
+        (GRADIENT_DOMAIN_SOURCE, b"            nominal: segment.at(region.representative()),\n", b"            nominal: segment.at(SegmentCoordinate::ZERO),\n"),
         (OBSERVATION_SOURCE, b"            .extend(bindings.iter().map(|binding| binding.value));\n", b"            .extend(bindings.iter().map(|_| ColorSignal::from_srgb8(Srgb8::new([0, 0, 0]))));\n"),
         (OBSERVATION_SOURCE, b"        Shared::ptr_eq(&self.0, &other.0)\n", b"        self == other\n"),
         (OBSERVATION_SOURCE, b"        Self(Shared::clone(&self.0))\n", b"        Self(Shared::from(self.as_slice()))\n"),
