@@ -119,6 +119,9 @@ test("mismatched registrations, transparency and invalid input cannot become a f
   try {
     const grid = pixelGrid({width: 1, height: 1}), a = grid.surface(rgba([0]));
     const b = grid.surface(rgba([255]));
+    for (const key of ["x", "y"]) {
+      assert.throws(() => b.patch({...grid.region, [key]: undefined}, rgba([0])), {code: "color_invalid_context"});
+    }
     const foreign = pixelGrid({...grid.region}).surface(rgba([255]));
     assert.throws(() => program.resolve({a, b: foreign}), {code: "color_unsupported_context"});
     assert.throws(() => program.resolve({a, b: {kind: "affine-srgb8", from: "#ffffff", to: "#000000"}}),

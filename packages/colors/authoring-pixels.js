@@ -50,7 +50,8 @@ function readRegion(options, path, requireOrigin = false) {
   let keys, x, y, width, height;
   try {
     keys = Object.keys(options);
-    ({x = 0, y = 0, width, height} = options);
+    const defaultOrigin = requireOrigin ? undefined : 0;
+    ({x = defaultOrigin, y = defaultOrigin, width, height} = options);
   } catch { invalid(path, "expected a readable device-pixel region"); }
   if (requireOrigin && (!keys.includes("x") || !keys.includes("y"))) invalid(path, "expected absolute x and y coordinates");
   if (keys.some(k => !["x", "y", "width", "height"].includes(k))) invalid(path, "unknown region member");
