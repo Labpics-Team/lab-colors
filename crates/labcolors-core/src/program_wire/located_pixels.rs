@@ -1,7 +1,7 @@
 //! Renderer-supplied visible pixels on one registered device grid.
 use super::*;
 use crate::observation::pixels::ProgramPixelInputV1;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use std::sync::Arc;
 type Error = ProgramRuntimeErrorV1;
@@ -244,6 +244,111 @@ impl SchemaOrderedScenarioSourceV1 for Cases<'_> {
     }
 }
 
+/// Independent sites only observe a pixel's membership, its local input colors
+/// and equality with the other chosen addresses. Any tuple on k sites uses at
+/// most k distinct addresses from a class. Retaining that many actual pixels
+/// lets one injectively rename the tuple while preserving every observation.
+fn compact_independent_overlap(
+    sites: &mut [SiteDomain],
+    members: &[usize],
+    uses: &[(&[std::ops::Range<u32>], Vec<usize>)],
+    inputs: &[ProgramPixelInputV1<'_>],
+) -> Result<(), Error> {
+    let exhausted = |_| Error::ResourceExhausted;
+    let mut events = Vec::new();
+    for (i, &site) in members.iter().enumerate() {
+        for span in uses[site].0 {
+            events.try_reserve(2).map_err(exhausted)?;
+            events.extend([(span.start, i, true), (span.end, i, false)]);
+        }
+    }
+    events.sort_unstable();
+    let mut depth = vec![0u32; members.len()];
+    let mut covered = Vec::with_capacity(members.len());
+    let mut classes = HashMap::<Vec<(usize, Srgb8)>, usize>::new();
+    let mut key = Vec::new();
+    let mut varying = Vec::new();
+    let mut cursor = 0;
+    while cursor < events.len() {
+        let mut pixel = events[cursor].0;
+        while let Some(&(_, i, entering)) = events.get(cursor).filter(|e| e.0 == pixel) {
+            if entering {
+                depth[i] += 1;
+            } else {
+                depth[i] -= 1;
+            }
+            cursor += 1;
+        }
+        let Some(&(end, _, _)) = events.get(cursor) else {
+            break;
+        };
+        covered.clear();
+        covered.extend(
+            members
+                .iter()
+                .zip(&depth)
+                .filter_map(|(&site, &n)| (n != 0).then_some(site)),
+        );
+        if covered.is_empty() {
+            continue;
+        }
+        // A run with identical input colors shares one class. A source read by
+        // several sites only needs one comparison per device pixel.
+        varying.clear();
+        for &site in &covered {
+            varying.try_reserve(uses[site].1.len()).map_err(exhausted)?;
+            varying.extend(
+                uses[site]
+                    .1
+                    .iter()
+                    .copied()
+                    .filter(|&slot| inputs[slot].grid().is_some()),
+            );
+        }
+        varying.sort_unstable();
+        varying.dedup();
+        while pixel < end {
+            let mut next = end;
+            if !varying.is_empty() {
+                next = pixel + 1;
+                while next < end
+                    && varying
+                        .iter()
+                        .all(|&slot| inputs[slot].at(next) == inputs[slot].at(pixel))
+                {
+                    next += 1;
+                }
+            }
+            key.clear();
+            for &site in &covered {
+                let slots = &uses[site].1;
+                key.try_reserve(slots.len()).map_err(exhausted)?;
+                key.extend(slots.iter().map(|&slot| (site, inputs[slot].at(pixel))));
+            }
+            let used = if let Some(count) = classes.get_mut(key.as_slice()) {
+                count
+            } else {
+                let mut owned = Vec::new();
+                owned.try_reserve_exact(key.len()).map_err(exhausted)?;
+                owned.extend_from_slice(&key);
+                classes.try_reserve(1).map_err(exhausted)?;
+                classes.entry(owned).or_insert(0)
+            };
+            let take = (members.len() - *used).min((next - pixel) as usize);
+            if take != 0 {
+                for &site in &covered {
+                    let kept = &mut sites[site].first_pixels;
+                    kept.try_reserve(take).map_err(exhausted)?;
+                    kept.extend(pixel..pixel + take as u32);
+                }
+                *used += take;
+            }
+            pixel = next;
+        }
+    }
+    Ok(())
+}
+
 fn sample_coverage(
     layout: &ProgramPlacementV1,
     grid: &ProgramPixelGridV1,
@@ -312,7 +417,7 @@ fn sample_coverage(
     // Across independent axes physical ordinals matter only when their
     // footprints may actually intersect.
     let mut paired = BTreeMap::<usize, Vec<(usize, usize)>>::new();
-    let mut addressed = HashSet::new();
+    let mut addressed = BTreeMap::<usize, Vec<usize>>::new();
     for binding in &layout.inputs {
         columns.push(match *binding {
             ProgramPlacementInputV1::Surface { source_index, site } => Column::Color {
@@ -341,16 +446,38 @@ fn sample_coverage(
                             .or_default()
                             .push((position(left)?, position(right)?));
                     } else {
-                        addressed.extend([a, b]);
+                        addressed.entry(a).or_default().push(b);
+                        addressed.entry(b).or_default().push(a);
                     }
                 }
                 Column::Coincidence { left, right }
             }
         });
     }
+    let mut remaining: BTreeSet<_> = addressed.keys().copied().collect();
+    while let Some(first) = remaining.pop_first() {
+        let mut members = vec![first];
+        let mut i = 0;
+        while i < members.len() {
+            for &other in &addressed[&members[i]] {
+                if remaining.remove(&other) {
+                    members.push(other);
+                }
+            }
+            i += 1;
+        }
+        // An explicit correspondence can couple an address to a second site's
+        // different address. Keep such tuples intact in their renderer order.
+        if members.iter().all(|axis| axes[axis].len() == 1) {
+            compact_independent_overlap(&mut sites, &members, &uses, inputs)?;
+        }
+    }
     for (&axis, members) in &axes {
+        if !sites[axis].first_pixels.is_empty() {
+            continue;
+        }
         let coincidences = paired.get(&axis).map(Vec::as_slice).unwrap_or(&[]);
-        if addressed.contains(&axis) {
+        if addressed.contains_key(&axis) {
             for &i in members {
                 let n = uses[i].0.iter().map(|span| span.len()).sum();
                 sites[i]
@@ -584,6 +711,81 @@ impl ProgramSnapshotV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_independent_sites_preserve_all_colors_and_address_equalities()
+    -> Result<(), Error> {
+        let grid = Arc::new(ProgramPixelGridV1::new(0, 0, 8, 1)?);
+        let plane = grid.own_rgba8((0..8).flat_map(|i| [i / 4, i / 4, 0, 255]).collect())?;
+        let other = grid.own_rgba8((0..8).flat_map(|i| [0, i / 6, i / 6, 255]).collect())?;
+        let inputs = [plane.input(), other.input()];
+        let outcomes = |sites: &[SiteDomain]| {
+            let mut all = HashSet::new();
+            for &a in &sites[0].first_pixels {
+                for &b in &sites[1].first_pixels {
+                    for &c in &sites[2].first_pixels {
+                        all.insert((
+                            inputs[0].at(a),
+                            inputs[1].at(b),
+                            inputs[0].at(c),
+                            a == b,
+                            b == c,
+                            a == c,
+                        ));
+                    }
+                }
+            }
+            all
+        };
+        for masks in [
+            [255, 255, 255],
+            [255, 255, 7],
+            [255, 3, 2],
+            [15, 240, 255],
+            [254, 85, 170],
+            [85, 127, 252],
+            [1, 1, 1],
+            [1, 2, 4],
+        ] {
+            let mut sites: Vec<_> = masks
+                .iter()
+                .enumerate()
+                .map(|(axis, mask)| {
+                    let first_pixels = (0..8)
+                        .rev()
+                        .filter(|i| mask & (1 << i) != 0)
+                        .flat_map(|i| [i, i])
+                        .collect();
+                    SiteDomain {
+                        axis,
+                        site: axis as u32,
+                        first_pixels,
+                    }
+                })
+                .collect();
+            let expected = outcomes(&sites);
+            let spans: Vec<Vec<_>> = sites
+                .iter_mut()
+                .map(|site| {
+                    std::mem::take(&mut site.first_pixels)
+                        .into_iter()
+                        .map(|p| p..p + 1)
+                        .collect()
+                })
+                .collect();
+            let uses: Vec<_> = spans
+                .iter()
+                .enumerate()
+                .map(|(i, samples)| (samples.as_slice(), vec![usize::from(i == 1)]))
+                .collect();
+            compact_independent_overlap(&mut sites, &[0, 1, 2], &uses, &inputs)?;
+            assert_eq!(outcomes(&sites), expected, "masks {masks:?}");
+            if masks == [255; 3] {
+                assert!(sites.iter().all(|site| site.first_pixels.len() < 8));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn an_orthogonal_relation_does_not_multiply_unrelated_corresponding_rasters()

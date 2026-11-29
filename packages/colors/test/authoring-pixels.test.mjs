@@ -216,3 +216,18 @@ test("raw scene admission preserves the JS numeric domain before placement", asy
     assert.throws(() => grid.points(new Float64Array([0, 0])), {code: "program_update"});
   } finally { inputs.free(); area.free(); grid.free(); }
 });
+
+test("two independent overlapping material areas preserve shared and separate pixels on a flat plane", async () => {
+  const c = colors(), base = c.surface("base");
+  const layer = c.fixed("layer", "#000000").on(base, {opacity: 0.5});
+  const clear = c.fixed("clear", "#000000").on(layer, {opacity: 0});
+  c.separate(layer, clear, [0, 0.15]);
+  const program = await c.compile({layer, clear});
+  try {
+    const rect = {x: 0, y: 0, width: 256, height: 256}, grid = pixelGrid(rect);
+    const a = grid.rectangle(rect), b = grid.rectangle(rect);
+    const frame = program.resolve(grid.scene({base: "#ffffff"}, [[layer, a], [clear, b]]));
+    assert.equal(frame.state, "ready");
+    assert.equal(frame.scope, "observed-pixel-areas");
+  } finally { program.dispose(); }
+});
