@@ -690,9 +690,7 @@ fn encoded_box_requires_ordered_finite_physical_endpoints() -> Result<(), Numeri
 #[test]
 fn oklab_memoization_preserves_interval_outputs_without_equality_evidence()
 -> Result<(), NumericUncertaintyV1> {
-    let mut cache = CertifiedOklabCacheV1::default();
-    let mut transforms =
-        crate::certified_numeric::PointTransformCache::new().expect("bounded test workspace");
+    let mut transforms = PointTransformCache::new().expect("bounded test workspace");
     let colors = [
         CertifiedRgbV1::from_encoded_bounds([42.0, 50.0, 80.0], [43.0, 51.0, 81.0])?,
         CertifiedRgbV1::from_encoded([42.5, 50.5, 80.5])?,
@@ -701,10 +699,22 @@ fn oklab_memoization_preserves_interval_outputs_without_equality_evidence()
     for index in [0, 1, 0, 1, 2, 0] {
         let rgb = colors[index];
         assert_eq!(
-            cache
-                .evaluate(rgb, &mut transforms)?
-                .map(CertifiedScalarV1::bounds),
+            transforms.evaluate(rgb)?.map(CertifiedScalarV1::bounds),
             rgb.oklab()?.map(CertifiedScalarV1::bounds)
+        );
+    }
+    // More distinct boxes than slots force eviction. Only the sixth
+    // binary128 endpoint changes, so a partial RGB key can return wrong Lab.
+    for i in 0..=OKLAB_SLOTS {
+        let rgb = CertifiedRgbV1::from_encoded_bounds(
+            [-0.0, 50.0, 80.0],
+            [0.0, 51.0, 81.0 + i as f64 / 512.0],
+        )?;
+        assert_eq!(
+            transforms
+                .evaluate_screened(rgb)?
+                .map(CertifiedScalarV1::bounds),
+            screening::oklab(rgb)?.map(CertifiedScalarV1::bounds),
         );
     }
     assert!(
