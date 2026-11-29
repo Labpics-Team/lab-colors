@@ -893,10 +893,13 @@ fn nested_backdrop_tones_reach_the_byte_minimum_within_one_axis_scan() -> Result
             ((x + 0.055) / 1.055).powf(0.8)
         }
     });
-    let preferred = |l: f64| {
-        let pair = knots.windows(2).find(|pair| l <= pair[1][0]).unwrap();
+    let preferred = |l: f64| -> Result<f64, &'static str> {
+        let pair = knots
+            .windows(2)
+            .find(|pair| l <= pair[1][0])
+            .ok_or("gray lightness falls outside the authored curve")?;
         let [[x, y], [u, v]] = [pair[0], pair[1]];
-        y + (v - y) * (l - x) / (u - x)
+        Ok(y + (v - y) * (l - x) / (u - x))
     };
     for reverse in [false, true] {
         let mut p = joint_gray();
@@ -948,11 +951,11 @@ fn nested_backdrop_tones_reach_the_byte_minimum_within_one_axis_scan() -> Result
         for (revision, ground) in [95_u8, 120, 95].into_iter().enumerate() {
             let mut best = [f64::INFINITY; 2];
             let mut expected = [0; 2];
-            let parent_target = preferred(axis[usize::from(ground)]);
+            let parent_target = preferred(axis[usize::from(ground)])?;
             for parent in 0..=255_u8 {
                 let parent_l = axis[usize::from(parent)];
                 let parent_loss = (parent_l - parent_target).abs();
-                let child_target = preferred(parent_l);
+                let child_target = preferred(parent_l)?;
                 for child in 0..=255_u8 {
                     let child_loss = (axis[usize::from(child)] - child_target).abs();
                     let profile = [parent_loss.max(child_loss), parent_loss.min(child_loss)];
@@ -968,7 +971,7 @@ fn nested_backdrop_tones_reach_the_byte_minimum_within_one_axis_scan() -> Result
             let current = session
                 .state()
                 .current_verified()
-                .unwrap()
+                .ok_or("nested tones must produce a verified frame")?
                 .computed_for_test();
             let paints: Vec<_> = current
                 .arena
