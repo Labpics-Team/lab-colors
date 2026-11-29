@@ -45,6 +45,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   const declaredNodes = [...reachable].sort(declaredOrder);
 
   const nodes = new Map(), sources = new Map(), constraints = new Map(), targets = new Map(), occurrences = new Map();
+  const adaptive = [];
   const asSurface = (node) => {
     const compiled = nodes.get(node);
     if (compiled.surface === undefined) {
@@ -62,31 +63,37 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       continue;
     }
     const { role, policy } = node;
-    const sourceUse = nodes.get(node.source);
-    const target = sourceUse?.target ?? id(), basePaint = sourceUse?.basePaint ?? id(), occurrence = id();
-    if (sourceUse === undefined && role.adaptive) {
-      builder.colorTarget(target, role.anchor, {
-        ...role.options,
-        ...(options.reference === undefined ? { appearance: occurrence } : { referenceAppearance: occurrence }),
-        ...(policy.tone === undefined ? {} : {
-          tone: {
-            from: policy.tone.from === undefined ? undefined : nodes.get(policy.tone.from).port,
-            curve: policy.tone.curve,
-          },
-        }),
-      });
-    } else if (sourceUse === undefined) {
-      let source = sources.get(role);
-      if (source === undefined) {
-        source = id();
-        sources.set(role, source);
-        builder.source(source, role.anchor);
+    let basePaint, occurrence;
+    if (node.source === undefined) {
+      const target = id();
+      basePaint = id();
+      occurrence = id();
+      if (role.adaptive) {
+        builder.colorTarget(target, role.anchor, {
+          ...role.options,
+          ...(options.reference === undefined ? { appearance: occurrence } : { referenceAppearance: occurrence }),
+          ...(policy.tone === undefined ? {} : {
+            tone: {
+              from: policy.tone.from === undefined ? undefined : nodes.get(policy.tone.from).port,
+              curve: policy.tone.curve,
+            },
+          }),
+        });
+        adaptive.push(target);
+      } else {
+        let source = sources.get(role);
+        if (source === undefined) {
+          source = id();
+          sources.set(role, source);
+          builder.source(source, role.anchor);
+        }
+        builder.fixedTarget(target, source);
       }
-      builder.fixedTarget(target, source);
-    }
-    if (sourceUse === undefined) {
       builder.solidPaint(basePaint, target);
       targets.set(target, node);
+    } else {
+      basePaint = nodes.get(node.source).basePaint;
+      occurrence = id();
     }
     let paint = basePaint;
     if (policy.opacity !== 1) {
@@ -95,7 +102,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       builder.opacityInput(opacity, policy.opacity).opacityPaint(paint, basePaint, opacity);
     }
     builder.pointOccurrence(occurrence, paint, asSurface(node.against));
-    const compiled = { target, basePaint, paint, occurrence, node };
+    const compiled = { basePaint, paint, occurrence, node };
     nodes.set(node, compiled);
     occurrences.set(occurrence, node);
     const requested = rasterProposal?.paints.get(node.handle);
@@ -143,7 +150,6 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     return [input.port, rgb];
   });
   // Even an all-fixed declaration gets one complete tuple check under V3.
-  const adaptive = [...targets].filter(([, node]) => node.role.adaptive).map(([target]) => target);
   if (reference === undefined) builder.compose(adaptive);
   else builder.composeReference(adaptive, reference);
 

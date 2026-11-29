@@ -57,32 +57,6 @@ pub enum AuthoredColorNode {
         /// Предпочтительная светлота этого применения.
         tone: Option<AuthoredToneCurve>,
     },
-    /// Повторное нанесение выбранной краски с собственным материалом и подложкой.
-    Reapply {
-        /// Предшествующее применение, с которым совпадают выбранные RGB.
-        application: usize,
-        /// Видимая подложка повторного нанесения.
-        backdrop: usize,
-        /// Абсолютная непрозрачность этого слоя.
-        opacity: f64,
-        /// Обязательная проверка локальной читаемости.
-        contrast: Option<Wcag22CriterionV1>,
-    },
-}
-
-impl AuthoredColorNode {
-    /// Подложка и непрозрачность локального применения.
-    pub fn material(&self) -> Option<(usize, f64)> {
-        match self {
-            Self::Use {
-                backdrop, opacity, ..
-            }
-            | Self::Reapply {
-                backdrop, opacity, ..
-            } => Some((*backdrop, *opacity)),
-            Self::Input { .. } => None,
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -110,6 +84,14 @@ pub struct AuthoredColorGraph {
     pub nodes: Vec<AuthoredColorNode>,
     /// Связи между применениями.
     pub relations: Vec<AuthoredColorRelation>,
+}
+
+/// Связи выбора исходной краски, общие для нескольких видимых применений.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct AuthoredColorOptions {
+    /// Индекс повторного нанесения и индекс предыдущего применения той же роли.
+    pub shared_paints: std::collections::HashMap<usize, usize>,
 }
 
 /// Node indices refer to the author's declaration; slots belong to these bytes.
@@ -152,7 +134,7 @@ impl AuthoredColorGraph {
         outputs: &[usize],
         reference: bool,
     ) -> Result<EncodedColorComposition, ProgramRuntimeErrorV1> {
-        self.encode_reachable(outputs, reference, None)
+        self.encode_reachable(outputs, reference, None, None)
     }
 
     /// Дополнительно возвращает адреса применений, включая вложенные и неэкспортированные.
@@ -161,8 +143,19 @@ impl AuthoredColorGraph {
         outputs: &[usize],
         reference: bool,
     ) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
+        self.encode_with_options(outputs, reference, &AuthoredColorOptions::default())
+    }
+
+    /// Кодирует общий выбор краски с отдельными локальными материалами и адресами.
+    pub fn encode_with_options(
+        &self,
+        outputs: &[usize],
+        reference: bool,
+        options: &AuthoredColorOptions,
+    ) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
         let mut occurrences = Vec::new();
-        let composition = self.encode_reachable(outputs, reference, Some(&mut occurrences))?;
+        let composition =
+            self.encode_reachable(outputs, reference, Some(options), Some(&mut occurrences))?;
         Ok(EncodedColorGraph {
             composition,
             occurrences,

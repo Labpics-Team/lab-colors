@@ -83,9 +83,9 @@ fn reused_paint_has_one_selected_rgb_and_a_local_material_and_witness() -> TestR
     let text = Some(Wcag22Criterion::Sc143TextDefault);
     let ink = c.clone().role("ink".into(), gray(32), true)?;
     let body = ink.on(page.clone(), 0.9, text, None)?;
-    let strip = c.reapply(body.clone(), rail.clone(), Some(0.03), None)?;
-    let caption = c.reapply(strip.clone(), strip.surface(), Some(1.0), text)?;
-    let repeated = c.reapply(strip.clone(), page, None, None)?;
+    let strip = reapply_color(c.clone(), body.clone(), rail.clone(), Some(0.03), None)?;
+    let caption = reapply_color(c.clone(), strip.clone(), strip.surface(), Some(1.0), text)?;
+    let repeated = reapply_color(c.clone(), strip.clone(), page, None, None)?;
     let p = c.compile(vec![
         body.clone(),
         strip.clone(),
@@ -104,7 +104,7 @@ fn reused_paint_has_one_selected_rgb_and_a_local_material_and_witness() -> TestR
         }
     }
     assert_ne!(first.paint(body.clone())?, dark.paint(body.clone())?);
-    let invisible = c.reapply(body, rail, Some(0.0), text)?;
+    let invisible = reapply_color(c.clone(), body, rail, Some(0.0), text)?;
     let refused = c
         .compile(vec![invisible.clone()])?
         .resolve(context(21, 56))?;
