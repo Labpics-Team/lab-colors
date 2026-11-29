@@ -972,14 +972,17 @@ fn pointwise_field_evaluation_skips_gaussian_scratch_and_retains_it_when_needed(
     );
 
     let mut scratch = FieldEvaluationScratchV1::new();
-    evaluate_reference_full(&pointwise, &mut scratch).unwrap();
+    evaluate_reference_full(&pointwise, &mut scratch)
+        .expect("pointwise evaluation must leave Gaussian scratch unallocated");
     assert_eq!(scratch.capacity_snapshot_for_test(), (16, 0));
 
-    evaluate_reference_full(&gaussian, &mut scratch).unwrap();
+    evaluate_reference_full(&gaussian, &mut scratch)
+        .expect("Gaussian evaluation must allocate its reusable scratch");
     let gaussian_capacity = scratch.capacity_snapshot_for_test();
     assert_eq!(gaussian_capacity, (16, 16));
 
-    evaluate_reference_full(&pointwise, &mut scratch).unwrap();
+    evaluate_reference_full(&pointwise, &mut scratch)
+        .expect("pointwise evaluation must retain previously allocated Gaussian scratch");
     assert_eq!(scratch.capacity_snapshot_for_test(), gaussian_capacity);
 }
 
@@ -1449,7 +1452,8 @@ fn field_program_compile_canonicalizes_dependency_order_and_rejects_duplicate_na
     declarations.push_operator(declared_gaussian(3, FieldValueRefV1::Operator(first), 1));
     declarations.push_operator(declared_gaussian(2, FieldValueRefV1::Input(input), 1));
 
-    let compiled = compile_test_field_program(&mut declarations, &[second]).unwrap();
+    let compiled = compile_test_field_program(&mut declarations, &[second])
+        .expect("valid out-of-order declarations must compile into canonical dependency order");
     assert_eq!(
         compiled
             .operators()
