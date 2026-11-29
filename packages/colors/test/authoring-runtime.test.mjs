@@ -212,6 +212,36 @@ test("unequal gradient stops expose a shared physical witness by axis name in ei
   }
 });
 
+test("unequal stops report a conflict in an open interval containing no binary64 position", async () => {
+  const c = colors(), mark = c.fixed("transparent", "#000000");
+  const patch = mark.on(c.surface("background"), { opacity: 0 });
+  const left = mark.on(c.surface("left"), { opacity: 0 });
+  const right = mark.on(c.surface("right"), { opacity: 0 });
+  c.separate(left, right, [0.001, 2]);
+  const program = await c.compile({ patch, leftMark: left, rightMark: right });
+  try {
+    const frame = program.resolve({
+      background: { kind: "affine-srgb8", from: "#141414", to: "#1a1a1a" },
+      left: { kind: "affine-srgb8", coordinate: "time", from: "#424242", to: "#414141" },
+      right: { kind: "linear-srgb8", coordinate: "time", stops: [
+        { at: 0, color: "#414141" }, { at: Number.MIN_VALUE, color: "#414141" }, { at: 1, color: "#424242" },
+      ] },
+    });
+    assert.equal(frame.state, "conflict");
+    const violation = frame.diagnostics.find(d => d.requirement === "visible-pair-separation");
+    // Both stripes are 65 only strictly between 1/2 and 1/2 + 2^-1075.
+    assert.deepEqual(violation.sharedRegion, {
+      kind: "between",
+      lower: { input: "left", segmentIndex: 0, coordinate: [1, 2] },
+      upper: { input: "right", segmentIndex: 1, coordinate: [1, 2] },
+    });
+    assert.deepEqual(violation.fieldWitnesses.map(witness => witness.nominal), [[65, 65, 65], [65, 65, 65]]);
+    const { caseOffset } = frame.fields.find(field => field.input === "left");
+    assert.ok(caseOffset > 0);
+    assert.equal(frame.sharedRegions.time[violation.caseIndex - caseOffset], violation.sharedRegion);
+  } finally { program.dispose(); }
+});
+
 test("independent field witnesses follow the failing input through unequal support lengths and source order", async () => {
   for (const reverse of [false, true]) {
     const c = colors();

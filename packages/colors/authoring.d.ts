@@ -109,7 +109,7 @@ export type ColorFieldModelScope<Model extends "complete" | "violated" | "incomp
   Readonly<{
     readonly fields: readonly ColorFieldAssessment[];
     readonly field?: never;
-    /** Координаты совместных цветов по имени оси и индексу случая для полей с разными остановками. */
+    /** Координаты совместных цветов по имени оси и локальному индексу в field.witnesses. */
     readonly sharedRegions?: Readonly<Record<string, readonly ColorGradientRegion[]>>;
   }>);
 
