@@ -111,18 +111,18 @@
       "sha256": "4acb505566aaaeaeb5ee3138a70c0491aaafd2b62da5bfafe3e4ff08826784ff"
     },
     {
-      "bytes": 4042,
+      "bytes": 4146,
       "license": "MIT",
       "path": "crates/labcolors-core/src/field_context/joint.rs",
       "role": "field_coordinate_partition_source",
-      "sha256": "2e50f97fccaa5d5049195d889ce640d72ff3ad5491b2866c22e3ac95ac40c230"
+      "sha256": "07d96c7663f7c60dbf37cf94579958ab23fd34eaf42baa140cef867f6827a310"
     },
     {
-      "bytes": 6390,
+      "bytes": 7870,
       "license": "MIT",
       "path": "crates/labcolors-core/src/field_context/joint/distinct.rs",
       "role": "field_distinct_grid_partition_source",
-      "sha256": "3652f88a2ac1c351625674f167500f8b7f3a58c75aefb423d173215f1f8fe194"
+      "sha256": "b17169982ac83563dc22b6d1828dc7dfb61fb5507b270f706148d7c727fc2037"
     },
     {
       "bytes": 24334,
@@ -132,11 +132,11 @@
       "sha256": "0ad3e331d98cfd65becdc0f2354b2154883fdf4b14b52b9ea8854b82093f448f"
     },
     {
-      "bytes": 3885,
+      "bytes": 4416,
       "license": "MIT",
       "path": "crates/labcolors-core/src/gradient_domain/position.rs",
       "role": "gradient_position_source",
-      "sha256": "8f66d4986fc7faff26e2754ae78371a16ca7e713937a77d1da325cb6b14417b2"
+      "sha256": "d5ebd02adcc3e21f9241b689061d5a439c7c61983542adc7e1caab2eb62d892b"
     },
     {
       "bytes": 7737,

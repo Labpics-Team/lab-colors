@@ -20,6 +20,11 @@ impl GradientPosition {
         if self.start == other.start && self.end == other.end {
             return self.local.cmp(&other.local);
         }
+        if let (Some(left), Some(right)) = (self.stop(), other.stop()) {
+            // Admitted stops are finite and canonicalize signed zero. They
+            // already have exact binary64 positions, even on different grids.
+            return left.total_cmp(&right);
+        }
         let d = u32::from(self.local.denominator());
         let p = u32::from(self.local.numerator());
         let e = u32::from(other.local.denominator());
@@ -29,6 +34,16 @@ impl GradientPosition {
         let left = weighted(self.start, (d - p) * e, self.end, p * e);
         let right = weighted(other.start, (e - q) * d, other.end, q * d);
         left.iter().rev().cmp(right.iter().rev())
+    }
+
+    fn stop(self) -> Option<f64> {
+        if self.local == SegmentCoordinate::ZERO {
+            Some(self.start)
+        } else if self.local == SegmentCoordinate::ONE {
+            Some(self.end)
+        } else {
+            None
+        }
     }
 }
 

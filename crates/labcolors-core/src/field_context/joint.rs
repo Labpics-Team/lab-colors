@@ -15,6 +15,8 @@ pub(super) struct JointPartitionScratch {
     crossings: Vec<SegmentCoordinate>,
     cells: Vec<FieldCell>,
     cursors: Vec<distinct::Cursor>,
+    events: std::collections::BinaryHeap<std::cmp::Reverse<distinct::Event>>,
+    advanced: Vec<usize>,
     tuple: Vec<[u8; 3]>,
     seen: HashSet<Vec<[u8; 3]>>,
 }

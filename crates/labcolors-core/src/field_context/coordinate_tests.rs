@@ -290,6 +290,26 @@ fn unequal_grids_match_the_exact_original_lines_and_replay_every_joint_color() {
 }
 
 #[test]
+fn constant_members_keep_their_shared_stop_boundaries_and_one_color_tuple() {
+    let colors = [[12; 12], [34; 12]].concat();
+    let source = ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(
+        &[0; 6],
+        &[0, 1],
+        &[0, 0],
+        &[0, 4, 8],
+        &[0.0, 0.25, 0.5, 1.0, 0.0, 0.5, 0.75, 1.0],
+        &colors,
+    )
+    .expect("two distinct grids with one shared interior stop");
+    let mut domain = DeclaredFieldV1::empty();
+    domain
+        .materialize(&source, &mut FieldPartitionScratch::default())
+        .expect("constant gradients");
+    assert_eq!(domain.physical_case_count(), 1);
+    assert!(domain.view().fields().all(|field| field.cell_count() == 9));
+}
+
+#[test]
 fn distinct_grids_keep_a_shared_crossing_below_the_first_positive_binary64() {
     let min = f64::from_bits(1);
     let positions = [0.0, min, 1.0, 0.0, min, 0.5, 1.0];

@@ -214,7 +214,7 @@ def source_mutations() -> tuple[tuple[Path, bytes, bytes], ...]:
         (FIELD_CONTEXT_SOURCE, b"                field.input,\n                &field.support[local].value,\n", b"                0,\n                &field.support[local].value,\n"),
         (OBSERVATION_SOURCE, b"            FieldReplacement::Joint(field, row) => field.value_at(row, index),\n", b"            FieldReplacement::Joint(field, _) => field.value_at(0, index),\n"),
         (FIELD_JOINT_SOURCE, b"cells.extend(region.cells_on(segments).map(", b"cells.extend(region.cells_on(&segments[..1]).map("),
-        (FIELD_DISTINCT_GRID_SOURCE, b"                    cursor.at_event(&fields[i], event.position)?;\n", b"                    continue;\n"),
+        (FIELD_DISTINCT_GRID_SOURCE, b"            if !next.position.compare(first.position).is_eq() {\n", b"            if true {\n"),
         (GRADIENT_POSITION_SOURCE, b"        left.iter().rev().cmp(right.iter().rev())\n", b"        left.iter().cmp(right.iter())\n"),
         (GRADIENT_DOMAIN_SOURCE, b"            ((2 * value + denominator) / (2 * denominator)) as u8\n", b"            ((2 * value) / (2 * denominator)) as u8\n"),
         (GRADIENT_DOMAIN_SOURCE, b"            nominal: segment.at(region.representative()),\n", b"            nominal: segment.at(SegmentCoordinate::ZERO),\n"),

@@ -96,8 +96,8 @@
       "path": "crates/labcolors-core/src/field_context/joint.rs"
     },
     {
-      "after": "                    continue;\n",
-      "before": "                    cursor.at_event(&fields[i], event.position)?;\n",
+      "after": "            if true {\n",
+      "before": "            if !next.position.compare(first.position).is_eq() {\n",
       "path": "crates/labcolors-core/src/field_context/joint/distinct.rs"
     },
     {

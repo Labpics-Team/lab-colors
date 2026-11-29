@@ -1,6 +1,6 @@
 use super::*;
 use crate::gradient_domain::{AffineSegmentPartition, GradientPosition};
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 
 /// A transition in an original gradient segment. The normalized position is
 /// exactly start + (end-start) * numerator/denominator, including subnormals.
@@ -16,7 +16,7 @@ pub struct ProgramGradientEventV1 {
     pub denominator: u16,
 }
 
-/// A point, or the open interval between two consecutive byte transitions.
+/// A point, or the open interval between consecutive source stops or byte transitions.
 /// Every position inside such an interval produces the same complete tuple.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramGradientRegionV1 {
@@ -32,17 +32,19 @@ pub enum ProgramGradientRegionV1 {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Event {
+pub(super) struct Event {
+    member: usize,
     position: GradientPosition,
     address: ProgramGradientEventV1,
     cell: FieldCell,
 }
 
 impl Event {
-    fn new(field: &InputField, cell: FieldCell) -> Self {
+    fn new(member: usize, field: &InputField, cell: FieldCell) -> Self {
         let segment = cell.segment_index;
         let local = cell.local.representative();
         Self {
+            member,
             position: GradientPosition::new(
                 field.stops[segment].position(),
                 field.stops[segment + 1].position(),
@@ -59,10 +61,30 @@ impl Event {
     }
 }
 
+impl Ord for Event {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.position
+            .compare(other.position)
+            .then(self.member.cmp(&other.member))
+    }
+}
+
+impl PartialOrd for Event {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Event {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Event {}
+
 #[derive(Debug)]
 pub(super) struct Cursor {
-    next: Option<Event>,
-    active: FieldCell,
     right_of_event: Option<FieldCell>,
     partition: AffineSegmentPartition,
 }
@@ -76,7 +98,7 @@ fn partition(field: &InputField, i: usize) -> AffineSegmentPartition {
 }
 
 impl Cursor {
-    fn new(field: &InputField) -> Result<Self, ObservationError> {
+    fn new(member: usize, field: &InputField) -> Result<(Self, Event), ObservationError> {
         let mut partition = partition(field, 0);
         let cell = FieldCell {
             segment_index: 0,
@@ -84,26 +106,20 @@ impl Cursor {
                 .next()
                 .ok_or(ObservationError::InternalInvariant)?,
         };
-        Ok(Self {
-            next: Some(Event::new(field, cell)),
-            active: cell,
-            right_of_event: None,
-            partition,
-        })
+        Ok((
+            Self {
+                right_of_event: None,
+                partition,
+            },
+            Event::new(member, field, cell),
+        ))
     }
 
     fn at_event(
         &mut self,
         field: &InputField,
-        at: GradientPosition,
-    ) -> Result<(), ObservationError> {
-        let Some(event) = self.next else {
-            return Ok(());
-        };
-        if event.position.compare(at) != Ordering::Equal {
-            return Ok(());
-        }
-        self.active = event.cell;
+        event: Event,
+    ) -> Result<Option<Event>, ObservationError> {
         let mut segment_index = event.cell.segment_index;
         if event.cell.local.representative() == SegmentCoordinate::ONE
             && segment_index + 2 < field.stops.len()
@@ -119,16 +135,16 @@ impl Cursor {
             segment_index,
             local,
         });
-        self.next = self.partition.next().map(|local| {
+        Ok(self.partition.next().map(|local| {
             Event::new(
+                event.member,
                 field,
                 FieldCell {
                     segment_index,
                     local,
                 },
             )
-        });
-        Ok(())
+        }))
     }
 }
 
@@ -141,65 +157,97 @@ pub(super) fn materialize(
     use ProgramGradientRegionV1::{At, Between};
     let JointPartitionScratch {
         cursors,
+        events,
+        advanced,
         cells,
         tuple,
         seen,
         ..
     } = scratch;
     cursors.clear();
+    events.clear();
+    cells.clear();
     seen.clear();
     tuple.clear();
     reserve_total(cursors, members.len())?;
+    events
+        .try_reserve(members.len())
+        .map_err(|_| ObservationError::ResourceExhausted)?;
+    reserve_total(advanced, members.len())?;
     reserve_total(cells, members.len())?;
     reserve_total(tuple, members.len())?;
-    for &i in members {
+    for (member, &i) in members.iter().enumerate() {
         fields[i].support.clear();
-        cursors.push(Cursor::new(&fields[i])?);
+        let (cursor, event) = Cursor::new(member, &fields[i])?;
+        cells.push(event.cell);
+        events.push(Reverse(event));
+        cursors.push(cursor);
     }
     let mut previous = None;
     let mut region_count = 0_usize;
-    while let Some(event) = cursors
-        .iter()
-        .filter_map(|cursor| cursor.next)
-        .min_by(|a, b| a.position.compare(b.position))
-    {
-        // Between native events all members stay in their current cells. At
-        // a shared boundary all changes take effect together before any report.
-        for region in previous
-            .map(|lower| Between {
-                lower,
-                upper: event.address,
-            })
-            .into_iter()
-            .chain(std::iter::once(At(event.address)))
-        {
-            region_count = region_count
-                .checked_add(1)
-                .ok_or(ObservationError::ResourceExhausted)?;
-            cells.clear();
-            for (&i, cursor) in members.iter().zip(cursors.iter_mut()) {
-                if matches!(region, At(_)) {
-                    cursor.at_event(&fields[i], event.position)?;
-                }
-                cells.push(cursor.active);
+    let mut changed = true;
+    while let Some(Reverse(first)) = events.pop() {
+        region_count = region_count
+            .checked_add(if previous.is_some() { 2 } else { 1 })
+            .ok_or(ObservationError::ResourceExhausted)?;
+        if let Some(lower) = previous {
+            if changed && store_tuple(fields, members, cells, tuple, Some(seen))? {
+                store_region(
+                    witnesses,
+                    Between {
+                        lower,
+                        upper: first.address,
+                    },
+                )?;
             }
-            if store_tuple(fields, members, cells, tuple, Some(seen))? {
-                witnesses
-                    .try_reserve(1)
-                    .map_err(|_| ObservationError::ResourceExhausted)?;
-                witnesses.push(region);
+            changed = false;
+        }
+        advanced.clear();
+        let mut event = first;
+        loop {
+            let member = event.member;
+            advanced.push(member);
+            changed |= cells[member].local.nominal() != event.cell.local.nominal();
+            cells[member] = event.cell;
+            if let Some(next) = cursors[member].at_event(&fields[members[member]], event)? {
+                events.push(Reverse(next));
+            }
+            // All members at the same physical position must change before
+            // recording a tuple. Schema order selects a reproducible address.
+            let Some(Reverse(next)) = events.peek() else {
+                break;
+            };
+            if !next.position.compare(first.position).is_eq() {
+                break;
+            }
+            event = events.pop().ok_or(ObservationError::InternalInvariant)?.0;
+        }
+        if changed && store_tuple(fields, members, cells, tuple, Some(seen))? {
+            store_region(witnesses, At(first.address))?;
+        }
+        changed = false;
+        for &member in advanced.iter() {
+            if let Some(right) = cursors[member].right_of_event.take() {
+                changed |= cells[member].local.nominal() != right.local.nominal();
+                cells[member] = right;
             }
         }
-        for cursor in cursors.iter_mut() {
-            if let Some(right) = cursor.right_of_event.take() {
-                cursor.active = right;
-            }
-        }
-        previous = Some(event.address);
+        previous = Some(first.address);
     }
     seen.clear();
     for &i in members {
         fields[i].region_count = region_count;
     }
+    Ok(())
+}
+
+fn store_region(
+    witnesses: &mut Vec<ProgramGradientRegionV1>,
+    region: ProgramGradientRegionV1,
+) -> Result<(), ObservationError> {
+    witnesses
+        .try_reserve(1)
+        .map_err(|_| ObservationError::ResourceExhausted)?;
+    witnesses.push(region);
     Ok(())
 }
