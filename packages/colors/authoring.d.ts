@@ -73,6 +73,8 @@ export interface ColorPixelSurface {
   readonly [colorHandle]: "pixel-surface";
   readonly kind: "observed-pixels";
   readonly region: ColorPixelRegion;
+  /** Новая плоскость с заменённым прямоугольником в абсолютных координатах этой регистрации. */
+  patch(region: ColorPixelRegion, source: ImageData | Uint8Array | Uint8ClampedArray): ColorPixelSurface;
 }
 
 export interface ColorPixelGrid {

@@ -67,6 +67,8 @@ for issue in try frame.pixelViolations(application: label) {
 }
 ```
 
+Локальное изменение можно передать как `try left.patchRgba8(x:y:width:height:bytes:)`, где `left` — плоскость, возвращённая `grid.rgba8(bytes:)`. Координаты абсолютные. Полученную плоскость передайте в следующее обновление. Прежняя сохраняет свои пиксели.
+
 Параметр `surfaces:` принимает дополнительные однотонные подложки.
 Для общей установки краски и подложек используйте `resolvePixelsWith(planes:host:)`.
 Область `frame.observedPixelRegion()` описывает предоставленные дискретные пиксели.

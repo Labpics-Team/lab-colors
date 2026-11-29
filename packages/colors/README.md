@@ -59,9 +59,11 @@ handle `fill` означает одну общую заливку, в том ч�
 [`preserveTonalHierarchy`](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#исходная-композиция-и-отношения).
 
 `compile` проверяет граф и инициализирует WASM. Core совместно выбирает цвета
-связанных применений с полными цветовыми опорами, сначала уменьшая наибольшую
-потерю замысла. Компоненты с неявным reference-предпочтением пока сохраняют
-прежний режим; `frame.selection` показывает правило для каждого компонента.
+связанных применений, включая применения с неявным предпочтением из `reference`.
+В низкоуровневом API `composeReference(targetIds, reference)` выбирает такие
+цвета совместно (`joint-reference-peers-v1`). Для программы, которой нужен
+прежний порядок, используйте `compose(targetIds, { reference })` (`ordered-reference-v1`).
+`frame.selection` показывает правило для каждого компонента.
 [Политика выбора и её область](https://github.com/Labpics-Team/lab-colors/blob/main/docs/explanation/color-system.md#выбор-результата).
 Порядок outputs и дополнительные aliases не меняют выбор.
 Даже `compile({ label })` сохраняет участвующую в его композиции заливку и её
@@ -260,7 +262,7 @@ const program = await c.compile({ panel, panelText, notice, noticeText, island, 
 формате `"#RRGGBB"` либо `[r, g, b]`. Ядро берёт светлоту образца и сохраняет
 цветовой характер роли. Нужны хотя бы две точки с возрастающими абсциссами
 от чёрного до белого. Между ними Core интерполирует линейно.
-[Кривая для вложенных слоёв](../../docs/reference/javascript-program.md#настройки)
+[Кривая для вложенных слоёв](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#настройки)
 
 `opacity` сериализуется в alpha цвета, например `rgb(… / 0.72)`, и считается
 как source-over над объявленной подложкой. Не заменяйте его CSS `opacity` на

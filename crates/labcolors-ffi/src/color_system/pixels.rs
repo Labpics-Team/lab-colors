@@ -45,6 +45,25 @@ pub struct ColorPixelPlane {
     pub(crate) plane: core::ProgramPixelPlaneV1,
 }
 
+#[uniffi::export]
+impl ColorPixelPlane {
+    /// Заменяет прямоугольник в координатах регистрации, сохраняя прежнюю плоскость.
+    pub fn patch_rgba8(
+        &self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    ) -> Result<Arc<Self>> {
+        let plane = self
+            .plane
+            .patch_rgba8(x, y, width, height, &bytes)
+            .map_err(|error| crate::program::runtime_error(error, "patchRgba8"))?;
+        Ok(Arc::new(Self { plane }))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ColorDevicePixel {
     pub x: i32,

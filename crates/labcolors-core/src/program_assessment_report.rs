@@ -393,12 +393,12 @@ impl ProgramAssessmentReportScratchV1 {
         &mut self,
         cells: usize,
         scenarios: usize,
-        relation_members: usize,
+        tonal_pairs: usize,
     ) -> Result<(), ()> {
         self.clear();
         self.cells.try_reserve_exact(cells).map_err(|_| ())?;
         self.tonal_hierarchy
-            .try_reserve_exact(relation_members)
+            .try_reserve_exact(tonal_pairs)
             .map_err(|_| ())?;
         self.scenario_provenance
             .try_reserve_exact(scenarios)
