@@ -28,6 +28,8 @@ PIXEL_INDEX_SOURCE = PIXEL_CAPTURE_SOURCE.with_suffix("") / "index.rs"
 PIXEL_STORAGE_SOURCE = PIXEL_CAPTURE_SOURCE.with_suffix("") / "storage.rs"
 FIELD_CONTEXT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context.rs"
 FIELD_JOINT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context/joint.rs"
+FIELD_DISTINCT_GRID_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context/joint/distinct.rs"
+GRADIENT_POSITION_SOURCE = REPO_ROOT / "crates/labcolors-core/src/gradient_domain/position.rs"
 GRADIENT_DOMAIN_SOURCE = REPO_ROOT / "crates/labcolors-core/src/gradient_domain.rs"
 LCS_OCCURRENCE_SOURCE = REPO_ROOT / "crates/labcolors-core/src/lcs_occurrence.rs"
 NUMERICS_SOURCE = REPO_ROOT / "crates/labcolors-core/src/numerics.rs"
@@ -105,6 +107,8 @@ SOURCE_CONE_PATHS = (
     PIXEL_STORAGE_SOURCE,
     FIELD_CONTEXT_SOURCE,
     FIELD_JOINT_SOURCE,
+    FIELD_DISTINCT_GRID_SOURCE,
+    GRADIENT_POSITION_SOURCE,
     GRADIENT_DOMAIN_SOURCE,
     LCS_OCCURRENCE_SOURCE,
     SESSION_SOURCE,
@@ -215,7 +219,9 @@ def source_mutations() -> tuple[tuple[Path, bytes, bytes], ...]:
         (FIELD_CONTEXT_SOURCE, b"                &field.support[local].value,\n", b"                &field.support[0].value,\n"),
         (FIELD_CONTEXT_SOURCE, b"                field.input,\n                &field.support[local].value,\n", b"                0,\n                &field.support[local].value,\n"),
         (OBSERVATION_SOURCE, b"            FieldReplacement::Joint(field, row) => field.value_at(row, index),\n", b"            FieldReplacement::Joint(field, _) => field.value_at(0, index),\n"),
-        (FIELD_JOINT_SOURCE, b"            cells.extend(region.cells_on(segments));\n", b"            cells.extend(region.cells_on(&segments[..1]));\n"),
+        (FIELD_JOINT_SOURCE, b"cells.extend(region.cells_on(segments).map(", b"cells.extend(region.cells_on(&segments[..1]).map("),
+        (FIELD_DISTINCT_GRID_SOURCE, b"            if !next.position.compare(first.position).is_eq() {\n", b"            if true {\n"),
+        (GRADIENT_POSITION_SOURCE, b"        left.iter().rev().cmp(right.iter().rev())\n", b"        left.iter().cmp(right.iter())\n"),
         (GRADIENT_DOMAIN_SOURCE, b"            ((2 * value + denominator) / (2 * denominator)) as u8\n", b"            ((2 * value) / (2 * denominator)) as u8\n"),
         (GRADIENT_DOMAIN_SOURCE, b"            nominal: segment.at(region.representative()),\n", b"            nominal: segment.at(SegmentCoordinate::ZERO),\n"),
         (OBSERVATION_SOURCE, b"            .extend(bindings.iter().map(|binding| binding.value));\n", b"            .extend(bindings.iter().map(|_| ColorSignal::from_srgb8(Srgb8::new([0, 0, 0]))));\n"),

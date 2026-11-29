@@ -153,6 +153,17 @@ test("missing constants preserve the declared source without claiming model cove
   }
 });
 
+test("malformed shared gradient addresses yield typed Core errors", () => {
+  const field = { ...descriptor(), coordinate: "axis" };
+  const context = parseColorContext(graph, { canvas: field, paper: field });
+  const at = { kind: "at", at: { inputIndex: 1, segmentIndex: 0, coordinate: [0, 1] } };
+  for (const sharedRegions of [null, [at, null], [at, { kind: "at", at: { ...at.at, coordinate: null } }]]) {
+    const reports = [{ ...assessment(), sharedRegions }, { ...assessment(), inputIndex: 1 }];
+    const invalid = { ...snapshot(), fieldAssessments: () => reports };
+    assert.throws(() => copyColorFrame(invalid, graph, context), { code: "color_core_contract", path: "resolution.field" });
+  }
+});
+
 test("field results cannot borrow metadata for another source or revision", () => {
   const context = parseColorContext(graph, { canvas: descriptor(), paper: "#ffffff" });
   for (const report of [null, { ...assessment(), inputIndex: 1 },

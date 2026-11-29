@@ -6,6 +6,7 @@
 
 mod joint;
 use joint::{JointPartitionScratch, materialize_joint};
+pub use joint::{ProgramGradientEventV1, ProgramGradientRegionV1};
 use std::collections::HashMap;
 
 use crate::Srgb8;
@@ -132,6 +133,7 @@ struct FieldAxis {
     first: usize,
     joint: Vec<usize>,
     case_offset: usize,
+    regions: Vec<ProgramGradientRegionV1>,
 }
 
 impl FieldAxis {
@@ -283,6 +285,7 @@ impl DeclaredFieldV1 {
                 axis_count += 1;
                 self.axes[axis].first = ordinal;
                 self.axes[axis].joint.clear();
+                self.axes[axis].regions.clear();
                 axis
             } else {
                 let first = self.inputs[..ordinal]
@@ -305,7 +308,12 @@ impl DeclaredFieldV1 {
             if axis.joint.is_empty() {
                 self.inputs[first].materialize_individual(source.field_stops(first), scratch)?;
             } else {
-                materialize_joint(&mut self.inputs, &axis.joint, &mut scratch.joint)?;
+                materialize_joint(
+                    &mut self.inputs,
+                    &axis.joint,
+                    &mut scratch.joint,
+                    &mut axis.regions,
+                )?;
             }
             self.case_count = self
                 .case_count
@@ -545,6 +553,15 @@ impl<'a> DeclaredFieldViewV1<'a> {
 
     pub(crate) fn coordinate_input_index(self) -> usize {
         self.all.inputs[self.all.axes[self.field.axis].first].input
+    }
+
+    pub(crate) fn shared_regions(self) -> &'a [ProgramGradientRegionV1] {
+        let axis = &self.all.axes[self.field.axis];
+        if self.field.input == self.all.inputs[axis.first].input {
+            &axis.regions
+        } else {
+            &[]
+        }
     }
 
     pub(crate) const fn varying_input_index(self) -> usize {

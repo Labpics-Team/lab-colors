@@ -364,6 +364,22 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         let witnesses = group.map { $0.field.witnesses[Int(origin.caseIndex)].local }
         XCTAssertEqual(witnesses.first?.numerator, witnesses.last?.numerator)
         XCTAssertEqual(witnesses.first?.denominator, witnesses.last?.denominator)
+        XCTAssertNil(try conflict.sharedGradientRegions(coordinateInputIndex: 0))
+
+        let descending = ProgramGradientField(inputIndex: 1, stops: [
+            ProgramGradientStop(at: 0, color: ProgramRgb8(red: 64, green: 64, blue: 64)),
+            ProgramGradientStop(at: 0.5, color: ProgramRgb8(red: 63, green: 63, blue: 63)),
+            ProgramGradientStop(at: 1, color: ProgramRgb8(red: 63, green: 63, blue: 63))
+        ], coordinate: "time")
+        let unequal = try runtime.updateGradientFields(revision: 5, surfaces: Data(repeating: 0, count: 6),
+            fields: [descending, field(0, 63, 65)])
+        let regions = try XCTUnwrap(try unequal.sharedGradientRegions(coordinateInputIndex: 0))
+        guard case let .at(event) = regions[1] else { return XCTFail("isolated rounding event") }
+        XCTAssertEqual(event.inputIndex, 0)
+        XCTAssertEqual(event.segmentIndex, 0)
+        XCTAssertEqual(event.numerator, 1)
+        XCTAssertEqual(event.denominator, 4)
+        XCTAssertNil(try unequal.sharedGradientRegions(coordinateInputIndex: 1))
     }
 
     func testFixedOnlyV3ChecksTheAuthoredTupleAndReportsARealConflict() throws {

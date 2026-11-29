@@ -276,10 +276,14 @@ fn shared_gradient_relation_accepts_exact_reachable_pairs_and_rejects_an_isolate
         &[0; 18],
     )
     .expect("different, individually valid stop grids");
-    assert!(matches!(
-        p.prepare_declared_field(2, mismatched),
-        Err(ProgramRuntimeErrorV1::FieldCorrelationRequired)
-    ));
+    let proposal = p
+        .prepare_declared_field(2, mismatched)
+        .expect("one shared coordinate");
+    let snapshot = proposal.snapshot();
+    assert_eq!(snapshot.state(), ProgramSnapshotStateV1::Unsatisfied);
+    assert_eq!(snapshot.field_assessments()[0].shared_regions().len(), 1);
+    assert!(snapshot.field_assessments()[1].shared_regions().is_empty());
+    drop(proposal);
     assert_eq!(
         p.update_declared_field(1, fields(&[0, 0], &colors))
             .expect("previous revision still exact"),

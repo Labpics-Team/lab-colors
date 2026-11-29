@@ -10,7 +10,7 @@ export type {
   ColorSystemOptions, ColorCleanlinessAssessment, ColorReferenceSelection, ColorSelectionComponent, ColorRasterResult, ColorRasterReference,
   ColorAffineSrgb8Field, ResolvedColorAffineSrgb8Field, ColorLinearSrgb8Field, ResolvedColorLinearSrgb8Field, ResolvedColorContext,
   ColorPixelGrid, ColorPixelSurface, ColorPixelRegion, ObservedPixelColorFrame,
-  ColorFieldWitness, ColorFieldAssessment, ColorFieldModelScope, ModeledColorFrame,
+  ColorGradientEvent, ColorGradientRegion, ColorFieldWitness, ColorFieldAssessment, ColorFieldModelScope, ModeledColorFrame,
 } from "./authoring.js";
 
 // Authoring declarations and low-level wire share one Program runtime.

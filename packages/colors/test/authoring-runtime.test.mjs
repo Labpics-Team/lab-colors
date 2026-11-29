@@ -170,6 +170,78 @@ test("a shared gradient coordinate keeps jointly reachable colors, including the
   } finally { program.dispose(); }
 });
 
+test("unequal gradient stops expose a shared physical witness by axis name in either input order", async () => {
+  const coordinate = "__proto__";
+  const affine = (from, to) => ({ kind: "affine-srgb8", coordinate, from, to });
+  const gray = byte => [byte, byte, byte];
+  const piecewise = stops => ({ kind: "linear-srgb8", coordinate, stops: stops.map(([at, byte]) => ({ at, color: gray(byte) })) });
+  for (const reverse of [false, true]) {
+    const c = colors(), mark = c.fixed("transparent", "#ffffff");
+    const names = reverse ? ["band", "track"] : ["track", "band"];
+    const uses = Object.fromEntries(names.map(name => [name, mark.on(c.surface(name), { opacity: 0 })]));
+    c.separate(uses.track, uses.band, [0.001, 2]);
+    const program = await c.compile(Object.fromEntries(names.map(name => [name + "Mark", uses[name]])));
+    try {
+      const track = affine(gray(63), gray(65)), band = piecewise([[0, 64], [0.5, 63], [1, 63]]);
+      const frame = program.resolve({ track, band });
+      assert.equal(frame.state, "conflict");
+      assert.equal(frame.coverage.rendering, "unknown");
+      const violation = frame.diagnostics.find(item => item.kind === "relation");
+      assert.ok(violation.fieldWitnesses.every(witness => witness.nominal[0] === 64));
+      const joint = frame.sharedRegions[coordinate][violation.caseIndex];
+      assert.equal(joint, violation.sharedRegion);
+      assert.equal(joint.kind, "at");
+      const { input, segmentIndex, coordinate: [n, d] } = joint.at;
+      assert.equal(segmentIndex, 0);
+      assert.equal((input === "track" ? 1 : 0.5) * n / d, 0.25);
+      assert.ok(Object.isFrozen(joint.at.coordinate));
+      const copy = program.resolve({ band, track });
+      assert.deepEqual(copy.sharedRegions, frame.sharedRegions);
+      // Re-interpolating an inserted RGB8 stop at .25 would move the track
+      // transition to .625, eliminating the physically reachable [201, 2].
+      const model = program.resolve({ track: affine(gray(200), gray(201)), band: piecewise([[0,0], [.25,0], [1,5]]) });
+      assert.equal(model.state, "modeled");
+      const fields = Object.fromEntries(model.fields.map(field => [field.input, field]));
+      const rows = fields.track.witnesses.map(({ nominal }, i) => [nominal[0], fields.band.witnesses[i].nominal[0]]);
+      assert.ok(rows.some(([a,b]) => a === 201 && b === 2));
+      assert.ok(!rows.some(([a,b]) => a === 200 && b === 5));
+      assert.equal(model.sharedRegions[coordinate].length, rows.length);
+      const back = program.resolve({ track, band });
+      assert.deepEqual(back.sharedRegions, frame.sharedRegions);
+    } finally { program.dispose(); }
+  }
+});
+
+test("unequal stops report a conflict in an open interval containing no binary64 position", async () => {
+  const c = colors(), mark = c.fixed("transparent", "#000000");
+  const patch = mark.on(c.surface("background"), { opacity: 0 });
+  const left = mark.on(c.surface("left"), { opacity: 0 });
+  const right = mark.on(c.surface("right"), { opacity: 0 });
+  c.separate(left, right, [0.001, 2]);
+  const program = await c.compile({ patch, leftMark: left, rightMark: right });
+  try {
+    const frame = program.resolve({
+      background: { kind: "affine-srgb8", from: "#141414", to: "#1a1a1a" },
+      left: { kind: "affine-srgb8", coordinate: "time", from: "#424242", to: "#414141" },
+      right: { kind: "linear-srgb8", coordinate: "time", stops: [
+        { at: 0, color: "#414141" }, { at: Number.MIN_VALUE, color: "#414141" }, { at: 1, color: "#424242" },
+      ] },
+    });
+    assert.equal(frame.state, "conflict");
+    const violation = frame.diagnostics.find(d => d.requirement === "visible-pair-separation");
+    // Both stripes are 65 only strictly between 1/2 and 1/2 + 2^-1075.
+    assert.deepEqual(violation.sharedRegion, {
+      kind: "between",
+      lower: { input: "left", segmentIndex: 0, coordinate: [1, 2] },
+      upper: { input: "right", segmentIndex: 1, coordinate: [1, 2] },
+    });
+    assert.deepEqual(violation.fieldWitnesses.map(witness => witness.nominal), [[65, 65, 65], [65, 65, 65]]);
+    const { caseOffset } = frame.fields.find(field => field.input === "left");
+    assert.ok(caseOffset > 0);
+    assert.equal(frame.sharedRegions.time[violation.caseIndex - caseOffset], violation.sharedRegion);
+  } finally { program.dispose(); }
+});
+
 test("independent field witnesses follow the failing input through unequal support lengths and source order", async () => {
   for (const reverse of [false, true]) {
     const c = colors();

@@ -104,25 +104,39 @@
       "sha256": "f332c8a4b2e60cc6c56a87e8f4c011d9fc4f052e15fb05b000da5e808d9f60f3"
     },
     {
-      "bytes": 20344,
+      "bytes": 20889,
       "license": "MIT",
       "path": "crates/labcolors-core/src/field_context.rs",
       "role": "field_context_source",
-      "sha256": "7a788bf8e7e9e141140c5123a8a2468258ae4ff6334f4c399d610179dce77e66"
+      "sha256": "4acb505566aaaeaeb5ee3138a70c0491aaafd2b62da5bfafe3e4ff08826784ff"
     },
     {
-      "bytes": 3873,
+      "bytes": 4146,
       "license": "MIT",
       "path": "crates/labcolors-core/src/field_context/joint.rs",
       "role": "field_coordinate_partition_source",
-      "sha256": "1b6319e57b5c72d2c7acb2987313888562291b4167d070e4d08df3de4bf73a5a"
+      "sha256": "07d96c7663f7c60dbf37cf94579958ab23fd34eaf42baa140cef867f6827a310"
     },
     {
-      "bytes": 24276,
+      "bytes": 7956,
+      "license": "MIT",
+      "path": "crates/labcolors-core/src/field_context/joint/distinct.rs",
+      "role": "field_distinct_grid_partition_source",
+      "sha256": "0711e78b0a59f4d400a4915ab701794deb3a9a14871883dfc85d400c50680b73"
+    },
+    {
+      "bytes": 24334,
       "license": "MIT",
       "path": "crates/labcolors-core/src/gradient_domain.rs",
       "role": "gradient_domain_source",
-      "sha256": "4daea7307b3814632d3050f96a34564a649a97b3aa54d3b01f187cf3f1865ebc"
+      "sha256": "0ad3e331d98cfd65becdc0f2354b2154883fdf4b14b52b9ea8854b82093f448f"
+    },
+    {
+      "bytes": 4416,
+      "license": "MIT",
+      "path": "crates/labcolors-core/src/gradient_domain/position.rs",
+      "role": "gradient_position_source",
+      "sha256": "d5ebd02adcc3e21f9241b689061d5a439c7c61983542adc7e1caab2eb62d892b"
     },
     {
       "bytes": 7737,
@@ -139,11 +153,11 @@
       "sha256": "23da1c953e58ddbb876421c2b8b964d32a4b9e75da5dac7c07bba9654f150725"
     },
     {
-      "bytes": 54112,
+      "bytes": 54071,
       "license": "MIT",
       "path": "crates/labcolors-core/src/observation.rs",
       "role": "observation_runtime_source",
-      "sha256": "4354d6cdc0c1414c8ba89e3d25d46e68c691b67178e82d29cba8bacd3f6d6cd9"
+      "sha256": "f64580136ddeccace8f51b2a8ad7d2d823dfef946589e2f6e5a4f9192e74447e"
     },
     {
       "bytes": 13246,
@@ -265,11 +279,11 @@
       "sha256": "120b925ee8c3dbce38d329d1fd5198a9b6beb422bea561333fb527cd5a6f2c0d"
     },
     {
-      "bytes": 235066,
+      "bytes": 234713,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program.rs",
       "role": "program_facade_source",
-      "sha256": "30b813e027942d53b274894603ca49ca12c36ce41a4179128941fa75598d8dd4"
+      "sha256": "d8583f0b85da2e8ee76aad33fa22219741e48657ce980966e468a0d7ce33aed8"
     },
     {
       "bytes": 95507,
@@ -356,18 +370,18 @@
       "sha256": "d7ef822039bc6bdb32cd4ade9148be3095d47165b89e7808e583587418a44022"
     },
     {
-      "bytes": 99569,
+      "bytes": 99477,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_wire.rs",
       "role": "program_wire_facade_source",
-      "sha256": "6707a0c22a6ac95b5bfe2b5186003a91e47840d38494141d5a38a9a88cacf9c5"
+      "sha256": "dc7d777812bfd130a639733b7aeafe7e7377dc4888d793e8d4a0fdac89e0b4b3"
     },
     {
-      "bytes": 21563,
+      "bytes": 22240,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_wire/field.rs",
       "role": "program_wire_field_source",
-      "sha256": "a88079831f3200ec5f33a3db228afb7bd9d1448e14824b1a792fb1746a196330"
+      "sha256": "aa57a88a5d393f780c51ea06c69d27fec2a8ecb556e53b42074622294f1b25d3"
     },
     {
       "bytes": 27253,
@@ -433,11 +447,11 @@
       "sha256": "d940f9cf443970ff34e6ed4280d5b00c2aef10b85a0818e609bf21302fcb17d4"
     },
     {
-      "bytes": 45855,
+      "bytes": 46049,
       "license": "MIT",
       "path": "scripts/verify_clean_set_receipt.py",
       "role": "verifier_source",
-      "sha256": "497f920b25c64eb0aac685d73437177ab498bc0e54b4324b34d57e37569d7428"
+      "sha256": "28cde39dad96fd6b4d4749701dd606e7f925c5bb661fffb25c98f9a19cbadf09"
     },
     {
       "bytes": 44658,
