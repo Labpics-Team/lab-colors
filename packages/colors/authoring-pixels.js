@@ -1,4 +1,4 @@
-import { authoringError } from "./authoring.js";
+import { authoringError, observationInputs } from "./authoring.js";
 import * as wasm from "./pkg/labcolors.js";
 import { borrowForAcceptance, programIngressError, withRuntimeOperation } from "./program-transaction.js";
 
@@ -196,7 +196,7 @@ export function pixelGrid(options) {
       if (!proposed.length) invalid("pixelGrid.scene", "expected at least one placed use");
       let values;
       try {
-        values = Object.freeze(Object.fromEntries(Object.entries(inputs).map(([name, value]) =>
+        values = Object.freeze(Object.fromEntries(Object.entries(observationInputs(inputs)).map(([name, value]) =>
           [name, Array.isArray(value) ? Object.freeze([...value]) : value])));
       } catch { invalid("pixelGrid.scene", "surface inputs could not be read"); }
       return retainPixelScene(values, {region, storage, proposed});

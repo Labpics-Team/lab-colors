@@ -99,8 +99,9 @@ export async function verifyRasterRestoration(api) {
 
     const placedSystem = api.colors({ reference: { base: "#a0a0a0" } });
     const placedBase = placedSystem.surface("base");
+    const materialName = "__proto__";
     const placedFilm = placedSystem.role("film", "#505050", { domain: "neutral", maxChange: 0.25 })
-      .on(placedBase, { opacity: 0.5 });
+      .on(placedBase, { opacity: placedSystem.opacity(materialName, 0.5) });
     const dot = placedSystem.fixed("dot", "#fafafa").on(placedBase);
     placedProgram = await placedSystem.compile({ film: placedFilm, dot });
     const grid = api.pixelGrid({ width: 3, height: 1 });
@@ -122,7 +123,7 @@ export async function verifyRasterRestoration(api) {
       }
       return context.getImageData(0, 0, 3, 1);
     });
-    const placedResult = placedReference.resolve(grid.scene({ base: originalPlane }, placements), sameView);
+    const placedResult = placedReference.resolve(grid.scene({ base: originalPlane, [materialName]: 0.5 }, placements), sameView);
     if (placedResult.relation !== "restored" || placedResult.frame.scope !== "observed-pixel-areas"
       || placedResult.frame.placements.length !== placements.length
       || !placements.every(([use, area], i) => placedResult.frame.placements[i].use === use
@@ -130,11 +131,12 @@ export async function verifyRasterRestoration(api) {
       || placedResult.image.data[0] !== 120 || placedResult.image.data[4] !== 250) {
       throw new Error("raster restoration lost a placed use in the constrained graph");
     }
-    const changedOutside = placedReference.resolve(grid.scene({ base: patched }, placements), sameView);
+    const changedOutside = placedReference.resolve(grid.scene({ base: patched, [materialName]: 0.5 }, placements), sameView);
     const replayPlaced = placedReference.resolve(placedResult.frame.context, sameView);
     if (placedResult.fieldRelation !== "not-dirtier" || changedOutside.fieldRelation !== "incomparable"
       || changedOutside.frame.context.base !== patched || changedOutside.image.data[8] !== 40
       || placedResult.image.data[8] !== 160 || replayPlaced.fieldRelation !== "not-dirtier"
+      || replayPlaced.frame.opacities[materialName] !== 0.5
       || count(replayPlaced.image.data, placedResult.image.data) !== 0) {
       throw new Error("an outside patch lost the full bitmap or its immutable predecessor");
     }

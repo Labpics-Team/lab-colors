@@ -99,9 +99,14 @@ export interface ColorPixelGrid {
 export function pixelGrid(region: Pick<ColorPixelRegion, "width" | "height"> & Partial<Pick<ColorPixelRegion, "x" | "y">>): ColorPixelGrid;
 
 type ResolvedFieldContext = Readonly<Record<string,
-  number | readonly [number, number, number] | ResolvedColorAffineSrgb8Field | ResolvedColorLinearSrgb8Field>>;
-type ResolvedPixelContext = Readonly<Record<string, number | readonly [number, number, number] | ColorPixelSurface>>;
+  readonly [number, number, number] | ResolvedColorAffineSrgb8Field | ResolvedColorLinearSrgb8Field>>;
+type ResolvedPixelContext = Readonly<Record<string, readonly [number, number, number] | ColorPixelSurface>>;
 export type ResolvedColorContext = ResolvedFieldContext | ResolvedPixelContext;
+
+interface ObservedMaterialInputs {
+  /** Observed opacity ports carried by the captured context when the program uses them. */
+  readonly opacities?: Readonly<Record<string, number>>;
+}
 
 type ObservedPixelScope = Readonly<{
   region: ColorPixelRegion;
@@ -327,7 +332,7 @@ export type ColorDiagnostic =
   | Readonly<{ kind: "unknown-input"; input: string }>
   | Readonly<{ kind: "stale-context"; revision: bigint }>;
 
-export type UnresolvedColorFrame =
+export type UnresolvedColorFrame = ObservedMaterialInputs & (
   | Readonly<{ state: "conflict"; scope?: never; revision: bigint; diagnostics: readonly ColorDiagnostic[] }>
   | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[] } & ObservedPixelScope>
   | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[];
@@ -337,7 +342,7 @@ export type UnresolvedColorFrame =
   | Readonly<{ state: "unresolved"; reason: "search-limit"; revision: bigint; diagnostics: readonly ColorDiagnostic[];
       context: ResolvedFieldContext } & ColorFieldModelScope<"incomplete">>
   | Readonly<{ state: "unknown"; revision: bigint; diagnostics: readonly ColorDiagnostic[]; context?: ResolvedColorContext }>
-  | Readonly<{ state: "stale"; revision: bigint; diagnostics: readonly ColorDiagnostic[]; context?: ResolvedColorContext }>;
+  | Readonly<{ state: "stale"; revision: bigint; diagnostics: readonly ColorDiagnostic[]; context?: ResolvedColorContext }>);
 
 /** Пригодный результат на всей области модели; точность браузерного отображения неизвестна. */
 export type ModeledColorFrame<Name extends string = string> = Readonly<{
@@ -351,9 +356,9 @@ export type ModeledColorFrame<Name extends string = string> = Readonly<{
   /** Целые входы для явного preview: affine поле сериализовано с `in srgb` от 0% до 100%. */
   contextCss: Readonly<Record<string, string>>;
   values: Readonly<Record<Name, ResolvedColor>>;
-} & ColorFieldModelScope<"complete">>;
+} & ColorFieldModelScope<"complete"> & ObservedMaterialInputs>;
 
-type ReadyColorFrame<Name extends string> = Readonly<{
+type ReadyColorFrame<Name extends string> = ObservedMaterialInputs & Readonly<{
   state: "ready";
   revision: bigint;
   optimality: "exact" | "unfinished";
@@ -366,7 +371,7 @@ type ReadyColorFrame<Name extends string> = Readonly<{
 
 type SolidColorFrame<Name extends string> = ReadyColorFrame<Name> & Readonly<{
   scope?: never;
-  context: Readonly<Record<string, number | readonly [number, number, number]>>;
+  context: Readonly<Record<string, readonly [number, number, number]>>;
 }>;
 /** Условия выполнены на всех переданных пикселях области. */
 export type ObservedPixelColorFrame<Name extends string = string> = ReadyColorFrame<Name> & ObservedPixelScope;
@@ -441,7 +446,7 @@ export interface ColorProgram<Name extends string = string> {
   readonly inputs: readonly string[];
   readonly outputs: readonly Name[];
   /** Явные данные контекста; поле возвращает modeled, недоступный результат не выдаёт старые outputs за свежие. */
-  resolve(surfaces: Readonly<Record<string, AuthoredColor | null | undefined>>): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
+  resolve(surfaces: Readonly<Record<string, number | AuthoredColor | null | undefined>>): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
   resolve(surfaces: ColorContext): ColorResolution<Name>;
   /** Владеет CSS custom properties; modeled остаётся lastUpdate.proposed, автоматически не применяется. */
   attach(element: HTMLElement, surfaces?: ColorContext, options?: ColorAttachOptions): ColorView<Name>;

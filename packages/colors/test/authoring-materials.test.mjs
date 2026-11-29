@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import init, { colors, compileProgramWire, pixelGrid } from "../index.js";
+import { oklabDistance } from "./helpers/oklab.mjs";
+import init, { colors, compileProgramWire, evaluateWcag22, pixelGrid } from "../index.js";
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
 
@@ -31,7 +32,12 @@ test("observed opacity preserves the authored composition and updates all uses w
     assert.equal(program.resolve(light).state, "ready");
     assert.equal(program.resolve({page: light.page, elevation: 0}).state, "stale");
     assert.deepEqual(program.resolve(light).values, initial.values);
-    assert.deepEqual(initial.context, {page: [255,255,255], secondary: 0.6, elevation: 0});
+    assert.deepEqual(Object.entries(initial.context), [["page", [255,255,255]]]);
+    assert.deepEqual(initial.opacities, {secondary: 0.6, elevation: 0});
+    assert.ok(Object.isFrozen(initial.opacities));
+    assert.deepEqual(program.resolve(initial.context).values, initial.values);
+    assert.equal(program.resolve({...initial.context, secondary: 0}).state, "conflict");
+    assert.deepEqual(program.resolve({...initial.context, ...dark.opacities, page: "#121212"}).values, dark.values);
     for (const value of [NaN, Infinity, 1.1, -0.1, "0.6"]) {
       assert.throws(() => program.resolve({...light, secondary: value}), {code: "color_invalid_context"});
     }
@@ -57,7 +63,15 @@ test("unchanged surfaces, gradients and registered pixels still observe the enti
       assert.ok(["ready", "modeled"].includes(ready.state));
       assert.equal(ready.values.paint.opacity, 1);
       assert.equal(program.resolve(shape(0)).state, "conflict");
-      assert.deepEqual(program.resolve(shape(1)).values, ready.values);
+      const replay = program.resolve(ready.context);
+      assert.deepEqual(replay.values, ready.values);
+      assert.equal(replay.scope, ready.scope);
+      assert.deepEqual(replay.opacities, {a: 1});
+      if (ready.scope === "observed-pixels") {
+        const placed = program.resolve(grid.scene(ready.context, [[paint, all]]));
+        assert.equal(placed.scope, "observed-pixel-areas");
+        assert.deepEqual(placed.values, ready.values);
+      }
     }
     const runtime = compileProgramWire(encoded.bytes, 1);
     try {
@@ -89,7 +103,11 @@ test("an invisible first use can supply an adaptive source for a visible reappli
     assert.equal(first.values.main.opacity, 0);
     assert.equal(first.values.visible.opacity, 1);
     assert.deepEqual(first.values.main.rgb, first.values.visible.rgb);
-    assert.ok(first.values.visible.rgb[0] >= 117, "black background requires a changed source");
+    const hex = "#" + first.values.visible.rgb.map(value => value.toString(16).padStart(2, "0")).join("");
+    assert.equal(evaluateWcag22(hex, "#000000", "sc-1.4.3-text-default").decision, "pass");
+    const anchor = [0, 0, 0], nearestPassingGray = [117, 117, 117];
+    assert.ok(oklabDistance(first.values.visible.rgb, anchor) <= oklabDistance(nearestPassingGray, anchor),
+      "the shared source should be at least as close to the author's ink as the feasible gray");
     assert.equal(program.resolve({...context, mainAlpha:1, markAlpha:0}).state, "conflict");
     const next = program.resolve({...context, dark:"#ffffff"});
     assert.equal(next.state, "ready");

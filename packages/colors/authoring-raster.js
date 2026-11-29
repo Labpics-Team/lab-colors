@@ -40,7 +40,7 @@ function paintProposals(expectations, frame) {
   const inverse = new Map(), visible = new Map();
   for (const { use, cases } of frame.reference) {
     const { rgb, material, variableBackdrop } = expectations.get(use);
-    const opacity = typeof material === "number" ? material : frame.context[material.id];
+    const opacity = typeof material === "number" ? material : frame.opacities[material.id];
     // The first physical case supplies a seed only. Core checks the whole
     // declared domain and all original hard conditions for either proposal.
     const first = rasterPaintProposal(rgb, cases[0].actualBackdrop, opacity);
@@ -65,8 +65,10 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
     authoringError("raster.reference", "the program requires an authored reference", "color_invalid_definition");
   }
   let revision = 1n;
-  const inputs = Object.fromEntries(graph.inputs.map(({ name }) => [name, authoredReference.get(name)]));
-  for (const material of graph.materials) inputs[material.name] = material.reference;
+  const inputs = Object.fromEntries([
+    ...graph.inputs.map(({ name }) => [name, authoredReference.get(name)]),
+    ...graph.materials.map(({ name, reference }) => [name, reference]),
+  ]);
   const original = resolveColorContext(runtime, graph, parseColorContext(graph, inputs), revision);
   if (original.state !== "ready") {
     authoringError("raster.reference", "the authored reference has no ready composition", "color_invalid_context");

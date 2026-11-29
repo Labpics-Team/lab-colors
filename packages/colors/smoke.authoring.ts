@@ -120,6 +120,10 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   }
   const readyOnly: "ready" | undefined = view.current?.state;
   void readyOnly;
+  if (view.current && view.current.scope === undefined) {
+    const red: number = view.current.context.canvas[0];
+    void red;
+  }
   // @ts-expect-error a CSP nonce is an explicit string, not a coerced value.
   program.attach(element, { canvas: "#283548" }, { nonce: 123 });
   view.set({ canvas: "#61766a" });
@@ -168,12 +172,19 @@ async function authoredHierarchy(): Promise<void> {
   const c = colors({ reference: { canvas: "#ffffff" } });
   const canvas = c.surface("canvas");
   const heading = c.role("heading", "#444444").on(canvas, { contrast: "wcag22-text" });
-  const description = c.role("description", "#666666").on(canvas, { contrast: "wcag22-text", opacity: 0.9 });
+  const opacity = c.opacity("secondary", 0.9);
+  const description = c.role("description", "#666666").on(canvas, { contrast: "wcag22-text", opacity });
   c.preserveTonalHierarchy([heading, description]);
   // @ts-expect-error relations connect physical applications, not source roles.
   c.preserveTonalHierarchy([heading.role, description.role]);
   const program = await c.compile({ heading, description });
-  program.resolve({ canvas: "#000000" });
+  const frame = program.resolve({ canvas: "#000000", secondary: 1 });
+  if (frame.state === "ready") {
+    const red: number = frame.context.canvas[0];
+    const alpha: number | undefined = frame.opacities?.secondary;
+    void red; void alpha;
+    program.resolve(frame.context);
+  }
   program.dispose();
 }
 void authoredHierarchy;

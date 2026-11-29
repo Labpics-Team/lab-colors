@@ -1,4 +1,4 @@
-import { authoringError, authoredRgb } from "./authoring.js";
+import { authoringError, authoredRgb, observationInputs, snapshotOpacities } from "./authoring.js";
 import { observedPixelScope, pixelObservation, pixelScene, retainPixelScene, updateObservedPixels } from "./authoring-pixels.js";
 
 function contextValue(value, path) {
@@ -64,8 +64,12 @@ export function rebindColorContext(graph, context) {
 
 export function parseColorContext(graph, values) {
   if (values === null || typeof values !== "object") authoringError("context", "expected an input map", "color_invalid_context");
+  const placed = pixelScene(values);
   let keys;
-  try { keys = Object.keys(values); }
+  try {
+    values = observationInputs(values);
+    keys = Object.keys(values);
+  }
   catch { authoringError("context", "input names could not be read", "color_invalid_context"); }
   const names = new Set(graph.inputNames);
   for (const key of keys) {
@@ -74,8 +78,8 @@ export function parseColorContext(graph, values) {
   const rgb = new Uint8Array(graph.inputs.length * 3), colors = [], unknown = [];
   const fields = [], pixels = [];
   const opacities = graph.materials.length ? new Float64Array(graph.materials.length * 2) : undefined;
+  const materialValues = opacities ? [] : undefined;
   let namedCoordinates, scene;
-  const placed = pixelScene(values);
   if (placed) {
     const placements = placedUses(graph, placed);
     scene = {definition: placed, region: placed.region, storage: placed.storage, placements,
@@ -94,7 +98,7 @@ export function parseColorContext(graph, values) {
       const i = index - graph.inputs.length;
       opacities[2 * i] = graph.materials[i].port;
       opacities[2 * i + 1] = value === 0 ? 0 : value;
-      colors.push(Object.freeze({name, value: opacities[2 * i + 1]}));
+      materialValues.push([name, opacities[2 * i + 1]]);
       continue;
     }
     const observation = pixelObservation(value);
@@ -124,7 +128,8 @@ export function parseColorContext(graph, values) {
   if ((scene || pixels.length) && fields.length) {
     authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
   }
-  return { rgb, opacities, colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
+  return { rgb, opacities, materialValues: materialValues && Object.freeze(Object.fromEntries(materialValues)),
+    colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
 }
 
 /** Transport only. Core derives physical cases and selects one assignment. */
@@ -197,12 +202,15 @@ export function cssContextValue(value) {
 }
 
 function copiedContext(context) {
-  const values = Object.freeze(Object.fromEntries(context.colors.map(({ name, value }) => [name, value])));
-  return retainPixelScene(values, context.scene?.definition);
+  const surfaces = Object.fromEntries(context.colors.map(({ name, value }) => [name, value]));
+  const opacities = context.materialValues;
+  if (opacities) surfaces[snapshotOpacities] = opacities;
+  const captured = retainPixelScene(Object.freeze(surfaces), context.scene?.definition);
+  return opacities ? { context: captured, opacities } : { context: captured };
 }
 
 function declaredContext(context) {
-  return context.fields.length || context.pixels.length || context.scene ? { context: copiedContext(context) } : {};
+  return context.fields.length || context.pixels.length || context.scene ? copiedContext(context) : {};
 }
 
 export function unknownColorFrame(revision, inputs, context) {
@@ -342,7 +350,7 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
     ...(field === undefined ? {} : {
       contextCss: Object.freeze(Object.fromEntries(context.colors.filter(input => input.css !== undefined).map(({ name, css }) => [name, css]))),
     }),
-    context: copiedContext(context),
+    ...copiedContext(context),
     values: Object.freeze(Object.fromEntries(pairs)) });
 }
 

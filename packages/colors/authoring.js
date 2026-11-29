@@ -6,6 +6,16 @@ const surfaces = new WeakMap();
 const opacities = new WeakMap();
 const roles = new WeakMap();
 const uses = new WeakMap();
+// String keys on a captured context belong to the consumer's surfaces. Keep the
+// same immutable opacity map through replay and object spread without reserving a name.
+export const snapshotOpacities = Symbol.for("@labpics/colors.snapshot-opacities.v1");
+
+export function observationInputs(values) {
+  return Object.hasOwn(values, snapshotOpacities)
+    ? { ...values[snapshotOpacities], ...values }
+    : values;
+}
+
 const contrastCriteria = new Set([
   "wcag22-text", "wcag22-large-text", "wcag22-ui", "wcag22-graphic",
 ]);
