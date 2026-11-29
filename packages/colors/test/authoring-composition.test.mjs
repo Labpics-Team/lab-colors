@@ -40,6 +40,21 @@ test("reapplied paint keeps shared RGB and checks each occurrence on its own sub
   } finally { for (const program of programs) program.dispose(); }
 });
 
+test("a second substrate can change the shared selection to satisfy both occurrences", async () => {
+  const context = { light: "#ffffff", dark: "#000000" };
+  const c = colors({ reference: context }), light = c.surface("light"), dark = c.surface("dark");
+  const text = c.role("text", "#101010", { domain: "neutral" }).on(light, { contrast: "wcag22-text" });
+  const panel = c.reapply(text, dark, { contrast: "wcag22-text" });
+  const p = await c.compile({ text, panel });
+  try {
+    const frame = p.resolve(context);
+    assert.equal(frame.state, "ready");
+    assert.deepEqual(frame.values.text.rgb, frame.values.panel.rgb);
+    assert.ok(textPasses(frame.values.text.rgb, [255, 255, 255]));
+    assert.ok(textPasses(frame.values.panel.rgb, [0, 0, 0]));
+  } finally { p.dispose(); }
+});
+
 test("a redundant relation cannot change the continuous tone of translucent material", async () => {
   const tone = 0.6012;
   const loss = (source) => Math.abs(grayL((source + 255) / 2) - tone);
