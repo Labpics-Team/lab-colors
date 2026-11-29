@@ -273,6 +273,7 @@ private fun verifyRasterReference() {
 /** The same external consumer checks run against installed Android and JVM packages. */
 private fun verifyLocalColorApplications() {
     verifyUnavailableColorApplication()
+    verifyRegisteredPixels()
     fun gray(v: UByte) = ProgramRgb8(v, v, v)
     val day = mapOf("page" to gray(255u), "rail" to gray(0u))
     val night = mapOf("page" to gray(0u), "rail" to gray(255u))
@@ -300,6 +301,35 @@ private fun verifyLocalColorApplications() {
                     check(light.paint(body) == firstBody)
                 }
             }
+        }
+    }
+}
+
+private fun verifyRegisteredPixels() {
+    fun rgba(vararg gray: Int) = gray.flatMap { listOf(it, it, it, 255) }.map { it.toByte() }.toByteArray()
+    val c = colors()
+    val ink = c.fixed("clear", ProgramRgb8(0u, 0u, 0u))
+    val left = ink.on(c.surface("left"), opacity = 0.0)
+    val right = ink.on(c.surface("right"), opacity = 0.0)
+    c.separate(left, right, minimum = 0.5, maximum = 2.0)
+    val grid = ColorPixelGrid(-4, 7, 2u, 2u)
+    val a = grid.rgba8(rgba(0,255,255,0))
+    val b = grid.rgba8(rgba(255,0,0,255))
+    val changed = grid.rgba8(rgba(255,0,0,0))
+    c.compile(listOf(left, right)).use { program ->
+        val context = mapOf("left" to a, "right" to b)
+        program.resolvePixels(context).use { old ->
+            check(old.state() == "ready" && old.observedPixelRegion()?.width == 2u)
+            val rejected = program.resolvePixelsWith(mapOf("left" to a, "right" to changed), object : ColorUpdateHost {
+                override fun accept(frame: ColorFrame): Boolean = error("an unsatisfied frame reached the host")
+            })
+            check(!rejected.accepted)
+            rejected.frame.use { frame ->
+                val issue = frame.pixelViolations(right).single()
+                check(issue.pixel == ColorDevicePixel(-3, 8) && issue.violation.requirement == ColorRequirement.PAIR_SEPARATION)
+            }
+            check(old.paint(left) != null)
+            program.resolvePixels(context).use { restored -> restored.snapshot().use { check(it.revision() == 2uL) } }
         }
     }
 }

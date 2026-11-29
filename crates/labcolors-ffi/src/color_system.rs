@@ -6,8 +6,13 @@ use crate::program::{enter, runtime_error};
 use crate::{LabColorsError, ProgramRgb8, ProgramSnapshot, Wcag22Criterion};
 use labcolors_core::{Srgb8, program_wire as core};
 mod diagnostics;
+mod pixels;
 use diagnostics::CompiledApplications;
 pub use diagnostics::{ColorRequirement, ColorViolation, ColorViolationUse};
+pub use pixels::{
+    ColorDevicePixel, ColorObservedPixelRegion, ColorPixelGrid, ColorPixelPlane,
+    ColorPixelViolation,
+};
 
 type Result<T> = std::result::Result<T, LabColorsError>;
 
@@ -372,8 +377,11 @@ impl ColorFrame {
     }
     #[uniffi::method(default(application = None))]
     pub fn violations(&self, application: Option<Arc<ColorUse>>) -> Result<Vec<ColorViolation>> {
-        self.applications
-            .violations(self.snapshot.inner.diagnostics(), application.as_deref())
+        self.applications.violations(
+            self.snapshot.inner.diagnostics(),
+            application.as_deref(),
+            |_, violation| violation,
+        )
     }
     pub fn paint(&self, application: Arc<ColorUse>) -> Result<Option<ColorPaint>> {
         let op = "paint";
@@ -422,7 +430,8 @@ pub trait ColorUpdateHost: Send + Sync {
 impl ColorProgram {
     fn with_proposal<T>(
         &self,
-        mut values: HashMap<String, ProgramRgb8>,
+        values: HashMap<String, ProgramRgb8>,
+        planes: Option<pixels::Planes>,
         op: &str,
         complete: impl FnOnce(core::PreparedProgramUpdateV1<'_>, Vec<String>) -> Result<(T, bool)>,
     ) -> Result<T> {
@@ -432,24 +441,51 @@ impl ColorProgram {
             .checked_add(1)
             .ok_or_else(|| LabColorsError::new("program_resource_exhausted", op))?;
         let invalid = || LabColorsError::new("color_invalid_context", op);
-        let mut rgb = Vec::with_capacity(self.inputs.len() * 3);
         let mut missing = Vec::new();
-        for name in &self.inputs {
-            match values.remove(name) {
-                Some(value) => rgb.extend_from_slice(&[value.red, value.green, value.blue]),
-                None => missing.push(name.clone()),
-            }
-        }
-        if !values.is_empty() {
+        let plane_count = planes.as_ref().map_or(0, HashMap::len);
+        let grid = planes
+            .as_ref()
+            .and_then(|planes| planes.values().next())
+            .map(|plane| plane.plane.grid());
+        if planes.is_some() && grid.is_none() {
             return Err(invalid());
         }
-        let proposed = if missing.is_empty() {
+        let mut rgb = Vec::with_capacity(if grid.is_none() {
+            self.inputs.len() * 3
+        } else {
+            0
+        });
+        let mut sampled = Vec::with_capacity(if grid.is_some() { self.inputs.len() } else { 0 });
+        for name in &self.inputs {
+            match (
+                values.get(name),
+                planes.as_ref().and_then(|planes| planes.get(name)),
+            ) {
+                (None, None) => missing.push(name.clone()),
+                (Some(_), Some(_)) => return Err(invalid()),
+                (None, Some(plane)) => {
+                    if !grid.is_some_and(|grid| std::ptr::eq(grid, plane.plane.grid())) {
+                        return Err(LabColorsError::new("color_unsupported_context", op));
+                    }
+                    sampled.push(plane.plane.input());
+                }
+                (Some(&color), None) if grid.is_some() => {
+                    sampled.push(core::ProgramPixelInputV1::solid(color.into()))
+                }
+                (Some(color), None) => rgb.extend_from_slice(&[color.red, color.green, color.blue]),
+            }
+        }
+        if self.inputs.len() - missing.len() != values.len() + plane_count {
+            return Err(invalid());
+        }
+        let proposed = if !missing.is_empty() {
+            runtime.prepare_unknown(revision, 1)
+        } else if let Some(grid) = grid {
+            runtime.prepare_observed_pixels(revision, grid, &sampled)
+        } else {
             let context = core::ProgramObservationV1::from_rgb8(&[1], &rgb, self.inputs.len())
                 .map_err(|_| invalid())?;
             runtime.prepare_observed_view(revision, context)
-        } else {
-            // A point program has one observation. The frame retains the missing input names.
-            runtime.prepare_unknown(revision, 1)
         }
         .map_err(|e| runtime_error(e, op))?;
         let (out, accepted) = complete(proposed, missing)?;
@@ -472,20 +508,26 @@ impl ColorProgram {
     }
 }
 
-#[uniffi::export]
 impl ColorProgram {
-    pub fn resolve(&self, surfaces: HashMap<String, ProgramRgb8>) -> Result<Arc<ColorFrame>> {
-        self.with_proposal(surfaces, "resolve", |proposal, missing| {
+    fn resolve_context(
+        &self,
+        surfaces: HashMap<String, ProgramRgb8>,
+        planes: Option<pixels::Planes>,
+        op: &str,
+    ) -> Result<Arc<ColorFrame>> {
+        self.with_proposal(surfaces, planes, op, |proposal, missing| {
             Ok((self.frame(proposal.commit(), missing), true))
         })
     }
 
-    pub fn resolve_with(
+    fn resolve_context_with(
         &self,
         surfaces: HashMap<String, ProgramRgb8>,
+        planes: Option<pixels::Planes>,
         host: Box<dyn ColorUpdateHost>,
+        op: &str,
     ) -> Result<ColorUpdate> {
-        self.with_proposal(surfaces, "resolveWith", |proposal, missing| {
+        self.with_proposal(surfaces, planes, op, |proposal, missing| {
             proposal.commit_with_result(|snapshot| {
                 let ready = snapshot.state() == core::ProgramSnapshotStateV1::Ready;
                 let frame = self.frame(snapshot, missing);
@@ -503,5 +545,20 @@ impl ColorProgram {
                 Ok((ColorUpdate { frame, accepted }, accepted))
             })
         })
+    }
+}
+
+#[uniffi::export]
+impl ColorProgram {
+    pub fn resolve(&self, surfaces: HashMap<String, ProgramRgb8>) -> Result<Arc<ColorFrame>> {
+        self.resolve_context(surfaces, None, "resolve")
+    }
+
+    pub fn resolve_with(
+        &self,
+        surfaces: HashMap<String, ProgramRgb8>,
+        host: Box<dyn ColorUpdateHost>,
+    ) -> Result<ColorUpdate> {
+        self.resolve_context_with(surfaces, None, host, "resolveWith")
     }
 }

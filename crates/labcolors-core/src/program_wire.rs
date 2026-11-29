@@ -582,6 +582,7 @@ pub use crate::cleanliness::assessment::{
 };
 use assessment_report::ProgramAssessmentReportScratchV1;
 mod field;
+mod observed_pixels;
 pub use crate::cleanliness::raster_reference::{
     OpaqueRasterReference, RasterAction, RasterFieldRelation, RasterReferenceError,
     RasterSelection, RasterTrial, raster_paint_proposal,
@@ -596,6 +597,10 @@ pub use assessment_report::{
 pub use field::{
     ProgramDeclaredFieldShapeErrorV1, ProgramDeclaredFieldV1, ProgramFieldAssessmentV1,
     ProgramFieldWitnessV1,
+};
+pub use observed_pixels::{
+    ProgramObservedPixelRegionV1, ProgramPixelGridV1, ProgramPixelInputV1, ProgramPixelPlaneV1,
+    ProgramPixelV1,
 };
 
 pub struct CompiledProgramV1 {
@@ -806,6 +811,7 @@ impl ProgramOptimalityV1 {
 /// Owned snapshot Session после атомарного update.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProgramSnapshotV1 {
+    observed_pixel_region: Option<ProgramObservedPixelRegionV1>,
     field_assessment: Vec<ProgramFieldAssessmentV1>,
     diagnostics: Option<ProgramDiagnosticsV1>,
     snapshot_version: u32,
@@ -2179,6 +2185,7 @@ fn snapshot_from_evidence_into(
         if outputs.len() == 1 {
             if let Some(output) = outputs.next() {
                 return Ok(ProgramSnapshotV1 {
+                    observed_pixel_region: None,
                     field_assessment: Vec::new(),
                     diagnostics: None,
                     state,
@@ -2196,6 +2203,7 @@ fn snapshot_from_evidence_into(
         outputs_scratch.extend(outputs);
     }
     Ok(ProgramSnapshotV1 {
+        observed_pixel_region: None,
         field_assessment: Vec::new(),
         diagnostics: None,
         state,
@@ -2256,6 +2264,7 @@ fn snapshot_from_computed_evidence_into(
         assessment_report = Some(assessment_scratch.copy_verified(verified));
     }
     Ok(ProgramSnapshotV1 {
+        observed_pixel_region: None,
         field_assessment: field::copy_field_assessment(evidence)?,
         diagnostics: evidence
             .diagnostics()

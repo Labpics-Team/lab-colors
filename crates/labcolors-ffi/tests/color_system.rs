@@ -4,6 +4,66 @@ use std::sync::{Arc, Mutex};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[test]
+fn registered_pixel_proposals_keep_location_and_reject_unrelated_pixels() -> TestResult {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let rgba = |values: &[u8]| values.iter().flat_map(|&v| [v, v, v, 255]).collect();
+    let c = colors(None);
+    let ink = c.clone().fixed("clear".into(), gray(0))?;
+    let left = ink.on(c.clone().surface("A".into())?, 0.0, None, None)?;
+    let right = ink.on(c.clone().surface("B".into())?, 0.0, None, None)?;
+    c.separate(left.clone(), right.clone(), 0.5, 2.0)?;
+    let program = c.compile(vec![left.clone(), right.clone()])?;
+    let grid = ColorPixelGrid::new(0, 0, 2, 2)?;
+    let a = grid.rgba8(rgba(&[0, 255, 255, 0]))?;
+    let b = grid.rgba8(rgba(&[255, 0, 0, 255]))?;
+    let bind = |b| HashMap::from([("A".into(), a.clone()), ("B".into(), b)]);
+    let first = program.resolve_pixels(bind(b.clone()), None)?;
+    assert_eq!(first.state(), "ready");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let host = || Box::new(Install(calls.clone()));
+    let changed = grid.rgba8(rgba(&[255, 0, 0, 0]))?;
+    let refused = program.resolve_pixels_with(bind(changed), host(), None)?;
+    assert!(!refused.accepted);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let issues = refused.frame.pixel_violations(Some(right))?;
+    assert_eq!(issues.len(), 1);
+    assert_eq!(
+        issues[0].violation.requirement,
+        ColorRequirement::PairSeparation
+    );
+    assert_eq!(issues[0].pixel, Some(ColorDevicePixel { x: 1, y: 1 }));
+    let foreign = ColorPixelGrid::new(0, 0, 2, 2)?.rgba8(rgba(&[255, 0, 0, 255]))?;
+    assert!(
+        matches!(program.resolve_pixels(bind(foreign), None), Err(LabColorsError::Refused{code,..}) if code=="color_unsupported_context")
+    );
+    assert!(grid.rgba8(vec![0; 16]).is_err());
+    assert!(
+        program
+            .resolve_pixels(
+                bind(b.clone()),
+                Some(HashMap::from([("B".into(), gray(0))]))
+            )
+            .is_err()
+    );
+    let restored = program.resolve_pixels_with(bind(b), host(), None)?;
+    assert!(restored.accepted);
+    assert_eq!(
+        restored.frame.snapshot().revision(),
+        refused.frame.snapshot().revision()
+    );
+    let lost = program.resolve_pixels(HashMap::from([("A".into(), a)]), None)?;
+    assert_eq!(lost.state(), "stale");
+    assert_eq!(lost.missing_inputs(), ["B"]);
+    assert!(lost.observed_pixel_region().is_none());
+    assert_eq!(
+        refused.frame.pixel_violations(None)?[0].pixel,
+        Some(ColorDevicePixel { x: 1, y: 1 })
+    );
+    assert!(first.paint(left)?.is_some());
+    Ok(())
+}
+
 fn gray(g: u8) -> ProgramRgb8 {
     ProgramRgb8 {
         red: g,
