@@ -29,6 +29,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     reachable.add(node);
     if (node.kind === "use") {
       pending.push(node.against);
+      if (node.source !== undefined) pending.push(node.source);
       if (node.policy.tone?.from !== undefined) pending.push(node.policy.tone.from);
       for (const relation of options.relationsByUse?.get(node) ?? []) {
         if (relation.ordinal >= options.beforeOrdinal) break;
@@ -44,6 +45,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   const declaredNodes = [...reachable].sort(declaredOrder);
 
   const nodes = new Map(), sources = new Map(), constraints = new Map(), targets = new Map(), occurrences = new Map();
+  const adaptive = [];
   const asSurface = (node) => {
     const compiled = nodes.get(node);
     if (compiled.surface === undefined) {
@@ -60,29 +62,39 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       builder.surfaceInputPort(input.port).inputSurface(input.surface, input.port);
       continue;
     }
-    const target = id(), basePaint = id(), occurrence = id();
     const { role, policy } = node;
-    if (role.adaptive) {
-      builder.colorTarget(target, role.anchor, {
-        ...role.options,
-        ...(options.reference === undefined ? { appearance: occurrence } : { referenceAppearance: occurrence }),
-        ...(policy.tone === undefined ? {} : {
-          tone: {
-            from: policy.tone.from === undefined ? undefined : nodes.get(policy.tone.from).port,
-            curve: policy.tone.curve,
-          },
-        }),
-      });
-    } else {
-      let source = sources.get(role);
-      if (source === undefined) {
-        source = id();
-        sources.set(role, source);
-        builder.source(source, role.anchor);
+    let basePaint, occurrence;
+    if (node.source === undefined) {
+      const target = id();
+      basePaint = id();
+      occurrence = id();
+      if (role.adaptive) {
+        builder.colorTarget(target, role.anchor, {
+          ...role.options,
+          ...(options.reference === undefined ? { appearance: occurrence } : { referenceAppearance: occurrence }),
+          ...(policy.tone === undefined ? {} : {
+            tone: {
+              from: policy.tone.from === undefined ? undefined : nodes.get(policy.tone.from).port,
+              curve: policy.tone.curve,
+            },
+          }),
+        });
+        adaptive.push(target);
+      } else {
+        let source = sources.get(role);
+        if (source === undefined) {
+          source = id();
+          sources.set(role, source);
+          builder.source(source, role.anchor);
+        }
+        builder.fixedTarget(target, source);
       }
-      builder.fixedTarget(target, source);
+      builder.solidPaint(basePaint, target);
+      targets.set(target, node);
+    } else {
+      basePaint = nodes.get(node.source).basePaint;
+      occurrence = id();
     }
-    builder.solidPaint(basePaint, target);
     let paint = basePaint;
     if (policy.opacity !== 1) {
       const opacity = id();
@@ -90,9 +102,8 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       builder.opacityInput(opacity, policy.opacity).opacityPaint(paint, basePaint, opacity);
     }
     builder.pointOccurrence(occurrence, paint, asSurface(node.against));
-    const compiled = { target, paint, occurrence, node };
+    const compiled = { basePaint, paint, occurrence, node };
     nodes.set(node, compiled);
-    targets.set(target, node);
     occurrences.set(occurrence, node);
     const requested = rasterProposal?.paints.get(node.handle);
     if (requested !== undefined) {
@@ -139,8 +150,6 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     return [input.port, rgb];
   });
   // Even an all-fixed declaration gets one complete tuple check under V3.
-  const adaptive = declaredNodes.filter((node) => node.kind === "use" && node.role.adaptive)
-    .map((node) => nodes.get(node).target);
   if (reference === undefined) builder.compose(adaptive);
   else builder.composeReference(adaptive, reference);
 

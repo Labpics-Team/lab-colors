@@ -303,15 +303,18 @@ private fun verifyLocalColorApplications() {
         val label = ink.on(panel.surface(), contrast = Wcag22Criterion.SC143_TEXT_DEFAULT,
             tone = ColorToneCurve(listOf(stop(0u, 240u), stop(255u, 32u))))
         c.separate(body, label, minimum = 0.05, maximum = 2.0)
-        c.compile(listOf(panel, body, label, label)).use { program ->
+        val tint = c.reapply(body, rail, opacity = 0.03)
+        c.compile(listOf(panel, body, label, label, tint)).use { program ->
             program.resolve(day).use { light ->
                 program.resolve(night).use { dark ->
                     check(light.state() == "ready" && dark.state() == "ready")
                     check(light.paint(panel)?.opacity == 0.5)
-                    light.snapshot().use { check(it.outputCount() == 3uL) }
+                    light.snapshot().use { check(it.outputCount() == 4uL) }
                     val firstBody = requireNotNull(light.paint(body))
                     val firstLabel = requireNotNull(light.paint(label))
                     val nextBody = requireNotNull(dark.paint(body))
+                    val nextTint = requireNotNull(dark.paint(tint))
+                    check(nextTint.rgb == nextBody.rgb && nextTint.opacity == 0.03)
                     check(firstBody.rgb != firstLabel.rgb && firstBody.rgb != nextBody.rgb)
                     check(light.paint(body) == firstBody)
                 }

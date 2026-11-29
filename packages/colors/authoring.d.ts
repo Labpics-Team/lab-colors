@@ -216,9 +216,11 @@ export interface ColorUsePolicy {
   readonly separation?: readonly [number, number];
 }
 
-export interface ColorFixedUsePolicy extends Omit<ColorUsePolicy, "tone"> {
+export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone"> {
   readonly tone?: never;
 }
+
+export interface ColorFixedUsePolicy extends ColorMaterialPolicy {}
 
 export type ColorRole = ColorAdaptiveRole | ColorFixedRole;
 
@@ -454,6 +456,8 @@ export interface ColorSystem {
   surface(id: string): ColorInputSurface;
   role(id: string, anchor: AuthoredColor, options?: ColorRoleOptions): ColorAdaptiveRole;
   fixed(id: string, source: AuthoredColor): ColorFixedRole;
+  /** Та же выбранная RGB-краска на другой подложке. Явная opacity заменяет исходную. */
+  reapply<Role extends ColorRole>(application: ColorUse<Role>, surface: ColorSurface, policy?: ColorMaterialPolicy): ColorUse<Role>;
   /** Обе границы расстояния Oklab между конечными цветами включены. Каждое применение имеет свою подложку. */
   separate(left: ColorUse, right: ColorUse, range: readonly [number, number]): void;
   /** Сохраняет исходные отношения силы контраста сильнее → слабее на общей поверхности. Требует reference. */
