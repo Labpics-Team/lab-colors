@@ -498,11 +498,14 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
                 .map_err(|_| ProgramCompileError::ResourceExhausted)?;
             inputs.extend_from_slice(&visible.inputs);
             target.appearance_inputs = inputs.into_boxed_slice();
-            if target.observes_backdrop() {
+            let observes_backdrop = target.observes_backdrop();
+            if observes_backdrop || !target.opaque {
                 let mut independent = true;
                 visible.backdrop(index, appearance, &mut |source| {
                     independent &= selected[source].is_none();
-                    marked.mark(source);
+                    if observes_backdrop {
+                        marked.mark(source);
+                    }
                 })?;
                 target.independent_backdrop = independent;
             }
@@ -1187,6 +1190,7 @@ pub(in crate::program_session) struct ComponentReuseHistoryV1 {
 
 struct ComponentReuseEntryV1 {
     component: usize,
+    materials: Option<crate::observation::ObservedOpacitiesV1>,
     support: Arc<[ColorSignal]>,
     values: Vec<Srgb8>,
     search: SearchEvidenceV1,
@@ -1225,7 +1229,9 @@ impl ComponentReuseHistoryV1 {
         debug_assert!(self.retired.is_empty());
         while let Some(entry) = self.pending.pop_front() {
             if let Some(index) = self.committed.iter().position(|committed| {
-                committed.component == entry.component && committed.support == entry.support
+                committed.component == entry.component
+                    && committed.support == entry.support
+                    && committed.materials == entry.materials
             }) {
                 if let Some(retired) = self.committed.remove(index) {
                     self.retire(retired);
@@ -1253,11 +1259,13 @@ impl ComponentReuseHistoryV1 {
         &mut self,
         component: usize,
         support: &[ColorSignal],
+        materials: Option<&crate::observation::ObservedOpacitiesV1>,
     ) -> Option<&ComponentReuseEntryV1> {
-        let index = self
-            .committed
-            .iter()
-            .position(|entry| entry.component == component && entry.support.as_ref() == support)?;
+        let index = self.committed.iter().position(|entry| {
+            entry.component == component
+                && entry.support.as_ref() == support
+                && entry.materials.as_ref() == materials
+        })?;
         let entry = self.committed.remove(index)?;
         self.committed.push_back(entry);
         self.committed.back()
@@ -1267,6 +1275,7 @@ impl ComponentReuseHistoryV1 {
         &mut self,
         component: usize,
         support: Arc<[ColorSignal]>,
+        materials: Option<crate::observation::ObservedOpacitiesV1>,
         values: &[Srgb8],
         search: SearchEvidenceV1,
         reports: Option<Arc<[ProgramReferenceSelectionV1]>>,
@@ -1282,6 +1291,7 @@ impl ComponentReuseHistoryV1 {
         self.pending.push_back(ComponentReuseEntryV1 {
             component,
             support,
+            materials,
             values: stored,
             search,
             reports,
@@ -1419,11 +1429,8 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 evidence: cached.search,
                 reference_selections,
             }
-        } else if let Some(cached) = observation
-            .materials
-            .is_none()
-            .then(|| reuse_history.lookup(index, support.as_ref()))
-            .flatten()
+        } else if let Some(cached) =
+            reuse_history.lookup(index, support.as_ref(), observation.materials())
         {
             let mut local = Vec::new();
             local
@@ -1521,10 +1528,11 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
         if local.len() != component.targets.len() {
             return Err(ProgramSessionEvaluationError::InternalInvariant);
         }
-        if recorded && observation.materials.is_none() {
+        if recorded {
             reuse_history.record(
                 index,
                 support.clone(),
+                observation.materials().cloned(),
                 &local,
                 selected.evidence,
                 selected.reference_selections.clone(),
@@ -1571,6 +1579,7 @@ mod reuse_history_tests {
         ComponentReuseEntryV1 {
             component,
             support: Arc::from(vec![ColorSignal::from_srgb8(support)]),
+            materials: None,
             values: vec![color],
             search: SearchEvidenceV1 {
                 completion: CompletionV1::Complete,

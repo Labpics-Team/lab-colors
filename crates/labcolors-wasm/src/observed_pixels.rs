@@ -234,6 +234,7 @@ impl RegisteredPixelInputs {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare<'a>(
     session: &'a mut ProgramSessionV1,
     revision: JsValue,
@@ -356,6 +357,7 @@ impl ProgramRuntime {
 
     /// The consumer accepts or refuses the complete observed revision and its selected paints.
     #[wasm_bindgen(js_name = updateObservedPixelsWith, unchecked_return_type = "ProgramSnapshot | undefined")]
+    #[allow(clippy::too_many_arguments)]
     pub fn update_observed_pixels_with(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,

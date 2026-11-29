@@ -128,7 +128,7 @@ impl CompiledCoreProgramV1 {
     /// A transparent material inherits the emission of its current backdrop.
     pub(crate) fn shared_emission_relations(
         &self,
-        materials: Option<&crate::observation::MaterialValuesV1>,
+        materials: Option<&crate::observation::ObservedOpacitiesV1>,
     ) -> Result<Vec<(u32, u32, u32)>, Error> {
         let epoch = &self.owner_generation;
         let mut pairs = Vec::new();

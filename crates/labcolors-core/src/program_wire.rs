@@ -2110,11 +2110,11 @@ impl CompiledProgramV1 {
 
 struct MaterialScenario<'a> {
     source: &'a dyn SchemaOrderedScenarioSourceV1,
-    materials: crate::observation::MaterialValuesV1,
+    materials: crate::observation::ObservedOpacitiesV1,
 }
 
 impl SchemaOrderedScenarioSourceV1 for MaterialScenario<'_> {
-    fn materials(&self) -> Option<&crate::observation::MaterialValuesV1> {
+    fn materials(&self) -> Option<&crate::observation::ObservedOpacitiesV1> {
         Some(&self.materials)
     }
     fn pixel_capture(
@@ -2125,7 +2125,7 @@ impl SchemaOrderedScenarioSourceV1 for MaterialScenario<'_> {
     fn verified_observation(&self) -> Option<&crate::observation::RevisionBoundObservationV1> {
         self.source
             .verified_observation()
-            .filter(|observation| observation.materials.as_ref() == Some(&self.materials))
+            .filter(|observation| observation.materials() == Some(&self.materials))
     }
     fn scenario_count(&self) -> usize {
         self.source.scenario_count()
@@ -2201,7 +2201,7 @@ impl ProgramSessionV1 {
     fn admit_materials(
         &self,
         opacities: &[(u32, f64)],
-    ) -> Result<Option<crate::observation::MaterialValuesV1>, ProgramRuntimeErrorV1> {
+    ) -> Result<Option<crate::observation::ObservedOpacitiesV1>, ProgramRuntimeErrorV1> {
         let ports = self.owner.material_ports();
         if ports.len() != opacities.len() {
             return Err(ProgramRuntimeErrorV1::Update);

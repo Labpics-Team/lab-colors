@@ -250,10 +250,10 @@ pub(crate) struct ObservationUpdateInput {
 /// The trait is crate-private. Callers provide one
 /// value per compiled schema ordinal; no port IDs, transport words, or
 /// intermediate keyed binding collections enter Core admission.
-pub(crate) type MaterialValuesV1 = std::sync::Arc<[crate::composition::AdmittedOpacityV1]>;
+pub(crate) type ObservedOpacitiesV1 = Shared<[crate::composition::AdmittedOpacityV1]>;
 
 pub(crate) trait SchemaOrderedScenarioSourceV1 {
-    fn materials(&self) -> Option<&MaterialValuesV1> {
+    fn materials(&self) -> Option<&ObservedOpacitiesV1> {
         None
     }
     /// Registered input has its own physical identity and a checked finite projection.
@@ -441,6 +441,7 @@ mod arena {
         arena_slot: ObservationArenaSlotV1,
         schema: CanonicalObservationSchemaV1,
         context: AdmittedContextV1,
+        pub(super) opacities: Option<super::ObservedOpacitiesV1>,
     }
 
     impl ObservationBackingV1 {
@@ -483,6 +484,7 @@ mod arena {
                     Shared::new(ObservationBackingV1 {
                         arena_slot,
                         schema: schema.share_for_observation(),
+                        opacities: None,
                         context: AdmittedContextV1::Observations(ObservedScenarioSet::empty()),
                     })
                 }),
@@ -497,6 +499,7 @@ mod arena {
 
         pub(super) fn materialize_into(
             &mut self,
+            opacities: Option<&super::ObservedOpacitiesV1>,
             materialize: impl FnOnce(&mut ObservedScenarioSet) -> Result<(), ObservationError>,
         ) -> Result<Shared<ObservationBackingV1>, ObservationError> {
             let index = self
@@ -510,6 +513,7 @@ mod arena {
                 unreachable!()
             };
             materialize(set)?;
+            backing.opacities = opacities.cloned();
             Ok(Shared::clone(slot))
         }
 
@@ -531,6 +535,7 @@ mod arena {
                 source,
                 self.field_scratch.get_or_insert_with(Default::default),
             )?;
+            backing.opacities = source.materials().cloned();
             Ok(Shared::clone(slot))
         }
 
@@ -578,10 +583,13 @@ pub(crate) struct RevisionBoundObservationV1 {
     stream: ObservationStreamId,
     revision: Revision,
     backing: Shared<ObservationBackingV1>,
-    pub(crate) materials: Option<MaterialValuesV1>,
 }
 
 impl RevisionBoundObservationV1 {
+    pub(crate) fn materials(&self) -> Option<&ObservedOpacitiesV1> {
+        self.backing.opacities.as_ref()
+    }
+
     pub(crate) const fn stream(&self) -> ObservationStreamId {
         self.stream
     }
@@ -641,7 +649,7 @@ impl RevisionBoundObservationV1 {
     }
 
     pub(crate) fn added_pixel_cases_since(&self, previous: &Self) -> Option<&[usize]> {
-        if self.materials != previous.materials {
+        if self.materials() != previous.materials() {
             return None;
         }
         self.pixel_capture()?.added_since(previous.pixel_capture()?)
@@ -649,7 +657,7 @@ impl RevisionBoundObservationV1 {
 
     pub(crate) fn shares_observation_backing(&self, other: &Self) -> bool {
         self.stream == other.stream
-            && self.materials == other.materials
+            // The backing seals both the surface samples and the observed opacities.
             && Shared::ptr_eq(&self.backing, &other.backing)
     }
 
@@ -1004,7 +1012,7 @@ pub(crate) fn prepare_observation<'owner, Owner: ObservationOwnerV1>(
             if current_revision == Some(update.revision) {
                 let exact = matches!(
                     owner.observation_head(), ObservationHeadViewV1::Observed(current)
-                        if current.materials.is_none() && current.has_canonical_input(schema, &scenarios)
+                        if current.materials().is_none() && current.has_canonical_input(schema, &scenarios)
                 );
                 return if exact {
                     Ok(PreparedObservationUpdateV1::Idempotent(
@@ -1017,7 +1025,7 @@ pub(crate) fn prepare_observation<'owner, Owner: ObservationOwnerV1>(
                 };
             }
 
-            let backing = arenas.materialize_into(|set| {
+            let backing = arenas.materialize_into(None, |set| {
                 set.pixel_capture = None;
                 materialize_scenarios_into(set, schema.as_slice(), scenarios)
             })?;
@@ -1026,7 +1034,6 @@ pub(crate) fn prepare_observation<'owner, Owner: ObservationOwnerV1>(
                 observation: RevisionBoundObservationV1 {
                     stream,
                     revision: update.revision,
-                    materials: None,
                     backing,
                 },
             }))
@@ -1062,8 +1069,7 @@ pub(crate) fn prepare_schema_ordered_observation<
         let ObservationHeadViewV1::Observed(current) = owner.observation_head() else {
             return Err(ObservationError::InternalInvariant);
         };
-        if !current.is_same_binding_as(verified) || current.materials.as_ref() != source.materials()
-        {
+        if !current.is_same_binding_as(verified) || current.materials() != source.materials() {
             return Err(ObservationError::InternalInvariant);
         }
         if revision < current.revision {
@@ -1080,7 +1086,6 @@ pub(crate) fn prepare_schema_ordered_observation<
         let observation = RevisionBoundObservationV1 {
             stream,
             revision,
-            materials: current.materials.clone(),
             backing: current.backing.clone(),
         };
         return Ok(PreparedObservationUpdateV1::Observed(PreparedObservedV1 {
@@ -1099,7 +1104,7 @@ pub(crate) fn prepare_schema_ordered_observation<
             }
             let matching = match head {
                 ObservationHeadViewV1::Observed(observation)
-                    if observation.materials.as_ref() == source.materials()
+                    if observation.materials() == source.materials()
                         && observation
                             .pixel_capture()
                             .is_some_and(|accepted| Shared::ptr_eq(capture, accepted)) =>
@@ -1125,7 +1130,7 @@ pub(crate) fn prepare_schema_ordered_observation<
         }
         // Captures construct one earliest witness per distinct tuple in canonical order.
         // No external scenario IDs or arbitrary schema-ordered sources enter this path.
-        let backing = arenas.materialize_into(|set| {
+        let backing = arenas.materialize_into(source.materials(), |set| {
             let cells = count
                 .checked_mul(columns)
                 .ok_or(ObservationError::ResourceExhausted)?;
@@ -1148,7 +1153,6 @@ pub(crate) fn prepare_schema_ordered_observation<
             observation: RevisionBoundObservationV1 {
                 stream,
                 revision,
-                materials: source.materials().cloned(),
                 backing,
             },
         }));
@@ -1207,7 +1211,7 @@ pub(crate) fn prepare_schema_ordered_observation<
         let exact = matches!(
             owner.observation_head(),
             ObservationHeadViewV1::Observed(current)
-                if current.materials.as_ref() == source.materials() && current.has_schema_ordered_input(schema, source, order_scratch)
+                if current.materials() == source.materials() && current.has_schema_ordered_input(schema, source, order_scratch)
         );
         return if exact {
             Ok(PreparedObservationUpdateV1::Idempotent(
@@ -1218,7 +1222,7 @@ pub(crate) fn prepare_schema_ordered_observation<
         };
     }
 
-    let backing = arenas.materialize_into(|set| {
+    let backing = arenas.materialize_into(source.materials(), |set| {
         set.pixel_capture = None;
         materialize_schema_ordered_scenarios_into(set, schema.as_slice(), source, order_scratch)
     })?;
@@ -1227,7 +1231,6 @@ pub(crate) fn prepare_schema_ordered_observation<
         observation: RevisionBoundObservationV1 {
             stream,
             revision,
-            materials: source.materials().cloned(),
             backing,
         },
     }))
@@ -1277,7 +1280,7 @@ pub(crate) fn prepare_schema_ordered_field_observation<
         let exact = matches!(
             owner.observation_head(),
             ObservationHeadViewV1::Observed(current)
-                if current.materials.as_ref() == source.materials() && current.backing.schema() == schema
+                if current.materials() == source.materials() && current.backing.schema() == schema
                     && matches!(current.backing.context(), AdmittedContextV1::Field(field) if field.matches(source))
         );
         return if exact {
@@ -1294,7 +1297,6 @@ pub(crate) fn prepare_schema_ordered_field_observation<
         observation: RevisionBoundObservationV1 {
             stream,
             revision,
-            materials: source.materials().cloned(),
             backing,
         },
     }))

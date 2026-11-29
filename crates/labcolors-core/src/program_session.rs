@@ -2384,7 +2384,10 @@ impl<E: ProgramConstraintEvaluatorSetV1> ProgramEpochV1<E> {
         bindings: &mut AdmittedAppearanceBindings,
         observation: &RevisionBoundObservationV1,
     ) -> Result<(), BindingError> {
-        let values = observation.materials.as_deref().unwrap_or_default();
+        let values = observation
+            .materials()
+            .map(AsRef::as_ref)
+            .unwrap_or_default();
         if self.material_ports.len() != values.len() {
             return Err(BindingError::IncompatibleAdmittedBindings);
         }
@@ -2397,7 +2400,12 @@ impl<E: ProgramConstraintEvaluatorSetV1> ProgramEpochV1<E> {
     fn authored_materials(&self, observation: &RevisionBoundObservationV1) -> bool {
         self.material_ports
             .iter()
-            .zip(observation.materials.as_deref().unwrap_or_default())
+            .zip(
+                observation
+                    .materials()
+                    .map(AsRef::as_ref)
+                    .unwrap_or_default(),
+            )
             .all(|(&port, alpha)| self.binding_template.opacity_bits(port) == Some(alpha.bits()))
     }
 }

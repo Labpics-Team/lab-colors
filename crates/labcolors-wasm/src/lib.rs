@@ -1358,6 +1358,7 @@ fn compile_runtime(
 impl ProgramRuntime {
     /// Prepares the model without publishing it until the host explicitly accepts.
     #[wasm_bindgen(js_name = updateDeclaredFieldWith, unchecked_return_type = "ProgramSnapshot | undefined")]
+    #[allow(clippy::too_many_arguments)]
     pub fn update_declared_field_with(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
@@ -1444,6 +1445,7 @@ impl ProgramRuntime {
 
     /// Prepare one composition for the entire gradient, then ask the host to accept it.
     #[wasm_bindgen(js_name = updateGradientWith, unchecked_return_type = "ProgramSnapshot | undefined")]
+    #[allow(clippy::too_many_arguments)]
     pub fn update_gradient_with(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
@@ -1477,6 +1479,7 @@ impl ProgramRuntime {
 
     /// Multiple independent gradients, each with its own normalized coordinate.
     #[wasm_bindgen(js_name = updateIndependentGradients)]
+    #[allow(clippy::too_many_arguments)]
     pub fn update_independent_gradients(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,

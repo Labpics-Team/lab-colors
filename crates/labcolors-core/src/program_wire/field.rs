@@ -14,7 +14,7 @@ use crate::observation::SchemaOrderedFieldSourceV1;
 pub struct ProgramDeclaredFieldV1<'a> {
     rgb8: &'a [u8],
     sources: FieldSources<'a>,
-    materials: Option<&'a crate::observation::MaterialValuesV1>,
+    materials: Option<&'a crate::observation::ObservedOpacitiesV1>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -156,7 +156,7 @@ impl<'a> ProgramDeclaredFieldV1<'a> {
 }
 
 impl SchemaOrderedFieldSourceV1 for ProgramDeclaredFieldV1<'_> {
-    fn materials(&self) -> Option<&crate::observation::MaterialValuesV1> {
+    fn materials(&self) -> Option<&crate::observation::ObservedOpacitiesV1> {
         self.materials
     }
     fn value_count(&self) -> usize {

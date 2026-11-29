@@ -88,7 +88,7 @@ impl<'a> FieldStops<'a> {
 }
 
 pub(crate) trait SchemaOrderedFieldSourceV1 {
-    fn materials(&self) -> Option<&crate::observation::MaterialValuesV1> {
+    fn materials(&self) -> Option<&crate::observation::ObservedOpacitiesV1> {
         None
     }
     fn value_count(&self) -> usize;

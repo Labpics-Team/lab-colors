@@ -2169,7 +2169,7 @@ impl OwnerV1 {
 
     pub(crate) fn shared_emission_relations(
         &self,
-        materials: Option<&crate::observation::MaterialValuesV1>,
+        materials: Option<&crate::observation::ObservedOpacitiesV1>,
     ) -> Result<Vec<(u32, u32, u32)>, crate::program_wire::ProgramRuntimeErrorV1> {
         self.compiled.shared_emission_relations(materials)
     }
