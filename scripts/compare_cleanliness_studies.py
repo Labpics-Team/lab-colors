@@ -14,7 +14,7 @@ import math
 import re
 from collections import Counter, defaultdict
 from fractions import Fraction
-from itertools import accumulate, combinations
+from itertools import accumulate, combinations, permutations
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -39,20 +39,78 @@ def read_csv(filename, blob_sha1):
     return list(csv.DictReader(io.StringIO(data.decode("utf-8-sig"))))
 
 
-def shirts():
+def shirt_source_rows():
     palette = read_csv("Solid_Color.csv", "cc3f54e67265a136e59b01f920b159989bc63e73")
     if [int(row["ID"]) for row in palette] != list(range(1, 42)):
         raise ValueError("Unexpected Jiang stimulus roster")
+    responses = read_csv("Shirts_Encoding_utf_8_sig.csv", "916bf98e6358215bea7ce95d9bc5962b89989517")
+    return palette, responses
+
+
+def shirts():
+    palette, responses = shirt_source_rows()
     # Table2_Regression_Analysis.py joins Group to the zero-based palette row index.
     coordinates = {index: tuple(float(row[k]) for k in ("Lab_L", "a", "b"))
                    for index, row in enumerate(palette)}
     histograms = defaultdict(Counter)
-    for row in read_csv("Shirts_Encoding_utf_8_sig.csv", "916bf98e6358215bea7ce95d9bc5962b89989517"):
+    for row in responses:
         histograms[row["Gender"], int(row["Group"])][int(row["Dirty:Clean"])] += 1
     if (set(histograms) != {(group, i) for group in ("女", "男") for i in coordinates}
             or any(h.total() != 17 or not set(h) <= {-3, -2, -1, 1, 2, 3} for h in histograms.values())):
         raise ValueError("Unexpected Dirty:Clean observations")
     return coordinates, histograms
+
+
+def shirt_pair(palette, responses, before, after):
+    """Compare the same panel's ordinal ratings under every profile-compatible linkage."""
+    if before == after or not all(0 <= g < len(palette) for g in (before, after)):
+        raise ValueError("Expected two distinct zero-based Jiang Group values")
+    profiles = defaultdict(lambda: defaultdict(list))
+    for row in responses:
+        profile = tuple(row[key] for key in ("Gender", "Age", "Figure", "Job"))
+        profiles[int(row["Group"])][profile].append(int(row["Dirty:Clean"]))
+    roster = {p: len(scores) for p, scores in profiles[before].items()}
+    if (sum(roster.values()) != 34 or set(profiles) != set(range(len(palette)))
+            or any({p: len(v) for p, v in group.items()} != roster for group in profiles.values())):
+        raise ValueError("Inconsistent repeated panel across Jiang stimuli")
+
+    # The CSV has a row index but no participant identifier. It is enough to
+    # track attainable counts; duplicate permutations still count as linkages.
+    def counts(selected):
+        outcomes = {(0, 0, 0)}
+        for profile in selected:
+            left, right = profiles[before][profile], profiles[after][profile]
+            block = set()
+            for perm in permutations(right):
+                higher = sum(b > a for a, b in zip(left, perm))
+                lower = sum(b < a for a, b in zip(left, perm))
+                block.add((higher, len(left) - higher - lower, lower))
+            outcomes = {tuple(x + y for x, y in zip(total, increment))
+                        for total in outcomes for increment in block}
+        return sorted(outcomes)
+
+    def sign_p(outcome):
+        higher, _, lower = outcome
+        n = higher + lower
+        tail = sum(math.comb(n, k) for k in range(min(higher, lower) + 1))
+        return min(1, 2 * tail / 2**n)
+
+    def stimulus(group):
+        row = palette[group]
+        return {"group": group, "id": int(row["ID"]), "source_rgb": [float(row[k]) for k in "RGB"]}
+
+    outcomes = counts(roster)
+    p = max(map(sign_p, outcomes))
+    family = math.comb(len(palette), 2)
+    return {
+        "before": stimulus(before), "after": stimulus(after),
+        "compatible_linkages": math.prod(math.factorial(n) for n in roster.values()),
+        "higher_equal_lower": outcomes,
+        "by_gender": {name: counts(p for p in roster if p[0] == g)
+                      for name, g in (("female", "女"), ("male", "男"))},
+        "worst_two_sided_sign_p": p,
+        "dirty_clean_unordered_pairs": family, "bonferroni_upper_p": min(1, family * p),
+    }
 
 
 def xyz(x, y, luminance):
@@ -196,9 +254,21 @@ def evaluate(cases, target, sources, details):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("pdf", type=Path)
+    cli.add_argument("pdf", type=Path, nargs="?")
+    cli.add_argument("--jiang-pair", nargs=2, type=int, metavar=("BEFORE", "AFTER"),
+                     help="compare two original shirt Group values (0–40) on Dirty:Clean")
     cli.add_argument("--details", action="store_true", help="include each prediction and nearest sample")
     args = cli.parse_args()
+    if args.jiang_pair is not None:
+        if args.pdf is not None or args.details:
+            cli.error("--jiang-pair is a separate comparison without a You PDF or --details")
+        before, after = args.jiang_pair
+        if before == after or not all(0 <= g <= 40 for g in (before, after)):
+            cli.error("expected two distinct Jiang Group values (0–40)")
+        print(json.dumps(shirt_pair(*shirt_source_rows(), before, after), indent=2, ensure_ascii=False))
+        return
+    if args.pdf is None:
+        cli.error("provide the You dissertation PDF or use --jiang-pair")
     data = args.pdf.read_bytes()
     if hashlib.sha256(data).hexdigest() != PDF_SHA256:
         cli.error("expected the You 2012 dissertation from UNIST")
