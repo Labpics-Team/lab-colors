@@ -4,12 +4,10 @@ use super::{
     report_pixel, report_pixel_region, to_program_js_error,
 };
 use js_sys::{Float64Array, Uint8Array, Uint32Array};
-use labcolors_core::Srgb8;
 use labcolors_core::program_wire::{
-    PreparedProgramUpdateV1, ProgramPixelGridV1, ProgramPixelInputV1, ProgramPixelPlaneV1,
+    PreparedProgramUpdateV1, ProgramPixelBindingsV1, ProgramPixelGridV1, ProgramPixelPlaneV1,
     ProgramRuntimeErrorV1, ProgramSessionV1,
 };
-use std::rc::Rc;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
@@ -40,12 +38,12 @@ fn capture_plane(
 }
 
 #[wasm_bindgen]
-pub struct RegisteredPixelGrid {
+pub struct ColorPixelGrid {
     grid: Arc<ProgramPixelGridV1>,
 }
 
 #[wasm_bindgen]
-impl RegisteredPixelGrid {
+impl ColorPixelGrid {
     #[wasm_bindgen(constructor)]
     pub fn new(x: i32, y: i32, width: u32, height: u32) -> Result<Self, JsValue> {
         let grid = ProgramPixelGridV1::new(x, y, width, height)
@@ -55,63 +53,36 @@ impl RegisteredPixelGrid {
         })
     }
 
-    pub fn capture(&self, rgba: &Uint8Array) -> Result<RegisteredPixelPlane, JsValue> {
+    pub fn rgba8(&self, rgba: &Uint8Array) -> Result<ColorPixelPlane, JsValue> {
         let plane = capture_plane(&self.grid, rgba, ProgramOperation::UpdateObservedPixels)?;
-        Ok(RegisteredPixelPlane {
-            plane: Rc::new(plane),
-        })
+        Ok(ColorPixelPlane { plane })
     }
 
     pub fn observation(&self, solids: &Uint8Array) -> Result<RegisteredPixelInputs, JsValue> {
         let op = ProgramOperation::UpdateObservedPixels;
-        let n = solids.length() as usize;
-        if !n.is_multiple_of(3) {
-            return Err(to_program_js_error(ProgramRuntimeErrorV1::Update, op));
-        }
         let bytes = copy_input(solids.length(), op, |dst| solids.copy_to(dst))?;
-        let mut values = Vec::new();
-        values
-            .try_reserve_exact(n / 3)
-            .map_err(|_| to_program_js_error(ProgramRuntimeErrorV1::ResourceExhausted, op))?;
-        values.extend(
-            bytes
-                .chunks_exact(3)
-                .map(|rgb| RegisteredInput::Solid(Srgb8::new([rgb[0], rgb[1], rgb[2]]))),
-        );
-        Ok(RegisteredPixelInputs {
-            grid: self.grid.clone(),
-            values,
-        })
+        let bindings = ProgramPixelBindingsV1::new(self.grid.clone(), &bytes)
+            .map_err(|e| to_program_js_error(e, op))?;
+        Ok(RegisteredPixelInputs { bindings })
     }
 }
 
 #[wasm_bindgen]
-pub struct RegisteredPixelPlane {
-    plane: Rc<ProgramPixelPlaneV1>,
-}
-
-enum RegisteredInput {
-    Solid(Srgb8),
-    Plane(Rc<ProgramPixelPlaneV1>),
+pub struct ColorPixelPlane {
+    plane: ProgramPixelPlaneV1,
 }
 
 #[wasm_bindgen]
 pub struct RegisteredPixelInputs {
-    grid: Arc<ProgramPixelGridV1>,
-    values: Vec<RegisteredInput>,
+    bindings: ProgramPixelBindingsV1,
 }
 
 #[wasm_bindgen]
 impl RegisteredPixelInputs {
-    pub fn bind(&mut self, slot: u32, plane: &RegisteredPixelPlane) -> Result<(), JsValue> {
-        let entry = self.values.get_mut(slot as usize).ok_or_else(|| {
-            to_program_js_error(
-                ProgramRuntimeErrorV1::Update,
-                ProgramOperation::UpdateObservedPixels,
-            )
-        })?;
-        *entry = RegisteredInput::Plane(plane.plane.clone());
-        Ok(())
+    pub fn bind(&mut self, slot: u32, plane: &ColorPixelPlane) -> Result<(), JsValue> {
+        self.bindings
+            .bind(slot, &plane.plane)
+            .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))
     }
 }
 
@@ -124,16 +95,8 @@ impl RegisteredPixelInputs {
     ) -> Result<PreparedProgramUpdateV1<'a>, JsValue> {
         let revision = u64::try_from(revision)
             .map_err(|_| to_program_js_error(ProgramRuntimeErrorV1::Update, op))?;
-        let mut inputs = Vec::new();
-        inputs
-            .try_reserve_exact(self.values.len())
-            .map_err(|_| to_program_js_error(ProgramRuntimeErrorV1::ResourceExhausted, op))?;
-        inputs.extend(self.values.iter().map(|value| match value {
-            RegisteredInput::Solid(color) => ProgramPixelInputV1::solid(*color),
-            RegisteredInput::Plane(plane) => plane.input(),
-        }));
-        session
-            .prepare_observed_pixels(revision, &self.grid, &inputs)
+        self.bindings
+            .prepare(session, revision)
             .map_err(|e| to_program_js_error(e, op))
     }
 }

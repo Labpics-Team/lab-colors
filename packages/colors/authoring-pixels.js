@@ -63,7 +63,7 @@ export function pixelGrid(options) {
   const region = Object.freeze({x, y, width, height});
   let registered;
   // A surface may be declared before async WASM initialization by colors().compile().
-  const storage = () => registered ??= new wasm.RegisteredPixelGrid(x, y, width, height);
+  const storage = () => registered ??= new wasm.ColorPixelGrid(x, y, width, height);
   return Object.freeze({
     region,
     surface(source) {
@@ -72,7 +72,7 @@ export function pixelGrid(options) {
       const surface = Object.freeze({kind: "observed-pixels", region});
       observations.set(surface, {region, storage, bind(inputs, slot) {
         if (!plane) {
-          plane = storage().capture(rgba);
+          plane = storage().rgba8(rgba);
           rgba = undefined;
         }
         inputs.bind(slot, plane);
