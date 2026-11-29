@@ -53,8 +53,13 @@ function placedUses(graph, placed) {
 }
 
 export function rebindColorContext(graph, context) {
-  if (!context.scene) return context;
-  return {...context, scene: {...context.scene, placements: placedUses(graph, context.scene.definition)}};
+  if (!context.scene && !context.opacities) return context;
+  // A raster proposal adds constraints while lowering; its local wire ids
+  // can differ even though the authored inputs and their order are shared.
+  const opacities = context.opacities?.slice();
+  if (opacities) graph.materials.forEach(({port}, index) => { opacities[2 * index] = port; });
+  const scene = context.scene && {...context.scene, placements: placedUses(graph, context.scene.definition)};
+  return {...context, opacities, scene};
 }
 
 export function parseColorContext(graph, values) {
@@ -62,12 +67,13 @@ export function parseColorContext(graph, values) {
   let keys;
   try { keys = Object.keys(values); }
   catch { authoringError("context", "input names could not be read", "color_invalid_context"); }
-  const names = new Set(graph.inputs.map((input) => input.name));
+  const names = new Set(graph.inputNames);
   for (const key of keys) {
     if (!names.has(key)) authoringError(`context.${key}`, "unknown input", "color_invalid_context");
   }
   const rgb = new Uint8Array(graph.inputs.length * 3), colors = [], unknown = [];
   const fields = [], pixels = [];
+  const opacities = graph.materials.length ? new Float64Array(graph.materials.length * 2) : undefined;
   let namedCoordinates, scene;
   const placed = pixelScene(values);
   if (placed) {
@@ -75,13 +81,20 @@ export function parseColorContext(graph, values) {
     scene = {definition: placed, region: placed.region, storage: placed.storage, placements,
       readout: Object.freeze(placements.map(({use, area}) => Object.freeze({use, area})))};
   }
-  for (let index = 0; index < graph.inputs.length; index++) {
-    const { name } = graph.inputs[index];
+  for (const [index, name] of graph.inputNames.entries()) {
     let value;
     try { value = Object.hasOwn(values, name) ? values[name] : undefined; }
     catch { authoringError(`context.${name}`, "input could not be read", "color_invalid_context"); }
     if (value === undefined || value === null) {
       unknown.push(name);
+      continue;
+    }
+    if (index >= graph.inputs.length) {
+      if (!Number.isFinite(value) || value < 0 || value > 1) authoringError("context." + name, "expected a finite opacity in [0, 1]", "color_invalid_context");
+      const i = index - graph.inputs.length;
+      opacities[2 * i] = graph.materials[i].port;
+      opacities[2 * i + 1] = value === 0 ? 0 : value;
+      colors.push(Object.freeze({name, value: opacities[2 * i + 1]}));
       continue;
     }
     const observation = pixelObservation(value);
@@ -111,7 +124,7 @@ export function parseColorContext(graph, values) {
   if ((scene || pixels.length) && fields.length) {
     authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
   }
-  return { rgb, colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
+  return { rgb, opacities, colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
 }
 
 /** Transport only. Core derives physical cases and selects one assignment. */
@@ -141,7 +154,7 @@ export function updateColorField(runtime, revision, context, accept) {
     }
     const args = [revision, context.rgb, inputs, coordinates, offsets, positions, colors];
     try {
-      return accept === undefined ? runtime.updateCoordinateGradients(...args) : runtime.updateCoordinateGradientsWith(...args, accept);
+      return accept === undefined ? runtime.updateCoordinateGradients(...args, context.opacities) : runtime.updateCoordinateGradientsWith(...args, accept, context.opacities);
     } catch (error) {
       if (error?.code === "program_field_correlation_required") authoringError("context", "related gradients require a shared coordinate", "color_unsupported_context");
       throw error;
@@ -151,15 +164,15 @@ export function updateColorField(runtime, revision, context, accept) {
   const args = [revision, context.rgb, inputIndex];
   if (descriptor.kind === "affine-srgb8") {
     args.push(new Uint8Array(descriptor.from), new Uint8Array(descriptor.to));
-    return accept === undefined ? runtime.updateDeclaredField(...args) : runtime.updateDeclaredFieldWith(...args, accept);
+    return accept === undefined ? runtime.updateDeclaredField(...args, context.opacities) : runtime.updateDeclaredFieldWith(...args, accept, context.opacities);
   }
   const positions = new Float64Array(descriptor.stops.length), colors = new Uint8Array(positions.length * 3);
   for (const [i, { at, color }] of descriptor.stops.entries()) {
     positions[i] = at;
     colors.set(color, i * 3);
   }
-  return accept === undefined ? runtime.updateGradient(...args, positions, colors)
-    : runtime.updateGradientWith(...args, positions, colors, accept);
+  return accept === undefined ? runtime.updateGradient(...args, positions, colors, context.opacities)
+    : runtime.updateGradientWith(...args, positions, colors, accept, context.opacities);
 }
 
 export function cssColor(rgb, opacity) {
@@ -327,7 +340,7 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
   return Object.freeze({ state: field === undefined ? "ready" : "modeled", revision: snapshot.revision,
     optimality, cleanliness, reference, selection, ...fieldScope(field, "complete"), ...observedPixelScope(snapshot, context),
     ...(field === undefined ? {} : {
-      contextCss: Object.freeze(Object.fromEntries(context.colors.map(({ name, css }) => [name, css]))),
+      contextCss: Object.freeze(Object.fromEntries(context.colors.filter(input => input.css !== undefined).map(({ name, css }) => [name, css]))),
     }),
     context: copiedContext(context),
     values: Object.freeze(Object.fromEntries(pairs)) });
@@ -339,8 +352,8 @@ export function updateColorSnapshot(runtime, graph, context, revision, accept) {
   if (context.unknown.length > 0) return runtime.updateUnknown(revision, 1);
   if (context.scene || context.pixels.length) return updateObservedPixels(runtime, revision, context, accept);
   if (context.fields.length) return updateColorField(runtime, revision, context, accept);
-  return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length)
-    : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept);
+  return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length, context.opacities)
+    : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept, context.opacities);
 }
 
 export function resolveColorContext(runtime, graph, context, revision) {

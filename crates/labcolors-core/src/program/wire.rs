@@ -35,6 +35,7 @@ pub(crate) const PROGRAM_WIRE_VERSION_V3: u16 = 3;
 /// Верхняя граница записей одной секции: fail-closed budget pin по образцу
 /// evidence-bounds. Значение намеренно щедрое для авторских графов и
 /// намеренно фатальное для hostile length-полей.
+pub(super) const MATERIAL_PORTS_FLAG_V3: u16 = 0x10;
 pub(crate) const MAX_SECTION_ENTRIES_V1: u32 = 4096;
 
 /// Секция, в которой декодер зафиксировал отказ. Нумерация — порядок секций
@@ -483,10 +484,16 @@ fn decode_body(reader: &mut WireReader<'_>, version: u16) -> Result<DraftV1, Pro
     reader.enter(WireSectionV1::JointSelection);
     let joint_offset = reader.offset;
     let selection_count = reader.read_count()?;
+    let mut material_ports = Vec::new();
     match (version, selection_count) {
         (PROGRAM_WIRE_VERSION_V1 | PROGRAM_WIRE_VERSION_V2, 0) => {}
         (PROGRAM_WIRE_VERSION_V3, 1) => {
-            let tag = reader.read_u16()?;
+            let wire_tag = reader.read_u16()?;
+            let managed = wire_tag & MATERIAL_PORTS_FLAG_V3 != 0;
+            let tag = wire_tag & !MATERIAL_PORTS_FLAG_V3;
+            if managed && !matches!(tag, 5..=7) {
+                return Err(reader.declaration_error(joint_offset));
+            }
             if !matches!(tag, 3..=7) {
                 return Err(reader.declaration_error(joint_offset));
             }
@@ -523,6 +530,24 @@ fn decode_body(reader: &mut WireReader<'_>, version: u16) -> Result<DraftV1, Pro
                 }
                 draft.set_reference_inputs(inputs);
             }
+            if managed {
+                let count = reader.read_count()?;
+                if count == 0 {
+                    return Err(reader.declaration_error(joint_offset));
+                }
+                material_ports
+                    .try_reserve_exact(count as usize)
+                    .map_err(|_| ProgramWireErrorV1::AssignmentResourceExhausted {
+                        section: reader.section,
+                    })?;
+                for _ in 0..count {
+                    let port = reader.read_u32()?;
+                    if material_ports.last().is_some_and(|&last| last >= port) {
+                        return Err(reader.declaration_error(joint_offset));
+                    }
+                    material_ports.push(port);
+                }
+            }
         }
         (PROGRAM_WIRE_VERSION_V2, 1) => {
             let selection = read_selection_release(reader)?;
@@ -542,10 +567,19 @@ fn decode_body(reader: &mut WireReader<'_>, version: u16) -> Result<DraftV1, Pro
 
     // Opacity inputs: id u32 + f64-bits (домен проверяет компиляция).
     reader.enter(WireSectionV1::OpacityInputs);
+    let mut declared_materials = 0;
     for _ in 0..reader.read_count()? {
         let id = reader.read_u32()?;
         let value = reader.read_f64_bits()?;
-        draft.push_opacity_input(OpacityInputIdV1::new(id), value);
+        if material_ports.binary_search(&id).is_ok() {
+            declared_materials += 1;
+            draft.push_observed_opacity(OpacityInputIdV1::new(id), value);
+        } else {
+            draft.push_opacity_input(OpacityInputIdV1::new(id), value);
+        }
+    }
+    if declared_materials != material_ports.len() {
+        return Err(reader.declaration_error(joint_offset));
     }
 
     // Paints: tag u8 (1=solid{target} | 2=opacity{source paint, opacity input}).

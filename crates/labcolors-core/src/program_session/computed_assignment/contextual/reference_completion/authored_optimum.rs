@@ -109,16 +109,19 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                             CompiledPreferredIntentV1::Point {
                                 tone: None,
                                 anchor: PreferredPointAnchorV1::ReferenceVisible,
-                            } => self
-                                .epoch
-                                .reference_inputs
-                                .as_ref()
-                                .is_some_and(|reference| {
-                                    selection.factors[storage.uses[target].factor]
-                                        .inputs
-                                        .iter()
-                                        .all(|&index| inputs[index].srgb8() == reference[index].1)
-                                }),
+                            } => {
+                                self.epoch.authored_materials(&self.observation)
+                                    && self.epoch.reference_inputs.as_ref().is_some_and(
+                                        |reference| {
+                                            selection.factors[storage.uses[target].factor]
+                                                .inputs
+                                                .iter()
+                                                .all(|&index| {
+                                                    inputs[index].srgb8() == reference[index].1
+                                                })
+                                        },
+                                    )
+                            }
                             _ => false,
                         };
                         storage.authored_minimum_rows.push(minimum);

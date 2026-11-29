@@ -3,6 +3,7 @@ import { lowerColorSystem } from "./authoring-graph.js";
 export { pixelGrid } from "./authoring-pixels.js";
 
 const surfaces = new WeakMap();
+const opacities = new WeakMap();
 const roles = new WeakMap();
 const uses = new WeakMap();
 const contrastCriteria = new Set([
@@ -144,7 +145,13 @@ function usePolicy(value = {}, owner, path = "role.on.policy", defaultOpacity = 
   const contrast = read(value, "contrast", path);
   if (contrast !== undefined && !contrastCriteria.has(contrast)) authoringError(`${path}.contrast`, "unknown contrast criterion");
   const authoredOpacity = read(value, "opacity", path);
-  const opacity = number(authoredOpacity === undefined ? defaultOpacity : authoredOpacity, `${path}.opacity`, 0, 1);
+  let opacity = defaultOpacity;
+  if (authoredOpacity !== undefined) {
+    if (typeof authoredOpacity === "object" && authoredOpacity !== null) {
+      opacity = opacities.get(authoredOpacity);
+      if (opacity?.owner !== owner) authoringError(path + ".opacity", "expected an opacity input of this declaration", "color_foreign_reference");
+    } else opacity = number(authoredOpacity, path + ".opacity", 0, 1);
+  }
   const tone = read(value, "tone", path);
   const separation = read(value, "separation", path);
   let copiedTone;
@@ -190,6 +197,7 @@ export function colors(options = {}) {
   const owner = {};
   const roleNames = new Set();
   const surfaceNames = new Set();
+  const opacityNames = new Set();
   const relationsByUse = new WeakMap();
   let nextOrdinal = 0;
 
@@ -251,10 +259,19 @@ export function colors(options = {}) {
   return Object.freeze({
     surface(id) {
       const checkedId = name(id, "surface.id");
-      if (surfaceNames.has(checkedId)) authoringError("surface.id", "duplicate surface id");
+      if (surfaceNames.has(checkedId) || opacityNames.has(checkedId)) authoringError("surface.id", "duplicate input id");
       const handle = Object.freeze({ id: checkedId });
       surfaces.set(handle, Object.freeze({ kind: "input", owner, ordinal: nextOrdinal++, id: checkedId }));
       surfaceNames.add(checkedId);
+      return handle;
+    },
+    opacity(id, reference) {
+      const checkedId = name(id, "opacity.id");
+      const checkedReference = number(reference, "opacity.reference", 0, 1);
+      if (surfaceNames.has(checkedId) || opacityNames.has(checkedId)) authoringError("opacity.id", "duplicate input id");
+      const handle = Object.freeze({ id: checkedId, reference: checkedReference });
+      opacities.set(handle, Object.freeze({owner, id: checkedId, reference: checkedReference}));
+      opacityNames.add(checkedId);
       return handle;
     },
     role(id, anchor, options) { return declareRole(id, anchor, options, true); },
@@ -287,6 +304,7 @@ export function colors(options = {}) {
       return Object.freeze({
         bytes: graph.wire,
         inputs: Object.freeze(graph.inputs.map(({ name, port }) => Object.freeze({ name, port }))),
+        ...(graph.materials.length ? { opacities: Object.freeze(graph.materials.map(({ name, port }) => Object.freeze({ name, port }))) } : {}),
         outputs: Object.freeze(graph.outputs.map(({ name, slot }) => Object.freeze({ name, slot }))),
       });
     },

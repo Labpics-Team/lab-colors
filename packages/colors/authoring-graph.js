@@ -45,7 +45,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   const declaredNodes = [...reachable].sort(declaredOrder);
 
   const nodes = new Map(), sources = new Map(), constraints = new Map(), targets = new Map(), occurrences = new Map();
-  const adaptive = [];
+  const adaptive = [], materials = new Map();
   const asSurface = (node) => {
     const compiled = nodes.get(node);
     if (compiled.surface === undefined) {
@@ -97,9 +97,18 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     }
     let paint = basePaint;
     if (policy.opacity !== 1) {
-      const opacity = id();
+      const material = policy.opacity;
+      let opacity = materials.get(material)?.port;
+      if (opacity === undefined) {
+        opacity = id();
+        if (typeof material === "number") builder.opacityInput(opacity, material);
+        else {
+          builder.opacityInput(opacity, material.reference);
+          materials.set(material, Object.freeze({ name: material.id, reference: material.reference, port: opacity }));
+        }
+      }
       paint = id();
-      builder.opacityInput(opacity, policy.opacity).opacityPaint(paint, basePaint, opacity);
+      builder.opacityPaint(paint, basePaint, opacity);
     }
     builder.pointOccurrence(occurrence, paint, asSurface(node.against));
     const compiled = { basePaint, paint, occurrence, node };
@@ -150,8 +159,10 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     return [input.port, rgb];
   });
   // Even an all-fixed declaration gets one complete tuple check under V3.
-  if (reference === undefined) builder.compose(adaptive);
-  else builder.composeReference(adaptive, reference);
+  const materialInputs = Object.freeze([...materials.values()]);
+  const ports = materialInputs.map(input => input.port);
+  if (reference === undefined) builder.compose(adaptive, { opacities: ports });
+  else builder.composeReference(adaptive, reference, ports);
 
   const outputNodes = new Map();
   for (const node of [...new Set(entries.map((entry) => entry.node))].sort(declaredOrder)) {
@@ -161,7 +172,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     outputNodes.set(node, { slot, node });
   }
   const outputs = entries.map(({ name, node }) => {
-    if (inputs.some((input) => input.name === name)) authoringError(`${options.operation}.outputs.${name}`, "output aliases must not shadow input names");
+    if (inputs.some((input) => input.name === name) || materialInputs.some(input => input.name === name)) authoringError(`${options.operation}.outputs.${name}`, "output aliases must not shadow input names");
     return Object.freeze({ name, ...outputNodes.get(node) });
   });
   // Compile aliases once; frame projection stays linear in the number of uses.
@@ -171,6 +182,8 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   return {
     wire: builder.finish(),
     inputs: Object.freeze(inputs.map(Object.freeze)),
+    materials: materialInputs,
+    inputNames: Object.freeze([...inputs, ...materialInputs].map(input => input.name)),
     outputs: Object.freeze(outputs),
     constraints,
     targets,

@@ -571,6 +571,9 @@ fn opacity_color(input: OpacityInput) -> Result<VertexColorV1, ProgramCompileErr
         .map_err(|_| ProgramCompileError::InternalInvariant)?;
     let mut color = VertexColorV1::new(vertex_tag::OPACITY);
     color.push_u64(admitted.bits())?;
+    if input.observed {
+        color.push_u8(1)?;
+    }
     Ok(color)
 }
 

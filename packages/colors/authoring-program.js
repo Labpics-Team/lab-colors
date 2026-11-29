@@ -35,7 +35,7 @@ export async function compileColorSystem(entries, options) {
       return compileColorProgram(graph.wire, 1);
     } });
   const program = Object.freeze({
-    inputs: Object.freeze(graph.inputs.map((input) => input.name)),
+    inputs: graph.inputNames,
     outputs: Object.freeze(graph.outputs.map((output) => output.name)),
     resolve(values) {
       ensureLive();

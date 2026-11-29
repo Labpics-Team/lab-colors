@@ -376,11 +376,24 @@ impl DeclaredJointSelectionV1 {
 pub struct OpacityInput {
     id: OpacityInputId,
     value: f64,
+    pub(crate) observed: bool,
 }
 
 impl OpacityInput {
     pub const fn new(id: OpacityInputId, value: f64) -> Self {
-        Self { id, value }
+        Self {
+            id,
+            value,
+            observed: false,
+        }
+    }
+
+    pub(crate) const fn observed(id: OpacityInputId, reference: f64) -> Self {
+        Self {
+            id,
+            value: reference,
+            observed: true,
+        }
     }
 
     pub const fn id(self) -> OpacityInputId {
@@ -2342,6 +2355,7 @@ where
     required_family_releases: Box<[crate::family::SemanticFamilyReleaseIdV2]>,
     graph: CompiledAppearanceGraph,
     binding_template: AdmittedAppearanceBindings,
+    material_ports: Box<[OpacityInputId]>,
     // Retain authored canonical inputs for lazy private continuous preparation.
     // The established ordered path still evaluates only its byte reference.
     reference_inputs: Option<Box<[(SurfaceInputPortId, Srgb8)]>>,
@@ -2362,6 +2376,30 @@ where
     )]
     field: CompiledFieldProgramV1,
     target_selection: CompiledTargetSelectionV1,
+}
+
+impl<E: ProgramConstraintEvaluatorSetV1> ProgramEpochV1<E> {
+    fn bind_materials(
+        &self,
+        bindings: &mut AdmittedAppearanceBindings,
+        observation: &RevisionBoundObservationV1,
+    ) -> Result<(), BindingError> {
+        let values = observation.materials.as_deref().unwrap_or_default();
+        if self.material_ports.len() != values.len() {
+            return Err(BindingError::IncompatibleAdmittedBindings);
+        }
+        for (&port, &alpha) in self.material_ports.iter().zip(values) {
+            bindings.set_opacity(port, alpha)?;
+        }
+        Ok(())
+    }
+
+    fn authored_materials(&self, observation: &RevisionBoundObservationV1) -> bool {
+        self.material_ports
+            .iter()
+            .zip(observation.materials.as_deref().unwrap_or_default())
+            .all(|(&port, alpha)| self.binding_template.opacity_bits(port) == Some(alpha.bits()))
+    }
 }
 
 /// Strong pin одной точной compiled generation Program. Транзакция получает
@@ -2400,6 +2438,10 @@ where
     /// заменяет revision-bound evidence.
     pub(crate) fn content_identity(&self) -> ProgramOwnerIdentityV1 {
         self.owner_generation.content_identity
+    }
+
+    pub(crate) fn material_ports(&self) -> &[OpacityInputId] {
+        &self.owner_generation.material_ports
     }
 
     pub(crate) fn selection_release_identity(&self) -> Option<SelectionReleaseIdentityV1> {
@@ -6186,6 +6228,24 @@ where
         }
     }
     let families = program.families.into_boxed_slice();
+    let mut material_ports = Vec::new();
+    material_ports
+        .try_reserve_exact(
+            program
+                .opacities
+                .iter()
+                .filter(|input| input.observed)
+                .count(),
+        )
+        .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+    material_ports.extend(
+        program
+            .opacities
+            .iter()
+            .filter(|input| input.observed)
+            .map(|input| input.id),
+    );
+    material_ports.sort_unstable();
     let mut epoch = ProgramEpochV1 {
         content_identity,
         evaluator: program.evaluator,
@@ -6193,6 +6253,7 @@ where
         required_family_releases,
         graph,
         binding_template,
+        material_ports: material_ports.into_boxed_slice(),
         reference_inputs: program.reference_inputs.map(Vec::into_boxed_slice),
         observation_group: CompiledObservationGroupV1 {
             id: program.observation_group.id,

@@ -94,7 +94,12 @@ impl Head {
 }
 
 pub(super) type PendingFrame<'s> = (&'s mut Head, Option<usize>, Option<Arc<PhysicalFrame>>);
-type SceneSession = (Vec<(u32, u32)>, Box<ProgramSessionV1>);
+pub(super) struct SceneShape {
+    sites: Vec<(u32, u32)>,
+    shared_emissions: Vec<(u32, u32, u32)>,
+}
+
+type SceneSession = (SceneShape, Box<ProgramSessionV1>);
 
 pub(super) struct ScenePrograms {
     pub(super) bytes: Vec<u8>,
@@ -112,6 +117,23 @@ impl ProgramSessionV1 {
         inputs: &[ProgramPixelInputV1<'_>],
         placed: &[(u32, &ProgramPixelAreaV1)],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_placed_pixels_with_opacities(revision, grid, inputs, placed, &[])
+    }
+
+    /// Resolves the same authored materials at the sites covered by this frame.
+    pub fn prepare_placed_pixels_with_opacities(
+        &mut self,
+        revision: u64,
+        grid: &ProgramPixelGridV1,
+        inputs: &[ProgramPixelInputV1<'_>],
+        placed: &[(u32, &ProgramPixelAreaV1)],
+        opacities: &[(u32, f64)],
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        let materials = self.admit_materials(opacities)?;
+        let current_emissions = materials
+            .as_ref()
+            .map(|values| self.owner.shared_emission_relations(Some(values)))
+            .transpose()?;
         let programs = self.scenes.as_mut().ok_or(ProgramRuntimeErrorV1::Update)?;
         let exhausted = |_| ProgramRuntimeErrorV1::ResourceExhausted;
         let mut sorted = Vec::new();
@@ -136,10 +158,14 @@ impl ProgramSessionV1 {
             });
             shape.push((occurrence, site));
         }
-        let found = programs
-            .sessions
-            .iter()
-            .position(|entry| entry.as_ref().is_some_and(|(key, _)| *key == shape));
+        let found = programs.sessions.iter().position(|entry| {
+            entry.as_ref().is_some_and(|(key, _)| {
+                key.sites == shape
+                    && current_emissions
+                        .as_ref()
+                        .is_none_or(|emissions| *emissions == key.shared_emissions)
+            })
+        });
         let slot = found.unwrap_or_else(|| {
             if self.scene_head.active() == Some(0) {
                 1
@@ -153,15 +179,24 @@ impl ProgramSessionV1 {
             .scene_head
             .frame
             .as_ref()
-            .filter(|frame| frame.matches(repeated, inputs, &placed))
+            .filter(|frame| {
+                self.scene_head.active() == found && frame.matches(repeated, inputs, &placed)
+            })
             .cloned();
         if repeated && previous.is_none() {
             return Err(ProgramRuntimeErrorV1::Update);
         }
         if found.is_none() {
-            let owner = compile_program_at_sites(&programs.bytes, &self.owner, &shape)?;
-            programs.sessions[slot] =
-                Some((shape, Box::new(owner.instantiate(programs.stream_id)?)));
+            let emissions = match current_emissions {
+                Some(values) => values,
+                None => self.owner.shared_emission_relations(None)?,
+            };
+            let owner = compile_program_at_sites(&programs.bytes, &emissions, &shape)?;
+            let key = SceneShape {
+                sites: shape,
+                shared_emissions: emissions,
+            };
+            programs.sessions[slot] = Some((key, Box::new(owner.instantiate(programs.stream_id)?)));
         }
         let (_, session) = programs.sessions[slot]
             .as_mut()
@@ -174,11 +209,16 @@ impl ProgramSessionV1 {
             {
                 return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
             }
-            let update =
-                session.prepare_pixel_coverage(revision, inputs, previous.coverage.clone())?;
+            let update = session.prepare_pixel_coverage(
+                revision,
+                inputs,
+                previous.coverage.clone(),
+                opacities,
+            )?;
             (update, previous)
         } else {
-            let update = session.prepare_located_pixels(revision, grid, inputs, &areas)?;
+            let update =
+                session.prepare_located_pixels(revision, grid, inputs, &areas, opacities)?;
             let coverage = update
                 .snapshot
                 .located_pixels

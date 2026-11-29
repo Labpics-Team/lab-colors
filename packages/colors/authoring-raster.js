@@ -39,7 +39,8 @@ function project(relation, fieldRelation, image, frame, reason) {
 function paintProposals(expectations, frame) {
   const inverse = new Map(), visible = new Map();
   for (const { use, cases } of frame.reference) {
-    const { rgb, opacity, variableBackdrop } = expectations.get(use);
+    const { rgb, material, variableBackdrop } = expectations.get(use);
+    const opacity = typeof material === "number" ? material : frame.context[material.id];
     // The first physical case supplies a seed only. Core checks the whole
     // declared domain and all original hard conditions for either proposal.
     const first = rasterPaintProposal(rgb, cases[0].actualBackdrop, opacity);
@@ -65,6 +66,7 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
   }
   let revision = 1n;
   const inputs = Object.fromEntries(graph.inputs.map(({ name }) => [name, authoredReference.get(name)]));
+  for (const material of graph.materials) inputs[material.name] = material.reference;
   const original = resolveColorContext(runtime, graph, parseColorContext(graph, inputs), revision);
   if (original.state !== "ready") {
     authoringError("raster.reference", "the authored reference has no ready composition", "color_invalid_context");
@@ -72,7 +74,7 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
   const declarations = new Map([...graph.targets.values()].map((node) => [node.handle, node]));
   const expectations = new Map(original.reference.map(({ use, cases }) => {
     const node = declarations.get(use);
-    return [use, { rgb: cases[0].actualVisible, opacity: node.policy.opacity, variableBackdrop: node.against.kind === "use" }];
+    return [use, { rgb: cases[0].actualVisible, material: node.policy.opacity, variableBackdrop: node.against.kind === "use" }];
   }));
   const reference = readBitmap(draw, original);
   const field = captureReferenceBitmap(reference.width, reference.height, reference.data);

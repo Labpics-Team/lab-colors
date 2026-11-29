@@ -250,7 +250,12 @@ pub(crate) struct ObservationUpdateInput {
 /// The trait is crate-private. Callers provide one
 /// value per compiled schema ordinal; no port IDs, transport words, or
 /// intermediate keyed binding collections enter Core admission.
+pub(crate) type MaterialValuesV1 = std::sync::Arc<[crate::composition::AdmittedOpacityV1]>;
+
 pub(crate) trait SchemaOrderedScenarioSourceV1 {
+    fn materials(&self) -> Option<&MaterialValuesV1> {
+        None
+    }
     /// Registered input has its own physical identity and a checked finite projection.
     fn pixel_capture(&self) -> Option<(&Shared<PixelCapture>, bool)> {
         None
@@ -567,6 +572,7 @@ pub(crate) struct RevisionBoundObservationV1 {
     stream: ObservationStreamId,
     revision: Revision,
     backing: Shared<ObservationBackingV1>,
+    pub(crate) materials: Option<MaterialValuesV1>,
 }
 
 impl RevisionBoundObservationV1 {
@@ -629,11 +635,16 @@ impl RevisionBoundObservationV1 {
     }
 
     pub(crate) fn added_pixel_cases_since(&self, previous: &Self) -> Option<&[usize]> {
+        if self.materials != previous.materials {
+            return None;
+        }
         self.pixel_capture()?.added_since(previous.pixel_capture()?)
     }
 
     pub(crate) fn shares_observation_backing(&self, other: &Self) -> bool {
-        self.stream == other.stream && Shared::ptr_eq(&self.backing, &other.backing)
+        self.stream == other.stream
+            && self.materials == other.materials
+            && Shared::ptr_eq(&self.backing, &other.backing)
     }
 
     pub(crate) fn validate_surface_schema(
@@ -989,7 +1000,7 @@ pub(crate) fn prepare_observation<'owner, Owner: ObservationOwnerV1>(
             if current_revision == Some(update.revision) {
                 let exact = matches!(
                     owner.observation_head(), ObservationHeadViewV1::Observed(current)
-                        if current.has_canonical_input(schema, &scenarios)
+                        if current.materials.is_none() && current.has_canonical_input(schema, &scenarios)
                 );
                 return if exact {
                     Ok(PreparedObservationUpdateV1::Idempotent(
@@ -1011,6 +1022,7 @@ pub(crate) fn prepare_observation<'owner, Owner: ObservationOwnerV1>(
                 observation: RevisionBoundObservationV1 {
                     stream,
                     revision: update.revision,
+                    materials: None,
                     backing,
                 },
             }))
@@ -1053,9 +1065,10 @@ pub(crate) fn prepare_schema_ordered_observation<
             }
             let matching = match head {
                 ObservationHeadViewV1::Observed(observation)
-                    if observation
-                        .pixel_capture()
-                        .is_some_and(|accepted| Shared::ptr_eq(capture, accepted)) =>
+                    if observation.materials.as_ref() == source.materials()
+                        && observation
+                            .pixel_capture()
+                            .is_some_and(|accepted| Shared::ptr_eq(capture, accepted)) =>
                 {
                     Some(observation)
                 }
@@ -1074,6 +1087,7 @@ pub(crate) fn prepare_schema_ordered_observation<
                 let observation = RevisionBoundObservationV1 {
                     stream,
                     revision,
+                    materials: observation.materials.clone(),
                     backing: Shared::clone(&observation.backing),
                 };
                 return Ok(PreparedObservationUpdateV1::Observed(PreparedObservedV1 {
@@ -1112,6 +1126,7 @@ pub(crate) fn prepare_schema_ordered_observation<
             observation: RevisionBoundObservationV1 {
                 stream,
                 revision,
+                materials: source.materials().cloned(),
                 backing,
             },
         }));
@@ -1170,7 +1185,7 @@ pub(crate) fn prepare_schema_ordered_observation<
         let exact = matches!(
             owner.observation_head(),
             ObservationHeadViewV1::Observed(current)
-                if current.has_schema_ordered_input(schema, source, order_scratch)
+                if current.materials.as_ref() == source.materials() && current.has_schema_ordered_input(schema, source, order_scratch)
         );
         return if exact {
             Ok(PreparedObservationUpdateV1::Idempotent(
@@ -1190,6 +1205,7 @@ pub(crate) fn prepare_schema_ordered_observation<
         observation: RevisionBoundObservationV1 {
             stream,
             revision,
+            materials: source.materials().cloned(),
             backing,
         },
     }))
@@ -1239,7 +1255,7 @@ pub(crate) fn prepare_schema_ordered_field_observation<
         let exact = matches!(
             owner.observation_head(),
             ObservationHeadViewV1::Observed(current)
-                if current.backing.schema() == schema
+                if current.materials.as_ref() == source.materials() && current.backing.schema() == schema
                     && matches!(current.backing.context(), AdmittedContextV1::Field(field) if field.matches(source))
         );
         return if exact {
@@ -1256,6 +1272,7 @@ pub(crate) fn prepare_schema_ordered_field_observation<
         observation: RevisionBoundObservationV1 {
             stream,
             revision,
+            materials: source.materials().cloned(),
             backing,
         },
     }))

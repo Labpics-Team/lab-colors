@@ -1527,6 +1527,11 @@ impl DraftV1 {
     }
 
     /// Объявляет числовой вход прозрачности; домен проверяется при компиляции.
+    pub(crate) fn push_observed_opacity(&mut self, id: OpacityInputIdV1, reference: f64) {
+        self.inner
+            .push_opacity_input(OpacityInput::observed(id.into_core(), reference));
+    }
+
     pub(crate) fn push_opacity_input(&mut self, id: OpacityInputIdV1, value: f64) -> &mut Self {
         self.inner
             .push_opacity_input(OpacityInput::new(id.into_core(), value));
@@ -2104,6 +2109,10 @@ pub(crate) enum EvidenceBoundsErrorV1 {
 }
 
 impl OwnerV1 {
+    pub(crate) fn material_ports(&self) -> &[crate::appearance::OpacityInputId] {
+        self.compiled.material_ports()
+    }
+
     /// Внутренняя передача из канонического компилятора.
     pub(crate) const fn from_compiled(compiled: CompiledCoreProgramV1) -> Self {
         Self { compiled }
@@ -2160,8 +2169,9 @@ impl OwnerV1 {
 
     pub(crate) fn shared_emission_relations(
         &self,
+        materials: Option<&crate::observation::MaterialValuesV1>,
     ) -> Result<Vec<(u32, u32, u32)>, crate::program_wire::ProgramRuntimeErrorV1> {
-        self.compiled.shared_emission_relations()
+        self.compiled.shared_emission_relations(materials)
     }
     pub(crate) fn sampling_dependencies(&self, visit: impl FnMut(&[usize], Option<[u32; 2]>)) {
         self.compiled.sampling_dependencies(visit);
@@ -3053,6 +3063,10 @@ pub(crate) struct ObservationV1<'a> {
 }
 
 impl<'a> ObservationV1<'a> {
+    pub(crate) fn materials(self) -> Option<&'a crate::observation::MaterialValuesV1> {
+        self.inner.materials.as_ref()
+    }
+
     pub(crate) fn pixel_capture(
         self,
     ) -> Option<&'a crate::shared::Shared<crate::observation::pixels::PixelCapture>> {

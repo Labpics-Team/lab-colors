@@ -14,6 +14,7 @@ use crate::observation::SchemaOrderedFieldSourceV1;
 pub struct ProgramDeclaredFieldV1<'a> {
     rgb8: &'a [u8],
     sources: FieldSources<'a>,
+    materials: Option<&'a crate::observation::MaterialValuesV1>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -56,6 +57,7 @@ impl<'a> ProgramDeclaredFieldV1<'a> {
         }
         Ok(Self {
             rgb8,
+            materials: None,
             sources: FieldSources::One {
                 input: varying_input,
                 stops: FieldStops::Affine(OpaqueSrgb8AffineSegment::new(from.bytes(), to.bytes())),
@@ -81,6 +83,7 @@ impl<'a> ProgramDeclaredFieldV1<'a> {
         }
         Ok(Self {
             rgb8,
+            materials: None,
             sources: FieldSources::One {
                 input: varying_input,
                 stops: FieldStops::Positioned { positions, colors },
@@ -140,6 +143,7 @@ impl<'a> ProgramDeclaredFieldV1<'a> {
         }
         Ok(Self {
             rgb8,
+            materials: None,
             sources: FieldSources::Multiple {
                 inputs,
                 coordinate_inputs,
@@ -152,6 +156,9 @@ impl<'a> ProgramDeclaredFieldV1<'a> {
 }
 
 impl SchemaOrderedFieldSourceV1 for ProgramDeclaredFieldV1<'_> {
+    fn materials(&self) -> Option<&crate::observation::MaterialValuesV1> {
+        self.materials
+    }
     fn value_count(&self) -> usize {
         self.rgb8.len() / 3
     }
@@ -397,6 +404,21 @@ impl ProgramSessionV1 {
         revision: u64,
         field: ProgramDeclaredFieldV1<'_>,
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_declared_field_with_opacities(revision, field, &[])
+    }
+
+    /// Prepares a field and its uniform material inputs as one observation.
+    pub fn prepare_declared_field_with_opacities(
+        &mut self,
+        revision: u64,
+        field: ProgramDeclaredFieldV1<'_>,
+        opacities: &[(u32, f64)],
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        let admitted = self.admit_materials(opacities)?;
+        let field = ProgramDeclaredFieldV1 {
+            materials: admitted.as_ref(),
+            ..field
+        };
         self.scene_head.check(revision, None)?;
         // Existing legacy point certificates do not describe continuous fields.
         if let FieldSources::Multiple {

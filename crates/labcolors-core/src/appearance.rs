@@ -1333,7 +1333,19 @@ impl AdmittedAppearanceBindings {
         self.surfaces.iter().copied()
     }
 
-    #[cfg(test)]
+    pub(crate) fn set_opacity(
+        &mut self,
+        input: OpacityInputId,
+        value: crate::composition::AdmittedOpacityV1,
+    ) -> Result<(), BindingError> {
+        let index = self
+            .opacities
+            .binary_search_by_key(&input, |(bound, _)| *bound)
+            .map_err(|_| BindingError::UnexpectedOpacityBinding { input })?;
+        self.opacities[index].1 = value;
+        Ok(())
+    }
+
     pub(crate) fn opacity_bits(&self, input: OpacityInputId) -> Option<u64> {
         self.opacities
             .binary_search_by_key(&input, |(bound, _)| *bound)

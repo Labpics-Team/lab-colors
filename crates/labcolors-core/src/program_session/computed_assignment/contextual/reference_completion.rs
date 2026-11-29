@@ -482,6 +482,7 @@ pub(in crate::program_session) fn prepare_selection<
         .storage
         .as_mut()
         .ok_or(Error::<E>::ResourceExhausted)?;
+    epoch.bind_materials(&mut storage.bindings, observation)?;
     Ok(PreparedObservationV1 {
         epoch,
         observation: observation.clone(),

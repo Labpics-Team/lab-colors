@@ -218,7 +218,7 @@ export function updateObservedPixels(runtime, revision, context, accept) {
     for (const pixel of pixels) pixel.bind(inputs, pixel.inputIndex);
     const operation = accept === undefined ? "updateObservedPixels" : "updateObservedPixelsWith";
     return withRuntimeOperation(runtime, operation, () =>
-      inputs.update(runtime, revision, accept === undefined ? undefined : borrowForAcceptance(accept)));
+      inputs.update(runtime, revision, accept === undefined ? undefined : borrowForAcceptance(accept), context.opacities));
   } catch (error) {
     if (error?.code === "program_field_correlation_required") {
       authoringError("context", "corresponding areas require the same grid and number of positions", "color_unsupported_context");

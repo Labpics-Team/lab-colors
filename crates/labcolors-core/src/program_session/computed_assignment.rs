@@ -2078,6 +2078,11 @@ where
     else {
         return Err(ProgramSessionEvaluationError::InternalInvariant);
     };
+    epoch
+        .bind_materials(&mut plan.bindings, &observation)
+        .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
+    let previous =
+        previous.filter(|accepted| accepted.observation.materials == observation.materials);
     if let Some(accepted) = previous.filter(|accepted| {
         accepted.identity == identity
             && accepted.execution_profile == selection.execution_profile

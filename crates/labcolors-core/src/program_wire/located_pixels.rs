@@ -653,10 +653,11 @@ impl ProgramSessionV1 {
         grid: &ProgramPixelGridV1,
         inputs: &[ProgramPixelInputV1<'_>],
         areas: &[(u32, &ProgramPixelAreaV1)],
+        opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'_>, Error> {
         let layout = self.placement.as_ref().ok_or(Error::Update)?;
         let coverage = sample_coverage(layout, grid, inputs, areas)?;
-        self.prepare_pixel_coverage(revision, inputs, coverage)
+        self.prepare_pixel_coverage(revision, inputs, coverage, opacities)
     }
 
     pub(super) fn prepare_pixel_coverage(
@@ -664,12 +665,13 @@ impl ProgramSessionV1 {
         revision: u64,
         inputs: &[ProgramPixelInputV1<'_>],
         coverage: Arc<LocatedPixels>,
+        opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'_>, Error> {
         let cases = Cases {
             coverage: coverage.clone(),
             inputs,
         };
-        let mut update = self.prepare_observed_source(revision, &cases)?;
+        let mut update = self.prepare_material_source(revision, &cases, opacities)?;
         update.snapshot.located_pixels = Some(coverage);
         Ok(update)
     }
@@ -869,7 +871,11 @@ mod tests {
             .iter()
             .map(|&(i, id)| (id, i as u32))
             .collect::<Vec<_>>();
-        let compiled = compile_program_at_sites(bytes, &ordinary.owner, &sites)?;
+        let compiled = compile_program_at_sites(
+            bytes,
+            &ordinary.owner.shared_emission_relations(None)?,
+            &sites,
+        )?;
         let placement = compiled
             .placement
             .as_ref()
