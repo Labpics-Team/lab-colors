@@ -610,7 +610,7 @@ pub use observed_pixels::{
 };
 
 pub struct CompiledProgramV1 {
-    scene_bytes: Option<std::sync::Arc<[u8]>>,
+    scene_bytes: Option<Vec<u8>>,
     owner: crate::program::OwnerV1,
     placement: Option<std::sync::Arc<ProgramPlacementV1>>,
 }
@@ -1946,7 +1946,21 @@ pub fn compile_program_wire(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRu
 /// renderer-local appearances first requested by a later scene observation.
 pub fn compile_color_program(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
     let mut compiled = compile_program_wire(bytes)?;
-    compiled.scene_bytes = Some(std::sync::Arc::from(bytes));
+    let mut retained = Vec::new();
+    retained
+        .try_reserve_exact(bytes.len())
+        .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+    retained.extend_from_slice(bytes);
+    compiled.scene_bytes = Some(retained);
+    Ok(compiled)
+}
+
+/// Retains the caller's allocation for compiling later renderer-local appearances.
+pub fn compile_color_program_owned(
+    bytes: Vec<u8>,
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let mut compiled = compile_program_wire(&bytes)?;
+    compiled.scene_bytes = Some(bytes);
     Ok(compiled)
 }
 
@@ -2459,6 +2473,17 @@ mod runtime_tests {
             .exact_visible_unary(true, 10, 8, expected)
             .output(17, 4);
         builder.finish().unwrap()
+    }
+
+    #[test]
+    fn owned_color_program_keeps_its_wire_buffer_for_scene_compilation() {
+        let wire = runtime_wire(crate::Srgb8::new([0x60; 3]));
+        let address = wire.as_ptr();
+        let session = compile_color_program_owned(wire)
+            .unwrap()
+            .instantiate(1)
+            .unwrap();
+        assert_eq!(session.scenes.as_ref().unwrap().bytes.as_ptr(), address);
     }
 
     #[test]

@@ -260,7 +260,7 @@ impl ColorSystem {
             encoded,
         )?);
         drop(draft);
-        let owner = core::compile_color_program(&bytes).map_err(|e| runtime_error(e, op))?;
+        let owner = core::compile_color_program_owned(bytes).map_err(|e| runtime_error(e, op))?;
         let session = owner.instantiate(1).map_err(|e| runtime_error(e, op))?;
         Ok(Arc::new(ColorProgram {
             session: Mutex::new((session, 0)),

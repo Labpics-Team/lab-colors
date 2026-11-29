@@ -284,7 +284,7 @@ pub fn compile_color_program(
     stream_id: u32,
 ) -> Result<Arc<ProgramRuntime>, LabColorsError> {
     instantiate_runtime(
-        core::compile_color_program(&bytes),
+        core::compile_color_program_owned(bytes),
         stream_id,
         "compileColorProgram",
     )
