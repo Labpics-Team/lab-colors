@@ -1976,9 +1976,19 @@ where
     });
     let unchanged = reusable.filter(|previous| {
         previous.observation.physical_case_count() == scenarios.len().get()
-            && (0..scenarios.len().get()).all(|index| {
-                previous.observation.physical_values(index) == observation.physical_values(index)
-            })
+            && observation
+                .added_pixel_cases_since(&previous.observation)
+                .map_or_else(
+                    || {
+                        (0..scenarios.len().get()).all(|index| {
+                            previous.observation.physical_values(index)
+                                == observation.physical_values(index)
+                        })
+                    },
+                    // These are distinct canonical tuples. Equal cardinality and no additions
+                    // prove set equality even when retained tuples acquire earlier witnesses.
+                    <[usize]>::is_empty,
+                )
     });
     let (selected, components) = if let Some(previous) = unchanged {
         // Only this stronger equality preserves global report case indexes.
