@@ -8,6 +8,7 @@
 //! Source-distance profiles are measured once per source. Global case ordinals
 //! identify observation rows, never synchronized positions across fields.
 
+use super::point_search::PointRegionV1;
 use super::*;
 use crate::appearance::{CertifiedAppearanceWorkspace, ContinuousSrgbV1, PointPaintValueV1};
 use crate::certified_numeric::{
@@ -754,10 +755,10 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         local: usize,
         a: &[Srgb8],
         b: &[Srgb8],
-        region: Option<RegionNodeV1>,
+        region: Option<PointRegionV1<'_>>,
     ) -> bool {
         self.same_preference_expression(component, local, |index| {
-            region.is_none_or(|node| index < node.depth) && a[index] == b[index]
+            region.is_none_or(|node| node.is_fixed(index)) && a[index] == b[index]
         })
     }
 
@@ -790,7 +791,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         &mut self,
         component: &ComputedComponentV1,
         values: &[Srgb8],
-        region: Option<RegionNodeV1>,
+        region: Option<PointRegionV1<'_>>,
         cases: &[usize],
         primary: &mut Vec<CertifiedScalarV1>,
         source_profile: &mut Vec<CertifiedScalarV1>,
@@ -801,15 +802,15 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         };
         let bounds = |local: usize| {
             let local = component.point_representative(local);
-            let (lo, hi) = match region {
-                Some(node) if local >= node.depth => if local == node.depth {
-                    node.domain
-                } else {
-                    selection.targets[component.targets[local]].search_domain()
-                }
-                .bounds(),
-                _ => (values[local].bytes(), values[local].bytes()),
-            };
+            let point = values[local].bytes();
+            let (lo, hi) = region.map_or((point, point), |r| {
+                r.domain(
+                    local,
+                    values,
+                    selection.targets[component.targets[local]].search_domain(),
+                )
+                .bounds()
+            });
             (lo.map(f64::from), hi.map(f64::from))
         };
         self.measure_point_domains(

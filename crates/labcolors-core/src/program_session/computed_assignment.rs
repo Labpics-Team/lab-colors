@@ -794,7 +794,15 @@ struct ComputedComponentV1 {
     physical: CompiledAppearanceConeV1,
     mode: ProgramSelectionModeV1,
     point_equivalence: Option<PointEquivalenceV1>,
+    backdrop_order: Option<PointBackdropOrderV1>,
     peer_graph: Option<identity::PeerSearchGraph>,
+}
+
+/// Physical order is independent of authoring IDs and of the symmetric
+/// comparison. Only variables with their own source appear in `locals`.
+struct PointBackdropOrderV1 {
+    locals: Box<[usize]>,
+    ranks: Box<[usize]>,
 }
 
 /// A substitution proof, not graph symmetry: every grouped source has the
