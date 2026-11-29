@@ -89,10 +89,13 @@ impl Head {
     }
 }
 
+pub(super) type PendingFrame<'s> = (&'s mut Head, Option<usize>, Option<Arc<PhysicalFrame>>);
+type SceneSession = (Vec<(u32, u32)>, Box<ProgramSessionV1>);
+
 pub(super) struct ScenePrograms {
     pub(super) bytes: Arc<[u8]>,
     pub(super) stream_id: u32,
-    pub(super) sessions: [Option<(Vec<(u32, u32)>, Box<ProgramSessionV1>)>; 2],
+    pub(super) sessions: [Option<SceneSession>; 2],
 }
 
 impl ProgramSessionV1 {

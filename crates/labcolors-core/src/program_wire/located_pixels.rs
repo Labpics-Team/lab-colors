@@ -56,7 +56,7 @@ pub struct ProgramPixelAxisV1 {
 impl ProgramPixelGridV1 {
     /// Ordered signed device coordinates, packed x, y. Order is retained for correspondences.
     pub fn points(self: &Arc<Self>, xy: &[i32]) -> Result<ProgramPixelAreaV1, Error> {
-        if xy.is_empty() || !xy.len().is_multiple_of(2) || xy.len() / 2 > u32::MAX as usize {
+        if xy.is_empty() || xy.len() % 2 != 0 || xy.len() / 2 > u32::MAX as usize {
             return Err(Error::Update);
         }
         let region = self.region();
@@ -282,9 +282,9 @@ impl ProgramSessionV1 {
                 }
                 continue;
             }
-            if let &[i] = members.as_slice()
-                && let &[slot] = uses[i].1.as_slice()
-            {
+            if members.len() == 1 && uses[members[0]].1.len() == 1 {
+                let i = members[0];
+                let slot = uses[i].1[0];
                 // One surface on one footprint is the common glyph/rectangle path.
                 // Keep each distinct color inline; allocate no tuple per device pixel.
                 let mut seen = HashSet::new();

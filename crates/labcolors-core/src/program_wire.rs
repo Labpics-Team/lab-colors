@@ -627,11 +627,7 @@ pub struct ProgramSessionV1 {
 /// прежнюю ревизию; снимок и все его хранилища подготовлены до внешнего эффекта.
 #[must_use = "commit the prepared update or drop it intentionally"]
 pub struct PreparedProgramUpdateV1<'session> {
-    scene_head: Option<(
-        &'session mut scene_session::Head,
-        Option<usize>,
-        Option<std::sync::Arc<scene_session::PhysicalFrame>>,
-    )>,
+    scene_head: Option<scene_session::PendingFrame<'session>>,
     transition: crate::program::PreparedSessionTransitionV1<'session>,
     snapshot: ProgramSnapshotV1,
 }
