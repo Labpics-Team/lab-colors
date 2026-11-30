@@ -1,4 +1,6 @@
 """Small executable checks for the retrospective choice experiment."""
+import hashlib
+import json
 import unittest
 from fractions import Fraction as Q
 import numpy as np
@@ -7,7 +9,7 @@ from compare_cleanliness_local_choice import (
     Catalog, nominal_features, separated, ranks, local_features, local_design,
     cases_for, fit_models, choose, cheapest_consensus, readout,
 )
-from compare_cleanliness_guarded_choice import uniform_ticks, choice
+from compare_cleanliness_guarded_choice import uniform_ticks, choice, public_controls
 
 
 def catalog(name="test"):
@@ -97,6 +99,18 @@ class LocalChoiceTests(unittest.TestCase):
     def test_exact_uniform_ticks(self):
         model = {"columns": [0], "beta": ["1"], "centers": ["0"], "scales": ["1"]}
         self.assertEqual(uniform_ticks(model, [Q(50), Q(0), Q(0)]), 5_000_000_000)
+
+    def test_public_guarded_readouts_match_the_historical_controls(self):
+        # Includes every target, exact cost, group outcome and the forced-edge
+        # diagnostic, with its abstention and harmful cases. Runs offline.
+        report = public_controls()
+        for key, expected in {
+            "policy_readouts": "1f6387fec0a2e7983625cdb83c3edbb03d57c38d1df22cbc5f09aaa9ceff0e73",
+            "q0_equal_pair_diagnostic": "2d24fcb1c77b84a0a1716a713ab6da6027bc29f2abd54f2e909fa85c6d723b49",
+        }.items():
+            with self.subTest(section=key):
+                raw = json.dumps(report[key], sort_keys=True, separators=(",", ":")).encode()
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), expected)
 
     def test_historical_recourse_before_veto(self):
         scores = {"a": list(range(32)), "b": list(range(32))}
