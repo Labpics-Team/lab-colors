@@ -11,13 +11,16 @@ const anchors = [[128, 0, 38], [252, 78, 42], [254, 178, 76]];
 const names = ["high", "middle", "low"];
 const context = { map: "#707070" };
 
-function mapRoles() {
+function mapRoles(sharedMaterial = false) {
   const c = colors({ reference: { map: "#ffffff" } }), map = c.surface("map");
+  const material = sharedMaterial ? c.opacity({preferred: 0.7, alternatives: [0.76, 0.93]}) : 0.7;
   const uses = anchors.map((anchor, i) => c.role(names[i], anchor, i === 2
     ? { identity: { maxHueDeviation: 18, chroma: [0.1, 0.12], lightness: [0.84, 0.94] } } : undefined)
-    .on(map, { opacity: 0.7, tone: "reference" }));
+    .on(map, { opacity: material, tone: "reference" }));
   c.orderByLightness(uses);
-  return { c, outputs: Object.fromEntries(uses.map((use, i) => [names[i], use])) };
+  const outputs = Object.fromEntries(uses.map((use, i) => [names[i], use]));
+  if (sharedMaterial) outputs.repeat = c.reapply(uses[0], c.fixed("veil", "#232323").on(map, {opacity: 0.2}));
+  return { c, outputs };
 }
 
 function checkedDistances(frame) {
@@ -60,6 +63,22 @@ test("quality refines a complete first frame on the same observation and preserv
     assert.deepEqual(checkedDistances(early), initial);
     assert.deepEqual(c.encode(outputs).bytes, bytes);
   } finally { program.dispose(); independent.dispose(); }
+});
+
+test("a first frame and its refinement each return one shared physical RGBA", async () => {
+  const { c, outputs } = mapRoles(true);
+  const program = await c.compile(outputs);
+  try {
+    program.resolve({map: "#ffffff"});
+    program.resolve({map: "#727272"});
+    const early = program.resolve(context, firstFrame);
+    const refined = program.resolve(context);
+    assert.equal(early.optimality, "unfinished");
+    const initial = checkedDistances(early), next = checkedDistances(refined);
+    for (const frame of [early, refined]) assert.deepEqual(frame.values.high, frame.values.repeat);
+    assert.notDeepEqual(early.values.high.rgb, refined.values.high.rgb);
+    next.forEach((distance, i) => assert.ok(distance < initial[i]));
+  } finally { program.dispose(); }
 });
 
 test("a changed surface with no admissible initial proposal yields no outputs, and a quality update can recover", async () => {

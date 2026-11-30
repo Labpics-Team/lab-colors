@@ -1,4 +1,4 @@
-import { captureRasterReference as captureReferenceBitmap, rasterPaintProposal } from "./pkg/labcolors.js";
+import { rasterPaintProposal } from "./pkg/labcolors.js";
 import { ProgramWireError, PROGRAM_WIRE_TOO_MANY_ENTRIES } from "./program-wire/encoding.js";
 import { authoringError } from "./authoring.js";
 import { copyColorFrame, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
@@ -85,11 +85,12 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
     return [use, { rgb: cases[0].actualVisible, material: node.policy.opacity, variableBackdrop: node.against.kind === "use" }];
   }));
   const reference = readBitmap(draw, original);
-  const field = captureReferenceBitmap(reference.width, reference.height, reference.data);
+  const field = runtime.captureRasterReference(reference.width, reference.height, reference.data);
   if (field === undefined) {
     authoringError("raster.reference", "the reference requires its full opaque backdrop", "color_unsupported_context");
   }
   const sessions = new Map();
+  const noPaints = new Map();
   let busy = false, disposed = false;
   function proposalSession(kind, paints) {
     const cached = sessions.get(kind);
@@ -127,16 +128,16 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
         choice = field.start(normal.width, normal.height, normal.data, expectations.size !== 0);
         let plans, retainedNormal, candidate, image;
         for (let action = choice.action(); ; action = choice.action()) {
-          if (action !== "try-inverse" && action !== "try-visible") {
+          if (action !== "try-inverse" && action !== "try-visible" && action !== "try-opacity") {
             const fieldRelation = choice.fieldRelation(sameViewingContext);
             if (action === "restored") return project(action, fieldRelation, retain(image), candidate);
             const selectedImage = retainedNormal ?? retain(normal);
             if (action === "preserved") return project(action, fieldRelation, selectedImage, ordinary);
             return project("unavailable", fieldRelation, selectedImage, ordinary, action);
           }
-          plans ??= paintProposals(expectations, ordinary);
-          const paints = plans[action];
-          if (paints.size === 0) {
+          const physical = action === "try-opacity";
+          const paints = physical ? noPaints : (plans ??= paintProposals(expectations, ordinary))[action];
+          if (!physical && paints.size === 0) {
             choice.refused(false);
             continue;
           }
@@ -145,19 +146,25 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
             choice.proposalLimit();
             continue;
           }
-          const placed = rebindColorContext(session.graph, current);
-          const proposal = updateColorSnapshot(session.runtime, session.graph, placed, revision);
+          const placed = physical ? { ...current, opacities: choice.opacityTrial(current.opacities) }
+            : rebindColorContext(session.graph, current);
+          // All proposals refer to this revision. Release each private preparation
+          // without committing it so the same session can try a different tuple.
+          let snapshot;
           try {
-            if (proposal.state !== "ready") {
-              choice.refused(proposal.state === "incomplete");
-              continue;
-            }
-            candidate = copyColorFrame(proposal, session.graph, placed);
-            // Preserve the ordinary result before the renderer may reuse its storage.
-            retainedNormal ??= retain(normal);
-            image = readBitmap(draw, candidate);
-            choice.inspect(image.width, image.height, image.data);
-          } finally { proposal.free(); }
+            updateColorSnapshot(session.runtime, session.graph, placed, revision, proposal => {
+              snapshot = proposal;
+              if (proposal.state !== "ready") {
+                choice.refused(proposal.state === "incomplete");
+              } else {
+                candidate = copyColorFrame(proposal, session.graph, placed);
+                retainedNormal ??= retain(normal);
+                image = readBitmap(draw, candidate);
+                choice.inspect(image.width, image.height, image.data);
+              }
+              return false;
+            });
+          } finally { snapshot?.free(); }
         }
       } finally {
         choice?.free();

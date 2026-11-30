@@ -1,11 +1,16 @@
+use super::ProgramRuntime;
 use labcolors_core::program_wire::{
-    OpaqueRasterReference, RasterSelection, RasterTrial, raster_paint_proposal,
+    OpaqueRasterReference, RasterOpacityDomains, RasterSelection, RasterTrial,
+    raster_paint_proposal,
 };
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
-pub struct RasterReference(Rc<OpaqueRasterReference>);
+pub struct RasterReference {
+    bitmap: Rc<OpaqueRasterReference>,
+    opacities: RasterOpacityDomains,
+}
 
 fn extent(width: JsValue, height: JsValue) -> Option<(u32, u32)> {
     super::checked_u32(width).zip(super::checked_u32(height))
@@ -18,9 +23,25 @@ pub fn capture_raster_reference(
     rgba: Vec<u8>,
 ) -> Option<RasterReference> {
     let (w, h) = extent(width, height)?;
-    Some(RasterReference(Rc::new(
-        OpaqueRasterReference::capture(w, h, rgba).ok()?,
-    )))
+    Some(RasterReference {
+        bitmap: Rc::new(OpaqueRasterReference::capture(w, h, rgba).ok()?),
+        opacities: Default::default(),
+    })
+}
+
+#[wasm_bindgen]
+impl ProgramRuntime {
+    #[wasm_bindgen(js_name = captureRasterReference)]
+    pub fn capture_raster(
+        &self,
+        width: JsValue,
+        height: JsValue,
+        rgba: Vec<u8>,
+    ) -> Option<RasterReference> {
+        let mut field = capture_raster_reference(width, height, rgba)?;
+        field.opacities = self.inner.raster_opacities();
+        Some(field)
+    }
 }
 
 #[wasm_bindgen]
@@ -32,10 +53,10 @@ impl RasterReference {
         rgba: &[u8],
         has_paints: bool,
     ) -> RasterChoice {
-        let same = extent(width, height).and_then(|(w, h)| self.0.same_field(w, h, rgba));
+        let same = extent(width, height).and_then(|(w, h)| self.bitmap.same_field(w, h, rgba));
         RasterChoice {
-            reference: Rc::clone(&self.0),
-            selection: RasterSelection::start(same, has_paints),
+            reference: Rc::clone(&self.bitmap),
+            selection: RasterSelection::with_opacities(same, has_paints, self.opacities.clone()),
         }
     }
 }
@@ -49,6 +70,26 @@ pub struct RasterChoice {
 
 #[wasm_bindgen]
 impl RasterChoice {
+    /// Merge original external observations with one Core-selected tuple for the trial runtime.
+    #[wasm_bindgen(js_name = opacityTrial)]
+    pub fn opacity_trial(&self, observed: Option<Vec<f64>>) -> Vec<f64> {
+        let mut ports: Vec<[f64; 2]> = self
+            .selection
+            .opacity_trial()
+            .into_iter()
+            .map(|(port, value)| [f64::from(port), value])
+            .collect();
+        if let Some(observed) = observed {
+            let (pairs, tail) = observed.as_chunks::<2>();
+            if !tail.is_empty() {
+                return Vec::new();
+            }
+            ports.extend_from_slice(pairs);
+            ports.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+        }
+        ports.into_flattened()
+    }
+
     pub fn action(&self) -> String {
         self.selection.action().as_str().into()
     }

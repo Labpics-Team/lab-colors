@@ -171,9 +171,13 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   const materialInputs = Object.freeze([...materials.values()].filter(material => material.choices === undefined));
   const selected = [...materials.values()].filter(material => material.choices !== undefined)
     .map(({ port, choices }) => [port, choices]);
-  const ports = materialInputs.map(input => input.port);
-  if (reference === undefined) builder.compose(adaptive, { opacities: ports, selectedOpacities: selected });
-  else builder.composeReference(adaptive, reference, ports, selected);
+  // A renderer trial supplies the selected tuple through the same actual-input
+  // transport. Every port retains its original reference for derived conditions.
+  const trial = rasterProposal?.kind === "try-opacity";
+  const ports = (trial ? [...materials.values()] : materialInputs).map(input => input.port);
+  const choices = trial ? [] : selected;
+  if (reference === undefined) builder.compose(adaptive, { opacities: ports, selectedOpacities: choices });
+  else builder.composeReference(adaptive, reference, ports, choices);
 
   const outputNodes = new Map();
   for (const node of [...new Set(entries.map((entry) => entry.node))].sort(declaredOrder)) {
