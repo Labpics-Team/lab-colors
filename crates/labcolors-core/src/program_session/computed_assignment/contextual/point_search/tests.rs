@@ -134,7 +134,9 @@ fn unavailable_subnormal_witness_leaves_the_refined_region_comparable() -> Resul
     let preferred = CertifiedRgbV1::from_encoded([128.0; 3])
         .and_then(CertifiedRgbV1::oklab)
         .map_err(fixture_error)?;
-    let witness = tiny.region_loss_witness(preferred);
+    let witness = crate::certified_numeric::PointTransformCache::new()
+        .map_err(fixture_error)?
+        .region_loss_witness(tiny, preferred);
     assert!(witness.is_err());
     assert!(
         !measured::<Wcag22Srgb8V1>(witness.map(|_| ()).map_err(Into::into))
