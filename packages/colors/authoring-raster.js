@@ -40,6 +40,12 @@ function paintProposals(expectations, frame) {
   const inverse = new Map(), visible = new Map();
   for (const { use, cases } of frame.reference) {
     const { rgb, material, variableBackdrop } = expectations.get(use);
+    const desired = (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
+    if (material.choices !== undefined) {
+      // The new proposal can select a different opacity, including on an unexported use.
+      visible.set(use, desired);
+      continue;
+    }
     const opacity = typeof material === "number" ? material : frame.opacities[material.id];
     // The first physical case supplies a seed only. Core checks the whole
     // declared domain and all original hard conditions for either proposal.
@@ -47,7 +53,7 @@ function paintProposals(expectations, frame) {
     if (first !== undefined) inverse.set(use, first);
     if (variableBackdrop || (first !== undefined && cases.slice(1).every(({ actualBackdrop }) =>
       rasterPaintProposal(rgb, actualBackdrop, opacity) !== undefined))) {
-      visible.set(use, (rgb[0] << 16) | (rgb[1] << 8) | rgb[2]);
+      visible.set(use, desired);
     }
   }
   return { "try-inverse": inverse, "try-visible": visible };

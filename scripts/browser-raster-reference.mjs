@@ -34,6 +34,7 @@ export async function verifyRasterRestoration(api) {
     return pixels;
   };
   let reference, limited, protectedReference, layered, layeredReference, placedProgram, placedReference;
+  let selectedProgram, selectedReference;
   const sameView = { sameViewingContext: true };
   try {
     reference = program.captureRaster(draw);
@@ -67,6 +68,18 @@ export async function verifyRasterRestoration(api) {
     const rounded = reference.resolve({ base: "#9f9f9f" });
     if (rounded.relation !== "restored" || rounded.frame.values.film.rgb[0] !== 81
       || count(originalBytes, rounded.image.data) !== 0) throw new Error("canvas quantization lost an exact material");
+
+    const chosen = api.colors({reference: {base: "#a0a0a0"}});
+    const substrate = chosen.surface("base");
+    const selected = chosen.role("layer", "#505050", {domain: "neutral", maxChange: 0.25}).on(substrate,
+      {opacity: chosen.opacity({preferred: 0.5, alternatives: [1]})});
+    // Only the repeat is exported. The adaptation evidence belongs to the original use.
+    selectedProgram = await chosen.compile({film: chosen.reapply(selected, substrate)});
+    selectedReference = selectedProgram.captureRaster(draw);
+    const selectedResult = selectedReference.resolve({base: "#8c8c8c"}, sameView);
+    if (selectedResult.relation !== "restored" || count(originalBytes, selectedResult.image.data) !== 0) {
+      throw new Error("raster restoration lost a selectable source material");
+    }
 
     const affine = reference.resolve({ base: { kind: "affine-srgb8", from: "#a0a0a0", to: "#a0a0a0" } });
     if (affine.relation !== "preserved" || affine.frame.state !== "modeled") {
@@ -163,6 +176,8 @@ export async function verifyRasterRestoration(api) {
       || result.opacity !== 0.5) throw new Error(JSON.stringify(result));
     return result;
   } finally {
+    selectedReference?.dispose();
+    selectedProgram?.dispose();
     placedReference?.dispose();
     placedProgram?.dispose();
     layeredReference?.dispose();
