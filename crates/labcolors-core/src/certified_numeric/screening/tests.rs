@@ -173,7 +173,7 @@ fn screened_color_bounds_cover_points_composites_and_crossing_regions()
     ] {
         cases.push(CertifiedRgbV1::from_encoded_bounds(lo, hi)?);
     }
-    let mut cache = DecodeCache::new().unwrap();
+    let mut cache = [TransformEntry::Empty; 2 * super::super::TRANSFORM_SLOTS];
     for rgb in cases {
         for (screened, refined) in oklab(rgb, &mut cache)?.into_iter().zip(rgb.oklab()?) {
             assert_contains(screened, refined);
@@ -190,7 +190,7 @@ fn screening_does_not_turn_overlap_into_an_order_or_rounding_cell()
         CertifiedRgbV1::from_encoded([45.55648583981751, 80.83558199614441, 185.48517133147033])?,
         CertifiedRgbV1::from_encoded([45.55648583981752, 80.83558199614438, 185.4851713314703])?,
     ];
-    let mut cache = DecodeCache::new().unwrap();
+    let mut cache = [TransformEntry::Empty; 2 * super::super::TRANSFORM_SLOTS];
     let coarse = [
         source_distance_squared(oklab(colors[0], &mut cache)?, anchor)?,
         source_distance_squared(oklab(colors[1], &mut cache)?, anchor)?,
@@ -231,7 +231,7 @@ fn memoization_upgrades_screened_values_and_fallback_uses_original_rgb()
         refined
     );
     let tiny = CertifiedRgbV1::from_encoded([f64::from_bits(1); 3])?;
-    assert!(oklab(tiny, &mut transforms.screened_decodes).is_err());
+    assert!(oklab(tiny, &mut transforms.entries).is_err());
     assert_eq!(
         transforms
             .evaluate_screened(tiny)?
@@ -270,7 +270,7 @@ fn region_witness_bounds_the_refined_lower_loss() -> Result<(), NumericUncertain
     // check below, but cannot rule out a region comparison.
     let goal = CertifiedRgbV1::from_encoded(goals[2])?.oklab()?;
     let small = CertifiedScalarV1::exact(1e-30)?;
-    let mut cache = DecodeCache::new().unwrap();
+    let mut cache = [TransformEntry::Empty; 2 * super::super::TRANSFORM_SLOTS];
     assert!(region_loss_witness(boxes[0], goal, &mut cache)?.strictly_below(small));
     for region in boxes {
         for rgb in [region, region.source_over(alpha, backdrop)?] {

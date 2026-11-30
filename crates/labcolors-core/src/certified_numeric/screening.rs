@@ -6,60 +6,44 @@
 use rustc_apfloat::Float;
 
 use super::model::{self, EnclosingScalarV1, SplitV1};
-use super::{CertifiedRgbV1, CertifiedScalarV1, DOWN, NumericUncertaintyV1, UP, lift, to_f64};
+use super::{
+    CertifiedRgbV1, CertifiedScalarV1, DOWN, NumericUncertaintyV1, TransformEntry, UP, lift, to_f64,
+};
 
 const ROOT_BRACKET_STEPS: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
-struct ScreenedScalarV1 {
+pub(super) struct ScreenedScalarV1 {
     lo: f64,
     hi: f64,
 }
 
-// Adjacent boxes and their corner witnesses repeatedly decode the same
-// channel, including fractional channels produced by translucent materials.
-// Both exact endpoints key the enclosure; an eviction only repeats arithmetic.
-#[derive(Clone, Copy)]
-struct DecodeEntry {
-    key: [u64; 2],
-    value: ScreenedScalarV1,
-}
-
-pub(super) struct DecodeCache {
-    entries: Vec<Option<DecodeEntry>>,
-}
-
-impl DecodeCache {
-    pub(super) fn new() -> Result<Self, std::collections::TryReserveError> {
-        const SLOTS: usize = 64;
-        let mut entries = Vec::new();
-        entries.try_reserve_exact(SLOTS)?;
-        entries.resize(SLOTS, None);
-        Ok(Self { entries })
-    }
-
-    fn linear(
-        &mut self,
-        encoded: [ScreenedScalarV1; 3],
-    ) -> Result<[ScreenedScalarV1; 3], NumericUncertaintyV1> {
-        let mut linear = encoded;
-        for channel in &mut linear {
-            let key = [channel.lo.to_bits(), channel.hi.to_bits()];
-            let mixed = (key[0] ^ key[0].rotate_left(29)).wrapping_add(key[1].rotate_left(17));
-            let slot = mixed.wrapping_mul(0x9e3779b97f4a7c15) >> (64 - self.entries.len().ilog2());
-            let entry = &mut self.entries[slot as usize];
-            if let Some(hit) = entry.filter(|hit| hit.key == key) {
-                *channel = hit.value;
-            } else {
-                *channel = model::decode(*channel)?;
-                *entry = Some(DecodeEntry {
-                    key,
-                    value: *channel,
-                });
+// Adjacent boxes and their witnesses share encoded channels. Screening uses
+// the existing scalar workspace between refined evaluations. The variant and
+// both exact endpoints identify the operation even when precisions alternate.
+fn linear(
+    encoded: [ScreenedScalarV1; 3],
+    entries: &mut [TransformEntry],
+) -> Result<[ScreenedScalarV1; 3], NumericUncertaintyV1> {
+    let mut linear = encoded;
+    for channel in &mut linear {
+        let key = [channel.lo.to_bits(), channel.hi.to_bits()];
+        let mixed = (key[0] ^ key[0].rotate_left(29)).wrapping_add(key[1].rotate_left(17));
+        let slot = mixed.wrapping_mul(0x9e3779b97f4a7c15) >> (64 - entries.len().ilog2());
+        let entry = &mut entries[slot as usize];
+        *channel = match *entry {
+            TransformEntry::ScreenedDecode {
+                key: stored,
+                result,
+            } if stored == key => result,
+            _ => {
+                let result = model::decode(*channel)?;
+                *entry = TransformEntry::ScreenedDecode { key, result };
+                result
             }
-        }
-        Ok(linear)
+        };
     }
+    Ok(linear)
 }
 
 fn next_down(value: f64) -> f64 {
@@ -299,13 +283,13 @@ fn positive_root_power_bound(value: f64, degree: u32, outward: impl Fn(f64) -> f
 
 pub(super) fn oklab(
     rgb: CertifiedRgbV1,
-    cache: &mut DecodeCache,
+    cache: &mut [TransformEntry],
 ) -> Result<[CertifiedScalarV1; 3], NumericUncertaintyV1> {
     let mut encoded = [ScreenedScalarV1::exact(0.0)?; 3];
     for (value, source) in encoded.iter_mut().zip(rgb.0) {
         *value = ScreenedScalarV1::range(to_f64(source.lo, DOWN)?, to_f64(source.hi, UP)?)?;
     }
-    let lab = model::oklab_from_linear(cache.linear(encoded)?, |value| value.root(3))?;
+    let lab = model::oklab_from_linear(linear(encoded, cache)?, |value| value.root(3))?;
     Ok([
         lab[0].certified()?,
         lab[1].certified()?,
@@ -321,7 +305,7 @@ pub(super) fn oklab(
 pub(super) fn region_loss_witness(
     rgb: CertifiedRgbV1,
     preferred: [CertifiedScalarV1; 3],
-    cache: &mut DecodeCache,
+    cache: &mut [TransformEntry],
 ) -> Result<CertifiedScalarV1, NumericUncertaintyV1> {
     if rgb.proves_equal(rgb) {
         // Both corners are the same exact input.
@@ -333,7 +317,7 @@ pub(super) fn region_loss_witness(
             let end = if upper { range.hi } else { range.lo };
             *channel = ScreenedScalarV1::range(to_f64(end, DOWN)?, to_f64(end, UP)?)?;
         }
-        model::rooted_lms(cache.linear(encoded)?, |value| value.root(3))
+        model::rooted_lms(linear(encoded, cache)?, |value| value.root(3))
     };
     let lower = lms_corner(false)?;
     let upper = lms_corner(true)?;
