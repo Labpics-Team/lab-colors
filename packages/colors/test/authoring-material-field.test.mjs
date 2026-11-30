@@ -142,20 +142,17 @@ test("a varying adaptive visible target cannot inherit the objective of a single
 });
 
 test("runtime rows fit a graph whose portable occurrences exceed the V3 section limit", async () => {
-  const c = colors();
-  const matte = c.surface("matte");
-  const wash = c.fixed("wash", "#ffffff").on(matte, {opacity: c.opacity("fade", 0)});
-  const ink = c.fixed("ink", "#1e3344");
-  const entries = Object.fromEntries(Array.from({length: 17}, (_, i) =>
-    ["ink" + i, ink.on(wash, {separation: [0, 2]})]));
-  const options = {materialField: {kind: "unorm8", coordinate: "matte", opacities: {fade: "direct"}}};
+  const {c, photo, stroke} = card();
+  const entries = {stroke};
+  for (let i = 1; i < 17; i++) entries["mark" + i] = c.reapply(stroke, photo, strokePolicy);
+  const options = {materialField: field};
   assert.throws(() => c.encode(entries, options), {code: "PROGRAM_WIRE_TOO_MANY_ENTRIES"});
   const document = c.encode(entries, {...options, encoding: "compact"});
   assert.equal(document.outputs.length, 17);
   assert.equal(document.materialConstraintBytes, undefined);
   assert.equal(document.opacities, undefined);
   assert.deepEqual(document.bytes.slice(0, 4), Uint8Array.of(76, 67, 77, 70));
-  assert.deepEqual(document.bytes.slice(20), c.encode(entries).bytes);
+  assert.deepEqual(document.bytes.slice(28), c.encode(entries).bytes);
   for (const [offset, value, code] of [[4, 2, "program_material_field_version"],
     [16, 3, "program_material_field_bindings"], [12, 0xffffffff, "program_material_field_port"]]) {
     const bytes = document.bytes.slice();
@@ -168,20 +165,20 @@ test("runtime rows fit a graph whose portable occurrences exceed the V3 section 
     assert.throws(() => runtime.updateDeclaredField(1n, Uint8Array.of(18,52,86), 0,
       Uint8Array.of(0,0,0), Uint8Array.of(255,255,255)), error =>
       isProgramError(error) && error.operation === "updateDeclaredField" && error.code === "program_unsupported_material_field");
-    const snapshot = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(18,52,86), 1);
+    const snapshot = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(18,18,18), 1);
     try {
       assert.equal(snapshot.state, "ready");
       assert.equal(snapshot.outputCount(), 17);
-      assert.deepEqual([...snapshot.outputRgb(16)], [30, 51, 68]);
+      for (let index = 0; index < 17; index++) assert.deepEqual([...snapshot.outputRgb(index)], [121, 166, 185]);
     } finally { snapshot.free(); }
   } finally { runtime.free(); }
   const program = await c.compile(entries, options);
   try {
     assert.deepEqual(program.inputs, ["matte"]);
-    const frame = program.resolve({matte: "#123456"});
+    const frame = program.resolve({matte});
     assert.equal(frame.state, "ready");
     assert.equal(Object.keys(frame.values).length, 17);
-    assert.deepEqual(frame.values.ink16.rgb, [30, 51, 68]);
+    assert.deepEqual(frame.values.mark16.rgb, [121, 166, 185]);
   } finally { program.dispose(); }
 });
 

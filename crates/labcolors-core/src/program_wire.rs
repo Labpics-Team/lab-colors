@@ -2110,12 +2110,14 @@ fn compile_draft(
 }
 
 impl CompiledProgramV1 {
-    /// Whether the graph can expose stable paint outputs and select over this
-    /// coordinate. Supply the varying observed port IDs in canonical order.
+    /// Whether a session can accept these varying ports through
+    /// [`ProgramSessionV1::prepare_byte_material_field`]. Supply the IDs in
+    /// canonical order. An LCMF document already binds its coordinate.
     #[must_use]
     pub fn supports_byte_material_field(&self, varying_ports: &[u32]) -> bool {
         let schema = self.owner.material_ports();
-        !varying_ports.is_empty()
+        self.material_field.is_none()
+            && !varying_ports.is_empty()
             && varying_ports.windows(2).all(|pair| pair[0] < pair[1])
             && varying_ports
                 .iter()

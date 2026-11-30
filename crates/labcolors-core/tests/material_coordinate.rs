@@ -30,6 +30,7 @@ fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_
     use labcolors_core::program_wire::{check_program_wire, compile_color_program_owned};
     let doc = document(ADAPTIVE, &[(7, 2), (13, 1)]);
     let owner = compile_program_wire(&doc)?;
+    assert!(!owner.supports_byte_material_field(&[7, 13]));
     assert_eq!(check_program_wire(&doc).unwrap(), owner.content_identity());
     assert_ne!(
         check_program_wire(ADAPTIVE).unwrap(),
