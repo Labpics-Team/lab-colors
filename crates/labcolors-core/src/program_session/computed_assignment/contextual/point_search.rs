@@ -795,6 +795,9 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         // source domain. The authored tuple also minimizes every source distance.
         state.evidence.completion = CompletionV1::AuthoredExact;
     } else {
+        if runtime.goal == ProgramResolutionGoalV1::FirstFrame && state.incumbent.has_value() {
+            return finish(state, runtime, epoch, scenarios, false);
+        }
         // Opacity is uniform across surface cases. A zero-alpha primary use on
         // an independent backdrop has a constant visible and preferred color
         // for every tuple. One physical evaluation covers the entire component.
@@ -838,6 +841,9 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             && context.propose_sources_in_authored_ranges(&mut state.buffers.values)
         {
             state.assess(runtime, epoch, scenarios, arena)?;
+        }
+        if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
+            return finish(state, runtime, epoch, scenarios, false);
         }
         if !state.incumbent.has_value() && variables >= 2 {
             let proposals = component
@@ -1143,6 +1149,17 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             }
         }
     }
+    finish(state, runtime, epoch, scenarios, authored_optimal)
+}
+
+fn finish<E: ProgramConstraintEvaluatorSetV1>(
+    mut state: SearchV1<'_, '_, '_, '_, E>,
+    runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+    epoch: &ProgramEpochV1<E>,
+    scenarios: NonEmptyScenarioSetV1<'_>,
+    authored_optimal: bool,
+) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let context = state.context;
     state.evidence.numerical_order_unresolved = !authored_optimal && state.incumbent.unresolved();
     let values = if state.incumbent.has_value() {
         let mut values = Vec::new();
@@ -1159,7 +1176,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             .any(|target| target.reference_backdrop.is_some())
         {
             Some(reference_search::reports_for_values(
-                &context,
+                context,
                 runtime,
                 epoch,
                 scenarios,

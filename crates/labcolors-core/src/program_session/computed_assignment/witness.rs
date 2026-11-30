@@ -120,12 +120,15 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
     arena: &mut ProgramEvaluationArenaV1<E>,
     search: SearchEvidenceV1,
 ) -> Result<ProgramDiagnosticsV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let initial_proposals_only = runtime.goal == ProgramResolutionGoalV1::FirstFrame
+        && search.completion == CompletionV1::BudgetExhausted;
     if search.visited == 0
         || selection.budget == 0 && search.completion == CompletionV1::BudgetExhausted
     {
         return Ok(ProgramDiagnosticsV1 {
             search_visited: search.visited,
             search_budget: selection.total_budget,
+            initial_proposals_only,
             witness: None,
         });
     }
@@ -283,6 +286,7 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
     Ok(ProgramDiagnosticsV1 {
         search_visited: search.visited,
         search_budget: selection.total_budget,
+        initial_proposals_only,
         witness: Some(ProgramAttemptWitnessV1 {
             case_scenario_ids,
             targets,

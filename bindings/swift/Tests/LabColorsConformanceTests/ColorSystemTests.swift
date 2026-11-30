@@ -12,6 +12,26 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testFirstFrameAndRefinementShareTheProgramAndObservedOpacity() throws {
+        let anchor = ProgramRgb8(red: 128, green: 0, blue: 38)
+        let c = colors(reference: ["map": ProgramRgb8(red: 255, green: 255, blue: 255)])
+        let color = try c.role(name: "ink", anchor: anchor)
+        let use = try color.on(surface: c.surface(name: "map"), opacity: c.opacity(name: "alpha", reference: 0.7), tone: .reference)
+        let program = try c.compile(outputs: [use])
+        let context = ["map": ProgramRgb8(red: 112, green: 112, blue: 112)]
+        let alpha = ["alpha": 0.7]
+        let early = try program.resolve(surfaces: context, opacities: alpha, priority: .firstFrame)
+        XCTAssertEqual(early.state(), "ready")
+        let refined = try program.resolve(surfaces: context, opacities: alpha)
+        let saved = try XCTUnwrap(early.paint(application: use))
+        XCTAssertEqual(saved.rgb, anchor)
+        XCTAssertEqual(saved.opacity, 0.7)
+        let paint = try XCTUnwrap(refined.paint(application: use))
+        XCTAssertEqual(paint.rgb, ProgramRgb8(red: 183, green: 66, blue: 100))
+        let redisplayed = try program.resolve(surfaces: context, opacities: alpha, priority: .firstFrame)
+        XCTAssertEqual(try redisplayed.paint(application: use), paint)
+    }
+
     func testRoleLightnessBoundsApplyToEverySurface() throws {
         func gray(_ code: UInt8) -> ProgramRgb8 { ProgramRgb8(red: code, green: code, blue: code) }
         let c = colors()

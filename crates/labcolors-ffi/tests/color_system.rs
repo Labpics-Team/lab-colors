@@ -5,6 +5,47 @@ use std::sync::{Arc, Mutex};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn first_frame_refusal_keeps_outputs_and_host_bound_to_the_right_observation() -> TestResult {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let c = colors(None);
+    let map = c.clone().surface("map".into())?;
+    let ink = c.clone().role("ink".into(), gray(102), false)?.on(
+        map,
+        1.0,
+        Some(Wcag22Criterion::Sc143TextDefault),
+        None,
+    )?;
+    let program = c.compile(vec![ink.clone()])?;
+    let context = |gray_value| HashMap::from([("map".into(), gray(gray_value))]);
+    let old = resolve_point_colors(
+        program.clone(),
+        context(255),
+        ColorResolutionPriority::FirstFrame,
+        None,
+    )?;
+    assert_eq!(old.paint(ink.clone())?.unwrap().rgb, gray(102));
+    let installations = Arc::new(AtomicUsize::new(0));
+    let update = resolve_point_colors_with(
+        program.clone(),
+        context(102),
+        ColorResolutionPriority::FirstFrame,
+        Box::new(Install(installations.clone())),
+        None,
+    )?;
+    assert!(!update.accepted);
+    assert_eq!(installations.load(Ordering::SeqCst), 0);
+    assert_eq!(update.frame.state(), "incomplete");
+    assert!(stopped_after_initial_proposals(update.frame.snapshot()));
+    assert!(update.frame.paint(ink.clone())?.is_none());
+    let refined = program.resolve(context(102))?;
+    assert_eq!(refined.state(), "ready");
+    assert!(!stopped_after_initial_proposals(refined.snapshot()));
+    assert_ne!(refined.paint(ink.clone())?.unwrap().rgb, gray(102));
+    assert_eq!(old.paint(ink)?.unwrap().rgb, gray(102));
+    Ok(())
+}
+
+#[test]
 fn role_character_applies_on_each_surface_without_a_text_requirement() -> TestResult {
     let anchor = ProgramRgb8 {
         red: 66,

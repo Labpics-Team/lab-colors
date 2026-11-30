@@ -62,7 +62,7 @@ export function rebindColorContext(graph, context) {
   return {...context, opacities, scene};
 }
 
-export function parseColorContext(graph, values) {
+export function parseColorContext(graph, values, priority, operation) {
   if (values === null || typeof values !== "object") authoringError("context", "expected an input map", "color_invalid_context");
   const placed = pixelScene(values);
   let keys;
@@ -127,6 +127,9 @@ export function parseColorContext(graph, values) {
   }
   if ((scene || pixels.length) && fields.length) {
     authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
+  }
+  if (priority === "first-frame" && !unknown.length && (scene || pixels.length || fields.length)) {
+    authoringError(operation + ".options.priority", "first-frame requires point observations", "color_unsupported_context");
   }
   return { rgb, opacities, materialValues: materialValues && Object.freeze(Object.fromEntries(materialValues)),
     colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
@@ -356,16 +359,16 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
 
 const scenario = new Uint32Array([1]);
 
-export function updateColorSnapshot(runtime, graph, context, revision, accept) {
+export function updateColorSnapshot(runtime, graph, context, revision, accept, priority) {
   if (context.unknown.length > 0) return runtime.updateUnknown(revision, 1);
   if (context.scene || context.pixels.length) return updateObservedPixels(runtime, revision, context, accept);
   if (context.fields.length) return updateColorField(runtime, revision, context, accept);
-  return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length, context.opacities)
-    : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept, context.opacities);
+  return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length, context.opacities, priority)
+    : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept, context.opacities, priority);
 }
 
-export function resolveColorContext(runtime, graph, context, revision) {
-  const snapshot = updateColorSnapshot(runtime, graph, context, revision);
+export function resolveColorContext(runtime, graph, context, revision, priority) {
+  const snapshot = updateColorSnapshot(runtime, graph, context, revision, undefined, priority);
   try { return copyColorFrame(snapshot, graph, context); }
   finally { snapshot.free(); }
 }
@@ -396,7 +399,8 @@ function copyDiagnostics(snapshot, graph, field, pixelRegion, scene) {
   const report = snapshot.diagnostics();
   const items = [];
   if (snapshot.state === "incomplete" && report !== null) {
-    items.push(Object.freeze({ kind: "search-limit", visited: report.searchVisited, budget: report.searchBudget }));
+    items.push(Object.freeze({ kind: "search-limit", visited: report.searchVisited, budget: report.searchBudget,
+      ...(report.stoppedAfter === undefined ? {} : { stoppedAfter: report.stoppedAfter }) }));
   }
   for (const [index, violation] of (report?.witness?.violations ?? []).entries()) {
     let coordinates = {};
