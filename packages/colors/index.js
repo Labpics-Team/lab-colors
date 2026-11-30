@@ -260,6 +260,8 @@ for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredFie
         throw programIngressError(operation, "program_update");
       }
       if (method === "updateObserved" || method === "updateObservedWith") {
+        const priority = args[acceptIndex === undefined ? 5 : 6];
+        if (priority !== undefined && typeof priority !== "string") throw programIngressError(operation, "program_update");
         [args[1], args[2]] = copyObservedInputs(args[1], args[2], args[3], operation);
       }
       if (method === "updateDeclaredField" || method === "updateDeclaredFieldWith") {

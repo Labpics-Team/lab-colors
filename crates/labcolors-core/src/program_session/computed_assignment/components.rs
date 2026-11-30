@@ -2162,7 +2162,9 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
         if local.len() != component.targets.len() {
             return Err(ProgramSessionEvaluationError::InternalInvariant);
         }
-        if recorded {
+        // A normal search may itself return unfinished work. History replays
+        // that deterministic result for either goal, never a shorter search.
+        if recorded && runtime.goal == ProgramResolutionGoalV1::Quality {
             reuse_history.record(
                 index,
                 support.clone(),

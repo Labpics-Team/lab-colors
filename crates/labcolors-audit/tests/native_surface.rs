@@ -32,22 +32,31 @@ fn insert(output: &mut Surface, owner: &str, name: &str, arity: usize) {
     );
 }
 
-fn optional_opacities(argument: &FnArg) -> bool {
+fn native_option(argument: &FnArg) -> Option<&'static str> {
     let FnArg::Typed(argument) = argument else {
-        return false;
+        return None;
     };
     let syn::Pat::Ident(name) = argument.pat.as_ref() else {
-        return false;
+        return None;
     };
     let Type::Path(ty) = argument.ty.as_ref() else {
-        return false;
+        return None;
     };
-    name.ident == "opacities"
-        && ty
-            .path
-            .segments
-            .last()
-            .is_some_and(|part| part.ident == "Option")
+    if !ty
+        .path
+        .segments
+        .last()
+        .is_some_and(|part| part.ident == "Option")
+    {
+        return None;
+    }
+    if name.ident == "opacities" {
+        Some("opacities")
+    } else if name.ident == "priority" {
+        Some("priority")
+    } else {
+        None
+    }
 }
 
 fn operation(
@@ -62,25 +71,27 @@ fn operation(
     } else {
         signature.ident.to_string()
     };
-    let arity = signature
+    let mut arity = signature
         .inputs
         .iter()
         .filter(|arg| matches!(arg, FnArg::Typed(_)))
         .count();
-    // JS принимает последний необязательный столбец тем же методом. UniFFI
-    // сохраняет бинарную сигнатуру прежнего вызова и добавляет второй экспорт.
-    let material_overload =
-        binding == "wasm_bindgen" && signature.inputs.last().is_some_and(optional_opacities);
-    if material_overload {
-        insert(output, owner, &name, arity - 1);
-        let extended = match name.strip_suffix("_with") {
-            Some(base) => format!("{base}_with_opacities_and_host"),
-            None => format!("{name}_with_opacities"),
-        };
-        insert(output, owner, &extended, arity);
-    } else {
-        insert(output, owner, &name, arity);
+    // Each optional JS suffix adds an operation while UniFFI retains the
+    // original non-optional signatures for already compiled clients.
+    if binding == "wasm_bindgen" {
+        for argument in signature.inputs.iter().rev() {
+            let Some(option) = native_option(argument) else {
+                break;
+            };
+            let extended = match name.strip_suffix("_with") {
+                Some(base) => format!("{base}_with_{option}_and_host"),
+                None => format!("{name}_with_{option}"),
+            };
+            insert(output, owner, &extended, arity);
+            arity -= 1;
+        }
     }
+    insert(output, owner, &name, arity);
 }
 
 fn exported_items(items: &[Item], binding: &str, output: &mut Surface) {
@@ -224,11 +235,11 @@ fn native_surface_covers_every_exported_wasm_operation() {
 }
 
 #[test]
-fn optional_material_input_requires_both_native_signatures() {
+fn optional_material_and_priority_inputs_require_each_native_signature() {
     let wasm = syn::parse_file(
         r#"
         #[wasm_bindgen] impl Runtime {
-            pub fn update_with(&self, accept: Function, opacities: Option<Vec<f64>>) {}
+            pub fn update_with(&self, accept: Function, opacities: Option<Vec<f64>>, priority: Option<String>) {}
         }
     "#,
     )
@@ -238,6 +249,7 @@ fn optional_material_input_requires_both_native_signatures() {
         #[uniffi::export] impl Runtime {
             pub fn update_with(&self, accept: Host) {}
             pub fn update_with_opacities_and_host(&self, opacities: Map, accept: Host) {}
+            pub fn update_with_priority_and_host(&self, opacities: Map, priority: Priority, accept: Host) {}
         }
     "#,
     )

@@ -1926,6 +1926,13 @@ where
             });
         }
     }
+    if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
+        return Ok(SearchResultV1 {
+            reference_selections: None,
+            evidence,
+            values: None,
+        });
+    }
     let mut best_values = buffer(count, Srgb8::new([0; 3])).map_err(allocate)?;
     let mut scores = buffer(count, 0.0).map_err(allocate)?;
     let mut best_scores = buffer(count, 0.0).map_err(allocate)?;
@@ -2275,12 +2282,28 @@ where
     else {
         return Err(ProgramSessionEvaluationError::InternalInvariant);
     };
+    // First-frame results may be valid at the same inputs before the normal search
+    // has run. The quality profile can serve either request at the same inputs.
+    let profile = match plan.goal {
+        ProgramResolutionGoalV1::Quality => selection.execution_profile,
+        ProgramResolutionGoalV1::FirstFrame => {
+            let mut hash = crate::sha256::Hasher::new();
+            hash.update(b"labcolors.composition.initial-proposals.v1");
+            hash.update(&selection.execution_profile);
+            *hash.finalize().as_bytes()
+        }
+    };
+    let supports_goal = |previous: &ComputedVerifiedV1<Evaluation>| {
+        previous.execution_profile == profile
+            || plan.goal == ProgramResolutionGoalV1::FirstFrame
+                && previous.execution_profile == selection.execution_profile
+    };
     epoch
         .bind_materials(&mut plan.bindings, &observation)
         .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
     if let Some(accepted) = previous.filter(|accepted| {
         accepted.identity == identity
-            && accepted.execution_profile == selection.execution_profile
+            && supports_goal(accepted)
             && accepted
                 .observation
                 .shares_observation_backing(&observation)
@@ -2288,7 +2311,7 @@ where
         return Ok(SessionDecision::Verified(
             ProgramVerifiedOutcomeV1::Computed(ComputedVerifiedV1 {
                 identity,
-                execution_profile: selection.execution_profile,
+                execution_profile: accepted.execution_profile,
                 observation,
                 proof: accepted.proof.clone(),
             }),
@@ -2299,6 +2322,7 @@ where
         .guard(observation.arena_slot())
         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
     let mut runtime = ProgramEvaluationRuntimeV1 {
+        goal: plan.goal,
         bindings: &mut plan.bindings,
         workspace: &mut plan.workspace,
         presentation_cache: &mut plan.presentation_cache,
@@ -2309,7 +2333,7 @@ where
     let counts = prepare_program_evaluation_arena(epoch, scenarios, arena.storage_mut())?;
     let reusable = previous.filter(|previous| {
         previous.identity == identity
-            && previous.execution_profile == selection.execution_profile
+            && supports_goal(previous)
             && previous.values.len() == selection.targets.len()
             && previous.components.len() == selection.components.len()
             && previous
@@ -2334,6 +2358,7 @@ where
                     <[usize]>::is_empty,
                 )
     });
+    let accepted_profile = unchanged.map_or(profile, |previous| previous.execution_profile);
     let (selected, components) = if let Some(previous) = unchanged {
         // Only this stronger equality preserves global report case indexes.
         // All paths still restore the committed tuple and certify it below.
@@ -2452,7 +2477,7 @@ where
             Ok(SessionDecision::Verified(
                 ProgramVerifiedOutcomeV1::Computed(ComputedVerifiedV1 {
                     identity,
-                    execution_profile: selection.execution_profile,
+                    execution_profile: accepted_profile,
                     observation,
                     proof: crate::shared::Shared::new(ComputedProofV1 {
                         pixel_report: std::sync::OnceLock::new(),
@@ -2481,7 +2506,7 @@ where
             let evidence = ComputedStoppedV1 {
                 diagnostics,
                 identity,
-                execution_profile: selection.execution_profile,
+                execution_profile: profile,
                 observation,
                 search: selected.evidence,
             };

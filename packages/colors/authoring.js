@@ -55,6 +55,18 @@ function allowedKeys(value, allowed, path) {
   }
 }
 
+export function resolutionPriority(options, operation) {
+  if (options === undefined) return undefined;
+  const path = operation + ".options";
+  if (Array.isArray(options)) authoringError(path, "expected an options object");
+  allowedKeys(options, ["priority"], path);
+  const priority = read(options, "priority", path + ".priority");
+  if (priority !== undefined && priority !== "quality" && priority !== "first-frame") {
+    authoringError(path + ".priority", "expected quality or first-frame");
+  }
+  return priority;
+}
+
 function name(value, path) {
   if (typeof value !== "string" || !/^[A-Za-z_][A-Za-z0-9_-]*$/u.test(value)) {
     authoringError(path, "expected a non-empty ASCII identifier");

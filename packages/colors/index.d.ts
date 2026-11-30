@@ -6,7 +6,7 @@ export type {
   ColorInputSurface, ColorOpacityInput, ColorOpacityDomain, ColorSelectedOpacity, ColorSurface, ColorTonePolicy, ColorUsePolicy, ColorMaterialPolicy, ColorRole,
   ColorAdaptiveRole, ColorFixedUsePolicy, ColorFixedRole, ColorFixedUse,
   ColorUse, ResolvedColor, ColorDiagnostic, UnresolvedColorFrame, ColorResolution,
-  ColorContext, ColorAttachOptions, ColorViewUpdate, ColorViewReplacement, ColorView, ColorProgram, ColorSystem, EncodedColorSystem,
+  ColorContext, ColorResolveOptions, ColorAttachOptions, ColorViewUpdate, ColorViewReplacement, ColorView, ColorProgram, ColorSystem, EncodedColorSystem,
   ColorSystemOptions, ReferencedColorSystem, ColorCleanlinessAssessment, ColorReferenceSelection, ColorSelectionComponent, ColorRasterResult, ColorRasterReference,
   ColorAffineSrgb8Field, ResolvedColorAffineSrgb8Field, ColorLinearSrgb8Field, ResolvedColorLinearSrgb8Field, ResolvedColorContext,
   ColorPixelGrid, ColorPixelArea, ColorPixelSurface, ColorPixelRegion, ObservedPixelColorFrame,

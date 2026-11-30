@@ -522,6 +522,7 @@ pub(in crate::program_session) fn realize_incoming<'program, E: ProgramConstrain
             ProgramSessionEvaluationError::InternalInvariant,
         ))?;
     let mut runtime = ProgramEvaluationRuntimeV1 {
+        goal: ProgramResolutionGoalV1::Quality,
         bindings: &mut plan.bindings,
         workspace: &mut plan.workspace,
         presentation_cache: &mut plan.presentation_cache,

@@ -501,6 +501,30 @@ private fun verifySelectedMaterial() {
     }
 }
 
+private fun verifyFirstFrameRefinement() {
+    fun rgb(red: Int, green: Int, blue: Int) = ProgramRgb8(red.toUByte(), green.toUByte(), blue.toUByte())
+    val anchor = rgb(128, 0, 38)
+    colors(reference = mapOf("map" to rgb(255, 255, 255))).use { c ->
+        val ink = c.role("ink", anchor).on(c.surface("map"), c.opacity("alpha", 0.7), tone = ColorTone.REFERENCE)
+        val context = mapOf("map" to rgb(112, 112, 112))
+        val alpha = mapOf("alpha" to 0.7)
+        c.compile(listOf(ink)).use { program ->
+            program.resolve(context, alpha, priority = ColorResolutionPriority.FIRST_FRAME).use { early ->
+                check(early.state() == "ready")
+                program.resolve(context, alpha).use { refined ->
+                    val initial = requireNotNull(early.paint(ink))
+                    check(initial.rgb == anchor && initial.opacity == 0.7)
+                    val paint = requireNotNull(refined.paint(ink))
+                    check(paint.rgb == rgb(183, 66, 100))
+                    program.resolve(context, alpha, priority = ColorResolutionPriority.FIRST_FRAME).use { displayed ->
+                        check(displayed.paint(ink) == paint)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun verifyManagedMaterialOpacities() {
     val surfaces = mapOf("paper" to ProgramRgb8(255u, 255u, 255u))
     val c = colors(reference = surfaces)
@@ -633,6 +657,7 @@ private fun verifyUnavailableColorApplication() {
 }
 
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    verifyFirstFrameRefinement()
     verifyReferenceTone()
     verifyRoleLightnessBounds()
     for ((prefer, name) in listOf(null to "referenceVisibleTone",

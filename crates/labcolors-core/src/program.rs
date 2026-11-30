@@ -2303,6 +2303,7 @@ impl OwnerV1 {
         session: &'session mut SessionV1,
         revision: u64,
         source: &Source,
+        goal: crate::program_wire::ProgramResolutionGoalV1,
     ) -> Result<PreparedSessionTransitionV1<'session>, UpdateErrorV1>
     where
         Source: SchemaOrderedScenarioSourceV1 + ?Sized,
@@ -2310,7 +2311,15 @@ impl OwnerV1 {
         if !self.compiled.owns_session(&session.session) {
             return Err(UpdateErrorV1::OwnerMismatch);
         }
-        let transition = session.prepare_schema_ordered_observed(revision, source)?;
+        let transition = session
+            .session
+            .prepare_schema_ordered_for(
+                Revision::new(revision),
+                source,
+                &mut session.scenario_order_scratch,
+                |plan| plan.begin_update_with_goal(goal),
+            )
+            .map_err(map_session_update_error)?;
         Ok(PreparedSessionTransitionV1 { transition })
     }
 

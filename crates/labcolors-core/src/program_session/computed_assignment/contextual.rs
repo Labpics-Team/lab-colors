@@ -1472,6 +1472,13 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
     // parent обменивать одно нарушение на другое до приспособления child.
     // Обратный проход остаётся эвристикой поиска, а не семантикой порядка
     // графа или условием приёмки.
+    if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
+        return Ok(SearchResultV1 {
+            reference_selections: None,
+            evidence,
+            values: has_best.then_some(best_values),
+        });
+    }
     let seed_limit = (budget / COORDINATE_BUDGET_DIVISOR).max(evidence.visited);
     let distinct_origins = preferred_seed
         .iter()

@@ -676,11 +676,73 @@ pub trait ColorUpdateHost: Send + Sync {
     fn accept(&self, frame: Arc<ColorFrame>) -> std::result::Result<bool, ColorUpdateError>;
 }
 
+/// Search priority of one observed point update. The compiled program is shared.
+#[derive(Clone, Copy, Debug, Default, uniffi::Enum)]
+pub enum ColorResolutionPriority {
+    #[default]
+    Quality,
+    FirstFrame,
+}
+
+impl From<ColorResolutionPriority> for core::ProgramResolutionGoalV1 {
+    fn from(priority: ColorResolutionPriority) -> Self {
+        match priority {
+            ColorResolutionPriority::Quality => Self::Quality,
+            ColorResolutionPriority::FirstFrame => Self::FirstFrame,
+        }
+    }
+}
+
+enum ColorObservation<'a> {
+    Points(ColorResolutionPriority),
+    Pixels(pixels::PixelContext<'a>),
+}
+
+#[uniffi::export(default(opacities = None))]
+pub fn resolve_point_colors(
+    program: Arc<ColorProgram>,
+    surfaces: HashMap<String, ProgramRgb8>,
+    priority: ColorResolutionPriority,
+    opacities: Option<HashMap<String, f64>>,
+) -> Result<Arc<ColorFrame>> {
+    program.resolve_context(
+        &surfaces,
+        ColorObservation::Points(priority),
+        opacities.as_ref(),
+        "resolve",
+    )
+}
+
+#[uniffi::export(default(opacities = None))]
+pub fn resolve_point_colors_with(
+    program: Arc<ColorProgram>,
+    surfaces: HashMap<String, ProgramRgb8>,
+    priority: ColorResolutionPriority,
+    host: Box<dyn ColorUpdateHost>,
+    opacities: Option<HashMap<String, f64>>,
+) -> Result<ColorUpdate> {
+    program.resolve_context_with(
+        &surfaces,
+        ColorObservation::Points(priority),
+        opacities.as_ref(),
+        host,
+        "resolveWith",
+    )
+}
+
+#[uniffi::export]
+pub fn stopped_after_initial_proposals(snapshot: Arc<ProgramSnapshot>) -> bool {
+    snapshot
+        .inner
+        .diagnostics()
+        .is_some_and(core::ProgramDiagnosticsV1::stopped_after_initial_proposals)
+}
+
 impl ColorProgram {
     fn with_proposal<T>(
         &self,
         values: &HashMap<String, ProgramRgb8>,
-        pixels: Option<pixels::PixelContext<'_>>,
+        observation: ColorObservation<'_>,
         opacities: Option<&HashMap<String, f64>>,
         op: &str,
         complete: impl FnOnce(core::PreparedProgramUpdateV1<'_>, Vec<String>) -> Result<(T, bool)>,
@@ -692,6 +754,10 @@ impl ColorProgram {
             .ok_or_else(|| LabColorsError::new("program_resource_exhausted", op))?;
         let invalid = || LabColorsError::new("color_invalid_context", op);
         let mut missing = Vec::new();
+        let (pixels, priority) = match observation {
+            ColorObservation::Points(priority) => (None, priority),
+            ColorObservation::Pixels(pixels) => (Some(pixels), ColorResolutionPriority::Quality),
+        };
         let planes = pixels.map(|context| context.planes());
         let plane_count = planes.map_or(0, HashMap::len);
         let grid = pixels
@@ -748,7 +814,7 @@ impl ColorProgram {
         } else {
             let context = core::ProgramObservationV1::from_rgb8(&[1], &rgb, self.inputs.len())
                 .map_err(|_| invalid())?;
-            runtime.prepare_observed_view_with_opacities(revision, context, &fractions)
+            runtime.prepare_observed_view_with_goal(revision, context, &fractions, priority.into())
         }
         .map_err(|e| runtime_error(e, op))?;
         let (out, accepted) = complete(proposed, missing)?;
@@ -775,11 +841,11 @@ impl ColorProgram {
     fn resolve_context(
         &self,
         surfaces: &HashMap<String, ProgramRgb8>,
-        pixels: Option<pixels::PixelContext<'_>>,
+        observation: ColorObservation<'_>,
         opacities: Option<&HashMap<String, f64>>,
         op: &str,
     ) -> Result<Arc<ColorFrame>> {
-        self.with_proposal(surfaces, pixels, opacities, op, |proposal, missing| {
+        self.with_proposal(surfaces, observation, opacities, op, |proposal, missing| {
             Ok((self.frame(proposal.commit(), missing), true))
         })
     }
@@ -787,12 +853,12 @@ impl ColorProgram {
     fn resolve_context_with(
         &self,
         surfaces: &HashMap<String, ProgramRgb8>,
-        pixels: Option<pixels::PixelContext<'_>>,
+        observation: ColorObservation<'_>,
         opacities: Option<&HashMap<String, f64>>,
         host: Box<dyn ColorUpdateHost>,
         op: &str,
     ) -> Result<ColorUpdate> {
-        self.with_proposal(surfaces, pixels, opacities, op, |proposal, missing| {
+        self.with_proposal(surfaces, observation, opacities, op, |proposal, missing| {
             proposal.commit_with_result(|snapshot| {
                 let ready = snapshot.state() == core::ProgramSnapshotStateV1::Ready;
                 let frame = self.frame(snapshot, missing);
@@ -816,7 +882,12 @@ impl ColorProgram {
 #[uniffi::export]
 impl ColorProgram {
     pub fn resolve(&self, surfaces: HashMap<String, ProgramRgb8>) -> Result<Arc<ColorFrame>> {
-        self.resolve_context(&surfaces, None, None, "resolve")
+        self.resolve_context(
+            &surfaces,
+            ColorObservation::Points(ColorResolutionPriority::Quality),
+            None,
+            "resolve",
+        )
     }
 
     pub fn resolve_with(
@@ -824,6 +895,12 @@ impl ColorProgram {
         surfaces: HashMap<String, ProgramRgb8>,
         host: Box<dyn ColorUpdateHost>,
     ) -> Result<ColorUpdate> {
-        self.resolve_context_with(&surfaces, None, None, host, "resolveWith")
+        self.resolve_context_with(
+            &surfaces,
+            ColorObservation::Points(ColorResolutionPriority::Quality),
+            None,
+            host,
+            "resolveWith",
+        )
     }
 }

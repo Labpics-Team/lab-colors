@@ -43,6 +43,9 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   const encoded = c.encode({ fill, label, pane });
   const outputName: "fill" | "label" | "pane" = encoded.outputs[0].name;
   void outputName;
+  program.resolve({ canvas: "#e6ddd0" }, { priority: "first-frame" });
+  // @ts-expect-error first-frame accepts point observations only.
+  program.resolve({ canvas: { kind: "affine-srgb8", from: "#000000", to: "#ffffff" } }, { priority: "first-frame" });
   const frame = program.resolve({ canvas: "#e6ddd0" });
   if (frame.state === "ready") {
     const solid: number = frame.context.canvas[0];
@@ -132,6 +135,11 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   // @ts-expect-error a CSP nonce is an explicit string, not a coerced value.
   program.attach(element, { canvas: "#283548" }, { nonce: 123 });
   view.set({ canvas: "#61766a" });
+  view.set({ canvas: "#707070" }, { priority: "first-frame" });
+  view.replace(program, { canvas: "#707070" }, { priority: "first-frame" });
+  view.refine();
+  // @ts-expect-error Early selection is defined only on point observations.
+  view.set({ canvas: { kind: "affine-srgb8", from: "#000000", to: "#ffffff" } }, { priority: "first-frame" });
   const next = await c.compile({ primary: fill });
   const previewReplacement = preview.replace(next, { canvas: "#ffffff" });
   if (previewReplacement.state === "committed" && previewReplacement.view.current?.state === "modeled") {

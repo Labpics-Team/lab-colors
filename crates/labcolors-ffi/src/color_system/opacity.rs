@@ -151,7 +151,12 @@ pub fn resolve_color_opacities(
     surfaces: HashMap<String, ProgramRgb8>,
     opacities: HashMap<String, f64>,
 ) -> Result<Arc<ColorFrame>> {
-    program.resolve_context(&surfaces, None, Some(&opacities), "resolve")
+    program.resolve_context(
+        &surfaces,
+        ColorObservation::Points(ColorResolutionPriority::Quality),
+        Some(&opacities),
+        "resolve",
+    )
 }
 
 #[uniffi::export]
@@ -161,7 +166,13 @@ pub fn resolve_color_opacities_with(
     opacities: HashMap<String, f64>,
     host: Box<dyn ColorUpdateHost>,
 ) -> Result<ColorUpdate> {
-    program.resolve_context_with(&surfaces, None, Some(&opacities), host, "resolveWith")
+    program.resolve_context_with(
+        &surfaces,
+        ColorObservation::Points(ColorResolutionPriority::Quality),
+        Some(&opacities),
+        host,
+        "resolveWith",
+    )
 }
 
 #[uniffi::export(default(surfaces = None))]
@@ -173,7 +184,7 @@ pub fn resolve_pixel_opacities(
 ) -> Result<Arc<ColorFrame>> {
     program.resolve_context(
         &surfaces.unwrap_or_default(),
-        Some(pixels::PixelContext::Whole(&planes)),
+        ColorObservation::Pixels(pixels::PixelContext::Whole(&planes)),
         Some(&opacities),
         "resolvePixels",
     )
@@ -189,7 +200,7 @@ pub fn resolve_pixel_opacities_with(
 ) -> Result<ColorUpdate> {
     program.resolve_context_with(
         &surfaces.unwrap_or_default(),
-        Some(pixels::PixelContext::Whole(&planes)),
+        ColorObservation::Pixels(pixels::PixelContext::Whole(&planes)),
         Some(&opacities),
         host,
         "resolvePixelsWith",
@@ -204,7 +215,7 @@ pub fn resolve_scene_opacities(
 ) -> Result<Arc<ColorFrame>> {
     program.resolve_context(
         &scene.surfaces,
-        Some(pixels::PixelContext::Scene(&scene)),
+        ColorObservation::Pixels(pixels::PixelContext::Scene(&scene)),
         Some(&opacities),
         "resolveScene",
     )
@@ -219,7 +230,7 @@ pub fn resolve_scene_opacities_with(
 ) -> Result<ColorUpdate> {
     program.resolve_context_with(
         &scene.surfaces,
-        Some(pixels::PixelContext::Scene(&scene)),
+        ColorObservation::Pixels(pixels::PixelContext::Scene(&scene)),
         Some(&opacities),
         host,
         "resolveSceneWith",

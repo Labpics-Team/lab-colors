@@ -23,6 +23,7 @@
 //! separate typed capability; neither claim is renderer observation or
 //! human-subject evidence.
 
+use crate::program_wire::ProgramResolutionGoalV1;
 use crate::shared::{Shared, Weak};
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
@@ -2838,6 +2839,7 @@ where
         Ok(Session::new(
             stream,
             ProgramSessionPlan {
+                goal: ProgramResolutionGoalV1::Quality,
                 owner_generation: Shared::downgrade(&self.owner_generation),
                 bindings,
                 workspace,
@@ -4636,6 +4638,7 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
+    goal: ProgramResolutionGoalV1,
     owner_generation: Weak<ProgramEpochV1<Evaluation>>,
     bindings: AdmittedAppearanceBindings,
     workspace: AppearanceWorkspace,
@@ -4665,10 +4668,22 @@ where
 /// Mutable execution state не владеет arena: guard удерживает непересекающееся
 /// заимствование pool на всём fallible evaluator work.
 struct ProgramEvaluationRuntimeV1<'plan> {
+    goal: ProgramResolutionGoalV1,
     bindings: &'plan mut AdmittedAppearanceBindings,
     workspace: &'plan mut AppearanceWorkspace,
     presentation_cache: &'plan mut ProgramPresentationCacheV1,
     family_artifacts: &'plan BoundFamilyArtifactBundleV2,
+}
+
+impl<Evaluation> ProgramSessionPlan<Evaluation>
+where
+    Evaluation: ProgramConstraintEvaluatorSetV1,
+    ProgramConstraintInvocationOf<Evaluation>: Copy,
+{
+    pub(crate) fn begin_update_with_goal(&mut self, goal: ProgramResolutionGoalV1) {
+        self.goal = goal;
+        self.reuse_history.begin_update();
+    }
 }
 
 impl<Evaluation> session_private::PlanSealed for ProgramSessionPlan<Evaluation>
@@ -4734,7 +4749,7 @@ where
     }
 
     fn begin_update(&mut self) {
-        self.reuse_history.begin_update();
+        self.begin_update_with_goal(ProgramResolutionGoalV1::Quality);
     }
 
     fn commit_update(&mut self) {
@@ -4776,6 +4791,7 @@ where
     let slot = observation.arena_slot();
     let ProgramSessionPlan {
         owner_generation: _,
+        goal,
         bindings,
         workspace,
         presentation_cache,
@@ -4788,6 +4804,7 @@ where
         .guard(slot)
         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
     let mut runtime = ProgramEvaluationRuntimeV1 {
+        goal: *goal,
         bindings,
         workspace,
         presentation_cache,

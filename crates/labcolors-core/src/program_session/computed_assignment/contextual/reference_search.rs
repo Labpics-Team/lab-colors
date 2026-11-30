@@ -1901,6 +1901,22 @@ pub(in crate::program_session::computed_assignment) fn select_component<
     if let Some(peers) = &mut search.peers {
         peers.prepare(&search.context, &search.appearance);
     }
+    // This selector's next phase can enumerate a finite character domain. Stop
+    // at the authored tuple, which the quality path has also assessed and retained.
+    if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
+        if search.authored_exact() {
+            search.evidence.completion = CompletionV1::AuthoredExact;
+        }
+        return finish(
+            search,
+            component,
+            order.as_ref(),
+            runtime,
+            epoch,
+            scenarios,
+            false,
+        );
+    }
     let finite_minimum = search.exact_character_minimum(runtime, epoch, scenarios, arena)?
         || search.admit_independent_minimum(runtime, epoch, scenarios, &working, arena)?;
     let mut current_scores = cloned(&search.legacy_scores).map_err(allocation)?;
@@ -2353,6 +2369,28 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             }
         }
     }
+    finish(
+        search,
+        component,
+        order.as_ref(),
+        runtime,
+        epoch,
+        scenarios,
+        finite_minimum,
+    )
+}
+
+fn finish<E: ProgramConstraintEvaluatorSetV1>(
+    mut search: ReferenceRuntimeV1<'_, '_, '_, '_, E>,
+    component: &ComputedComponentV1,
+    order: Option<&identity::ObservedComponentOrder>,
+    runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+    epoch: &ProgramEpochV1<E>,
+    scenarios: NonEmptyScenarioSetV1<'_>,
+    finite_minimum: bool,
+) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
+    let count = search.context.targets.len();
     search.evidence.numerical_order_unresolved = !finite_minimum
         && search.evidence.completion != CompletionV1::AuthoredExact
         && search.peers.as_ref().is_some_and(PeerProfiles::unresolved);
@@ -2374,7 +2412,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         // Snapshot storage and history use the compiled component order.
         // Project both the full tuple and the subset of reference reports from
         // the same mapping, before filtering out non-reference targets.
-        let local_order = if let Some(order) = order.as_ref() {
+        let local_order = if let Some(order) = order {
             let mut local_order = buffer(count, 0).map_err(allocation)?;
             for (local, ordinal) in order.targets.iter().enumerate() {
                 let dst = component

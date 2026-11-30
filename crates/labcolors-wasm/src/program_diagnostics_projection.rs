@@ -38,7 +38,12 @@ pub(super) fn project(value: Option<&ProgramDiagnosticsV1>) -> Result<JsValue, J
     } else {
         JsValue::NULL
     };
-    diagnostics_projection(value.search_visited(), value.search_budget(), &witness)
+    diagnostics_projection(
+        value.search_visited(),
+        value.search_budget(),
+        &witness,
+        value.stopped_after_initial_proposals(),
+    )
 }
 
 fn project_violation(
