@@ -5,6 +5,7 @@ use super::{
     KIND_VISIBLE_PAIR_SEPARATION, MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_VERSION_V3,
     ProgramWireBuilderV1, push_f64_bits, push_u32,
 };
+use crate::program_session::MaterialAlternativesV1;
 use crate::program_session::computed_assignment::ColorAppearanceV1;
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
@@ -212,6 +213,7 @@ impl AuthoredColorGraph {
         let mut origins = Vec::new();
         let mut managed_alpha = HashMap::<usize, (u32, f64)>::new();
         let mut opacity_ports = Vec::new();
+        let mut selected_opacities = Vec::new();
         for (node, declaration) in self
             .nodes
             .iter()
@@ -299,6 +301,12 @@ impl AuthoredColorGraph {
                         let (alpha, reference) = *managed_alpha.entry(port).or_insert_with(|| {
                             let alpha = id();
                             wire.opacity_input(alpha, *opacity);
+                            if let Some(choice) =
+                                options.and_then(|o| o.selected_opacities.get(&port))
+                            {
+                                selected_opacities.push((alpha, choice));
+                                return (alpha, choice.preferred());
+                            }
                             opacity_ports.push((port, alpha));
                             (alpha, *opacity)
                         });
@@ -416,6 +424,9 @@ impl AuthoredColorGraph {
         if !opacity_ports.is_empty() {
             selection_tag |= super::MATERIAL_PORTS_FLAG_V3;
         }
+        if !selected_opacities.is_empty() {
+            selection_tag |= super::MATERIAL_CHOICES_FLAG_V3;
+        }
         let mut selection = selection_tag.to_le_bytes().to_vec();
         push_u32(&mut selection, targets.len() as u32);
         for target in targets {
@@ -432,6 +443,26 @@ impl AuthoredColorGraph {
             push_u32(&mut selection, opacity_ports.len() as u32);
             for &(_, port) in &opacity_ports {
                 push_u32(&mut selection, port);
+            }
+        }
+        if !selected_opacities.is_empty() {
+            push_u32(&mut selection, selected_opacities.len() as u32);
+            let mut remaining = MAX_SECTION_ENTRIES_V1 as usize;
+            for (port, choice) in selected_opacities {
+                push_u32(&mut selection, port);
+                match &choice.alternatives {
+                    MaterialAlternativesV1::Values(values) => {
+                        remaining = remaining.checked_sub(values.len()).ok_or(Error::Compile)?;
+                        selection.push(1);
+                        push_u32(&mut selection, values.len() as u32);
+                        for value in values.iter() {
+                            push_f64_bits(&mut selection, value.value());
+                        }
+                    }
+                    MaterialAlternativesV1::Unorm8 { through, .. } => {
+                        selection.extend([2, *through])
+                    }
+                }
             }
         }
         let mut output_slots = Vec::new();

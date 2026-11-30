@@ -34,7 +34,8 @@ struct Declaration {
     options: core::AuthoredColorOptions,
     roles: HashSet<String>,
     inputs: HashSet<String>,
-    opacity_names: Vec<String>,
+    opacity_names: HashMap<usize, String>,
+    next_material: usize,
 }
 
 #[derive(uniffi::Object)]
@@ -454,7 +455,7 @@ impl ColorSystem {
         let opacity_inputs = encoded
             .opacity_ports
             .iter()
-            .map(|&(port, id)| (draft.opacity_names[port].clone(), id))
+            .map(|&(port, id)| (draft.opacity_names[&port].clone(), id))
             .collect();
         let applications = Arc::new(CompiledApplications::new(
             self.identity.clone(),

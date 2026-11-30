@@ -45,8 +45,51 @@ pub fn declare_color_opacity(
     {
         return Err(LabColorsError::new("color_invalid_definition", op));
     }
-    let port = draft.opacity_names.len();
-    draft.opacity_names.push(name);
+    let port = draft.next_material;
+    draft.next_material += 1;
+    draft.opacity_names.insert(port, name);
+    Ok(Arc::new(ColorOpacity {
+        identity: system.identity.clone(),
+        port,
+        reference,
+    }))
+}
+
+/// Область подбора доли краски из исходного окружения.
+#[derive(uniffi::Enum)]
+pub enum ColorOpacityDomain {
+    Values {
+        preferred: f64,
+        alternatives: Vec<f64>,
+    },
+    Unorm8 {
+        from_byte: u8,
+        through_byte: u8,
+    },
+}
+
+#[uniffi::export]
+pub fn select_color_opacity(
+    system: Arc<ColorSystem>,
+    domain: ColorOpacityDomain,
+) -> Result<Arc<ColorOpacity>> {
+    let op = "opacity";
+    let choice = match domain {
+        ColorOpacityDomain::Values {
+            preferred,
+            alternatives,
+        } => core::AuthoredOpacityChoice::values(preferred, alternatives),
+        ColorOpacityDomain::Unorm8 {
+            from_byte,
+            through_byte,
+        } => core::AuthoredOpacityChoice::unorm8(from_byte, through_byte),
+    }
+    .map_err(|_| LabColorsError::new("color_invalid_definition", op))?;
+    let reference = choice.preferred();
+    let mut draft = system.edit(op)?;
+    let port = draft.next_material;
+    draft.next_material += 1;
+    draft.options.selected_opacities.insert(port, choice);
     Ok(Arc::new(ColorOpacity {
         identity: system.identity.clone(),
         port,

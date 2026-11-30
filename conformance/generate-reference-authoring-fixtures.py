@@ -60,16 +60,25 @@ def mixed_pair_program():
     return encode(sections)
 
 
-def composition(targets, reference=None, materials=()):
+def composition(targets, reference=None, materials=(), choices=()):
     sections = [[] for _ in range(14)]
     tag = 5 if reference is None else 6
-    payload = bytes([tag | (0x10 if materials else 0), 0]) + u32(len(targets))
+    payload = bytes([tag | (0x10 if materials else 0) | (0x20 if choices else 0), 0]) + u32(len(targets))
     payload += b"".join(u32(target) for target in targets)
     if reference is not None:
         payload += u32(len(reference))
         payload += b"".join(u32(port) + bytes(rgb) for port, rgb in reference)
     if materials:
         payload += u32(len(materials)) + b"".join(u32(port) for port in materials)
+    if choices:
+        payload += u32(len(choices))
+        for port, alternatives in choices:
+            payload += u32(port)
+            if isinstance(alternatives, int):
+                payload += bytes([2, alternatives])
+            else:
+                payload += bytes([1]) + u32(len(alternatives))
+                payload += b"".join(struct.pack("<d", value) for value in alternatives)
     sections[3].append(payload)
     return encode(sections)
 
@@ -112,6 +121,8 @@ if __name__ == "__main__":
     fixture["composeReference"] = composition(targets, reference).hex()
     fixture["composeMaterials"] = composition(targets, materials=[3, 0xFFFFFFFF]).hex()
     fixture["composeMaterialsReference"] = composition(targets, reference, [3, 0xFFFFFFFF]).hex()
+    fixture["composeOpacityChoices"] = composition(targets, reference, [3, 0xFFFFFFFF],
+        [(4, [0.90123, 0.5]), (9, 42)]).hex()
     fixture["composeEmpty"] = composition([]).hex()
     fixture["composeReferenceEmpty"] = composition([], []).hex()
     pair = [[] for _ in range(14)]

@@ -9,6 +9,11 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   const pane = accent.on(canvas, { opacity: 0.8, tone: { from: canvas,
     curve: [[0, 0.2], [[255, 0, 0], "#222222"], ["#ffffff", 0.95]] } });
   const fixed: ColorFixedRole = c.fixed("paper", "#f4eadb");
+  const selected = c.opacity({ fromByte: 38, throughByte: 255 });
+  accent.on(canvas, { opacity: selected });
+  accent.on(canvas, { opacity: c.opacity({ preferred: 0.2, alternatives: [0.3, 0.7] }) });
+  // @ts-expect-error byte and fraction domains are mutually exclusive.
+  c.opacity({ fromByte: 38, throughByte: 255, preferred: 0.2 });
   const fixedPolicy: ColorFixedUsePolicy = { opacity: 0.8, contrast: "wcag22-ui", separation: [0.02, 2] };
   const fixedUse = fixed.on(canvas, fixedPolicy);
   const secondFixed: ColorUse<ColorFixedRole> = c.reapply(fixedUse, fill, { opacity: 0.2 });

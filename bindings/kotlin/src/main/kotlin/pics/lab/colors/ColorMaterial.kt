@@ -9,6 +9,13 @@ fun ColorSystem.reapply(application: ColorUse, surface: ColorSurface, opacity: D
 fun ColorSystem.opacity(name: String, reference: Double): ColorOpacity =
     declareColorOpacity(this, name, reference)
 
+/** Core выбирает общую долю этой краски вместе с её RGB. */
+fun ColorSystem.opacity(preferred: Double, alternatives: List<Double>): ColorOpacity =
+    selectColorOpacity(this, ColorOpacityDomain.Values(preferred, alternatives))
+
+fun ColorSystem.opacity(fromByte: UByte, throughByte: UByte): ColorOpacity =
+    selectColorOpacity(this, ColorOpacityDomain.Unorm8(fromByte, throughByte))
+
 fun ColorSystem.reapply(application: ColorUse, surface: ColorSurface, opacity: ColorOpacity,
                         contrast: Wcag22Criterion? = null): ColorUse =
     reapplyColorWithOpacity(this, application, surface, opacity, contrast)

@@ -3,6 +3,8 @@ use super::ProgramRuntimeErrorV1;
 use crate::Srgb8;
 use crate::color_intent::ColorIdentityDomainV1;
 pub use crate::color_intent::IdentityOptionsV1 as AuthoredColorIdentity;
+use crate::composition::AdmittedOpacityV1;
+use crate::program_session::MaterialAlternativesV1;
 use crate::wcag22::Wcag22CriterionV1;
 use std::collections::{HashMap, HashSet};
 
@@ -137,6 +139,58 @@ pub struct AuthoredColorGraph {
     pub relations: Vec<AuthoredColorRelation>,
 }
 
+/// Авторская область физической непрозрачности одной краски.
+#[derive(Debug)]
+pub struct AuthoredOpacityChoice {
+    preferred: AdmittedOpacityV1,
+    pub(crate) alternatives: MaterialAlternativesV1,
+}
+
+impl AuthoredOpacityChoice {
+    /// Сначала исходная доля, затем различные допустимые доли в порядке предпочтения.
+    pub fn values(preferred: f64, alternatives: Vec<f64>) -> Result<Self, ProgramRuntimeErrorV1> {
+        let limit = crate::program::wire::MAX_SECTION_ENTRIES_V1 as usize;
+        if alternatives.is_empty() || alternatives.len() > limit {
+            return Err(ProgramRuntimeErrorV1::Compile);
+        }
+        let admit =
+            |value| AdmittedOpacityV1::new(value).map_err(|_| ProgramRuntimeErrorV1::Compile);
+        let preferred = admit(preferred)?;
+        let mut seen = HashSet::with_capacity(alternatives.len() + 1);
+        seen.insert(preferred.bits());
+        let mut values = Vec::with_capacity(alternatives.len());
+        for value in alternatives {
+            let value = admit(value)?;
+            if !seen.insert(value.bits()) {
+                return Err(ProgramRuntimeErrorV1::Compile);
+            }
+            values.push(value);
+        }
+        Ok(Self {
+            preferred,
+            alternatives: MaterialAlternativesV1::Values(values.into()),
+        })
+    }
+
+    /// Все коды UNORM8 от исходного до конечного включительно, в любом направлении.
+    pub fn unorm8(from: u8, through: u8) -> Result<Self, ProgramRuntimeErrorV1> {
+        if from == through {
+            return Err(ProgramRuntimeErrorV1::Compile);
+        }
+        let preferred = AdmittedOpacityV1::new(f64::from(from) / 255.0)
+            .map_err(|_| ProgramRuntimeErrorV1::Compile)?;
+        Ok(Self {
+            preferred,
+            alternatives: MaterialAlternativesV1::Unorm8 { from, through },
+        })
+    }
+
+    /// Опорная физическая доля для исходного окружения.
+    pub fn preferred(&self) -> f64 {
+        self.preferred.value()
+    }
+}
+
 /// Параметры выбора краски, привязанные к ролям и применениям графа.
 #[derive(Debug, Default)]
 #[non_exhaustive]
@@ -153,6 +207,8 @@ pub struct AuthoredColorOptions {
     /// Ключ — индекс применения, значение — идентификатор входа у автора.
     /// Поле `Use::opacity` задаёт исходную физическую долю этого входа.
     pub opacity_ports: HashMap<usize, usize>,
+    /// Порты, для которых долю выбирает Core. Остальные именованные порты наблюдаются.
+    pub selected_opacities: HashMap<usize, AuthoredOpacityChoice>,
 }
 
 /// Node indices refer to the author's declaration; slots belong to these bytes.

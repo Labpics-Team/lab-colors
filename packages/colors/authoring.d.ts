@@ -212,6 +212,16 @@ export interface ColorTonePolicy {
   readonly curve: readonly (readonly [number | AuthoredColor, number | AuthoredColor])[];
 }
 
+/** Core пробует исходную долю первой, затем разрешённые доли в указанном порядке. */
+export type ColorOpacityDomain =
+  | Readonly<{ preferred: number; alternatives: readonly number[]; fromByte?: never; throughByte?: never }>
+  | Readonly<{ fromByte: number; throughByte: number; preferred?: never; alternatives?: never }>;
+
+export interface ColorSelectedOpacity {
+  readonly [colorHandle]: "selected-opacity";
+  readonly reference: number;
+}
+
 export interface ColorOpacityInput {
   readonly [colorHandle]: "opacity";
   readonly id: string;
@@ -221,7 +231,7 @@ export interface ColorOpacityInput {
 export interface ColorUsePolicy {
   readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic";
   /** Opacity самого paint, а не CSS opacity всей группы с дочерними элементами. */
-  readonly opacity?: number | ColorOpacityInput;
+  readonly opacity?: number | ColorOpacityInput | ColorSelectedOpacity;
   /** "reference" предпочитает видимый цвет этого применения в исходном окружении, включая его материал. */
   readonly tone?: ColorTonePolicy | "reference";
   /** Требуемый диапазон прямого ΔE Oklab между final visible и backdrop; не JND. */
@@ -478,6 +488,8 @@ export interface ColorSystem {
   surface(id: string): ColorInputSurface;
   /** Именованный вход непрозрачности и его значение в исходной композиции. */
   opacity(id: string, reference: number): ColorOpacityInput;
+  /** Общая доля материала, подбираемая Core вместе с RGB. Байтовый путь включает обе границы. */
+  opacity(domain: ColorOpacityDomain): ColorSelectedOpacity;
   role(id: string, anchor: AuthoredColor, options?: ColorRoleOptions): ColorAdaptiveRole;
   fixed(id: string, source: AuthoredColor): ColorFixedRole;
   /** Та же выбранная RGB-краска на другой подложке. Явная opacity заменяет исходную. */

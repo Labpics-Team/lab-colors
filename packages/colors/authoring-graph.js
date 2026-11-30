@@ -104,7 +104,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
         if (typeof material === "number") builder.opacityInput(opacity, material);
         else {
           builder.opacityInput(opacity, material.reference);
-          materials.set(material, Object.freeze({ name: material.id, reference: material.reference, port: opacity }));
+          materials.set(material, Object.freeze({ name: material.id, reference: material.reference, choices: material.choices, port: opacity }));
         }
       }
       paint = id();
@@ -168,10 +168,12 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     return [input.port, rgb];
   });
   // Even an all-fixed declaration gets one complete tuple check under V3.
-  const materialInputs = Object.freeze([...materials.values()]);
+  const materialInputs = Object.freeze([...materials.values()].filter(material => material.choices === undefined));
+  const selected = [...materials.values()].filter(material => material.choices !== undefined)
+    .map(({ port, choices }) => [port, choices]);
   const ports = materialInputs.map(input => input.port);
-  if (reference === undefined) builder.compose(adaptive, { opacities: ports });
-  else builder.composeReference(adaptive, reference, ports);
+  if (reference === undefined) builder.compose(adaptive, { opacities: ports, selectedOpacities: selected });
+  else builder.composeReference(adaptive, reference, ports, selected);
 
   const outputNodes = new Map();
   for (const node of [...new Set(entries.map((entry) => entry.node))].sort(declaredOrder)) {

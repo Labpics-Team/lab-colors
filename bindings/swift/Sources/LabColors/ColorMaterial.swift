@@ -12,6 +12,15 @@ public extension ColorSystem {
         try declareColorOpacity(system: self, name: name, reference: reference)
     }
 
+    /// Core выбирает общую долю этой краски вместе с её RGB.
+    func opacity(preferred: Double, alternatives: [Double]) throws -> ColorOpacity {
+        try selectColorOpacity(system: self, domain: .values(preferred: preferred, alternatives: alternatives))
+    }
+
+    func opacity(fromByte: UInt8, throughByte: UInt8) throws -> ColorOpacity {
+        try selectColorOpacity(system: self, domain: .unorm8(fromByte: fromByte, throughByte: throughByte))
+    }
+
     func reapply(application: ColorUse, surface: ColorSurface, opacity: ColorOpacity,
                  contrast: Wcag22Criterion? = nil) throws -> ColorUse {
         try reapplyColorWithOpacity(system: self, application: application, surface: surface,

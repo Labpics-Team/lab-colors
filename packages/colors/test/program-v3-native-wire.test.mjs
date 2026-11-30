@@ -107,6 +107,9 @@ test("composition uses distinct tags with the unchanged assignment field grammar
   const materials = [0xffffffff, 3];
   const builder = new ProgramWireBuilderV3();
   assert.throws(() => builder.composeReference(targets, reference, [3, 3]), /duplicate material port/);
+  const selectedOpacities = [[9, {throughByte: 42}], [4, {alternatives: [0.90123, 0.5]}]];
+  assert.equal(hex(new ProgramWireBuilderV3().compose(targets, {reference, opacities: materials, selectedOpacities})),
+    fixture.composeOpacityChoices);
   const withMaterials = builder.composeReference(targets, reference, materials).finish();
   assert.equal(withMaterials[26], 23);
   withMaterials[26] = 22;

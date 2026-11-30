@@ -12,6 +12,33 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testSelectedSeparatorMaterialFollowsBothApplications() throws {
+        func gray(_ code: UInt8) -> ProgramRgb8 { ProgramRgb8(red: code, green: code, blue: code) }
+        let c = colors(reference: ["page": gray(255), "card": gray(128)])
+        let page = try c.surface(name: "page"), card = try c.surface(name: "card")
+        let ink = try c.role(name: "ink", anchor: gray(0), options: .init(neutral: true, maxChange: 0))
+        let mark = try ink.on(surface: page, opacity: c.opacity(fromByte: 38, throughByte: 255))
+        let repeated = try c.reapply(application: mark, surface: card)
+        let backing = try c.fixed(name: "clear", anchor: gray(0)).on(surface: card, opacity: 0)
+        try c.separate(left: repeated, right: backing)
+        let program = try c.compile(outputs: [mark, repeated])
+        let cases: [(UInt8, UInt8, UInt8)] = [(128, 0, 38), (0, 22, 42), (17, 87, 57), (128, 0, 38)]
+        for (bg, source, alpha) in cases {
+            let frame = try program.resolve(surfaces: ["page": gray(255), "card": gray(bg)])
+            let paint = try XCTUnwrap(frame.paint(application: mark))
+            XCTAssertEqual(try frame.paint(application: repeated), paint)
+            XCTAssertEqual(paint.rgb, gray(source))
+            XCTAssertEqual(paint.opacity, Double(alpha) / 255)
+        }
+        let solid = try c.fixed(name: "black", anchor: gray(0))
+        let label = try solid.on(surface: page, opacity: c.opacity(preferred: 0.1, alternatives: [0.90123, 1]),
+                                 contrast: .sc143TextDefault)
+        let local = try c.reapply(application: label, surface: page, opacity: 0.25)
+        let frame = try c.compile(outputs: [label, local]).resolve(surfaces: ["page": gray(255)])
+        XCTAssertEqual(try frame.paint(application: label)?.opacity, 0.90123)
+        XCTAssertEqual(try frame.paint(application: local)?.opacity, 0.25)
+    }
+
     func testRoleLightnessBoundsApplyToEverySurface() throws {
         func gray(_ code: UInt8) -> ProgramRgb8 { ProgramRgb8(red: code, green: code, blue: code) }
         let c = colors()

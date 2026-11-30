@@ -65,6 +65,12 @@ data class ProgramWireAssignmentOptionsV3(
     val reference: List<ProgramWireReferenceInputV3>? = null,
 )
 
+/** Предпочтительная доля задана соответствующим opacityInput. */
+sealed class ProgramWireOpacityAlternativesV3 {
+    data class Values(val alternatives: List<Double>) : ProgramWireOpacityAlternativesV3()
+    data class ThroughByte(val byte: UByte) : ProgramWireOpacityAlternativesV3()
+}
+
 data class ProgramWireComposeOptionsV3(
     /** null omits the reference; an empty list explicitly declares a reference without input ports. */
     val reference: List<ProgramWireReferenceInputV3>? = null,
@@ -403,7 +409,8 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         selectionV3(targets, options.reference, 3, "assignment")
     }
     internal fun selectionV3(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>?,
-                             tag: Int, operation: String, opacities: List<UInt> = emptyList()) {
+                             tag: Int, operation: String, opacities: List<UInt> = emptyList(),
+                             selected: Map<UInt, ProgramWireOpacityAlternativesV3> = emptyMap()) {
         if (sections[3].count != 0) throw ProgramWireException.InvalidDeclaration("$operation is already declared")
         v3Entry(3) { out ->
             val size = targets.size
@@ -416,7 +423,9 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
                 if (materials[index] == materials[index - 1]) throw ProgramWireException.InvalidDeclaration("duplicate material port")
             }
             val selectionTag = if (reference != null) tag + 1 else tag
-            out.u8(if (materials.isEmpty()) selectionTag else selectionTag or 0x10)
+            if (selected.size !in 0..4096) throw ProgramWireException.TooManyEntries()
+            val choices = selected.toSortedMap()
+            out.u8(selectionTag or (if (materials.isEmpty()) 0 else 0x10) or (if (choices.isEmpty()) 0 else 0x20))
             out.u8(0); out.u32(size.toUInt())
             for (index in 0 until size) out.u32(targets[index])
             if (reference != null) {
@@ -434,6 +443,32 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             if (materials.isNotEmpty()) {
                 out.u32(materials.size.toUInt())
                 materials.forEach(out::u32)
+            }
+            if (choices.isNotEmpty()) {
+                var remaining = 4096
+                out.u32(choices.size.toUInt())
+                for ((port, domain) in choices) {
+                    if (materials.binarySearch(port) >= 0) throw ProgramWireException.InvalidDeclaration("duplicate material port")
+                    out.u32(port)
+                    when (domain) {
+                        is ProgramWireOpacityAlternativesV3.ThroughByte -> {
+                            out.u8(2); out.u8(domain.byte.toInt())
+                        }
+                        is ProgramWireOpacityAlternativesV3.Values -> {
+                            val count = domain.alternatives.size
+                            if (count !in 1..remaining) throw ProgramWireException.InvalidDeclaration("invalid number of opacity alternatives")
+                            remaining -= count
+                            out.u8(1); out.u32(count.toUInt())
+                            val seen = HashSet<Double>(count)
+                            for (i in 0 until count) {
+                                val raw = domain.alternatives[i]
+                                val value = if (raw == 0.0) 0.0 else raw
+                                if (value !in 0.0..1.0 || !seen.add(value)) throw ProgramWireException.InvalidDeclaration("invalid opacity alternatives")
+                                out.f64(value)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -550,6 +585,18 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
     fun composeReference(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>,
                          opacities: List<UInt>): ProgramWireBuilderV3 {
         selectionV3(targets, reference, 6, "composeReference", opacities)
+        return this
+    }
+
+    fun compose(targets: List<UInt>, options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3(),
+                opacities: List<UInt> = emptyList(), selectedOpacities: Map<UInt, ProgramWireOpacityAlternativesV3>): ProgramWireBuilderV3 {
+        selectionV3(targets, options.reference, 5, "compose", opacities, selectedOpacities)
+        return this
+    }
+
+    fun composeReference(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>,
+                         opacities: List<UInt> = emptyList(), selectedOpacities: Map<UInt, ProgramWireOpacityAlternativesV3>): ProgramWireBuilderV3 {
+        selectionV3(targets, reference, 6, "composeReference", opacities, selectedOpacities)
         return this
     }
 }

@@ -192,6 +192,35 @@ function usePolicy(value = {}, owner, path = "role.on.policy", defaultOpacity = 
     separation: separation === undefined ? undefined : range(separation, `${path}.separation`, 0, 2) });
 }
 
+function selectedOpacity(domain, owner) {
+  const path = "opacity.domain";
+  let reference, choices;
+  if (keys(domain, path).includes("fromByte")) {
+    allowedKeys(domain, ["fromByte", "throughByte"], path);
+    const byte = key => {
+      const value = number(read(domain, key, path), path + "." + key, 0, 255);
+      if (!Number.isInteger(value)) authoringError(path + "." + key, "expected a byte");
+      return value;
+    };
+    const from = byte("fromByte"), throughByte = byte("throughByte");
+    if (from === throughByte) authoringError(path, "expected a distinct alternative");
+    reference = from / 255;
+    choices = Object.freeze({ throughByte });
+  } else {
+    allowedKeys(domain, ["preferred", "alternatives"], path);
+    reference = number(read(domain, "preferred", path), path + ".preferred", 0, 1);
+    const alternatives = array(read(domain, "alternatives", path), path + ".alternatives", 1, MAX_SECTION_ENTRIES_V1)
+      .map((value, index) => number(value, path + ".alternatives[" + index + "]", 0, 1));
+    if (new Set([reference, ...alternatives]).size !== 1 + alternatives.length) {
+      authoringError(path, "opacity preferences must be distinct");
+    }
+    choices = Object.freeze({ alternatives: Object.freeze(alternatives) });
+  }
+  const handle = Object.freeze({ reference });
+  opacities.set(handle, Object.freeze({ owner, reference, choices }));
+  return handle;
+}
+
 export function colors(options = {}) {
   allowedKeys(options, ["cleanliness", "reference"], "colors.options");
   const cleanliness = read(options, "cleanliness", "colors.options.cleanliness");
@@ -288,6 +317,7 @@ export function colors(options = {}) {
       return handle;
     },
     opacity(id, reference) {
+      if (typeof id === "object" && reference === undefined) return selectedOpacity(id, owner);
       const checkedId = name(id, "opacity.id");
       const checkedReference = number(reference, "opacity.reference", 0, 1);
       if (surfaceNames.has(checkedId) || opacityNames.has(checkedId)) authoringError("opacity.id", "duplicate input id");

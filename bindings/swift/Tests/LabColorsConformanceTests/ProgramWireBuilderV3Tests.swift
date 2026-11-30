@@ -19,6 +19,7 @@ struct AuthoringV3Fixture: Decodable {
     let referenceEmpty: String
     let compose: String
     let composeReference: String
+    let composeOpacityChoices: String
     let composeMaterials: String
     let composeMaterialsReference: String
     let composeEmpty: String
@@ -203,6 +204,9 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         let materials: [UInt32] = [.max, 3]
         let builder = ProgramWireBuilderV3()
         XCTAssertThrowsError(try builder.composeReference(targets, reference: reference, opacities: [3, 3]))
+        let selected: [UInt32: ProgramWireOpacityAlternativesV3] = [9: .throughByte(42), 4: .values([0.90123, 0.5])]
+        XCTAssertEqual(try ProgramWireBuilderV3().compose(targets, options: .init(reference: reference),
+            opacities: materials, selectedOpacities: selected).finish(), try bytes(expected.composeOpacityChoices))
         var materialPeers = try builder.composeReference(targets, reference: reference, opacities: materials).finish()
         XCTAssertEqual(materialPeers[26], 23)
         materialPeers[26] = 22

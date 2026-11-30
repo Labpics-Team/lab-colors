@@ -285,6 +285,7 @@ private fun verifyRasterReference() {
 /** The same external consumer checks run against installed Android and JVM packages. */
 private fun verifyLocalColorApplications() {
     verifyManagedMaterialOpacities()
+    verifySelectedMaterial()
     verifyHalfOpaqueRolePreference()
     verifyExplicitToneRoleReport()
     verifyUnavailableColorApplication()
@@ -464,6 +465,37 @@ private fun verifyHalfOpaqueRolePreference() {
                     val paint = requireNotNull(frame.paint(film))
                     check(paint.opacity == 0.5 && paint.rgb == expected)
                 }
+            }
+        }
+    }
+}
+
+private fun verifySelectedMaterial() {
+    fun gray(code: UByte) = ProgramRgb8(code, code, code)
+    val reference = mapOf("page" to gray(255u), "card" to gray(128u))
+    colors(reference).use { c ->
+        val page = c.surface("page")
+        val card = c.surface("card")
+        val material = c.opacity(fromByte = 38u, throughByte = 255u)
+        val ink = c.role("ink", gray(0u), ColorRoleOptions(neutral = true, maxChange = 0.0))
+        val mark = ink.on(page, material)
+        val repeat = c.reapply(mark, card)
+        val backing = c.fixed("clear", gray(0u)).on(card, opacity = 0.0)
+        c.separate(repeat, backing)
+        c.compile(listOf(mark, repeat)).use { program ->
+            for ((bg, rgb, alpha) in listOf(Triple(128, 0, 38), Triple(0, 22, 42), Triple(17, 87, 57), Triple(128, 0, 38))) {
+                program.resolve(reference + ("card" to gray(bg.toUByte()))).use { frame ->
+                    val paint = requireNotNull(frame.paint(mark))
+                    check(frame.paint(repeat) == paint && paint.opacity == alpha / 255.0 && paint.rgb == gray(rgb.toUByte()))
+                }
+            }
+        }
+        val solid = c.fixed("black", gray(0u))
+        val label = solid.on(page, c.opacity(0.1, listOf(0.90123, 1.0)), contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        val local = c.reapply(label, page, opacity = 0.25)
+        c.compile(listOf(label, local)).use { program ->
+            program.resolve(mapOf("page" to gray(255u))).use { frame ->
+                check(frame.paint(label)?.opacity == 0.90123 && frame.paint(local)?.opacity == 0.25)
             }
         }
     }
@@ -692,6 +724,10 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     val materialBuilder = ProgramWireBuilderV3()
     check(runCatching { materialBuilder.composeReference(composeTargets, composeReference, listOf(3u, 3u)) }
         .exceptionOrNull() is ProgramWireException.InvalidDeclaration)
+    val selected = mapOf(9u to ProgramWireOpacityAlternativesV3.ThroughByte(42u),
+        4u to ProgramWireOpacityAlternativesV3.Values(listOf(0.90123, 0.5)))
+    bytesEqual(requireNotNull(fixtures["composeOpacityChoices"]).wireBytes(), ProgramWireBuilderV3().compose(
+        composeTargets, ProgramWireComposeOptionsV3(composeReference), materials, selected).finish())
     val materialPeers = materialBuilder.composeReference(composeTargets, composeReference, materials).finish()
     check(materialPeers[26].toInt() == 23)
     materialPeers[26] = 22
