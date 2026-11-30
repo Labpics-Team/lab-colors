@@ -13,6 +13,8 @@ Swift или Kotlin. Во время сборки вызовите `c.encode(out
 Lab Colors native 0.9.0 или новее. Для `tone: { curve }` от видимой подложки
 нужны npm 1.9.0 и native 0.10.0 или новее. Сохранение видимого цвета
 через `tone: "reference"` поддерживают npm 1.20.0 и native 0.22.0.
+При ручном кодировании используйте `composeReference`. Core проверяет,
+что выбранный способ подбора учитывает непрерывный видимый цвет материала.
 
 ```js
 const { bytes, inputs, outputs } = c.encode({ fill, label, caption: label });

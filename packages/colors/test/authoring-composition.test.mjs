@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import init, { colors, compileProgramWire, evaluateWcag22 } from "../index.js";
+import { ProgramWireBuilderV3 } from "../program-wire/abi-v3.js";
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
 
@@ -29,6 +30,39 @@ test("reference tone retains the composited color through substrate and material
       assert.equal(frame.reference[0].capacity, null);
     }
   } finally { program.dispose(); }
+});
+
+test("a selector must implement the continuous reference tone of every connected use", () => {
+  const gray = (value) => [value, value, value];
+  const reference = [[31, gray(94)]];
+  function graph(withPeer) {
+    const b = new ProgramWireBuilderV3()
+      .colorTarget(21, gray(111), { domain: "neutral", referenceAppearance: 61, tone: "reference" })
+      .surfaceInputPort(31).inputSurface(51, 31).opacityInput(32, 0.37)
+      .solidPaint(41, 21).opacityPaint(42, 41, 32).pointOccurrence(61, 42, 51).output(91, 42);
+    if (withPeer) b.colorTarget(22, gray(81), { domain: "neutral", referenceAppearance: 62 })
+      .solidPaint(43, 22).pointOccurrence(62, 43, 51).visiblePairSeparationHard(77, 61, 62, 0, 2);
+    return b;
+  }
+  for (const withPeer of [false, true]) {
+    const ids = withPeer ? [21, 22] : [21];
+    const legacy = graph(withPeer).assignment(ids, { reference });
+    assert.throws(() => compileProgramWire(legacy.finish(), 1), { code: "program_compile" });
+    if (withPeer) {
+      assert.throws(() => compileProgramWire(graph(true).compose(ids, { reference }).finish(), 1),
+        { code: "program_compile" });
+    }
+    const p = compileProgramWire(graph(withPeer).composeReference(ids, reference).finish(), 1);
+    try {
+      // The authored visible channel is 100.29. At backdrop 27, source code
+      // 225 gives 100.26. Rounding the reference to 100 would admit 223.
+      const frame = p.updateObserved(1n, Uint32Array.of(1), Uint8Array.from(gray(27)), 1);
+      try {
+        assert.equal(frame.state, "ready");
+        assert.deepEqual([...frame.outputRgb(0)], gray(225));
+      } finally { frame.free(); }
+    } finally { p.free(); }
+  }
 });
 
 test("reapplied paint keeps shared RGB and checks each occurrence on its own substrate", async () => {

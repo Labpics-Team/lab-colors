@@ -703,15 +703,20 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
             }
         }
     }
-    // A moving tone is an objective on a tuple, not a fixed scalar anchor
-    // in a legacy ordered assignment. Old wire programs never carry this tag.
+    // Admit a component only when its selector implements every declared
+    // preference. Compatibility modes retain their original RGB8 objectives.
     for group in &groups {
         if !matches!(
             group.mode,
             ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1
         ) && group.targets.iter().any(|&index| {
-            let target = &selection.targets[index];
-            target.backdrop_curve().is_some() || target.declaration.prefer_hue_chroma
+            let target = &selection.targets[index].declaration;
+            target.prefer_hue_chroma
+                || target
+                    .intent
+                    .as_ref()
+                    .and_then(|intent| intent.tone.as_ref())
+                    .is_some_and(ToneIntentV1::requires_joint_selection)
         }) {
             return Err(ProgramCompileError::InvalidComputedAssignment(
                 ComputedAdmissionErrorV1::InvalidColorIntent,

@@ -265,6 +265,15 @@ pub(crate) enum ToneIntentV1 {
 }
 
 impl ToneIntentV1 {
+    /// Ordered legacy selection scores emitted RGB8. A reference appearance
+    /// or a curve on a moving backdrop needs the continuous composition.
+    pub(crate) fn requires_joint_selection(&self) -> bool {
+        match self {
+            Self::Reference => true,
+            Self::Curve(curve) => matches!(curve.source(), ToneSourceV1::Backdrop),
+        }
+    }
+
     pub(crate) fn curve(&self) -> Option<&ToneCurveV1> {
         match self {
             Self::Curve(curve) => Some(curve),
