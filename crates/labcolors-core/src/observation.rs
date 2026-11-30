@@ -10,7 +10,7 @@ use crate::shared::Shared;
 use core::cmp::Ordering;
 use core::ops::{Index, Range};
 pub use material_field::ProgramByteOpacityV1;
-pub(crate) use material_field::{MaterialCaseV1, ObservedOpacitiesV1};
+pub(crate) use material_field::{ObservedOpacitiesV1, OpacityCaseV1};
 use pixels::PixelCapture;
 use std::iter::FusedIterator;
 use std::num::NonZeroUsize;
@@ -27,7 +27,7 @@ use crate::lcs_occurrence::ColorSignal;
 pub(crate) struct PhysicalValuesV1<'a> {
     fixed: &'a [ColorSignal],
     replacement: FieldReplacement<'a>,
-    pub(crate) material: Option<MaterialCaseV1<'a>>,
+    pub(crate) material: Option<OpacityCaseV1<'a>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -633,7 +633,7 @@ impl RevisionBoundObservationV1 {
         if let Some(ports) = self.materials().and_then(ObservedOpacitiesV1::byte_ports) {
             let byte = u8::try_from(case_index).ok()?;
             let mut values = PhysicalValuesV1::from_slice(self.backing.set()?.values(0)?);
-            values.material = Some(MaterialCaseV1 { byte, ports });
+            values.material = Some(OpacityCaseV1 { byte, ports });
             return Some(values);
         }
         match self.backing.context() {

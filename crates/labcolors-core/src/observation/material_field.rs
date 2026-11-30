@@ -63,12 +63,12 @@ impl ObservedOpacitiesV1 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct MaterialCaseV1<'a> {
+pub(crate) struct OpacityCaseV1<'a> {
     pub(crate) byte: u8,
     pub(crate) ports: &'a [(OpacityInputId, ProgramByteOpacityV1)],
 }
 
-impl MaterialCaseV1<'_> {
+impl OpacityCaseV1<'_> {
     pub(crate) fn opacity(
         self,
         port: OpacityInputId,

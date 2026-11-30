@@ -2695,7 +2695,7 @@ impl<'program> CompiledAppearanceProgram<'program> {
         scope: Option<&CompiledAppearanceConeV1>,
         bindings: &AdmittedAppearanceBindings,
         workspace: &mut AppearanceWorkspace<K>,
-        material: Option<crate::observation::MaterialCaseV1<'_>>,
+        material: Option<crate::observation::OpacityCaseV1<'_>>,
     ) {
         let Some(material) = material else {
             return;

@@ -694,6 +694,33 @@ fn sort_profile<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
+    /// An opaque source under a fixed authored preference has one visible RGB
+    /// over every byte. Its certified objective needs one representative even
+    /// when its mandatory separation from the changing backdrop needs all rows.
+    pub(super) fn point_objective_cases<'a>(
+        &self,
+        component: &ComputedComponentV1,
+        cases: &'a [usize],
+    ) -> &'a [usize] {
+        let CompiledTargetSelectionV1::Computed(selection) = &self.epoch.target_selection else {
+            return cases;
+        };
+        if self
+            .observation
+            .materials()
+            .and_then(|materials| materials.byte_ports())
+            .is_some()
+            && component
+                .targets
+                .iter()
+                .all(|&index| selection.targets[index].has_fixed_source_preference())
+        {
+            &cases[..cases.len().min(1)]
+        } else {
+            cases
+        }
+    }
+
     pub(super) fn has_point_terms(&self, component: &ComputedComponentV1) -> bool {
         component
             .targets
@@ -706,6 +733,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         component: &ComputedComponentV1,
         cases: &[usize],
     ) -> Result<(), Error<E>> {
+        let cases = self.point_objective_cases(component, cases);
         let CompiledTargetSelectionV1::Computed(selection) = &self.epoch.target_selection else {
             return Err(Error::<E>::RequiresComputedTargets);
         };
@@ -848,6 +876,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         source_profile: &mut Vec<CertifiedScalarV1>,
         measurement: PointMeasurementV1,
     ) -> Result<(), Error<E>> {
+        let cases = self.point_objective_cases(component, cases);
         primary.clear();
         source_profile.clear();
         let CompiledTargetSelectionV1::Computed(selection) = &self.epoch.target_selection else {

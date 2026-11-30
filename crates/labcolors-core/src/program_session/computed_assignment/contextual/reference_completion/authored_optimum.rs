@@ -16,6 +16,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         let CompiledTargetSelectionV1::Computed(selection) = &self.epoch.target_selection else {
             return Err(Error::<E>::RequiresComputedTargets);
         };
+        let cases = self.point_objective_cases(component, cases);
         if !self.has_point_terms(component) {
             return Ok(true);
         }

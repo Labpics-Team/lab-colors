@@ -866,17 +866,22 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         }
         // Independent contextual starts and physical coordinate repair share
         // the component's existing cap; no conditional subsolver runs here.
-        for origin in 0..=context.local_cases.order.len() {
+        // Projected sources and the tone hint of a fully opaque paint with a
+        // fixed preference do not vary with the backdrop. Repeating the same
+        // hints for every byte spends the component budget on duplicate tuples.
+        let origin_cases = state
+            .prepared
+            .point_objective_cases(component, &context.local_cases.order);
+        for origin in 0..=origin_cases.len() {
             if state.evidence.visited >= seed_limit {
                 break;
             }
             let origin_limit = state.evidence.visited
-                + (seed_limit - state.evidence.visited)
-                    / (context.local_cases.order.len() + 1 - origin) as u64;
+                + (seed_limit - state.evidence.visited) / (origin_cases.len() + 1 - origin) as u64;
             copy(&mut state.buffers.values, &state.buffers.authored)
                 .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
             if origin > 0 {
-                let case = context.local_cases.order[origin - 1];
+                let case = origin_cases[origin - 1];
                 for ordinal in 0..variables {
                     let local = tree_order.map_or_else(
                         || component.point_variable(ordinal),
@@ -910,7 +915,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                     let Some(intent) = target.effective_intent() else {
                         continue;
                     };
-                    for &case in &context.local_cases.order {
+                    for &case in origin_cases {
                         if state.evidence.visited >= origin_limit {
                             break 'sweeps;
                         }

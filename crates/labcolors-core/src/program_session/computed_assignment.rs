@@ -566,6 +566,10 @@ struct EffectiveColorIntentV1<'a> {
 }
 
 impl CompiledComputedTargetV1 {
+    fn has_fixed_source_preference(&self) -> bool {
+        self.opaque && !self.declaration.reference_appearance && !self.has_explicit_tone()
+    }
+
     fn observes_backdrop(&self) -> bool {
         self.declaration.reference_appearance || self.backdrop_curve().is_some()
     }
@@ -728,10 +732,7 @@ impl ComputedSelectionV1 {
     pub(super) fn supports_material_coordinate(&self) -> bool {
         !self.has_material_choices()
             && self.targets.iter().all(|target| {
-                target.opaque
-                    && !target.declaration.reference_appearance
-                    && !target.has_explicit_tone()
-                    && target.shared_paint.observed().is_empty()
+                target.has_fixed_source_preference() && target.shared_paint.observed().is_empty()
             })
     }
 
