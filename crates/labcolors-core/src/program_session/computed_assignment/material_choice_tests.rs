@@ -75,7 +75,7 @@ fn equivalent_finite_material_orders_have_one_identity() {
 }
 
 #[test]
-fn multi_material_refusal_is_incomplete_until_the_alternatives_are_exhausted() {
+fn two_opacity_multipliers_can_both_change_for_one_rgb() {
     let mut p = material_program(literal(&[1.0]));
     p.opacities.push(OpacityInput::selected(
         OpacityInputId::new(20),
@@ -91,10 +91,16 @@ fn multi_material_refusal_is_incomplete_until_the_alternatives_are_exhausted() {
     let owner = compile_assignment(p, 300).unwrap();
     let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
     session.prepare_update(update(1, 255)).unwrap().commit();
-    assert!(matches!(
-        session.state(),
-        crate::session::SessionState::Incomplete { .. }
-    ));
+    let current = session
+        .state()
+        .current_verified()
+        .unwrap()
+        .computed_for_test();
+    assert_eq!(
+        current.arena.storage.outputs[0].paint.opacity().value(),
+        1.0
+    );
+    assert_eq!(current.values[0], Srgb8::new([0; 3]));
 }
 
 #[test]
@@ -182,5 +188,124 @@ fn one_material_port_connects_independent_rgb_conditions() {
         for output in &current.arena.storage.outputs {
             assert_eq!(output.paint.opacity().value(), expected);
         }
+    }
+}
+
+fn two_paints(flipped: bool) -> Program<Wcag22Srgb8V1> {
+    let mut p = program(
+        Target::fixed(TargetId::new(10), SourceId::new(1)),
+        Wcag22CriterionV1::Sc143TextDefault,
+        Wcag22Srgb8V1,
+    );
+    p.sources.push(Source::new(
+        SourceId::new(1),
+        ColorSignal::from_srgb8(Srgb8::new([0; 3])),
+    ));
+    let ports = if flipped { [81, 22] } else { [8, 20] };
+    let mut underlying = None;
+    for (i, id) in ports.into_iter().enumerate() {
+        let port = OpacityInputId::new(id);
+        let paint = PaintId::new(30 + i as u32);
+        p.opacities
+            .push(OpacityInput::selected(port, 0.5, literal(&[1.0])));
+        p.paints.push(Paint::Opacity {
+            id: paint,
+            source: PaintId::new(3),
+            opacity: port,
+        });
+        if let Some(surface) = underlying {
+            p.occurrences[0].subject = paint;
+            p.occurrences[0].against = surface;
+            p.outputs[0] = OutputBinding::new(OutputSlotId::new(7), paint);
+        } else {
+            let occurrence = OccurrenceId::new(43);
+            let surface = SurfaceId::new(44);
+            p.occurrences.push(Occurrence::new(
+                occurrence,
+                paint,
+                SurfaceId::new(4),
+                CompositionProfile::EncodedSrgb8SourceOverV1,
+                p.occurrences[0].context,
+            ));
+            p.surfaces.push(Surface::FromOccurrence {
+                id: surface,
+                occurrence,
+            });
+            p.outputs
+                .push(OutputBinding::new(OutputSlotId::new(8), paint));
+            underlying = Some(surface);
+        }
+    }
+    if flipped {
+        p.opacities.reverse();
+        p.paints.reverse();
+        p.outputs.reverse();
+    }
+    p
+}
+
+#[test]
+fn unique_mixed_opacities_survive_relabeling_and_history() {
+    for flipped in [false, true] {
+        let owner = compile_assignment(two_paints(flipped), 4).unwrap();
+        let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
+        for (i, bg) in [255, 0, 255].into_iter().enumerate() {
+            session
+                .prepare_update(update(i as u64 + 1, bg))
+                .unwrap()
+                .commit();
+            if bg == 0 {
+                assert!(matches!(
+                    session.state(),
+                    crate::session::SessionState::Failed { .. }
+                ));
+            } else {
+                let current = session
+                    .state()
+                    .current_verified()
+                    .unwrap()
+                    .computed_for_test();
+                assert_eq!(
+                    current.arena.storage.outputs[0].paint.opacity().value(),
+                    1.0
+                );
+                assert_eq!(
+                    current.arena.storage.outputs[1].paint.opacity().value(),
+                    0.5
+                );
+                assert_eq!(current.optimality(), ComputedOptimalityV1::Exact);
+                assert!(current.search.visited <= 4);
+            }
+        }
+        let limited = compile_assignment(two_paints(flipped), 1).unwrap();
+        let mut session = limited.instantiate(ObservationStreamId::new(8)).unwrap();
+        session.prepare_update(update(1, 255)).unwrap().commit();
+        assert!(matches!(
+            session.state(),
+            crate::session::SessionState::Incomplete { .. }
+        ));
+    }
+}
+
+#[test]
+fn two_indistinguishable_paints_report_an_ambiguous_preference_after_exhaustion() {
+    for flipped in [false, true] {
+        let mut p = two_paints(flipped);
+        p.occurrences[0].against = SurfaceId::new(4);
+        p.surfaces.retain(|s| matches!(s, Surface::Input { .. }));
+        p.constraints.hard = vec![ConstraintInvocation::pair_separation(
+            ConstraintId::new(6),
+            DirectedRelationV1::try_new(OccurrenceId::new(5), vec![OccurrenceId::new(43)]).unwrap(),
+            VisibleSeparationBoundsV1::new(0.05, 2.0).unwrap(),
+        )];
+        let owner = compile_assignment(p, 4).unwrap();
+        let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
+        session.prepare_update(update(1, 255)).unwrap().commit();
+        let crate::session::SessionState::Incomplete { cause, .. } = session.state() else {
+            panic!("ambiguous material");
+        };
+        assert!(cause.diagnostics().ambiguous_preference);
+        assert_eq!(cause.diagnostics().search_visited(), 4);
+        assert!(cause.diagnostics().witness().is_none());
     }
 }

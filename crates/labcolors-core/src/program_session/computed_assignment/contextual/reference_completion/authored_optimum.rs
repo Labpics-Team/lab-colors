@@ -110,7 +110,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                                 tone: None,
                                 anchor: PreferredPointAnchorV1::ReferenceVisible,
                             } => {
-                                component.matches_choice(&storage.bindings, 0)
+                                component.matches_choice(&storage.bindings, &[])
                                     && self.epoch.authored_materials(
                                         &self.observation,
                                         &component.material_inputs,

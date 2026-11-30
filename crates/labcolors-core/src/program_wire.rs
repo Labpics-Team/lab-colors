@@ -914,7 +914,10 @@ impl ProgramSnapshotV1 {
     #[must_use]
     pub const fn reason(&self) -> Option<&'static str> {
         if matches!(self.state, ProgramSnapshotStateV1::Incomplete) {
-            Some("limit")
+            match &self.diagnostics {
+                Some(report) if report.ambiguous_preference => Some("ambiguous-preference"),
+                _ => Some("limit"),
+            }
         } else {
             None
         }

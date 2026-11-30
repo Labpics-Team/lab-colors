@@ -725,7 +725,7 @@ impl ComputedSelectionV1 {
         bindings: &mut AdmittedAppearanceBindings,
     ) -> Result<(), BindingError> {
         for &index in &self.material_components {
-            self.components[index].bind_choice(bindings, 0)?;
+            self.components[index].bind_choice(bindings, &[])?;
         }
         Ok(())
     }
@@ -1044,6 +1044,7 @@ impl ComputedSelectionV1 {
 /// for ordered selection, canonical execution order for Point composition.
 struct ComputedComponentV1 {
     choices: Arc<[OpacityInput]>,
+    choice_classes: Box<[usize]>,
     targets: Box<[usize]>,
     constraints: Box<[usize]>,
     inputs: Box<[usize]>,
@@ -1084,16 +1085,18 @@ impl ComputedComponentV1 {
     fn bind_choice(
         &self,
         bindings: &mut AdmittedAppearanceBindings,
-        rank: usize,
+        ranks: &[usize],
     ) -> Result<(), BindingError> {
-        for input in self.choices.iter() {
+        for (i, input) in self.choices.iter().enumerate() {
+            let rank = ranks.get(i).copied().unwrap_or(0);
             bindings.set_opacity(input.id, Self::opacity_at(input, rank))?;
         }
         Ok(())
     }
 
-    fn matches_choice(&self, bindings: &AdmittedAppearanceBindings, rank: usize) -> bool {
-        self.choices.iter().all(|input| {
+    fn matches_choice(&self, bindings: &AdmittedAppearanceBindings, ranks: &[usize]) -> bool {
+        self.choices.iter().enumerate().all(|(i, input)| {
+            let rank = ranks.get(i).copied().unwrap_or(0);
             bindings.opacity_bits(input.id) == Some(Self::opacity_at(input, rank).bits())
         })
     }
@@ -1386,6 +1389,7 @@ fn squared_distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CompletionV1 {
+    AmbiguousPreference,
     AuthoredExact,
     Complete,
     BudgetExhausted,
@@ -2394,7 +2398,10 @@ where
         Some(values) => {
             for (component, solved) in selection.components.iter().zip(components.iter()) {
                 component
-                    .bind_choice(runtime.bindings, solved.rank)
+                    .bind_choice(
+                        runtime.bindings,
+                        solved.ranks.as_deref().unwrap_or_default(),
+                    )
                     .map_err(map_program_execution_binding_error)?;
             }
             apply::<Evaluation>(selection, &mut runtime, &values)?;
@@ -2422,7 +2429,7 @@ where
                             .components
                             .iter()
                             .zip(components.iter())
-                            .all(|(a, b)| a.rank == b.rank)
+                            .all(|(a, b)| a.ranks == b.ranks)
                         && observation
                             .added_pixel_cases_since(&accepted.observation)
                             .is_some()
@@ -2461,7 +2468,10 @@ where
                     .iter()
                     .zip(components.iter())
                     .any(|(component, solved)| {
-                        !component.matches_choice(runtime.bindings, solved.rank)
+                        !component.matches_choice(
+                            runtime.bindings,
+                            solved.ranks.as_deref().unwrap_or_default(),
+                        )
                     })
                 || selection
                     .targets

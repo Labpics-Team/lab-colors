@@ -442,9 +442,9 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
     pub(in crate::program_session::computed_assignment) fn bind_choice(
         &mut self,
         component: &ComputedComponentV1,
-        rank: usize,
+        ranks: &[usize],
     ) -> Result<(), BindingError> {
-        component.bind_choice(&mut self.scratch.bindings, rank)
+        component.bind_choice(&mut self.scratch.bindings, ranks)
     }
 }
 

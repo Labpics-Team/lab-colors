@@ -174,6 +174,7 @@ pub struct ProgramDiagnosticsV1 {
     pub(crate) search_visited: u64,
     pub(crate) search_budget: u64,
     pub(crate) initial_proposals_only: bool,
+    pub(crate) ambiguous_preference: bool,
     pub(crate) witness: Option<ProgramAttemptWitnessV1>,
 }
 
@@ -220,6 +221,7 @@ impl ProgramDiagnosticsV1 {
             search_visited: self.search_visited,
             search_budget: self.search_budget,
             initial_proposals_only: self.initial_proposals_only,
+            ambiguous_preference: self.ambiguous_preference,
             witness,
         })
     }

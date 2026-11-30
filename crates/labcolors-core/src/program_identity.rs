@@ -325,6 +325,7 @@ pub(crate) struct ProgramIdentityGraphV1 {
     hard: Vec<(ConstraintId, usize)>,
     graph: CanonicalGraphV1,
     computed_targets: Vec<(TargetId, usize)>,
+    opacities: Vec<(OpacityInputId, usize)>,
     inputs: Vec<(SurfaceInputPortId, usize)>,
 }
 
@@ -337,6 +338,7 @@ impl ProgramIdentityGraphV1 {
             graph,
             hard,
             mut computed_targets,
+            opacities,
             mut inputs,
         } = self;
         let vertex_count = graph.vertex_count();
@@ -384,6 +386,7 @@ impl ProgramIdentityGraphV1 {
                 graph,
                 hard,
                 computed_targets,
+                opacities,
                 inputs,
             }
         });
@@ -1230,6 +1233,19 @@ where
     build_identity_graph(program, None).map(|built| built.graph)
 }
 
+pub(crate) fn opacity_classes<E: ProgramConstraintEvaluatorSetV1>(
+    program: &Program<E>,
+) -> Result<Vec<(OpacityInputId, usize)>, ProgramCompileError> {
+    let built = build_identity_graph(program, None)?;
+    let classes =
+        crate::colored_graph::structural_classes(&built.graph).map_err(canonical_graph_error)?;
+    let mut ports = built.opacities;
+    for (_, vertex) in &mut ports {
+        *vertex = classes[*vertex];
+    }
+    Ok(ports)
+}
+
 fn build_identity_graph<Evaluation>(
     program: &Program<Evaluation>,
     preferences: Option<&[ComputedTargetIdentityPreferenceV1]>,
@@ -1690,6 +1706,7 @@ where
         hard,
         graph: graph.finish()?,
         computed_targets: computed_targets.values,
+        opacities: opacities.values,
         inputs: ports.values,
     })
 }
