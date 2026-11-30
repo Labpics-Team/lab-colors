@@ -38,16 +38,16 @@ test("an explicit material override retains the shared source and exact authored
   alternatives[0] = 0.2;
   const mark = c.fixed("ink", "#000000").on(page, {opacity: selected, contrast: "wcag22-text"});
   const echo = c.reapply(mark, page);
-  const local = c.reapply(mark, page, {opacity: c.opacity("local", 0.4)});
+  const local = c.reapply(mark, page, {opacity: c.opacity("localAlpha", 0.4)});
   const p = await c.compile({mark, echo, local});
   try {
-    const frame = p.resolve({page: "#ffffff", local: 0.25});
+    const frame = p.resolve({page: "#ffffff", localAlpha: 0.25});
     assert.equal(frame.state, "ready");
     assert.deepEqual(frame.values.echo, frame.values.mark);
     assert.equal(frame.values.mark.opacity, 0.90123);
     assert.deepEqual(frame.values.local.rgb, frame.values.mark.rgb);
     assert.equal(frame.values.local.opacity, 0.25);
-    assert.deepEqual(frame.opacities, {local: 0.25});
+    assert.deepEqual(frame.opacities, {localAlpha: 0.25});
   } finally { p.dispose(); }
   for (const domain of [{preferred: 0, alternatives: []}, {preferred: 0.5, alternatives: [0.5]},
     {preferred: 1, alternatives: [0, -0]}, {fromByte: 3.5, throughByte: 4}, {fromByte: 4, throughByte: 4}]) {
