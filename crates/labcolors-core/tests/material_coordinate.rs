@@ -133,6 +133,33 @@ fn each_fixed_failure_matches_the_corresponding_scalar_composition() -> Result<(
 }
 
 #[test]
+fn scalar_hidden_at_the_first_byte_remains_in_component_reuse_support() -> Result<(), Error> {
+    let mut warm = compile_program_wire(ADAPTIVE)?.instantiate(1)?;
+    let matte_rgb = [18; 3];
+    for (revision, alpha) in [(1, 1.0), (2, 0.5), (3, 0.3), (4, 1.0)] {
+        // At byte zero the top paint is opaque and completely hides this input.
+        let ports = [
+            (7, Material::Constant(alpha)),
+            (13, Material::Byte(Byte::Complement)),
+        ];
+        let frame = warm
+            .prepare_byte_material_field(revision, matte(&matte_rgb), &ports, Goal::Quality)?
+            .commit();
+        let mut fresh = compile_program_wire(ADAPTIVE)?.instantiate(2)?;
+        let reference = fresh
+            .prepare_byte_material_field(1, matte(&matte_rgb), &ports, Goal::Quality)?
+            .commit();
+        assert_eq!(frame.state(), State::Ready);
+        assert_eq!(frame.outputs(), reference.outputs());
+        assert_eq!(
+            frame.outputs()[0].source().bytes() == [141, 187, 206],
+            alpha == 1.0
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn graph_cannot_expose_a_coordinate_port_as_one_scalar_output() -> Result<(), Error> {
     let owner = compile_program_wire(VARYING_OUTPUT)?;
     assert!(!owner.supports_byte_material_field(&[7, 13]));
