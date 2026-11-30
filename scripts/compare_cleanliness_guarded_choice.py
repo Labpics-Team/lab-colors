@@ -10,8 +10,6 @@ import json
 import lzma
 from pathlib import Path
 
-from compare_cleanliness_local_choice import Archive, FANG, frozen_models
-
 ROOT = "plans/lab-colors/"
 DATA = ROOT+"evidence/research/cleanliness/sato-category-constrained-recourse-20260924/"
 PROJECTION = ROOT+"reference/cleanliness-candidate/fang-uniform-direct-transfer-20260912/PREDICTIONS.json"
@@ -65,7 +63,13 @@ def evaluate(targets, people):
     return result
 
 
+def distances(coords):
+    return {(i,j):max(sum((x-y)**2 for x,y in zip(v[i],v[j])) for v in coords.values())
+             for i in range(32) for j in range(32)}
+
+
 def run(archive):
+    from compare_cleanliness_local_choice import FANG, frozen_models
     old = archive.json(FANG, DATA+"POLICIES.json")
     projection = archive.json(FANG, PROJECTION)
     if old["cleanliness_used"] or old["evaluation_naming_used"] or projection["outcomes_used"] or not projection["no_fit"]:
@@ -78,8 +82,7 @@ def run(archive):
     if len(guards)!=48:
         raise ValueError("Guard domain")
     # Include exactly the historical measured category guard and distance.
-    costs = {(i,j):max(sum((x-y)**2 for x,y in zip(v[i],v[j])) for v in coords.values())
-             for i in range(32) for j in range(32)}
+    costs = distances(coords)
     models = frozen_models(archive)
     score = {"meanL":{k:projection["ticks"][k]["meanL"] for k in coords},
              "chroma2":{k:[a*a+b*b for _,a,b in v] for k,v in coords.items()}}
@@ -95,14 +98,7 @@ def run(archive):
         targets=choice(score[old_models[row["model"]]],costs,guards,Q(row["budget"]),row["mode"])
         if targets!=row["targets"] or sum(costs[i,j] for i,j in enumerate(targets))!=Q(row["total_cost_squared"]):
             raise ValueError("Historical policy mismatch: "+row["id"])
-    # Fix all predictions before reading the already-exposed evaluation panel.
-    predicted = {}
-    for name,sc in score.items():
-        for budget in old["budgets"]:
-            for mode in ("recourse","veto"):
-                key=f"{name}:{budget}:{mode}"
-                predicted[key]=choice(sc,costs,guards,Q(budget),mode)
-    sealed=hashlib.sha256(json.dumps(predicted,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    predicted, sealed = predict(score, costs, guards, old["budgets"])
     raw=lzma.decompress(archive.bytes(FANG,DATA+"RESULT.json.xz"))
     if hashlib.sha256(raw).hexdigest()!=EXPECTED:
         raise ValueError("Evaluation identity")
@@ -110,6 +106,24 @@ def run(archive):
     people=obs["evaluation"]
     if len(people)!=19 or len({p["id"] for p in people})!=19:
         raise ValueError("Evaluation roster")
+    return {"scope":"retrospective, original 117 domain and 19 held observers, not new independent evidence",
+            "source_receipts":archive.receipts, "predictions_sha256":sealed, "original_policies_reproduced":60,
+            **readouts(predicted, score, costs, guards, people)}
+
+
+def predict(score, costs, guards, budgets):
+    # Fix all predictions before reading the already-exposed evaluation panel.
+    predicted = {}
+    for name,sc in score.items():
+        for budget in budgets:
+            for mode in ("recourse","veto"):
+                key=f"{name}:{budget}:{mode}"
+                predicted[key]=choice(sc,costs,guards,Q(budget),mode)
+    sealed=hashlib.sha256(json.dumps(predicted,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    return predicted, sealed
+
+
+def readouts(predicted, score, costs, guards, people):
     result={}
     for key,targets in predicted.items():
         result[key]={"targets":targets,"moves":sum(i!=j for i,j in enumerate(targets)),
@@ -136,18 +150,39 @@ def run(archive):
         common[name]={"edges":len(pairs),"directed":len(changed),"actions":changed,
                       "cost_squared":str(sum(costs[a,b] for a,b in changed)),
                       "gain":counts[1],"harm":counts[-1],"tie":counts[0],
-                      "mean_all_pairs":str(total/(len(pairs)*19*2*100))}
-    return {"scope":"retrospective, original 117 domain and 19 held observers, not new independent evidence",
-            "source_receipts":archive.receipts,"predictions_sha256":sealed,
-            "original_policies_reproduced":60,"policy_readouts":result,"q0_equal_pair_diagnostic":common}
+                      "mean_all_pairs":str(total/(len(pairs)*len(people)*2*100))}
+    return {"policy_readouts": result, "q0_equal_pair_diagnostic": common}
+
+
+def public_controls():
+    from extract_human_ratings import JOIN_SHA256, SOURCE_SHA256, open_sato
+    from sato_choice_inputs import guarded_coordinates, guards_for, held_observations, panels
+
+    with open_sato() as source:
+        coords = guarded_coordinates(source)
+        calibration, evaluation = panels()
+        guards = guards_for(source, calibration)
+        budgets = sorted({Q(0), Q(1), *guards.values()})
+        score = {"meanL": {key: [round(l / 100 * 10**10) for l, _, _ in rows] for key, rows in coords.items()},
+                 "chroma2": {key: [a*a + b*b for _, a, b in rows] for key, rows in coords.items()}}
+        costs = distances(coords)
+        predicted, sealed = predict(score, costs, guards, budgets)
+        people = held_observations(source, evaluation)
+    return {"scope": "Sato, original 117 domain; public MeanL and Chroma² controls only",
+            "source_receipts": {"original-sato-data.zip": SOURCE_SHA256, "STIMULUS-JOIN.json": JOIN_SHA256},
+            "predictions_sha256": sealed, **readouts(predicted, score, costs, guards, people)}
 
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("agents_config",type=Path)
+    p.add_argument("agents_config",type=Path,nargs="?", help="optional historical checkout including Fang models")
     p.add_argument("--output",type=Path,required=True)
     args=p.parse_args()
-    result=run(Archive(args.agents_config))
+    if args.agents_config is None:
+        result = public_controls()
+    else:
+        from compare_cleanliness_local_choice import Archive
+        result = run(Archive(args.agents_config))
     with args.output.open("x",encoding="utf-8") as f:
         json.dump(result,f,ensure_ascii=False,indent=2,allow_nan=False)
         f.write("\n")

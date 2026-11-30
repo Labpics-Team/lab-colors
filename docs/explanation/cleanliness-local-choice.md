@@ -1,40 +1,90 @@
 # Выбор правки по наблюдаемым оценкам
 
-Срез от 29 ноября 2026 года. Исследование, не изменение производственного
-контракта. Продолжаем историю Cleanliness, не заменяем её новой функцией
-оценки одиночного цвета. Авторские метки не используются.
+Исследование сопоставляет доступные правки цвета с опубликованными оценками людей.
+Полный опыт датирован 29 ноября 2026 года. Его таблицы и отрицательные результаты
+сохранены ниже. 30 ноября две контрольные проверки воспроизведены из открытых
+источников. В опыте нет авторских меток. Производственный контракт Cleanliness
+описан в [справке](color-quality.md).
 
 ## Воспроизведение
 
-Из корня lab-colors, с Python, NumPy и зависимостями
-`compare_cleanliness_studies.py`, доступным Git-репозиторием agents-config
-(включая закреплённые в коде исторические коммиты):
+Обе команды запускаются из корня свежей копии lab-colors и записывают JSON
+по новому указанному пути. Для первой достаточно Python 3.12 со стандартной
+библиотекой. Все её входы уже включены в репозиторий.
 
 ```sh
-python -m unittest discover -s scripts -p test_compare_cleanliness_local_choice.py
-python scripts/compare_cleanliness_guarded_choice.py ../agents-config --output guarded.json
-python scripts/compare_cleanliness_local_choice.py ../agents-config --output local.json
+python scripts/compare_cleanliness_guarded_choice.py --output guarded.json
 ```
 
-Файлы результатов создаются только по явно заданным путям, не перезаписываются.
-В них сохранены назначения, цена, раздельные исходы, коэффициенты и хеши
-прочитанных архивных объектов. Исходные таблицы Sato и Jiang берутся тем же
-загрузчиком с проверкой источника, что и в предыдущих исследованиях.
-Проверены 360 сохранённых чисел прогноза Fang (60 полей, шесть голов
-L/Palette12/Spatial27, обученных в двух направлениях): совпадают до
-исторической целочисленной квантизации 10⁻¹⁰.
+**Защищённая область Sato.** Из первичного архива скрипт читает ответы о назывании,
+оценки clean–dirty и одну из двух версий координат. Вторую строит по
+[таблице S1](https://doi.org/10.7717/peerj.2751/supp-2) и
+[сопоставлению стимулов](../../proof/clean-set-srgb8/v2/primary/colors-sato-input-identity-20261002/STIMULUS-JOIN.json).
+Сопоставление условно: опубликованные частоты называния фиксируют соответствие
+при явно перечисленных допущениях. Позиция строки в `exp2_stimuli.txt`
+задаёт альтернативную версию координат архива. Внутри каждой группы
+участники упорядочены по SHA-256 строки `cln117-participant:{группа}:{номер из трёх цифр}`.
+Первые ⌊n/2⌋ участников задают пороги называния. Скрипт фиксирует назначения
+до чтения оценок оставшихся участников. SHA-256 первичного ZIP и таблицы
+сопоставления записаны в `source_receipts`. [Статья Sato и Inoue](https://doi.org/10.7717/peerj.2751) · [Данные S1, CC BY 4.0](https://doi.org/10.7717/peerj.2751/supp-3).
+
+В `policy_readouts` все 40 сочетаний двух политик (MeanL и Chroma²), десяти
+порогов и двух селекторов совпали с прежним расчётом по назначениям, точной
+рациональной цене и исходам по каждой группе. Для пяти пар при q=0 совпала
+и диагностика направлений. [Автономная проверка обоих разделов](../../scripts/test_compare_cleanliness_local_choice.py).
+
+```sh
+python -m pip install numpy==2.5.4
+python scripts/compare_cleanliness_local_choice.py --output local.json
+```
+
+**Каталоги Sato и Jiang.** Три контроля (NoMove, MeanL, Chroma²) доступны
+на всех четырёх бюджетах для обоих селекторов. Ключ Chroma² в этом отчёте —
+`tileChroma`. Для Jiang скрипт загружает два CSV из фиксированной ревизии
+репозитория авторов и сверяет Git blob SHA-1 каждого. Авторы не указали
+лицензию на распространение CSV. Здесь сохраняются только агрегированные
+исходы и назначения. [Исходные таблицы Jiang](https://github.com/Easy-Shu/Color_Preference_Analysis/tree/2142f703f97c86fd7747f18e6a9f0eaee9a2bedf).
+
+Для выбора максимума совпали все 24 результата, каждый из которых повторялся
+в 16 конфигурациях обучения исторического опыта по соответствующему источнику.
+Для выбора минимальной цены при согласии совпали ещё 24 результата. Например,
+при бюджете 20 MeanL меняет 13 из 41 цветов Jiang. Ухудшение наблюдается
+в трёх правках у женщин и в семи у мужчин. Проверенное значение SHA-256
+раздела `results` на Windows и Linux с Python 3.12 и NumPy 2.5.4 —
+`17be480a8f85bed9b47ee1af59ee25dca6bd6293598dd9201177f6dde47c7218`.
+
+```sh
+python -c "import hashlib,json; r=json.load(open('local.json',encoding='utf-8'))['results']; print(hashlib.sha256(json.dumps(r,sort_keys=True,separators=(',',':')).encode()).hexdigest())"
+python -m unittest discover -s scripts -p test_compare_cleanliness_local_choice.py
+```
+
+**Граница полного повторения.** Строки Fang и RankSVM, новые обученные методы
+и сравнения на полях Vos/Duyan ниже относятся к полному историческому опыту.
+Для его проверки нужны замороженные коэффициенты и прогнозы Fang, 60 полей
+приложений A/C, четыре проекции 4×4, обе версии исходов Vos/Duyan и
+подтверждение 50 допустимых изменений поля Vos. Первоисточники описывают
+стимулы и оценки. Например, [открытая проверка таблиц Vos](../../scripts/compare_vos_ratings.py)
+читает опубликованные оценки, а подтверждение неизменности остального поля
+требует сопоставления изображений. [Fang и соавт.](https://doi.org/10.1002/col.22067) · [Vos](https://ris.utwente.nl/ws/portalfiles/portal/288150538/PhD_thesis_Martijn_Vos.pdf) · [Duyan и Işık](https://doi.org/10.14744/megaron.2024.96562).
+
+Полный повтор доступен при наличии частного исторического checkout
+`agents-config`. Оба скрипта принимают путь к нему дополнительным позиционным
+аргументом и читают закреплённые объекты командой `git show`. В этом режиме
+сверены все 360 сохранённых прогнозов Fang (60 полей, шесть голов
+L/Palette12/Spatial27 из двух направлений обучения) до исходной квантизации
+10⁻¹⁰.
 
 ## Защищённая область Sato
 
-[Continuation 117](https://github.com/Labpics-Team/agents-config/blob/acbaba5e5506242d6455866071f62b2bbd44f1f0/plans/lab-colors/reference/cleanliness-candidate/CONTINUATION-117.md)
+Исторический [Continuation 117](https://github.com/Labpics-Team/agents-config/blob/acbaba5e5506242d6455866071f62b2bbd44f1f0/plans/lab-colors/reference/cleanliness-candidate/CONTINUATION-117.md)
 и его [артефакты](https://github.com/Labpics-Team/agents-config/tree/acbaba5e5506242d6455866071f62b2bbd44f1f0/plans/lab-colors/evidence/research/cleanliness/sato-category-constrained-recourse-20260924)
-задают две версии координат, 48 пар внутри номинальных семейств,
+(доступ к архиву ограничен) задают две версии координат, 48 пар внутри номинальных семейств,
 порог исторического расхождения называния (по 17 калибровочным участникам)
 и цену: максимум квадратов ΔE*ab между двумя версиями координат.
 В оценочной панели 19 других участников, две сессии, 32 исходных состояния.
 Прогнозы чистоты не обучены на её ответах. Сохранены все десять порогов и
 оба способа выбора: проверка ограничения до поиска и проверка после поиска.
-Ровно воспроизведены 60 исходных назначений и их рациональные цены;
+В историческом режиме воспроизведены все 60 исходных наборов назначений и их рациональные цены;
 добавлены архивные головы Palette12 и RankSVM, без нового fit.
 
 При q=0 (нулевое зарегистрированное расхождение в калибровочной панели):
@@ -154,7 +204,7 @@ Fang F/P (одинаковая палитра, различное размеще
 [Jiang, исходные таблицы](https://github.com/Easy-Shu/Color_Preference_Analysis/tree/2142f703f97c86fd7747f18e6a9f0eaee9a2bedf),
 [Vos](https://ris.utwente.nl/ws/portalfiles/portal/288150538/PhD_thesis_Martijn_Vos.pdf),
 [Duyan и Işık](https://doi.org/10.14744/megaron.2024.96562).
-Архивы:
+Исторические архивы с ограниченным доступом:
 [Fang](https://github.com/Labpics-Team/agents-config/tree/acbaba5e5506242d6455866071f62b2bbd44f1f0/plans/lab-colors/reference/cleanliness-candidate/fang-field-learner-20260912),
 [RankSVM](https://github.com/Labpics-Team/agents-config/blob/1d35ec9178118fe7fb209de34cb34a0334f0507d/plans/lab-colors/reference/cleanliness-candidate/fang-field-learner-20260912/ranking-result.json),
 [H6](https://github.com/Labpics-Team/agents-config/tree/ecb95bbddaa7cafe8e74c8b31e4406b5e89bcd94/plans/lab-colors/evidence/research/cleanliness/cleanliness-area-field-20261123/h6-resolution).

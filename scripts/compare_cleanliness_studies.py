@@ -19,18 +19,20 @@ from itertools import accumulate, combinations, permutations
 from pathlib import Path
 from urllib.request import urlopen
 
-import pymupdf
-
 from compare_cleanliness_shapes import (
     AMBIGUOUS_PAIR_PAINTS, GROUPS, PDF_SHA256, STUDY_SHAPES, agree, outcome, read_observations,
 )
-from extract_human_ratings import CAPSULE, load
+from extract_human_ratings import JOIN, load
+from sato_choice_inputs import lab, table_xyz
 
 # The upstream repository exposes these files but declares no license. Do not treat
 # this exploratory analysis as clearance for product training or redistribution.
 JIANG = ("https://raw.githubusercontent.com/Easy-Shu/Color_Preference_Analysis/"
          "2142f703f97c86fd7747f18e6a9f0eaee9a2bedf/")
-JOIN = CAPSULE / "primary/colors-sato-input-identity-20261002/STIMULUS-JOIN.json"
+JIANG_BLOBS = {
+    "Solid_Color.csv": "cc3f54e67265a136e59b01f920b159989bc63e73",
+    "Shirts_Encoding_utf_8_sig.csv": "916bf98e6358215bea7ce95d9bc5962b89989517",
+}
 
 
 def read_csv(filename, blob_sha1):
@@ -43,10 +45,10 @@ def read_csv(filename, blob_sha1):
 
 
 def shirt_source_rows():
-    palette = read_csv("Solid_Color.csv", "cc3f54e67265a136e59b01f920b159989bc63e73")
+    palette = read_csv("Solid_Color.csv", JIANG_BLOBS["Solid_Color.csv"])
     if [int(row["ID"]) for row in palette] != list(range(1, 42)):
         raise ValueError("Unexpected Jiang stimulus roster")
-    responses = read_csv("Shirts_Encoding_utf_8_sig.csv", "916bf98e6358215bea7ce95d9bc5962b89989517")
+    responses = read_csv("Shirts_Encoding_utf_8_sig.csv", JIANG_BLOBS["Shirts_Encoding_utf_8_sig.csv"])
     return palette, responses
 
 
@@ -131,24 +133,9 @@ def shirt_pair(palette, responses, before, after):
     }
 
 
-def xyz(x, y, luminance):
-    return x * luminance / y, luminance, (1 - x - y) * luminance / y
-
-
 def patches():
-    # Sato & Inoue, Methods: measured white (x, y, cd/m²) on the calibrated display.
-    white = xyz(0.31, 0.32, 99.93)
-    delta = 6 / 29
-
-    def lab_component(t):
-        return t ** (1 / 3) if t > delta ** 3 else t / (3 * delta ** 2) + 4 / 29
-
-    coordinates = {}
-    for row in json.loads(JOIN.read_text(encoding="utf-8"))["rows"]:
-        tokens = row["xyY_decimal_tokens"]
-        stimulus = xyz(*(float(tokens[k]) for k in ("x", "y", "Y")))
-        x, y, z = [lab_component(v / w) for v, w in zip(stimulus, white)]
-        coordinates[row["raw_stimulus_id"]] = 116 * y - 16, 500 * (x - y), 200 * (y - z)
+    # Preserve the original point-catalog power operation for this experiment.
+    coordinates = {i: lab(row, lambda t: t ** (1 / 3)) for i, row in enumerate(table_xyz())}
     histograms = defaultdict(Counter)
     for response in load():
         if response.scale == "cleanliness":
@@ -271,6 +258,8 @@ def evaluate(cases, target, sources, details):
 
 
 def main():
+    import pymupdf
+
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("pdf", type=Path, nargs="?")
     cli.add_argument("--jiang-pair", nargs=2, type=int, metavar=("BEFORE", "AFTER"),
