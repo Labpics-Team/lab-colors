@@ -155,7 +155,7 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
             updateColorSnapshot(session.runtime, session.graph, placed, revision, proposal => {
               snapshot = proposal;
               if (proposal.state !== "ready") {
-                choice.refused(proposal.state === "incomplete");
+                choice.refused(proposal.reason === "limit");
               } else {
                 candidate = copyColorFrame(proposal, session.graph, placed);
                 retainedNormal ??= retain(normal);
