@@ -1648,7 +1648,7 @@ impl ProgramRuntime {
         surfaces: &[u8],
         #[wasm_bindgen(unchecked_param_type = "number")] surface_count: JsValue,
         opacities: Option<Vec<f64>>,
-        #[wasm_bindgen(unchecked_param_type = "\"quality\" | \"first-frame\"")] priority: Option<
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")] priority: Option<
             String,
         >,
     ) -> Result<ProgramSnapshot, JsValue> {
@@ -1691,7 +1691,7 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
         opacities: Option<Vec<f64>>,
-        #[wasm_bindgen(unchecked_param_type = "\"quality\" | \"first-frame\"")] priority: Option<
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")] priority: Option<
             String,
         >,
     ) -> Result<JsValue, JsValue> {
