@@ -1697,7 +1697,7 @@ impl ResolvedOccurrence {
         self.emission_origin == other.emission_origin
     }
 
-    pub(crate) fn distance_radii(&self, other: &Self) -> [u8; 2] {
+    pub(crate) fn comparison_radii(&self, other: &Self) -> [u8; 2] {
         if self.same_emission(other) {
             [0; 2]
         } else {

@@ -54,6 +54,8 @@ mod wcag22;
 mod nominal_srgb8;
 pub(crate) use nominal_srgb8::NominalSrgb8VisibleV2;
 
+mod visible_lightness_order;
+pub use visible_lightness_order::ProgramVisibleLightnessOrderMeasurementV1;
 mod visible_separation;
 pub use visible_separation::ProgramVisibleSeparationMeasurementV1;
 pub(crate) use visible_separation::{
@@ -541,6 +543,9 @@ impl<Evaluation> ProgramPointEvaluatorV1 for Evaluation where
 /// изменение production evaluator-а остаётся явной сменой схемы.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ProgramConstraintContentV1 {
+    VisibleLightnessOrder {
+        allow_ties: bool,
+    },
     ReferencePairSeparation,
     PairSeparation {
         bounds: VisibleSeparationBoundsV1,

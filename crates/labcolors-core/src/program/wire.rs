@@ -744,6 +744,7 @@ const KIND_NOMINAL_SRGB8_VISIBLE: u8 = 12;
 const KIND_TONAL_HIERARCHY: u8 = 13;
 const KIND_VISIBLE_PAIR_SEPARATION: u8 = 14;
 const KIND_REFERENCE_PAIR_SEPARATION: u8 = 15;
+const KIND_VISIBLE_LIGHTNESS_ORDER: u8 = 16;
 
 fn decode_constraint(
     reader: &mut WireReader<'_>,
@@ -756,6 +757,27 @@ fn decode_constraint(
     let kind = reader.read_u8()?;
     let hard = matches!(mode, ConstraintModeV1::Hard);
     match kind {
+        KIND_VISIBLE_LIGHTNESS_ORDER if hard && version == PROGRAM_WIRE_VERSION_V3 => {
+            let darker = crate::appearance::OccurrenceId::new(reader.read_u32()?);
+            let lighter = crate::appearance::OccurrenceId::new(reader.read_u32()?);
+            let allow_ties = match reader.read_u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(reader.declaration_error(entry_offset)),
+            };
+            draft
+                .order_visible_lightness_pair(id, darker, lighter, allow_ties)
+                .map_err(|err| match err {
+                    super::VisiblePairAdmissionError::SameOccurrence => {
+                        reader.declaration_error(entry_offset)
+                    }
+                    super::VisiblePairAdmissionError::ResourceExhausted => {
+                        ProgramWireErrorV1::AssignmentResourceExhausted {
+                            section: reader.section,
+                        }
+                    }
+                })?;
+        }
         KIND_VISIBLE_PAIR_SEPARATION | KIND_REFERENCE_PAIR_SEPARATION
             if hard && version == PROGRAM_WIRE_VERSION_V3 =>
         {

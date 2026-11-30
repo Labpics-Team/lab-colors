@@ -33,6 +33,10 @@ test("V3 independent wire vectors cover native and JavaScript authoring", () => 
     fixture.visiblePairSeparation);
   assert.equal(hex(new ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304, 0x10203040, 0xffffffff)),
     fixture.referencePairSeparation);
+  assert.equal(hex(new ProgramWireBuilderV3()
+    .visibleLightnessOrderHard(0x01020304, 0x10203040, 0xffffffff)
+    .visibleLightnessOrderHard(0x01020305, 0xffffffff, 0x80706050)
+    .visibleLightnessOrderHard(0x01020306, 0x10203040, 0x80706050, "allow")), fixture.visibleLightnessOrder);
   assert.equal(hex(graph(new ProgramWireBuilderV3().computedTarget(21,
     { kind: "box", lower: [0, 0, 0], upper: [15, 15, 15] }, [8, 9, 10], 2)).assignment([21])), fixture.computedBox);
   assert.equal(hex(graph(new ProgramWireBuilderV3().computedTarget(21,

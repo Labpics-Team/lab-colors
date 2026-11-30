@@ -3,6 +3,12 @@
 //! Модуль определяет только topology и admission. Он не приписывает ID
 //! человеческий смысл и не выбирает evaluator, physical level или policy.
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PairAdmissionError {
+    SameOccurrence,
+    ResourceExhausted,
+}
+
 /// Ошибка admission направленного отношения.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DirectedRelationErrorV1<T> {
@@ -28,6 +34,21 @@ impl<T> DirectedRelationV1<T>
 where
     T: Copy + Ord,
 {
+    pub(crate) fn try_pair(reference: T, peer: T) -> Result<Self, PairAdmissionError> {
+        if reference == peer {
+            return Err(PairAdmissionError::SameOccurrence);
+        }
+        let mut peers = Vec::new();
+        peers
+            .try_reserve_exact(1)
+            .map_err(|_| PairAdmissionError::ResourceExhausted)?;
+        peers.push(peer);
+        Ok(Self {
+            reference,
+            candidates: peers.into_boxed_slice(),
+        })
+    }
+
     /// Парсит authored topology до помещения в Draft.
     pub(crate) fn try_new(
         reference: T,

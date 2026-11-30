@@ -343,6 +343,10 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         it.u32(id); it.u8(if (bounds == null) 15 else 14); it.u32(left); it.u32(right)
         if (bounds != null) writeSeparationBounds(it, bounds.first, bounds.second)
     }
+    internal fun visibleLightnessOrderV3(id: UInt, darker: UInt, lighter: UInt, allowTies: Boolean) = v3Entry(11) {
+        if (darker == lighter) throw ProgramWireException.InvalidDeclaration("ordered occurrences must be distinct")
+        it.u32(id); it.u8(16); it.u32(darker); it.u32(lighter); it.u8(if (allowTies) 1 else 0)
+    }
     internal fun computedTargetV3(id: UInt, domain: ProgramWireDomainV3, anchor: ByteArray, maxDelta: Double) = v3Entry(1) {
         it.u32(id); it.u8(3)
         when (domain) {
@@ -481,6 +485,10 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
     }
     fun visiblePairSeparationHard(id: UInt, left: UInt, right: UInt): ProgramWireBuilderV3 {
         visiblePairSeparationV3(id, left, right, null)
+        return this
+    }
+    fun visibleLightnessOrderHard(id: UInt, darker: UInt, lighter: UInt, allowTies: Boolean = false): ProgramWireBuilderV3 {
+        visibleLightnessOrderV3(id, darker, lighter, allowTies)
         return this
     }
     fun computedTarget(id: UInt, domain: ProgramWireDomainV3, anchor: ByteArray, maxDelta: Double): ProgramWireBuilderV3 {

@@ -469,6 +469,13 @@ function copyDiagnostics(snapshot, graph, field, pixelRegion, scene) {
         caseIndex: violation.caseIndex, ...coordinates }));
       continue;
     }
+    if (constraint?.requirement === "visible-lightness-order") {
+      const [darker, lighter] = constraint.nodes;
+      items.push(Object.freeze({ kind: "relation", requirement: constraint.requirement, evidence: "candidate-witness",
+        darker: authoredUse(darker, graph), lighter: authoredUse(lighter, graph), ties: constraint.ties,
+        caseIndex: violation.caseIndex, ...coordinates }));
+      continue;
+    }
     const node = constraint?.node ?? graph.targets.get(violation.targetId);
     const requirement = constraint?.requirement ?? {
       "target-domain": "output-domain", "color-identity": "identity", "max-change": "max-change",

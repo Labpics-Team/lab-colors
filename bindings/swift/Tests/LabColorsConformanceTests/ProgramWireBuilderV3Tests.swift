@@ -24,6 +24,7 @@ struct AuthoringV3Fixture: Decodable {
     let visiblePairSeparation: String
     let referencePairSeparation: String
     let mixedPairSeparations: String
+    let visibleLightnessOrder: String
 }
 
 private final class RejectingFieldHost: ProgramUpdateHost, @unchecked Sendable {
@@ -117,6 +118,11 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             left: 0x10203040, right: .max, minimum: -0.0, maximum: 0.75).finish(), try bytes(expected.visiblePairSeparation))
         XCTAssertEqual(try ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304,
             left: 0x10203040, right: .max).finish(), try bytes(expected.referencePairSeparation))
+        XCTAssertEqual(try ProgramWireBuilderV3()
+            .visibleLightnessOrderHard(0x01020304, darker: 0x10203040, lighter: .max)
+            .visibleLightnessOrderHard(0x01020305, darker: .max, lighter: 0x80706050)
+            .visibleLightnessOrderHard(0x01020306, darker: 0x10203040, lighter: 0x80706050, allowTies: true)
+            .finish(), try bytes(expected.visibleLightnessOrder))
     }
 
     func testPreferredSourceCharacterOnObservedSurface() throws {
@@ -562,6 +568,7 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         XCTAssertThrowsError(try builder.visibleSeparationHard(81, occurrence: 61, minimum: 0, maximum: .nan))
         XCTAssertThrowsError(try builder.visiblePairSeparationHard(81, left: 61, right: 61, minimum: 0, maximum: 2))
         XCTAssertThrowsError(try builder.visiblePairSeparationHard(81, left: 61, right: 61))
+        XCTAssertThrowsError(try builder.visibleLightnessOrderHard(81, darker: 61, lighter: 61))
         let invalidBounds: [(Double, Double)] = [(-0.01, 2), (0, 2.01), (1, 0.5), (.nan, 2), (0, .infinity)]
         for (minimum, maximum) in invalidBounds {
             XCTAssertThrowsError(try builder.visiblePairSeparationHard(81, left: 61, right: 62, minimum: minimum, maximum: maximum))
