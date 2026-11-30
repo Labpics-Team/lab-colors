@@ -42,24 +42,12 @@ fn bindings<K: Ord + Copy>(
 }
 
 impl ProgramIdentityGraphV1 {
-    pub(crate) fn peer_component(
+    /// Outgoing dependencies of the active objectives and hard conditions.
+    /// Output routing and report-only consumers cannot give a port priority.
+    fn dependency_graph<'a>(
         &self,
-        targets: impl ExactSizeIterator<Item = (usize, TargetId)>,
-        inputs: impl ExactSizeIterator<Item = (usize, SurfaceInputPortId)>,
-        constraints: impl ExactSizeIterator<Item = (usize, ConstraintId)>,
-    ) -> Result<Option<PeerSearchGraph>, ProgramCompileError> {
-        let mut inputs = bindings(inputs, &self.inputs)?;
-        let colors = self.graph.colors();
-        ordering::sort_by(&mut inputs, |a, b| colors[a.1].cmp(&colors[b.1]));
-        // Distinct authored port colours already anchor all relevant inputs.
-        if inputs
-            .windows(2)
-            .all(|pair| colors[pair[0].1] != colors[pair[1].1])
-        {
-            return Ok(None);
-        }
-        let mut targets = bindings(targets, &self.computed_targets)?;
-        let mut constraints = bindings(constraints, &self.hard)?;
+        roots: impl Iterator<Item = &'a mut (usize, usize)>,
+    ) -> Result<(Vec<usize>, Vec<EdgeV1>), ProgramCompileError> {
         let mut local = HashMap::new();
         let mut members = Vec::new();
         fn include(
@@ -81,11 +69,7 @@ impl ProgramIdentityGraphV1 {
             members.push(vertex);
             Ok(index)
         }
-        for (_, v) in targets
-            .iter_mut()
-            .chain(&mut constraints)
-            .chain(&mut inputs)
-        {
+        for (_, v) in roots {
             *v = include(&mut local, &mut members, *v)?;
         }
         let mut edges = Vec::new();
@@ -106,6 +90,66 @@ impl ProgramIdentityGraphV1 {
             }
             from += 1;
         }
+        Ok((members, edges))
+    }
+
+    pub(crate) fn opacity_classes(
+        &self,
+        ports: &[OpacityInput],
+        targets: impl ExactSizeIterator<Item = (usize, TargetId)>,
+        constraints: impl ExactSizeIterator<Item = (usize, ConstraintId)>,
+    ) -> Result<Vec<(OpacityInputId, usize)>, ProgramCompileError> {
+        let mut selected = bindings(
+            ports.iter().enumerate().map(|(i, p)| (i, p.id)),
+            &self.opacities,
+        )?;
+        let mut targets = bindings(targets, &self.computed_targets)?;
+        let mut constraints = bindings(constraints, &self.hard)?;
+        let (members, edges) = self.dependency_graph(
+            selected
+                .iter_mut()
+                .chain(&mut targets)
+                .chain(&mut constraints),
+        )?;
+        let colors = try_collect_program(
+            members.len(),
+            members.iter().map(|&v| self.graph.colors()[v]),
+        )?;
+        let graph = ColoredGraph::new(colors, edges).map_err(canonical_graph_error)?;
+        let classes =
+            crate::colored_graph::structural_classes(&graph).map_err(canonical_graph_error)?;
+        let mut ports = try_collect_program(
+            selected.len(),
+            selected.iter().map(|&(i, v)| (ports[i].id, classes[v])),
+        )?;
+        ordering::sort_by_key(&mut ports, |p| p.0);
+        Ok(ports)
+    }
+
+    pub(crate) fn peer_component(
+        &self,
+        targets: impl ExactSizeIterator<Item = (usize, TargetId)>,
+        inputs: impl ExactSizeIterator<Item = (usize, SurfaceInputPortId)>,
+        constraints: impl ExactSizeIterator<Item = (usize, ConstraintId)>,
+    ) -> Result<Option<PeerSearchGraph>, ProgramCompileError> {
+        let mut inputs = bindings(inputs, &self.inputs)?;
+        let colors = self.graph.colors();
+        ordering::sort_by(&mut inputs, |a, b| colors[a.1].cmp(&colors[b.1]));
+        // Distinct authored port colours already anchor all relevant inputs.
+        if inputs
+            .windows(2)
+            .all(|pair| colors[pair[0].1] != colors[pair[1].1])
+        {
+            return Ok(None);
+        }
+        let mut targets = bindings(targets, &self.computed_targets)?;
+        let mut constraints = bindings(constraints, &self.hard)?;
+        let (members, edges) = self.dependency_graph(
+            targets
+                .iter_mut()
+                .chain(&mut constraints)
+                .chain(&mut inputs),
+        )?;
         // Intern the full static colour exactly once. Runtime sees a compact
         // class per vertex and never traverses another component's program.
         let mut classes =

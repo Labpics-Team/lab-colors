@@ -910,7 +910,7 @@ impl ProgramSnapshotV1 {
     pub const fn revision(&self) -> u64 {
         self.revision
     }
-    /// Search stopped without a complete feasible tuple.
+    /// Why an incomplete observation has no current frame: bounded search or ambiguous preferences.
     #[must_use]
     pub const fn reason(&self) -> Option<&'static str> {
         if matches!(self.state, ProgramSnapshotStateV1::Incomplete) {

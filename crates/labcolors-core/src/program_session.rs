@@ -6356,7 +6356,9 @@ where
         }
         _ => Vec::new(),
     };
-    let compiled_identity = identity::compile_owner_identity_and_layout(&program, &preferences)?;
+    let joint_opacities = partition.as_ref().is_some_and(|p| p.has_joint_opacities());
+    let compiled_identity =
+        identity::compile_owner_identity_and_layout(&program, &preferences, joint_opacities)?;
     let content_identity = compiled_identity.content;
     if let (CompiledTargetSelectionV1::Computed(selection), Some(mut partition)) =
         (&mut target_selection, partition)
@@ -6367,6 +6369,7 @@ where
         computed_assignment::compile_components(
             selection,
             partition,
+            compiled_identity.selection_topology.as_ref(),
             &program,
             &graph,
             &constraints,
@@ -6376,7 +6379,7 @@ where
         if let Some(layout) = &compiled_identity.execution {
             selection.canonicalize_inputs(layout, &graph)?;
         }
-        if let Some(topology) = &compiled_identity.peer_order {
+        if let Some(topology) = &compiled_identity.selection_topology {
             selection.compile_peer_schedules(topology, &graph, &constraints)?;
         }
     }

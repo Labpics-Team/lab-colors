@@ -19,9 +19,57 @@ struct Product<'a> {
     ends: &'a [usize],
     ports: &'a [OpacityInput],
     ranks: Vec<usize>,
+    radius: usize,
+    last_at_radius: usize,
+}
+
+fn last_rank(port: &OpacityInput) -> usize {
+    match &port.source {
+        OpacitySourceV1::Selected(domain) => domain.len(),
+        _ => unreachable!("compiled opacity domain"),
+    }
 }
 
 impl Product<'_> {
+    // Sample the near and far ends of every authored list, one port at a
+    // time and together. Equal-class single changes are completed as one orbit.
+    fn next_initial(&mut self, step: &mut usize) -> bool {
+        let phase_size = self.ends.len() + 1;
+        while *step < 2 * phase_size {
+            let far = *step >= phase_size;
+            let offset = *step % phase_size;
+            *step += 1;
+            if offset == self.ends.len() {
+                if far && self.ports.iter().all(|p| last_rank(p) == 1) {
+                    continue;
+                }
+                for (rank, port) in self.ranks.iter_mut().zip(self.ports) {
+                    *rank = if far { last_rank(port) } else { 1 };
+                }
+            } else {
+                let last = self.ends[self.ends.len() - 1 - offset] - 1;
+                let rank = last_rank(&self.ports[last]);
+                if far && rank == 1 {
+                    continue;
+                }
+                self.ranks.fill(0);
+                self.ranks[last] = if far { rank } else { 1 };
+            }
+            return true;
+        }
+        false
+    }
+
+    fn initial_covers_domain(&self) -> bool {
+        let far = self.ports.iter().filter(|p| last_rank(p) > 1).count();
+        let count = 2 + self.ports.len() + far + usize::from(far != 0);
+        let domain = self
+            .ports
+            .iter()
+            .fold(1usize, |size, p| size.saturating_mul(last_rank(p) + 1));
+        domain == count
+    }
+
     fn next_permutation(&mut self) -> bool {
         let mut end = self.ranks.len();
         for start in self.ends.iter().rev().skip(1).copied().chain([0]) {
@@ -35,20 +83,57 @@ impl Product<'_> {
 
     // The sorted multiset in each class describes an orbit. Incrementing one
     // coordinate resets its class suffix to the smallest allowed rank.
-    fn next_shape(&mut self, end: usize) -> bool {
+    fn next_shape(&mut self, end: usize, last_radius: usize) -> bool {
+        if self.radius > last_radius {
+            return false;
+        }
         for i in (0..end).rev() {
-            let OpacitySourceV1::Selected(domain) = &self.ports[i].source else {
-                unreachable!("compiled opacity domain");
-            };
-            if self.ranks[i] < domain.len() {
+            if self.ranks[i] < self.radius.min(last_rank(&self.ports[i])) {
                 let rank = self.ranks[i] + 1;
                 let group_end = self.ends[self.ends.partition_point(|&end| end <= i)];
                 self.ranks[i..group_end].fill(rank);
                 self.ranks[group_end..].fill(0);
+                if !self.ranks.contains(&self.radius) {
+                    // Directly enter the shell. Replaying its inner box would
+                    // consume unbounded work between two measured probes.
+                    self.ranks[self.last_at_radius] = self.radius;
+                }
                 return true;
             }
         }
-        false
+        if self.radius == last_radius {
+            return false;
+        }
+        self.radius += 1;
+        let Some(last) = self
+            .ports
+            .iter()
+            .rposition(|port| last_rank(port) >= self.radius)
+        else {
+            return false;
+        };
+        self.last_at_radius = last;
+        self.ranks.fill(0);
+        self.ranks[last] = self.radius;
+        true
+    }
+
+    // If only one port left its reference, beating the witness anywhere
+    // requires lowering that particular rank. This bounds every future shell.
+    fn last_competing_radius(&self, chosen: &[usize]) -> usize {
+        let mut changed = chosen.iter().enumerate().filter(|(_, rank)| **rank != 0);
+        let (only, &rank) = changed.next().expect("fallback differs from the reference");
+        if changed.next().is_some() {
+            return usize::MAX;
+        }
+        self.ports
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != only)
+            .map(|(_, port)| last_rank(port))
+            .max()
+            .unwrap_or(0)
+            .max(rank - 1)
     }
 
     // When every permutation is dominated, skip the entire remaining suffix
@@ -83,22 +168,42 @@ pub(super) fn search_product<Error>(
 ) -> Result<Option<Arc<[usize]>>, ProgramSessionEvaluationError<Error>> {
     let resource = |_| ProgramSessionEvaluationError::ResourceExhausted;
     let n = ports.len();
+    if result.evidence.visited >= budget {
+        result.evidence.completion = CompletionV1::BudgetExhausted;
+        return Ok(None);
+    }
     let mut product = Product {
-        ends,
+        ends: if n == 1 {
+            std::slice::from_ref(&n)
+        } else {
+            ends
+        },
         ports,
         ranks: buffer(n, 0).map_err(resource)?,
+        radius: 0,
+        last_at_radius: 0,
     };
     let mut minimum: Vec<usize> = Vec::new();
     let mut chosen: Option<Arc<[usize]>> = None;
-    let mut chosen_proof = CompletionV1::Complete;
+    let mut chosen_proof = (CompletionV1::Complete, false);
     let mut unfinished = result.evidence.completion == CompletionV1::BudgetExhausted;
-    let mut ambiguous = false;
     let mut advance = n;
-    'product: while product.next_shape(advance) {
+    let mut last_radius = usize::MAX;
+    let initial = goal == ProgramResolutionGoalV1::FirstFrame && n > 1;
+    let mut step = 0;
+    'product: while if initial {
+        product.next_initial(&mut step)
+    } else {
+        product.next_shape(advance, last_radius)
+    } {
         advance = n;
         if let Some(cut) = chosen.as_ref().and_then(|r| product.dominated_suffix(r)) {
             advance = cut;
             continue;
+        }
+        if chosen.is_some() && goal == ProgramResolutionGoalV1::FirstFrame {
+            unfinished = true;
+            break;
         }
         let mut witness = None;
         let mut orbit_unfinished = false;
@@ -114,8 +219,11 @@ pub(super) fn search_product<Error>(
             next.evidence.visited = next.evidence.visited.max(1);
             debug_assert!(next.evidence.visited <= remaining);
             let incomplete = next.evidence.completion == CompletionV1::BudgetExhausted;
-            unfinished |= incomplete;
-            orbit_unfinished |= incomplete && next.values.is_none();
+            // A feasible RGB whose optimization is unfinished still proves
+            // existence at these exact opacity ranks.
+            let unknown = incomplete && next.values.is_none();
+            unfinished |= unknown;
+            orbit_unfinished |= unknown;
             merge_evidence(&mut result.evidence, next.evidence).map_err(resource)?;
             if let Some(values) = next.values {
                 if minimum.is_empty() {
@@ -136,7 +244,10 @@ pub(super) fn search_product<Error>(
                             Arc::<[usize]>::from(product.ranks.as_slice()),
                             values,
                             next.reference_selections,
-                            next.evidence.completion,
+                            (
+                                next.evidence.completion,
+                                next.evidence.numerical_order_unresolved,
+                            ),
                         ));
                     }
                 }
@@ -145,29 +256,35 @@ pub(super) fn search_product<Error>(
                 break;
             }
         }
-        ambiguous |= many;
         if !many && !orbit_unfinished {
             if let Some((ranks, values, reports, proof)) = witness {
                 result.values = Some(values);
                 result.reference_selections = reports;
                 chosen_proof = proof;
+                last_radius = product.last_competing_radius(&ranks);
                 chosen = Some(ranks);
-                if goal == ProgramResolutionGoalV1::FirstFrame && n > 1 {
-                    unfinished = true;
-                    break;
-                }
             }
         }
     }
-    result.evidence.completion = match chosen.as_deref() {
-        _ if unfinished => CompletionV1::BudgetExhausted,
-        Some(ranks) if ranks == minimum => chosen_proof,
-        Some(_) => {
-            result.evidence.numerical_order_unresolved = true;
-            CompletionV1::Complete
-        }
-        None if ambiguous => CompletionV1::AmbiguousPreference,
-        None => CompletionV1::Complete,
+    unfinished |= initial && !product.initial_covers_domain();
+    let least = chosen.as_deref().is_some_and(|ranks| ranks == minimum);
+    if !minimum.is_empty() && !least && (!unfinished || goal == ProgramResolutionGoalV1::Quality) {
+        // No authored ordering between the observed tradeoffs. When all
+        // competing tuples were decided this is a preference ambiguity; an
+        // untested tuple might still satisfy all coordinate minima together.
+        result.values = None;
+        result.reference_selections = None;
+        chosen = None;
+    }
+    result.evidence.numerical_order_unresolved = chosen_proof.1;
+    result.evidence.completion = if unfinished {
+        CompletionV1::BudgetExhausted
+    } else if least {
+        chosen_proof.0
+    } else if minimum.is_empty() {
+        CompletionV1::Complete
+    } else {
+        CompletionV1::AmbiguousPreference
     };
     Ok(chosen)
 }
@@ -249,16 +366,118 @@ mod tests {
                             assert!(winner.is_none());
                             assert_eq!(result.evidence.completion, CompletionV1::Complete);
                         } else {
-                            assert!(result.evidence.completion != CompletionV1::BudgetExhausted);
-                            assert!(
-                                winner.is_some()
-                                    || result.evidence.completion
-                                        == CompletionV1::AmbiguousPreference
+                            assert!(winner.is_none());
+                            assert_eq!(
+                                result.evidence.completion,
+                                CompletionV1::AmbiguousPreference
                             );
                         }
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn long_domains_reach_both_first_alternatives_before_distant_ranks() {
+        let ports: Vec<_> = (1..=2)
+            .map(|id| {
+                OpacityInput::selected(
+                    OpacityInputId::new(id),
+                    0.0,
+                    OpacityAlternativesV1::Unorm8 {
+                        from: 0,
+                        through: 255,
+                    },
+                )
+            })
+            .collect();
+        for feasible in [[0, 1], [1, 0]] {
+            let mut result = point(false);
+            let ranks = search_product(
+                &ports,
+                &[1, 2],
+                3,
+                ProgramResolutionGoalV1::FirstFrame,
+                &mut result,
+                |ranks, _| Ok::<_, ProgramSessionEvaluationError<()>>(point(ranks == feasible)),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(&*ranks, feasible);
+            assert!(result.evidence.visited <= 3);
+        }
+    }
+
+    #[test]
+    fn mixed_rank_lengths_cover_each_triple_once_in_increasing_radius() {
+        for ends in [&[1, 2, 3][..], &[1, 3]] {
+            let ports: Vec<_> = [4, 2, 2]
+                .into_iter()
+                .enumerate()
+                .map(|(i, through)| {
+                    OpacityInput::selected(
+                        OpacityInputId::new(i as u32),
+                        0.0,
+                        OpacityAlternativesV1::Unorm8 { from: 0, through },
+                    )
+                })
+                .collect();
+            let mut seen = std::collections::BTreeSet::from([[0; 3]]);
+            let mut radius = 0;
+            let mut result = point(false);
+            let winner = search_product(
+                &ports,
+                ends,
+                45,
+                ProgramResolutionGoalV1::Quality,
+                &mut result,
+                |ranks, _| {
+                    let current: [usize; 3] = ranks.try_into().unwrap();
+                    assert!(seen.insert(current));
+                    let next = *current.iter().max().unwrap();
+                    assert!(radius <= next);
+                    radius = next;
+                    Ok::<_, ProgramSessionEvaluationError<()>>(point(false))
+                },
+            )
+            .unwrap();
+            assert!(winner.is_none());
+            let oracle = (0..5)
+                .flat_map(|a| (0..3).flat_map(move |b| (0..3).map(move |c| [a, b, c])))
+                .collect();
+            assert_eq!(seen, oracle);
+            assert_eq!(result.evidence.completion, CompletionV1::Complete);
+            assert_eq!(result.evidence.visited, 45);
+        }
+    }
+
+    #[test]
+    fn first_frame_checks_linear_initial_proposals_for_a_large_product() {
+        let ports: Vec<_> = (1..=20)
+            .map(|i| {
+                OpacityInput::selected(
+                    OpacityInputId::new(i),
+                    0.0,
+                    OpacityAlternativesV1::Unorm8 {
+                        from: 0,
+                        through: 255,
+                    },
+                )
+            })
+            .collect();
+        let mut result = point(false);
+        let winner = search_product(
+            &ports,
+            &[20],
+            65_536,
+            ProgramResolutionGoalV1::FirstFrame,
+            &mut result,
+            |_, _| Ok::<_, ProgramSessionEvaluationError<()>>(point(false)),
+        )
+        .unwrap();
+        assert!(winner.is_none());
+        assert_eq!(result.evidence.visited, 43);
+        assert_eq!(result.evidence.completion, CompletionV1::BudgetExhausted);
     }
 }

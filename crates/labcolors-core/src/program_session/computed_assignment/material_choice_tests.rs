@@ -287,17 +287,52 @@ fn unique_mixed_opacities_survive_relabeling_and_history() {
     }
 }
 
+fn separated_paints(flipped: bool) -> Program<Wcag22Srgb8V1> {
+    let mut p = two_paints(flipped);
+    p.occurrences[0].against = SurfaceId::new(4);
+    p.surfaces.retain(|s| matches!(s, Surface::Input { .. }));
+    p.constraints.hard = vec![ConstraintInvocation::pair_separation(
+        ConstraintId::new(6),
+        DirectedRelationV1::try_new(OccurrenceId::new(5), vec![OccurrenceId::new(43)]).unwrap(),
+        VisibleSeparationBoundsV1::new(0.05, 2.0).unwrap(),
+    )];
+    p
+}
+
 #[test]
 fn two_indistinguishable_paints_report_an_ambiguous_preference_after_exhaustion() {
-    for flipped in [false, true] {
-        let mut p = two_paints(flipped);
-        p.occurrences[0].against = SurfaceId::new(4);
-        p.surfaces.retain(|s| matches!(s, Surface::Input { .. }));
-        p.constraints.hard = vec![ConstraintInvocation::pair_separation(
-            ConstraintId::new(6),
-            DirectedRelationV1::try_new(OccurrenceId::new(5), vec![OccurrenceId::new(43)]).unwrap(),
-            VisibleSeparationBoundsV1::new(0.05, 2.0).unwrap(),
-        )];
+    for (flipped, projection) in [false, true]
+        .into_iter()
+        .flat_map(|flip| (0..4).map(move |projection| (flip, projection)))
+    {
+        let mut p = separated_paints(flipped);
+        match projection {
+            1 | 2 => p
+                .outputs
+                .retain(|output| output.output() == OutputSlotId::new(6 + projection)),
+            3 => {
+                p.targets
+                    .push(Target::fixed(TargetId::new(70), SourceId::new(71)));
+                p.sources.push(Source::new(
+                    SourceId::new(71),
+                    ColorSignal::from_srgb8(Srgb8::new([80; 3])),
+                ));
+                p.paints.push(Paint::Solid {
+                    id: PaintId::new(72),
+                    target: TargetId::new(70),
+                });
+                p.outputs
+                    .push(OutputBinding::new(OutputSlotId::new(73), PaintId::new(72)));
+                p.constraints
+                    .report_only
+                    .push(ConstraintInvocation::visible_unary_report_only(
+                        ConstraintId::new(74),
+                        OccurrenceId::new(5),
+                        Wcag22CriterionV1::Sc143TextDefault,
+                    ));
+            }
+            _ => {}
+        }
         let owner = compile_assignment(p, 4).unwrap();
         let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
         session.prepare_update(update(1, 255)).unwrap().commit();
@@ -307,5 +342,94 @@ fn two_indistinguishable_paints_report_an_ambiguous_preference_after_exhaustion(
         assert!(cause.diagnostics().ambiguous_preference);
         assert_eq!(cause.diagnostics().search_visited(), 4);
         assert!(cause.diagnostics().witness().is_none());
+    }
+}
+
+#[test]
+fn a_proved_impossible_component_decides_the_scene_after_an_ambiguity_or_work_limit() {
+    for impossible_first in [false, true] {
+        for (wide, short_proof) in [false, true]
+            .into_iter()
+            .flat_map(|wide| [false, true].map(|short| (wide, short)))
+        {
+            let mut p = separated_paints(false);
+            if wide {
+                for port in &mut p.opacities {
+                    *port = OpacityInput::selected(port.id, 0.5, literal(&[0.501, 0.502, 0.503]));
+                }
+            }
+            let port = OpacityInputId::new(if impossible_first { 1 } else { 90 });
+            let alternatives = if short_proof {
+                literal(&[1.0])
+            } else {
+                literal(&[0.6, 0.7, 1.0])
+            };
+            p.opacities
+                .push(OpacityInput::selected(port, 0.5, alternatives));
+            p.sources.push(Source::new(
+                SourceId::new(94),
+                ColorSignal::from_srgb8(Srgb8::new([255; 3])),
+            ));
+            p.targets
+                .push(Target::fixed(TargetId::new(90), SourceId::new(94)));
+            p.paints.push(Paint::Solid {
+                id: PaintId::new(91),
+                target: TargetId::new(90),
+            });
+            p.paints.push(Paint::Opacity {
+                id: PaintId::new(92),
+                source: PaintId::new(91),
+                opacity: port,
+            });
+            p.occurrences.push(Occurrence::new(
+                OccurrenceId::new(93),
+                PaintId::new(92),
+                SurfaceId::new(4),
+                CompositionProfile::EncodedSrgb8SourceOverV1,
+                p.occurrences[0].context,
+            ));
+            p.constraints
+                .hard
+                .push(ConstraintInvocation::visible_unary_hard(
+                    ConstraintId::new(95),
+                    OccurrenceId::new(93),
+                    Wcag22CriterionV1::Sc143TextDefault,
+                ));
+            let owner = compile_assignment(p, 4).unwrap();
+            let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
+            session.prepare_update(update(1, 255)).unwrap().commit();
+            let crate::session::SessionState::Failed {
+                cause: ProgramViolationOutcomeV1::Computed(cause),
+                ..
+            } = session.state()
+            else {
+                panic!("independent impossibility")
+            };
+            let diagnostics = cause.diagnostics();
+            let visits = if short_proof {
+                2
+            } else if impossible_first {
+                4
+            } else {
+                8
+            };
+            assert_eq!(diagnostics.search_visited(), visits);
+            assert!(diagnostics.search_visited() <= diagnostics.search_budget());
+            assert!(!diagnostics.ambiguous_preference);
+            assert!(
+                diagnostics
+                    .witness()
+                    .unwrap()
+                    .violations()
+                    .iter()
+                    .any(|v| matches!(
+                        v,
+                        crate::program_diagnostics::ProgramDiagnosticV1::HardConstraint {
+                            constraint_id: 95,
+                            ..
+                        }
+                    ))
+            );
+        }
     }
 }

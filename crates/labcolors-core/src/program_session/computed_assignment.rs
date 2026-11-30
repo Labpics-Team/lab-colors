@@ -1088,18 +1088,20 @@ impl ComputedComponentV1 {
         bindings: &mut AdmittedAppearanceBindings,
         ranks: &[usize],
     ) -> Result<(), BindingError> {
+        debug_assert!(ranks.is_empty() || ranks.len() == self.choices.len());
         for (i, input) in self.choices.iter().enumerate() {
-            let rank = ranks.get(i).copied().unwrap_or(0);
+            let rank = if ranks.is_empty() { 0 } else { ranks[i] };
             bindings.set_opacity(input.id, input.choice_at(rank))?;
         }
         Ok(())
     }
 
     fn matches_choice(&self, bindings: &AdmittedAppearanceBindings, ranks: &[usize]) -> bool {
-        self.choices.iter().enumerate().all(|(i, input)| {
-            let rank = ranks.get(i).copied().unwrap_or(0);
-            bindings.opacity_bits(input.id) == Some(input.choice_at(rank).bits())
-        })
+        (ranks.is_empty() || ranks.len() == self.choices.len())
+            && self.choices.iter().enumerate().all(|(i, input)| {
+                let rank = if ranks.is_empty() { 0 } else { ranks[i] };
+                bindings.opacity_bits(input.id) == Some(input.choice_at(rank).bits())
+            })
     }
     fn point_representative(&self, local: usize) -> usize {
         self.point_equivalence

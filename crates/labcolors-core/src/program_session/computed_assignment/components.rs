@@ -1,5 +1,5 @@
-//! РќРµР·Р°РІРёСЃРёРјС‹Рµ Р·Р°РґР°С‡Рё РїРѕР»СѓС‡Р°СЋС‚ СЃРѕР±СЃС‚РІРµРЅРЅС‹Р№ РїРѕРёСЃРє, РЅРѕ РїСѓР±Р»РёРєСѓСЋС‚СЃСЏ РѕРґРЅРёРј РєР°РґСЂРѕРј.
-//! РћР±С‰РёР№ РЅРµРёР·РјРµРЅСЏРµРјС‹Р№ С„РѕРЅ РЅРµ СЃРѕР·РґР°С‘С‚ СЃРІСЏР·СЊ РјРµР¶РґСѓ РІС‹С‡РёСЃР»СЏРµРјС‹РјРё С†РІРµС‚Р°РјРё.
+//! Независимые задачи получают собственный поиск, но публикуются одним кадром.
+//! Общий неизменяемый фон не создаёт связь между вычисляемыми цветами.
 
 use super::*;
 use crate::program_wire::ProgramReferenceSelectionV1;
@@ -502,6 +502,12 @@ pub(in crate::program_session) struct ComponentPartitionV1 {
     visible: VisibleDependenciesV1,
 }
 
+impl ComponentPartitionV1 {
+    pub(in crate::program_session) fn has_joint_opacities(&self) -> bool {
+        self.groups.iter().any(|group| group.choices.len() > 1)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvaluatorSetV1>(
     selection: &mut ComputedSelectionV1,
@@ -900,6 +906,7 @@ fn point_backdrop_order(
 pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluatorSetV1>(
     selection: &mut ComputedSelectionV1,
     partition: ComponentPartitionV1,
+    topology: Option<&identity::ProgramIdentityGraphV1>,
     program: &Program<E>,
     graph: &CompiledAppearanceGraph,
     constraints: &[CompiledPointConstraint<ProgramConstraintInvocationOf<E>>],
@@ -907,24 +914,35 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     scratch: &mut ProgramDependencyScratchV1,
 ) -> Result<(), ProgramCompileError> {
     let ComponentPartitionV1 {
-        groups,
+        mut groups,
         factors,
         mut report_only_factors,
         report_choices,
         fixed,
         mut visible,
     } = partition;
+    // RGB target order already binds the declared objectives. The remaining
+    // fixed-RGB groups cost exactly one physical probe per opacity tuple.
+    // Schedule their smallest decidable domain first, once at compile time.
+    let rgb = groups.partition_point(|group| !group.targets.is_empty());
+    let fixed_rgb = &mut groups[rgb..];
+    if fixed_rgb.len() > 1 {
+        fixed_rgb.sort_by_cached_key(|group| {
+            group.choices.iter().fold(1u64, |size, port| {
+                let OpacitySourceV1::Selected(domain) = &port.source else {
+                    unreachable!("compiled opacity domain")
+                };
+                size.saturating_mul(1 + domain.len() as u64)
+                    .min(selection.budget)
+            })
+        });
+    }
     let mut components = Vec::new();
     components
         .try_reserve_exact(groups.len())
         .map_err(|_| ProgramCompileError::ResourceExhausted)?;
     let mut required_inputs = false_slots(visible.input_seen.len())?;
     let mut physical = AppearanceConeCompilerV1::new(graph).map_err(map_binding_compile_error)?;
-    let classes = if groups.iter().any(|g| g.choices.len() > 1) {
-        identity::opacity_classes(program)?
-    } else {
-        Vec::new()
-    };
     for ComponentGroupV1 {
         mut choices,
         targets,
@@ -934,6 +952,13 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     {
         let mut choice_classes = Vec::new();
         if choices.len() > 1 {
+            let classes = topology
+                .ok_or(ProgramCompileError::InternalInvariant)?
+                .opacity_classes(
+                    &choices,
+                    targets.iter().map(|&i| (i, selection.targets[i].id)),
+                    constraint_indices.iter().map(|&i| (i, constraints[i].id)),
+                )?;
             let class = |port: &OpacityInput| {
                 let slot = classes
                     .binary_search_by_key(&port.id, |entry| entry.0)
@@ -949,8 +974,6 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                     choice_classes.push(i + 1);
                 }
             }
-        } else if !choices.is_empty() {
-            choice_classes.push(1);
         }
         visible.clear_inputs();
         for &target in &targets {
@@ -2020,7 +2043,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
         .materials()
         .map(AsRef::as_ref)
         .unwrap_or_default();
-    let mut ambiguous = false;
+    let mut stopped = None;
     for (index, component) in selection.components.iter().enumerate() {
         let mut local_observation =
             contextual::LocalObservationV1::prepare::<E>(component, scenarios)?;
@@ -2176,14 +2199,9 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                     },
                 )?;
                 if let Some(ranks) = &chosen_ranks {
-                    bind_ranks(
-                        ranks,
-                        component,
-                        selection,
-                        runtime,
-                        epoch,
-                        &mut paints.exposed,
-                    )?;
+                    component
+                        .bind_choice(runtime.bindings, ranks)
+                        .map_err(map_program_execution_binding_error)?;
                 }
             }
             result
@@ -2191,16 +2209,19 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
         merge_evidence(&mut evidence, selected.evidence)
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
         let Some(local) = selected.values else {
-            if selected.evidence.completion == CompletionV1::AmbiguousPreference {
-                // An independent component can still prove the complete scene impossible.
-                ambiguous = true;
+            // An independent component can still prove this whole observation
+            // impossible. A work limit prevents claiming global ambiguity.
+            if selected.evidence.completion != CompletionV1::Complete {
+                if stopped.is_none()
+                    || selected.evidence.completion == CompletionV1::BudgetExhausted
+                {
+                    stopped = Some(selected.evidence.completion);
+                }
                 continue;
             }
-            if selected.evidence.completion == CompletionV1::Complete {
-                // One impossible factor makes the full product impossible.
-                evidence.completion = CompletionV1::Complete;
-                evidence.open_regions = 0;
-            }
+            // One impossible factor makes the full product impossible.
+            evidence.completion = CompletionV1::Complete;
+            evidence.open_regions = 0;
             return Ok((
                 SearchResultV1 {
                     reference_selections: None,
@@ -2242,8 +2263,8 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             reports: report_start..reference_selections.len(),
         });
     }
-    if ambiguous {
-        evidence.completion = CompletionV1::AmbiguousPreference;
+    if let Some(completion) = stopped {
+        evidence.completion = completion;
         return Ok((
             SearchResultV1 {
                 reference_selections: None,
