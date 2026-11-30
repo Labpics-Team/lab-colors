@@ -1,5 +1,5 @@
 // Diagnostic benchmark for an installed package and the equivalent portable V3 declaration.
-// node --expose-gc packages/colors/bench/material-field.mjs <package-directory> field|explicit
+// node --expose-gc packages/colors/bench/material-field.mjs <package-directory> field|explicit [--cold]
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 
 const root = resolve(process.argv[2] ?? "packages/colors");
 const variant = process.argv[3] ?? "field";
+const updates = process.argv[4] === "--cold" ? 0 : 32;
 assert.ok(variant === "field" || variant === "explicit");
 assert.equal(typeof global.gc, "function", "run with --expose-gc");
 const {default: init, colors} = await import(pathToFileURL(resolve(root, "index.js")));
@@ -18,7 +19,8 @@ function footprint() {
   return {jsHeap: process.memoryUsage().heapUsed, wasmMemory: memory.buffer.byteLength};
 }
 function stamp(frame, start) {
-  return {ms: performance.now()-start, state: frame.state, optimality: frame.optimality, reason: frame.reason};
+  return {ms: performance.now()-start, state: frame.state, optimality: frame.optimality, reason: frame.reason,
+    stroke: frame.values?.stroke?.rgb};
 }
 const initialMemory = footprint();
 const start = performance.now();
@@ -51,7 +53,7 @@ try {
   assert.deepEqual(cold.values.stroke.rgb, [121,166,185]);
   const readyMemory = footprint();
   const local = [], fresh = [], repeated = [], first = [];
-  for (let i=0; i<32; i++) {
+  for (let i=0; i<updates; i++) {
     footer = i%2 === 0 ? "#cccccc" : "#eeeeee";
     let now = performance.now();
     local.push(stamp(p.resolve({matte,footer}), now));
@@ -66,9 +68,12 @@ try {
     repeated.push(stamp(p.resolve({matte,footer}), now));
   }
   for (const frame of [...local,...fresh,...repeated]) assert.equal(frame.state,"ready");
-  console.log(JSON.stringify({variant, node:process.version, wireBytes:c.encode({stroke,island},options).bytes.length,
+  const finalMemory = footprint();
+  const graphBytes = c.encode({stroke,island}).bytes.length;
+  const portableBytes = c.encode({stroke,island}, options).bytes.length;
+  console.log(JSON.stringify({variant, node:process.version, graphBytes, portableBytes,
     compileMs:compiled-start, firstReadyMs:ready-start, firstResolveMs:ready-compiled,
-    initialMemory, readyMemory, finalMemory:footprint(), local, fresh, repeated, first}));
+    initialMemory, readyMemory, finalMemory, local, fresh, repeated, first}));
 } finally {
   p.dispose();
 }
