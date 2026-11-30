@@ -776,10 +776,10 @@ fn point_backdrop_order(
         // admissible neighbor. Restricted sources or coupled conditions can
         // need a coordinated move away from that hint: keep their sweep starts.
         if !component.point_constraints().is_empty()
-            || !component.targets.iter().all(|&index| {
-                let target = &selection.targets[index];
-                target.backdrop_curve().is_some() && target.admits_full_gray_axis()
-            })
+            || !component
+                .targets
+                .iter()
+                .all(|&index| selection.targets[index].has_unrestricted_gray_tone())
         {
             return Ok(None);
         }

@@ -609,13 +609,20 @@ impl CompiledComputedTargetV1 {
         squared_distance(visible_lab, self.anchor_lab) <= limit * limit
     }
 
-    fn admits_full_gray_axis(&self) -> bool {
-        if !self.opaque
-            || self.search_domain()
-                != (AssignmentDomainV1::Gray {
+    /// Every preferred tone and every available source follow the same gray
+    /// axis. A chromatic anchor keeps its a,b preference even when the author
+    /// restricts its actual source colors to gray.
+    fn has_unrestricted_gray_tone(&self) -> bool {
+        if self.backdrop_curve().is_none()
+            || !self.opaque
+            || !self.effective_anchor().is_achromatic()
+            || !matches!(
+                self.search_domain(),
+                AssignmentDomainV1::Gray {
                     lower: 0,
-                    upper: 255,
-                })
+                    upper: 255
+                }
+            )
         {
             return false;
         }
