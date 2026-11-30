@@ -12,6 +12,47 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testLightnessOrderUsesVisibleApplicationsOnTheirOwnSurfaces() throws {
+        func gray(_ code: UInt8) -> ProgramRgb8 { ProgramRgb8(red: code, green: code, blue: code) }
+        for allowTies in [false, true] {
+            let c = colors()
+            let clear = try c.fixed(name: "clear", anchor: gray(0))
+            let uses = try ["low", "middle", "high"].map { name in
+                try clear.on(surface: c.surface(name: name), opacity: 0)
+            }
+            if allowTies {
+                try c.orderByLightness(uses, allowTies: true)
+            } else {
+                try c.orderByLightness(uses)
+            }
+            let program = try c.compile(outputs: [uses[0]])
+            let ordered = try program.resolve(surfaces: ["low": gray(0), "middle": gray(128), "high": gray(255)])
+            let cells = try XCTUnwrap(ordered.snapshot().assessmentReport()).cells
+            var endpoints = [[UInt8]]()
+            for cell in cells {
+                if case let .visibleLightnessOrder(verdict, darker, lighter, delta, lower, upper, ties) = cell.assessment {
+                    XCTAssertEqual(verdict, .pass)
+                    XCTAssertEqual(ties, allowTies)
+                    XCTAssertGreaterThan(delta, 0)
+                    XCTAssertEqual(lower, delta)
+                    XCTAssertEqual(upper, delta)
+                    endpoints.append([darker.red, lighter.red])
+                }
+            }
+            XCTAssertEqual(endpoints, [[0, 128], [128, 255]])
+            let tied = try program.resolve(surfaces: ["low": gray(0), "middle": gray(128), "high": gray(128)])
+            XCTAssertEqual(tied.state(), allowTies ? "ready" : "unsatisfied")
+            if !allowTies {
+                let issues = try tied.violations(application: uses[1])
+                XCTAssertEqual(issues.count, 1)
+                let issue = try XCTUnwrap(issues.first)
+                XCTAssertEqual(issue.requirement, .lightnessOrder)
+                XCTAssertEqual(issue.participants.map { $0.backdrop }, [["middle"], ["high"]])
+                XCTAssertTrue(try tied.violations(application: uses[0]).isEmpty)
+            }
+        }
+    }
+
     func testReferencePairSeparationReportsTheRequiredDistance() throws {
         let white = ProgramRgb8(red: 255, green: 255, blue: 255)
         let black = ProgramRgb8(red: 0, green: 0, blue: 0)

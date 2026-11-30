@@ -295,6 +295,15 @@ pub enum ProgramConstraintAssessment {
         minimum: f64,
         maximum: f64,
     },
+    VisibleLightnessOrder {
+        verdict: ProgramAssessmentVerdict,
+        darker: ProgramRgb8,
+        lighter: ProgramRgb8,
+        delta: f64,
+        delta_lower: f64,
+        delta_upper: f64,
+        allow_ties: bool,
+    },
 }
 
 impl From<core::ProgramConstraintAssessmentV1> for ProgramConstraintAssessment {
@@ -312,6 +321,22 @@ impl From<core::ProgramConstraintAssessmentV1> for ProgramConstraintAssessment {
                 rejected_blue_lower: rejected_blue_interval[0],
                 rejected_blue_upper: rejected_blue_interval[1],
             },
+            C::VisibleLightnessOrder {
+                verdict,
+                measurement,
+            } => {
+                let [darker, lighter] = measurement.colors();
+                let [delta_lower, delta_upper] = measurement.delta_bounds();
+                Self::VisibleLightnessOrder {
+                    verdict: verdict.into(),
+                    darker: darker.into(),
+                    lighter: lighter.into(),
+                    delta: measurement.delta(),
+                    delta_lower,
+                    delta_upper,
+                    allow_ties: measurement.allow_ties(),
+                }
+            }
             C::VisiblePairSeparation {
                 verdict,
                 measurement,
