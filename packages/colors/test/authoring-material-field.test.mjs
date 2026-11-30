@@ -140,3 +140,35 @@ test("a varying adaptive visible target cannot inherit the objective of a single
   const options = {materialField: {kind: "unorm8", coordinate: "s", opacities: {a:"direct"}}};
   assert.throws(() => c.encode({text},options),check("color_unsupported_context"));
 });
+
+test("runtime rows fit a graph whose portable occurrences exceed the V3 section limit", async () => {
+  const c = colors();
+  const matte = c.surface("matte");
+  const wash = c.fixed("wash", "#ffffff").on(matte, {opacity: c.opacity("fade", 0)});
+  const ink = c.fixed("ink", "#1e3344");
+  const entries = Object.fromEntries(Array.from({length: 17}, (_, i) =>
+    ["ink" + i, ink.on(wash, {separation: [0, 2]})]));
+  const options = {materialField: {kind: "unorm8", coordinate: "matte", opacities: {fade: "direct"}}};
+  assert.throws(() => c.encode(entries, options), {code: "PROGRAM_WIRE_TOO_MANY_ENTRIES"});
+  const program = await c.compile(entries, options);
+  try {
+    assert.deepEqual(program.inputs, ["matte"]);
+    const frame = program.resolve({matte: "#123456"});
+    assert.equal(frame.state, "ready");
+    assert.equal(Object.keys(frame.values).length, 17);
+    assert.deepEqual(frame.values.ink16.rgb, [30, 51, 68]);
+  } finally { program.dispose(); }
+});
+
+test("an authored reference with a fixed transition still resolves through portable physical occurrences", async () => {
+  const c = colors({reference: {matte: "#101010"}});
+  const base = c.fixed("base", "#e0e0e0").on(c.surface("matte"), {opacity: c.opacity("a", 0)});
+  const stroke = c.fixed("stroke", "#778899").on(base, {separation: [0, 2]});
+  const program = await c.compile({stroke}, {materialField: {kind: "unorm8", coordinate: "k", opacities: {a: "direct"}}});
+  try {
+    const frame = program.resolve({matte: "#101010"});
+    assert.equal(frame.state, "ready");
+    assert.deepEqual(frame.values.stroke.rgb, [119, 136, 153]);
+    assert.equal(frame.materialField.stateCount, 256);
+  } finally { program.dispose(); }
+});

@@ -397,7 +397,7 @@ export function colors(options = {}) {
     },
     encode(outputs, compileOptions) {
       const { entries, options } = declaration(outputs, "encode", compileOptions);
-      const graph = lowerColorSystem(entries, options);
+      const graph = lowerColorSystem(entries, { ...options, portableMaterialField: true });
       return Object.freeze({
         bytes: graph.wire,
         ...(options.materialField ? {materialField: options.materialField,

@@ -16,10 +16,18 @@ export function colorProgramSource(program) {
 }
 
 export async function compileColorSystem(entries, options) {
-  const graph = lowerColorSystem(entries, options);
+  let graph = lowerColorSystem(entries, options);
   await init();
   // Compilation validates Core once. The first independent owner consumes this session.
-  let reserved = compileColorProgram(graph.wire, 1), headless;
+  const instantiate = () => compileColorProgram(graph.wire, 1, graph.materialBindings);
+  let reserved, headless;
+  try {
+    reserved = instantiate();
+  } catch (error) {
+    if (!graph.materialBindings || error?.code !== "program_unsupported_material_field") throw error;
+    graph = lowerColorSystem(entries, { ...options, portableMaterialField: true });
+    reserved = instantiate();
+  }
   let disposed = false, busy = false, revision = 0n;
   const ensureLive = () => {
     if (disposed) authoringError("program", "program is disposed", "color_disposed");
@@ -32,7 +40,7 @@ export async function compileColorSystem(entries, options) {
         reserved = undefined;
         return runtime;
       }
-      return compileColorProgram(graph.wire, 1);
+      return instantiate();
     } });
   const program = Object.freeze({
     inputs: graph.inputNames,

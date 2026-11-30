@@ -6,7 +6,7 @@ import {
   WCAG22_SC1411_GRAPHICAL_OBJECT_V1,
 } from "./program-wire/abi-v3.js";
 import { authoringError } from "./authoring.js";
-import { expandMaterialField } from "./authoring-material-field.js";
+import { analyzeMaterialField, expandMaterialField } from "./authoring-material-field.js";
 
 const criteria = Object.freeze({
   "wcag22-text": WCAG22_SC143_TEXT_DEFAULT_V1,
@@ -45,8 +45,10 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   const declaredOrder = (a, b) => a.ordinal - b.ordinal;
   let declaredNodes = [...reachable].sort(declaredOrder);
   let relations = [...reachableRelations].sort(declaredOrder);
-  if (options.materialField) {
-    ({nodes: declaredNodes, relations, entries} = expandMaterialField(declaredNodes, relations, entries, options.materialField, options));
+  const field = options.materialField && analyzeMaterialField(declaredNodes, relations, entries, options.materialField, options);
+  const compact = field && !options.portableMaterialField;
+  if (field && !compact) {
+    ({nodes: declaredNodes, relations, entries} = expandMaterialField(declaredNodes, relations, entries, field));
   }
 
   const nodes = new Map(), sources = new Map(), constraints = new Map(), targets = new Map(), occurrences = new Map();
@@ -173,13 +175,20 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     return [input.port, rgb];
   });
   // Even an all-fixed declaration gets one complete tuple check under V3.
-  const materialInputs = Object.freeze([...materials.values()].filter(material => material.choices === undefined));
+  const observed = [...materials.values()].filter(material => material.choices === undefined);
+  // Canonical observed port order. A scalar stays an ordinary input, even when
+  // its name matches the coordinate label.
+  const materialInputs = Object.freeze(compact ? observed.filter(({name}) => !field.directions.has(name)) : observed);
+  const materialBindings = compact ? Uint32Array.from(observed.flatMap(({port, name}) => {
+    const direction = field.directions.get(name);
+    return [port, direction === "direct" ? 1 : direction === "complement" ? 2 : 0];
+  })) : undefined;
   const selected = [...materials.values()].filter(material => material.choices !== undefined)
     .map(({ port, choices }) => [port, choices]);
   // A renderer trial supplies the selected tuple through the same actual-input
   // transport. Every port retains its original reference for derived conditions.
   const trial = rasterProposal?.kind === "try-opacity";
-  const ports = (trial ? [...materials.values()] : materialInputs).map(input => input.port);
+  const ports = (trial ? [...materials.values()] : observed).map(input => input.port);
   const choices = trial ? [] : selected;
   if (reference === undefined) builder.compose(adaptive, { opacities: ports, selectedOpacities: choices });
   else builder.composeReference(adaptive, reference, ports, choices);
@@ -207,7 +216,8 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   for (const { name, node } of outputs) outputNames.get(node).push(name);
   for (const names of namesByUse.values()) Object.freeze(names);
   return {
-    wire: builder.finish(), materialField: options.materialField,
+    wire: builder.finish(), materialField: options.materialField, materialBindings,
+    varyingUses: compact ? field.varying : undefined,
     inputs: Object.freeze(inputs.map(Object.freeze)),
     materials: materialInputs,
     inputNames: Object.freeze([...inputs, ...materialInputs].map(input => input.name)),

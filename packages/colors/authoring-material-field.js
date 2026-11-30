@@ -1,11 +1,8 @@
 import { authoringError } from "./authoring.js";
 import { MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_TOO_MANY_ENTRIES, ProgramWireError } from "./program-wire/encoding.js";
 
-/** Lower a single physical byte coordinate into ordinary, portable V3 occurrences.
- * Only the uses whose source-over changes acquire more than one occurrence.
- * RGB selection stays shared and every hard requirement stays in the Core graph.
- */
-export function expandMaterialField(nodes, relations, entries, field, options) {
+/** Identify the affected uses once for validation, diagnostics and portable V3. */
+export function analyzeMaterialField(nodes, relations, entries, field, options) {
   const directions = new Map(Object.entries(field.opacities));
   const touchedPorts = new Set();
   const varying = new Set();
@@ -41,6 +38,11 @@ export function expandMaterialField(nodes, relations, entries, field, options) {
       authoringError("materialField", "a changing relation derived from the reference needs a per-state reference", "color_unsupported_context");
     }
   }
+  return {directions, direct, varying, changingRelations};
+}
+
+/** Older runtimes consume the same shared pigments through row-specific occurrences. */
+export function expandMaterialField(nodes, relations, entries, {direct, varying, changingRelations}) {
   const occurrenceCount = nodes.reduce((total, node) => total + Number(node.kind === "use"), 0) + 255 * varying.size;
   if (occurrenceCount > MAX_SECTION_ENTRIES_V1 || relations.length + 255 * changingRelations.size > MAX_SECTION_ENTRIES_V1) {
     throw new ProgramWireError(PROGRAM_WIRE_TOO_MANY_ENTRIES, "material states exceed the V3 section capacity");

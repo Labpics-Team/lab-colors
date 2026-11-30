@@ -947,6 +947,13 @@ fn to_program_js_error(
         E::Compile => 1,
         E::FamilyArtifactsRequired => 2,
         E::Instantiate => 3,
+        E::UnsupportedMaterialField => {
+            return program_error(
+                "The program requires an appearance or scalar output that varies over the material field",
+                "program_unsupported_material_field",
+                operation.key(),
+            ).into();
+        }
         E::FieldCorrelationRequired => {
             return program_error(
                 "The declared gradients require a joint spatial observation",
@@ -1160,6 +1167,7 @@ pub fn decode_certificate_envelope(bytes: &[u8]) -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 pub struct ProgramRuntime {
     inner: labcolors_core::program_wire::ProgramSessionV1,
+    material_field: Option<Vec<(u32, core_wire::ProgramMaterialValueV1)>>,
 }
 
 /// Owned snapshot одного Program update.
@@ -1345,7 +1353,7 @@ impl ProgramSnapshot {
 }
 
 pub fn compile_color_program(bytes: &[u8], stream_id: JsValue) -> Result<ProgramRuntime, JsValue> {
-    compile_runtime(stream_id, || core_wire::compile_color_program(bytes))
+    compile_runtime(stream_id, None, || core_wire::compile_color_program(bytes))
 }
 
 // wasm-bindgen owns the transferred buffer. Rust callers above can borrow one.
@@ -1356,8 +1364,11 @@ mod color_program_ingress {
     pub fn compile_color_program(
         bytes: Vec<u8>,
         #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
+        material_bindings: Option<Vec<u32>>,
     ) -> Result<ProgramRuntime, JsValue> {
-        compile_runtime(stream_id, || core_wire::compile_color_program_owned(bytes))
+        compile_runtime(stream_id, material_bindings, || {
+            core_wire::compile_color_program_owned(bytes)
+        })
     }
 }
 
@@ -1367,20 +1378,111 @@ pub fn compile_program_wire(
     bytes: &[u8],
     #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
 ) -> Result<ProgramRuntime, JsValue> {
-    compile_runtime(stream_id, || core_wire::compile_program_wire(bytes))
+    compile_runtime(stream_id, None, || core_wire::compile_program_wire(bytes))
 }
 
 fn compile_runtime(
     stream_id: JsValue,
+    bindings: Option<Vec<u32>>,
     compile: impl FnOnce() -> Result<core_wire::CompiledProgramV1, core_wire::ProgramRuntimeErrorV1>,
 ) -> Result<ProgramRuntime, JsValue> {
     use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
     let stream_id = checked_u32(stream_id)
         .ok_or_else(|| to_program_js_error(E::Instantiate, ProgramOperation::CompileProgramWire))?;
-    compile()
-        .and_then(|program| program.instantiate(stream_id))
-        .map(|inner| ProgramRuntime { inner })
-        .map_err(|e| to_program_js_error(e, ProgramOperation::CompileProgramWire))
+    let error = |e| to_program_js_error(e, ProgramOperation::CompileProgramWire);
+    let program = compile().map_err(error)?;
+    let material_field = bindings
+        .map(|values| material_field_bindings(&program, &values))
+        .transpose()
+        .map_err(error)?;
+    Ok(ProgramRuntime {
+        inner: program.instantiate(stream_id).map_err(error)?,
+        material_field,
+    })
+}
+
+// Private authoring ingress: the scalar ports remain ordinary update inputs,
+// the two byte directions are bound for the lifetime of this graph.
+fn material_field_bindings(
+    program: &core_wire::CompiledProgramV1,
+    bindings: &[u32],
+) -> Result<Vec<(u32, core_wire::ProgramMaterialValueV1)>, core_wire::ProgramRuntimeErrorV1> {
+    use core_wire::{
+        ProgramByteOpacityV1 as Byte, ProgramMaterialValueV1 as Value, ProgramRuntimeErrorV1 as E,
+    };
+    let mut pairs = bindings.chunks_exact(2);
+    if !pairs.remainder().is_empty() {
+        return Err(E::Instantiate);
+    }
+    let mut ports = Vec::new();
+    let mut varying = Vec::new();
+    ports
+        .try_reserve_exact(pairs.len())
+        .map_err(|_| E::ResourceExhausted)?;
+    varying
+        .try_reserve_exact(pairs.len())
+        .map_err(|_| E::ResourceExhausted)?;
+    for pair in &mut pairs {
+        let value = match pair[1] {
+            0 => Value::Constant(0.0),
+            1 => Value::Byte(Byte::Direct),
+            2 => Value::Byte(Byte::Complement),
+            _ => return Err(E::Instantiate),
+        };
+        if matches!(value, Value::Byte(_)) {
+            varying.push(pair[0]);
+        }
+        ports.push((pair[0], value));
+    }
+    if !program.supports_byte_material_field(&varying) {
+        return Err(E::UnsupportedMaterialField);
+    }
+    Ok(ports)
+}
+
+impl ProgramRuntime {
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_points(
+        &mut self,
+        revision: JsValue,
+        scenario_ids: &[u32],
+        surfaces: &[u8],
+        surface_count: JsValue,
+        opacities: Option<Vec<f64>>,
+        priority: Option<String>,
+        operation: ProgramOperation,
+    ) -> Result<core_wire::PreparedProgramUpdateV1<'_>, JsValue> {
+        use core_wire::{ProgramMaterialValueV1 as Value, ProgramRuntimeErrorV1 as E};
+        let error = |e| to_program_js_error(e, operation);
+        let revision = u64::try_from(revision).map_err(|_| error(E::Update))?;
+        let count = checked_u32(surface_count).ok_or_else(|| error(E::Update))? as usize;
+        let observation = core_wire::ProgramObservationV1::from_rgb8(scenario_ids, surfaces, count)
+            .map_err(|_| error(E::Update))?;
+        let values = material_inputs(opacities, operation)?;
+        let goal = resolution_goal(priority.as_deref(), operation)?;
+        if let Some(ports) = &mut self.material_field {
+            let mut scalars = values.iter();
+            for (port, value) in ports.iter_mut() {
+                if let Value::Constant(alpha) = value {
+                    let &(id, next) = scalars.next().ok_or_else(|| error(E::Update))?;
+                    if id != *port {
+                        return Err(error(E::Update));
+                    }
+                    *alpha = next;
+                }
+            }
+            if scalars.next().is_some() {
+                return Err(error(E::Update));
+            }
+            self.inner
+                .prepare_byte_material_field(revision, observation, ports, goal)
+                .map_err(error)
+        } else {
+            self.inner
+                .prepare_observed_view_with_goal(revision, observation, &values, goal)
+                .map_err(error)
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -1653,29 +1755,17 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
         priority: Option<String>,
     ) -> Result<ProgramSnapshot, JsValue> {
-        use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
-        let operation = ProgramOperation::UpdateObserved;
-        let revision = u64::try_from(revision)
-            .map_err(|_| to_program_js_error(E::Update, ProgramOperation::UpdateObserved))?;
-        let surface_count = checked_u32(surface_count)
-            .ok_or_else(|| to_program_js_error(E::Update, ProgramOperation::UpdateObserved))?
-            as usize;
-        let observation = labcolors_core::program_wire::ProgramObservationV1::from_rgb8(
+        self.prepare_points(
+            revision,
             scenario_ids,
             surfaces,
             surface_count,
+            opacities,
+            priority,
+            ProgramOperation::UpdateObserved,
         )
-        .map_err(|_| to_program_js_error(E::Update, ProgramOperation::UpdateObserved))?;
-        self.inner
-            .prepare_observed_view_with_goal(
-                revision,
-                observation,
-                &material_inputs(opacities, operation)?,
-                resolution_goal(priority.as_deref(), operation)?,
-            )
-            .map(core_wire::PreparedProgramUpdateV1::commit)
-            .map(|inner| ProgramSnapshot { inner })
-            .map_err(|error| to_program_js_error(error, ProgramOperation::UpdateObserved))
+        .map(core_wire::PreparedProgramUpdateV1::commit)
+        .map(|inner| ProgramSnapshot { inner })
     }
 
     /// Готовит один owned-снимок, затем синхронно вызывает `accept(snapshot)`.
@@ -1698,28 +1788,16 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
         priority: Option<String>,
     ) -> Result<JsValue, JsValue> {
-        use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
         let operation = ProgramOperation::UpdateObservedWith;
-        let revision =
-            u64::try_from(revision).map_err(|_| to_program_js_error(E::Update, operation))?;
-        let surface_count = checked_u32(surface_count)
-            .ok_or_else(|| to_program_js_error(E::Update, operation))?
-            as usize;
-        let observation = labcolors_core::program_wire::ProgramObservationV1::from_rgb8(
+        let prepared = self.prepare_points(
+            revision,
             scenario_ids,
             surfaces,
             surface_count,
-        )
-        .map_err(|_| to_program_js_error(E::Update, operation))?;
-        let prepared = self
-            .inner
-            .prepare_observed_view_with_goal(
-                revision,
-                observation,
-                &material_inputs(opacities, operation)?,
-                resolution_goal(priority.as_deref(), operation)?,
-            )
-            .map_err(|error| to_program_js_error(error, operation))?;
+            opacities,
+            priority,
+            operation,
+        )?;
         accept_program_update(prepared, accept, operation)
     }
 
@@ -2700,11 +2778,9 @@ mod browser_tests {
     fn rejected_surface_matrix_does_not_poison_the_next_atomic_update() {
         let mut runtime =
             compile_program_wire(&reference_wire(), 7.into()).expect("canonical wire");
-        assert!(
-            runtime
-                .update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None, None)
-                .is_err()
-        );
+        assert!(runtime
+            .update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None, None)
+            .is_err());
 
         let snapshot = runtime
             .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into(), None, None)
