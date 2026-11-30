@@ -38,6 +38,9 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   const encoded = c.encode({ fill, label, pane });
   const outputName: "fill" | "label" | "pane" = encoded.outputs[0].name;
   void outputName;
+  program.resolve({ canvas: "#e6ddd0" }, { priority: "first-frame" });
+  // @ts-expect-error first-frame accepts point observations only.
+  program.resolve({ canvas: { kind: "affine-srgb8", from: "#000000", to: "#ffffff" } }, { priority: "first-frame" });
   const frame = program.resolve({ canvas: "#e6ddd0" });
   if (frame.state === "ready") {
     const solid: number = frame.context.canvas[0];

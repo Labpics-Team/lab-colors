@@ -1647,10 +1647,11 @@ impl ProgramRuntime {
         scenario_ids: &[u32],
         surfaces: &[u8],
         #[wasm_bindgen(unchecked_param_type = "number")] surface_count: JsValue,
-        opacities: Option<Vec<f64>>,
-        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")] priority: Option<
-            String,
+        #[wasm_bindgen(unchecked_optional_param_type = "Float64Array | null")] opacities: Option<
+            Vec<f64>,
         >,
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
+        priority: Option<String>,
     ) -> Result<ProgramSnapshot, JsValue> {
         use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
         let operation = ProgramOperation::UpdateObserved;
@@ -1690,10 +1691,11 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_param_type = "number")] surface_count: JsValue,
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
-        opacities: Option<Vec<f64>>,
-        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")] priority: Option<
-            String,
+        #[wasm_bindgen(unchecked_optional_param_type = "Float64Array | null")] opacities: Option<
+            Vec<f64>,
         >,
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
+        priority: Option<String>,
     ) -> Result<JsValue, JsValue> {
         use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
         let operation = ProgramOperation::UpdateObservedWith;
