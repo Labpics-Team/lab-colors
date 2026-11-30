@@ -541,6 +541,24 @@ private fun verifyJointOpacityChoices() {
     }
 }
 
+private fun verifyDistinctMaterialRanks() {
+    colors().use { c ->
+        val base = c.surface("backdrop")
+        val cyan = c.fixed("cyan", ProgramRgb8(0u, 65u, 88u)).on(base, c.opacity(0.12, listOf(0.4, 0.85, 1.0)))
+        val rose = c.fixed("rose", ProgramRgb8(89u, 16u, 82u)).on(base, c.opacity(0.15, listOf(0.5, 0.91)))
+        val yellow = c.fixed("yellow", ProgramRgb8(255u, 217u, 64u)).on(cyan.surface(), c.opacity(0.09, listOf(0.6, 0.8, 1.0)))
+        c.separate(cyan, rose, minimum = 0.07, maximum = 0.4)
+        c.separate(rose, yellow, minimum = 0.13, maximum = 0.53)
+        c.compile(listOf(cyan, rose, yellow)).use { program ->
+            val context = mapOf("backdrop" to ProgramRgb8(255u, 255u, 255u))
+            program.resolve(context, priority = ColorResolutionPriority.FIRST_FRAME).close()
+            program.resolve(context).use { quality ->
+                check(quality.reason() == "ambiguous-preference" && quality.paint(yellow) == null)
+            }
+        }
+    }
+}
+
 private fun verifyFirstFrameRefinement() {
     fun rgb(red: Int, green: Int, blue: Int) = ProgramRgb8(red.toUByte(), green.toUByte(), blue.toUByte())
     val anchor = rgb(128, 0, 38)
@@ -698,6 +716,7 @@ private fun verifyUnavailableColorApplication() {
 
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     verifyJointOpacityChoices()
+    verifyDistinctMaterialRanks()
     verifyFirstFrameRefinement()
     verifyReferenceTone()
     verifyRoleLightnessBounds()

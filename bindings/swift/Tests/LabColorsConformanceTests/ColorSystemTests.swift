@@ -73,6 +73,24 @@ final class ColorSystemTests: XCTestCase {
         XCTAssertEqual(try program.resolve(surfaces: ["paper": gray(102)]).state(), "ready")
     }
 
+    func testDistinctMaterialRolesWithIncomparableRanksHaveNoQualityPaint() throws {
+        let c = colors(), base = try c.surface(name: "backdrop")
+        let cyan = try c.fixed(name: "cyan", anchor: .init(red: 0, green: 65, blue: 88))
+            .on(surface: base, opacity: c.opacity(preferred: 0.12, alternatives: [0.4, 0.85, 1]))
+        let rose = try c.fixed(name: "rose", anchor: .init(red: 89, green: 16, blue: 82))
+            .on(surface: base, opacity: c.opacity(preferred: 0.15, alternatives: [0.5, 0.91]))
+        let yellow = try c.fixed(name: "yellow", anchor: .init(red: 255, green: 217, blue: 64))
+            .on(surface: cyan.surface(), opacity: c.opacity(preferred: 0.09, alternatives: [0.6, 0.8, 1]))
+        try c.separate(left: cyan, right: rose, minimum: 0.07, maximum: 0.4)
+        try c.separate(left: rose, right: yellow, minimum: 0.13, maximum: 0.53)
+        let program = try c.compile(outputs: [cyan, rose, yellow])
+        let context = ["backdrop": ProgramRgb8(red: 255, green: 255, blue: 255)]
+        _ = try program.resolve(surfaces: context, priority: .firstFrame)
+        let quality = try program.resolve(surfaces: context)
+        XCTAssertEqual(quality.reason(), "ambiguous-preference")
+        XCTAssertNil(try quality.paint(application: yellow))
+    }
+
     func testFirstFrameAndRefinementShareTheProgramAndObservedOpacity() throws {
         let anchor = ProgramRgb8(red: 128, green: 0, blue: 38)
         let c = colors(reference: ["map": ProgramRgb8(red: 255, green: 255, blue: 255)])

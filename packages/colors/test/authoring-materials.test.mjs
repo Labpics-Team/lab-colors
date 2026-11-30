@@ -62,6 +62,40 @@ test("two opacity domains distinguish a unique layered paint from interchangeabl
   }
 });
 
+test("exhausted material choices report incomparable preferred tuples across distinct roles", async () => {
+  const domains = [[0.12, 0.4, 0.85, 1], [0.15, 0.5, 0.91], [0.09, 0.6, 0.8, 1]];
+  const context = {backdrop: "#ffffff"};
+  async function compile(ranks) {
+    const c = colors(), base = c.surface("backdrop");
+    const alpha = domains.map(([preferred, ...alternatives], i) => ranks
+      ? domains[i][ranks[i]] : c.opacity({preferred, alternatives}));
+    const cyan = c.fixed("cyan", "#004158").on(base, {opacity: alpha[0]});
+    const rose = c.fixed("rose", "#591052").on(base, {opacity: alpha[1]});
+    const yellow = c.fixed("yellow", "#ffd940").on(cyan, {opacity: alpha[2]});
+    c.separate(cyan, rose, [0.07, 0.40]);
+    c.separate(rose, yellow, [0.13, 0.53]);
+    return c.compile({cyan, rose, yellow});
+  }
+  const feasible = [];
+  for (const i of domains[0].keys()) for (const j of domains[1].keys()) for (const k of domains[2].keys()) {
+    const ranks = [i, j, k], fixed = await compile(ranks);
+    try {
+      if (fixed.resolve(context).state === "ready") feasible.push(ranks);
+    } finally { fixed.dispose(); }
+  }
+  const preferred = feasible.filter(ranks => !feasible.some(peer => peer !== ranks && peer.every((n, i) => n <= ranks[i])));
+  assert.deepEqual(preferred, [[0, 1, 0], [1, 0, 3]]);
+  const program = await compile();
+  try {
+    program.resolve(context, {priority: "first-frame"});
+    const quality = program.resolve(context);
+    assert.equal(quality.state, "unresolved");
+    assert.equal(quality.reason, "ambiguous-preference");
+    assert.deepEqual(quality.diagnostics, [{kind: "ambiguous-preference"}]);
+    assert.equal("values" in quality, false);
+  } finally { program.dispose(); }
+});
+
 test("an explicit material override retains the shared source and exact authored fractions", async () => {
   const c = colors(), page = c.surface("page");
   const alternatives = [0.90123, 1];
