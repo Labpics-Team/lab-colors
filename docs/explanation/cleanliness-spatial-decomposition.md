@@ -192,6 +192,30 @@ runtime/API не меняется.
 
 ## Воспроизведение
 
+### Средняя светлота и чистота у Vos
+
+Для строки «Человеческая светлота» в столбце Pearson с clean достаточно
+открытой диссертации и Python 3.10+ с PyMuPDF. Скачайте [PDF из архива
+Университета Твенте][vos] в файл `vos.pdf` и запустите из корня проекта.
+
+```sh
+python -m pip install PyMuPDF
+python scripts/compare_vos_ratings.py vos.pdf
+```
+
+Скрипт проверяет SHA-256 и читает оценки из самого PDF. В таблице 6.3
+(печатная с. 155) для светло-зелёной перекраски указана чистота 5,10.
+По всем 11 строкам корреляция со светлотой составляет **0,910159**. На
+с. 154 автор указывает для той же перекраски 4,72. При замене только этого
+значения корреляция составляет **0,853469**.
+
+Каждый из 559 участников видел одну из 12 версий фотографии станции.
+Таблица содержит средние для 11 перекрасок, оценки контроля в ней отсутствуют.
+Единица сравнения здесь — вариант фотографии. Эти средние не позволяют
+оценить связь ответов отдельных людей или предсказать чистоту нового экрана.
+
+### Полное пространственное разложение
+
 Python 3 + NumPy, Pillow и PyMuPDF, история agents-config, исходные
 PDF Vos и You. Байты проверяются до использования. Результат —
 явно заданный новый JSON с хешами исторических входов, полными
@@ -204,7 +228,7 @@ python scripts/audit_cleanliness_spatial_decomposition.py ../agents-config vos.p
 
 [fang]: https://github.com/Labpics-Team/agents-config/blob/acbaba5e5506242d6455866071f62b2bbd44f1f0/plans/lab-colors/reference/cleanliness-candidate/fang-arrangement-isolation-20260912/README.md
 [choice]: https://github.com/Labpics-Team/lab-colors/pull/937
-[vos]: https://ris.utwente.nl/ws/portalfiles/portal/288150538/PhD_thesis_Martijn_Vos.pdf
+[vos]: https://ris.utwente.nl/ws/files/288150538/PhD_thesis_Martijn_Vos.pdf
 [you]: https://unist.dcollection.net/common/orgView/000001230505
 [koo]: https://doi.org/10.1002/col.21857
 [hk]: https://doi.org/10.1002/col.5080160608

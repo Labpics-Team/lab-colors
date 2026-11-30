@@ -13,7 +13,6 @@ import io
 import json
 import lzma
 from pathlib import Path
-import re
 import subprocess
 
 import numpy as np
@@ -24,13 +23,13 @@ from compare_cleanliness_shapes import (
     AMBIGUOUS_PAIR_PAINTS, GROUPS, PDF_SHA256, STUDY_SHAPES,
     direction, read_observations,
 )
+from compare_vos_ratings import PDF_SHA256 as VOS_PDF_SHA, open_vos_pdf, read_ratings
 
 ARCHIVE = "ecb95bbddaa7cafe8e74c8b31e4406b5e89bcd94"
 FANG = "acbaba5e5506242d6455866071f62b2bbd44f1f0"
 BASE = "plans/lab-colors/evidence/research/cleanliness/cleanliness-area-field-20261123/h6-resolution/"
 LEARNER = "plans/lab-colors/reference/cleanliness-candidate/fang-field-learner-20260912/"
 EDIT = "plans/lab-colors/evidence/research/cleanliness/vos-materialized-local-policy-20260924/"
-VOS_PDF_SHA = "e5a5cd4fde935c65464d8490e00d9f8fa45d5eb2092ce1297db97108c9494d4d"
 TOL = 1e-10
 
 
@@ -263,31 +262,15 @@ def pixel_uniform_features(values):
                  m2,m2,np.zeros(9)]
 
 
-def vos_companion(document, outcomes):
-    # Table 6.3, printed page 155. Source PDF hash checked first.
-    page = document[155].get_text(sort=True).split("Table 6.3",1)[1]
-    result = {}
-    for line in page.splitlines():
-        m = re.search(r"\b((?:Light|Dark) (?:blue|green|brown|red|grey)|White)\s+"
-                      r"(\d\.\d\d)\s+(\d\.\d\d)\s+(\d\.\d\d)\s+(\d\.\d\d)\s+(\d\.\d\d)\s+(\d\.\d\d)\s*$",line)
-        if m:
-            label = m[1].lower().replace(" ","_")
-            require(label not in result, "Duplicate Table 6.3 row")
-            values = list(map(Fraction,m.groups()[1:]))
-            require(values[2]==outcomes["table"][label], "Cleanliness table join")
-            result[label] = {"lightness":values[0],"pleasantness":values[4]}
-    require(set(result)==set(outcomes["table"]), "Complete Table 6.3 join")
-    return {k:{i:float(v[k]) for i,v in result.items()} for k in ("lightness","pleasantness")}
-
-
 def pixel_readout(archive, pdf, pairs, outcomes, proof, models):
-    raw = Path(pdf).read_bytes()
-    require(len(raw)==16044936 and sha(raw)==VOS_PDF_SHA,"Pinned Vos primary PDF")
     source = archive.read(FANG, EDIT+"SOURCE.json")
     expected = {r["before"]:r["before_rgb_sha256"] for r in proof["accepted"]}
     images = {}
-    with pymupdf.open(stream=raw,filetype="pdf") as doc:
-        companion = vos_companion(doc,outcomes)
+    with open_vos_pdf(pdf) as doc:
+        lightness, pleasantness, cleanliness = read_ratings(doc)
+        require(cleanliness == outcomes, "Vos cleanliness means must match the PDF and archive")
+        companion = {name: {key: float(value) for key, value in means.items()}
+                     for name, means in (("lightness", lightness), ("pleasantness", pleasantness))}
         for row in source["roster"]:
             key = row["id"]
             if key not in expected:
@@ -332,7 +315,7 @@ def pixel_readout(archive, pdf, pairs, outcomes, proof, models):
         aa,bb = (np.array([v[k] for k in sorted(images)],dtype=float) for v in (a,b))
         return float(np.corrcoef(aa,bb)[0,1])
     readouts = {k:pairs_and_policy(v,pairs,cost,outcomes,20) for k,v in scores.items()}
-    return {"pdf_sha256":sha(raw),"mask_pixels":int(mask.sum()),"image_pixels":mask.size,
+    return {"pdf_sha256":VOS_PDF_SHA,"mask_pixels":int(mask.sum()),"image_pixels":mask.size,
             "physical_cost":"actual decoded ROI per-pixel Lab D65 RMS / whole image",
             "paired_costs":[[a,b,cost[a,b]] for a,b in sorted(cost) if a<b],
             "scores":scores,"readouts":readouts,
