@@ -2,7 +2,7 @@
 
 export { colors, pixelGrid, ColorAuthoringError } from "./authoring.js";
 export type {
-  AuthoredColor, ColorAuthoringErrorCode, ColorIdentity, ColorRoleOptions,
+  AuthoredColor, ColorAuthoringErrorCode, ColorIdentity, ColorRoleOptions, ColorMaterialField, ColorCompileOptions, ColorMaterialFieldAssessment,
   ColorInputSurface, ColorOpacityInput, ColorOpacityDomain, ColorSelectedOpacity, ColorSurface, ColorTonePolicy, ColorUsePolicy, ColorMaterialPolicy, ColorRole,
   ColorAdaptiveRole, ColorFixedUsePolicy, ColorFixedRole, ColorFixedUse,
   ColorUse, ResolvedColor, ColorDiagnostic, UnresolvedColorFrame, ColorResolution,

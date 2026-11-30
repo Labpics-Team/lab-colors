@@ -90,6 +90,77 @@ Core пробует доли в указанном порядке. Резуль�
 непрозрачностями и размещениями. При сохранении входных чисел отдельно
 используйте `frame.opacities`.
 
+
+### Физическая координата двух материалов
+
+При загрузке миниатюры Android Coil может уводить прозрачность заглушки и
+проявлять изображение одним байтовым регулятором. Если текущее значение
+равно `k`, нижний drawable получает `255-k`, верхний — `k`. В середине
+перехода через два светлых изображения просвечивает тёмная подложка. Обводка
+`ShapeableImageView` рисуется поверх изображения и может потерять заданное
+отделение именно в этот момент.
+[Coil CrossfadeDrawable](https://github.com/coil-kt/coil/blob/707c127b44c38f1ef1b2da4d9e0f324d1f0a69d6/coil-core/src/androidMain/kotlin/coil3/transition/CrossfadeDrawable.kt#L86-L103) ·
+[Выбор перехода Coil](https://github.com/coil-kt/coil/blob/707c127b44c38f1ef1b2da4d9e0f324d1f0a69d6/coil-core/src/androidMain/kotlin/coil3/transition/CrossfadeTransition.kt#L29-L59) ·
+[Material ShapeableImageView](https://github.com/material-components/material-components-android/blob/ca5b9e4ca22b23adc8f50e178f267793ac741ca4/lib/java/com/google/android/material/imageview/ShapeableImageView.java#L181-L185).
+
+```js
+const c = colors();
+const matte = c.surface("matte");
+const outgoing = c.opacity("outgoing", 1);
+const incoming = c.opacity("incoming", 0);
+const placeholder = c.fixed("placeholder", "#f1f5f9").on(matte, {opacity: outgoing});
+const photo = c.fixed("photo", "#fff7ed").on(placeholder, {opacity: incoming});
+const stroke = c.role("outline", "#8dbbce", {
+  prefer: "hue-and-chroma",
+  identity: {maxHueDeviation: 6, chroma: [0.045, 0.07]},
+}).on(photo, {separation: [0.09, 2]});
+
+const materialField = {
+  kind: "unorm8", coordinate: "load",
+  opacities: {outgoing: "complement", incoming: "direct"},
+};
+const p = await c.compile({stroke}, {materialField});
+try {
+  const frame = p.resolve({matte: "#121212"});
+  if (frame.state === "ready") setStrokeColor(frame.values.stroke.rgb);
+} finally { p.dispose(); }
+```
+
+Для этих цветов отдельная проверка начала и конца сохраняет исходный
+`#8dbbce`. Подбор одной общей краски для всех 256 байтов даёт `#79a6b9`.
+На опорных скомпонованных RGB минимальное расстояние Oklab увеличивается с
+0,069675 до 0,117337, оттенок меняется с 225,26° до 225,96°, хрома — с
+0,05575 до 0,05573. Граница 0,09 задана автором. Для обязательного отделения
+Core также учитывает [погрешность каждого полупрозрачного слоя](../explanation/material-emission.md#перенос-погрешности-через-слои).
+Применение с фиксированной исходной обводкой возвращает `conflict`;
+`diagnostic.materialWitness` содержит имя координаты и нарушивший байт.
+
+Каждый `direct` использует `k/255`, каждый `complement` — `(255-k)/255`.
+Обе физические границы входят в область. Отрисовщик может пропускать уровни.
+Проверка относится к перечислимым состояниям материалов и указанным цветам
+участка. У небайтной прозрачности, градиентных фотографий и сглаженного края
+есть дополнительные состояния. Для оценки Cleanliness всего
+перехода требуются собственное основание и данные об этом поле.
+
+`compile` и `encode` принимают одинаковую опцию. Переносимый V3 содержит
+по одному экземпляру зависимых применений на байт и один общий физический
+RGB каждой краски. При `encode` таблица `materialConstraintBytes` связывает
+идентификатор ограничения Core с байтом поля. Размер декларации и работа по
+проверке растут с числом зависимых применений; действует ограничение V3 на
+4096 записей в секции. Подбор можно выполнить до начала анимации.
+
+`program.inputs` содержит оставшиеся входы, например `matte`. Участвующие
+порты уже связаны общей координатой в декларации. Обычные `resolve`, `attach`
+и транзакции передают стабильные краски. Сам переход по-прежнему рисует
+приложение. Порт с переменной выходной прозрачностью нельзя экспортировать
+как одну пару RGB/opacity. Для проверки реально текущих долей скомпилируйте
+ту же декларацию без `materialField` и передайте обе доли в `resolve`.
+
+В этой форме поддержаны постоянные входные RGB, физически заданные меняющиеся
+слои и выбираемая непрозрачная краска с исходной опорой. Дополнительные
+пространственные наблюдения, подбор зависимой от фазы видимой тональной опоры
+и одиночный bitmap всего перехода получают `color_unsupported_context`.
+
 ### Настройки
 
 Обычная роль адаптируется по умолчанию. Сначала Core пересекает обязательные

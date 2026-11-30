@@ -6,6 +6,7 @@ import {
   WCAG22_SC1411_GRAPHICAL_OBJECT_V1,
 } from "./program-wire/abi-v3.js";
 import { authoringError } from "./authoring.js";
+import { expandMaterialField } from "./authoring-material-field.js";
 
 const criteria = Object.freeze({
   "wcag22-text": WCAG22_SC143_TEXT_DEFAULT_V1,
@@ -42,7 +43,11 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   // A use can only refer to already-created handles. Declaration order is therefore
   // topological and keeps graph IDs and legacy reference order independent of exported aliases.
   const declaredOrder = (a, b) => a.ordinal - b.ordinal;
-  const declaredNodes = [...reachable].sort(declaredOrder);
+  let declaredNodes = [...reachable].sort(declaredOrder);
+  let relations = [...reachableRelations].sort(declaredOrder);
+  if (options.materialField) {
+    ({nodes: declaredNodes, relations, entries} = expandMaterialField(declaredNodes, relations, entries, options.materialField, options));
+  }
 
   const nodes = new Map(), sources = new Map(), constraints = new Map(), targets = new Map(), occurrences = new Map();
   const adaptive = [], materials = new Map();
@@ -146,13 +151,13 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       constraints.set(constraint, { node, requirement: "cleanliness" });
     }
   }
-  for (const relation of [...reachableRelations].sort(declaredOrder)) {
+  for (const relation of relations) {
     const members = relation.nodes.map((node) => nodes.get(node).occurrence);
     if (relation.requirement === "visible-lightness-order") {
       for (let i = 1; i < members.length; i++) {
         const constraint = id();
         builder.visibleLightnessOrderHard(constraint, members[i - 1], members[i], relation.ties);
-        constraints.set(constraint, { requirement: relation.requirement, ties: relation.ties,
+        constraints.set(constraint, { requirement: relation.requirement, ties: relation.ties, materialByte: relation.materialByte,
           nodes: [relation.nodes[i - 1], relation.nodes[i]] });
       }
       continue;
@@ -191,11 +196,18 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     return Object.freeze({ name, ...outputNodes.get(node) });
   });
   // Compile aliases once; frame projection stays linear in the number of uses.
-  const outputNames = new Map(declaredNodes.filter((node) => node.kind === "use").map((node) => [node, []]));
+  const namesByUse = new Map();
+  const outputNames = new Map();
+  for (const node of declaredNodes) {
+    if (node.kind !== "use") continue;
+    const names = namesByUse.get(node.handle) ?? [];
+    namesByUse.set(node.handle, names);
+    outputNames.set(node, names);
+  }
   for (const { name, node } of outputs) outputNames.get(node).push(name);
-  for (const names of outputNames.values()) Object.freeze(names);
+  for (const names of namesByUse.values()) Object.freeze(names);
   return {
-    wire: builder.finish(),
+    wire: builder.finish(), materialField: options.materialField,
     inputs: Object.freeze(inputs.map(Object.freeze)),
     materials: materialInputs,
     inputNames: Object.freeze([...inputs, ...materialInputs].map(input => input.name)),

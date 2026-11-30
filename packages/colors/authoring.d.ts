@@ -274,7 +274,7 @@ export interface ResolvedColor {
 }
 
 type NamedFieldWitness = Readonly<ColorFieldWitness & { input: string }>;
-type FieldDiagnostic = (Readonly<{
+type FieldDiagnostic = { readonly materialWitness?: Readonly<{ coordinate: string; byte: number }> } & ((Readonly<{
   fieldWitness?: NamedFieldWitness;
   fieldWitnesses?: never;
   sharedRegion?: never;
@@ -298,7 +298,20 @@ type FieldDiagnostic = (Readonly<{
   pixelWitness?: never;
   sharedRegion?: never;
   pixelWitnesses: readonly Readonly<{use: ColorUse; x: number; y: number}>[];
-}>;
+}>);
+
+/** A physical byte drive shared by every named opacity. Direct uses k/255 and complement uses (255-k)/255. */
+export interface ColorMaterialField {
+  readonly kind: "unorm8";
+  readonly coordinate: string;
+  readonly opacities: Readonly<Record<string, "direct" | "complement">>;
+}
+
+export interface ColorCompileOptions {
+  readonly materialField?: ColorMaterialField;
+}
+
+export type ColorMaterialFieldAssessment = ColorMaterialField & Readonly<{ stateCount: 256 }>;
 
 export type ColorDiagnostic =
   | Readonly<{
@@ -353,7 +366,7 @@ export type ColorDiagnostic =
   | Readonly<{ kind: "unknown-input"; input: string }>
   | Readonly<{ kind: "stale-context"; revision: bigint }>;
 
-export type UnresolvedColorFrame = ObservedMaterialInputs & (
+export type UnresolvedColorFrame = ObservedMaterialInputs & {readonly materialField?: ColorMaterialFieldAssessment} & (
   | Readonly<{ state: "conflict"; scope?: never; revision: bigint; diagnostics: readonly ColorDiagnostic[] }>
   | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[] } & ObservedPixelScope>
   | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[];
@@ -381,6 +394,7 @@ export type ModeledColorFrame<Name extends string = string> = Readonly<{
 
 type ReadyColorFrame<Name extends string> = ObservedMaterialInputs & Readonly<{
   state: "ready";
+  readonly materialField?: ColorMaterialFieldAssessment;
   revision: bigint;
   optimality: "exact" | "unfinished";
   cleanliness: ColorCleanlinessAssessment;
@@ -481,6 +495,7 @@ export interface ColorProgram<Name extends string = string> {
   captureRaster(draw: (frame: Extract<ColorResolution<Name>, { state: "ready" | "modeled" }>) => ImageData): ColorRasterReference<Name>;
   readonly inputs: readonly string[];
   readonly outputs: readonly Name[];
+  readonly materialField?: ColorMaterialFieldAssessment;
   /** Явные данные контекста; поле возвращает modeled, недоступный результат не выдаёт старые outputs за свежие. */
   resolve(surfaces: PointColorContext, options?: ColorResolveOptions): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
   resolve(surfaces: ColorContext, options?: { readonly priority?: "quality" }): ColorResolution<Name>;
@@ -495,6 +510,9 @@ export interface ColorProgram<Name extends string = string> {
 export interface EncodedColorSystem<Name extends string = string> {
   /** Owned by this invocation. Mutating these bytes cannot change other programs. */
   readonly bytes: Uint8Array;
+  readonly materialField?: ColorMaterialFieldAssessment;
+  /** Portable witness map from a Core hard-constraint id to its physical byte state. */
+  readonly materialConstraintBytes?: readonly (readonly [constraintId: number, byte: number])[];
   readonly inputs: readonly Readonly<{ name: string; port: number }>[];
   readonly opacities?: readonly Readonly<{ name: string; port: number }>[];
   readonly outputs: readonly Readonly<{ name: Name; slot: number }>[];
@@ -518,14 +536,14 @@ export interface ColorSystem {
   preserveTonalHierarchy(members: readonly ColorUse[]): void;
   /** Encode once at build time for distribution to compatible Core runtimes. */
   encode<const Outputs extends Readonly<Record<string, ColorUse>>>(
-    outputs: Outputs,
+    outputs: Outputs, options?: ColorCompileOptions,
   ): EncodedColorSystem<Extract<keyof Outputs, string>>;
   /** Экспортирует reachable graph. Core совместно выбирает Point-применения без приоритета имён и порядка создания.
    * Связанные reference-применения, включая вложенные адаптивные подложки, подбираются совместно.
    * Режим каждой группы доступен в frame.selection.
    */
   compile<const Outputs extends Readonly<Record<string, ColorUse>>>(
-    outputs: Outputs,
+    outputs: Outputs, options?: ColorCompileOptions,
   ): Promise<ColorProgram<Extract<keyof Outputs, string>>>;
 }
 

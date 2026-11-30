@@ -45,6 +45,7 @@
     "authoring.js",
     "authoring.d.ts",
     "authoring-graph.js",
+    "authoring-material-field.js",
     "authoring-frame.js",
     "authoring-program.js",
     "authoring-css.js",

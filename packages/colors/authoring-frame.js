@@ -125,6 +125,9 @@ export function parseColorContext(graph, values, priority, operation) {
     rgb.set(Array.isArray(copied) ? copied : copied.from ?? copied.stops[0].color, index * 3);
     colors.push(Object.freeze({ name, value: copied, css: cssContextValue(copied) }));
   }
+  if (graph.materialField && (scene || pixels.length || fields.length)) {
+    authoringError("context", "a byte material coordinate currently accepts point surface observations", "color_unsupported_context");
+  }
   if ((scene || pixels.length) && fields.length) {
     authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
   }
@@ -349,7 +352,7 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
     return [name, value];
   });
   return Object.freeze({ state: field === undefined ? "ready" : "modeled", revision: snapshot.revision,
-    optimality, cleanliness, reference, selection, ...fieldScope(field, "complete"), ...observedPixelScope(snapshot, context),
+    optimality, cleanliness, reference, selection, ...(graph.materialField ? {materialField: graph.materialField} : {}), ...fieldScope(field, "complete"), ...observedPixelScope(snapshot, context),
     ...(field === undefined ? {} : {
       contextCss: Object.freeze(Object.fromEntries(context.colors.filter(input => input.css !== undefined).map(({ name, css }) => [name, css]))),
     }),
@@ -392,10 +395,10 @@ export function copyColorFrame(snapshot, graph, context) {
   }
   const diagnostics = copyDiagnostics(snapshot, graph, field, pixelScope.region, context.scene, reason);
   if (snapshot.state === "incomplete") return Object.freeze({ state: "unresolved", reason, revision, diagnostics,
-    ...declaredContext(context), ...fieldScope(field, "incomplete"), ...pixelScope });
+    ...(graph.materialField ? {materialField: graph.materialField} : {}), ...declaredContext(context), ...fieldScope(field, "incomplete"), ...pixelScope });
   if (snapshot.state === "unsatisfied" || snapshot.state === "failed") {
     return Object.freeze({ state: "conflict", revision, diagnostics,
-      ...declaredContext(context), ...fieldScope(field, "violated"), ...pixelScope });
+      ...(graph.materialField ? {materialField: graph.materialField} : {}), ...declaredContext(context), ...fieldScope(field, "violated"), ...pixelScope });
   }
   authoringError("resolution.state", "Core returned an unknown lifecycle state", "color_core_contract");
 }
@@ -441,6 +444,8 @@ function copyDiagnostics(snapshot, graph, field, pixelRegion, scene, reason) {
     }
     const constraint = violation.kind === "hard-constraint" || violation.kind === "tonal-hierarchy"
       ? graph.constraints.get(violation.constraintId) : undefined;
+    const materialByte = constraint?.materialByte ?? constraint?.node?.materialByte;
+    if (materialByte !== undefined) coordinates.materialWitness = Object.freeze({coordinate: graph.materialField.coordinate, byte: materialByte});
     if (scene && violation.caseIndex !== undefined) {
       let nodes;
       if (violation.kind === "tonal-hierarchy") nodes = [graph.occurrences.get(violation.strongerOccurrenceId), graph.occurrences.get(violation.weakerOccurrenceId)];

@@ -254,7 +254,28 @@ export function colors(options = {}) {
   const relationsByUse = new WeakMap();
   let nextOrdinal = 0;
 
-  function declaration(outputs, operation) {
+  function declaration(outputs, operation, compileOptions = {}) {
+    allowedKeys(compileOptions, ["materialField"], operation + ".options");
+    const declared = read(compileOptions, "materialField", operation + ".options");
+    let materialField;
+    if (declared !== undefined) {
+      allowedKeys(declared, ["kind", "coordinate", "opacities"], "materialField");
+      const kind = read(declared, "kind", "materialField");
+      const coordinate = read(declared, "coordinate", "materialField");
+      if (kind !== "unorm8" || typeof coordinate !== "string" || coordinate.length === 0) {
+        authoringError("materialField", "expected a named unorm8 coordinate");
+      }
+      const members = read(declared, "opacities", "materialField.opacities");
+      const opacities = Object.fromEntries(keys(members, "materialField.opacities").map(id => {
+        const direction = read(members, id, "materialField.opacities." + id);
+        if (direction !== "direct" && direction !== "complement") {
+          authoringError("materialField.opacities." + id, "expected direct or complement");
+        }
+        return [id, direction];
+      }));
+      if (!Object.keys(opacities).length) authoringError("materialField.opacities", "expected at least one observed opacity");
+      materialField = Object.freeze({kind, coordinate, opacities: Object.freeze(opacities), stateCount: 256});
+    }
     const path = `${operation}.outputs`;
     const entries = keys(outputs, path).map((key) => {
       const checkedKey = name(key, `${operation}.output`);
@@ -268,7 +289,7 @@ export function colors(options = {}) {
       if (!surfaceNames.has(key)) authoringError(`colors.options.reference.${key}`, "unknown surface");
     }
     // An asynchronous compilation must use exactly the relations declared at the call.
-    const options = Object.freeze({ ...systemOptions, relationsByUse, beforeOrdinal: nextOrdinal, operation });
+    const options = Object.freeze({ ...systemOptions, relationsByUse, beforeOrdinal: nextOrdinal, operation, materialField });
     return { entries: Object.freeze(entries), options };
   }
 
@@ -374,18 +395,23 @@ export function colors(options = {}) {
       // Core derives the visible gaps and validates their direction from the reference composition.
       declareRelation("tonal-hierarchy", nodes);
     },
-    encode(outputs) {
-      const { entries, options } = declaration(outputs, "encode");
+    encode(outputs, compileOptions) {
+      const { entries, options } = declaration(outputs, "encode", compileOptions);
       const graph = lowerColorSystem(entries, options);
       return Object.freeze({
         bytes: graph.wire,
+        ...(options.materialField ? {materialField: options.materialField,
+          materialConstraintBytes: Object.freeze([...graph.constraints].flatMap(([id, constraint]) => {
+            const byte = constraint.materialByte ?? constraint.node?.materialByte;
+            return byte === undefined ? [] : [Object.freeze([id, byte])];
+          }))} : {}),
         inputs: Object.freeze(graph.inputs.map(({ name, port }) => Object.freeze({ name, port }))),
         ...(graph.materials.length ? { opacities: Object.freeze(graph.materials.map(({ name, port }) => Object.freeze({ name, port }))) } : {}),
         outputs: Object.freeze(graph.outputs.map(({ name, slot }) => Object.freeze({ name, slot }))),
       });
     },
-    async compile(outputs) {
-      const { entries, options } = declaration(outputs, "compile");
+    async compile(outputs, compileOptions) {
+      const { entries, options } = declaration(outputs, "compile", compileOptions);
       const { compileColorSystem } = await import("./authoring-program.js");
       return compileColorSystem(entries, options);
     },

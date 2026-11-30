@@ -36,6 +36,7 @@ export async function compileColorSystem(entries, options) {
     } });
   const program = Object.freeze({
     inputs: graph.inputNames,
+    ...(graph.materialField ? {materialField: graph.materialField} : {}),
     outputs: Object.freeze(graph.outputs.map((output) => output.name)),
     resolve(values, options) {
       ensureLive();
@@ -52,6 +53,7 @@ export async function compileColorSystem(entries, options) {
     },
     captureRaster(draw) {
       ensureLive();
+      if (graph.materialField) authoringError("raster.reference", "one bitmap cannot represent a material coordinate", "color_unsupported_context");
       const ordinary = source.createRuntime();
       try {
         return captureRasterReference(draw, options.reference, graph, ordinary, (proposal) => {
