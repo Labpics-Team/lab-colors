@@ -41,6 +41,14 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   pane.role.on(fill, { tone: { curve: [[0, 0.2], [1, 0.95]] } });
   const program: ColorProgram<"fill" | "label" | "pane"> = await c.compile({ fill, label, pane });
   const encoded = c.encode({ fill, label, pane });
+  const wash = fixed.on(canvas, {opacity: c.opacity("fade", 0)});
+  const edge = fixed.on(wash, {separation: [0, 2]});
+  const materialField = {kind: "unorm8", coordinate: "load", opacities: {fade: "direct"}} as const;
+  c.encode({ edge }, {encoding: "compact", materialField});
+  // @ts-expect-error a compact document includes its observed material coordinate.
+  c.encode({ fill }, {encoding: "compact"});
+  // @ts-expect-error encoding is a transport option.
+  c.compile({ fill }, {encoding: "compact", materialField});
   const outputName: "fill" | "label" | "pane" = encoded.outputs[0].name;
   void outputName;
   program.resolve({ canvas: "#e6ddd0" }, { priority: "first-frame" });

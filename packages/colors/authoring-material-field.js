@@ -1,6 +1,30 @@
 import { authoringError } from "./authoring.js";
 import { MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_TOO_MANY_ENTRIES, ProgramWireError } from "./program-wire/encoding.js";
 
+/** The LCMF document binds the coordinate before a runtime can open its V3 graph. */
+export function encodeMaterialField(wire, bindings) {
+  let count = 0;
+  for (let i = 1; i < bindings.length; i += 2) {
+    if (bindings[i] !== 0) count++;
+  }
+  const graphOffset = 12 + 8 * count;
+  const document = new Uint8Array(graphOffset + wire.length);
+  document.set([0x4c, 0x43, 0x4d, 0x46]); // LCMF
+  const header = new DataView(document.buffer);
+  header.setUint32(4, 1, true);
+  header.setUint32(8, count, true);
+  let offset = 12;
+  for (let i = 0; i < bindings.length; i += 2) {
+    const direction = bindings[i + 1];
+    if (direction === 0) continue;
+    header.setUint32(offset, bindings[i], true);
+    header.setUint32(offset + 4, direction, true);
+    offset += 8;
+  }
+  document.set(wire, graphOffset);
+  return document;
+}
+
 /** Identify the affected uses once for validation, diagnostics and portable V3. */
 export function analyzeMaterialField(nodes, relations, entries, field, options) {
   const directions = new Map(Object.entries(field.opacities));

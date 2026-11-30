@@ -1,5 +1,6 @@
 import { MAX_SECTION_ENTRIES_V1 } from "./program-wire/encoding.js";
 import { lowerColorSystem } from "./authoring-graph.js";
+import { encodeMaterialField } from "./authoring-material-field.js";
 export { pixelGrid } from "./authoring-pixels.js";
 
 const surfaces = new WeakMap();
@@ -255,8 +256,11 @@ export function colors(options = {}) {
   let nextOrdinal = 0;
 
   function declaration(outputs, operation, compileOptions = {}) {
-    allowedKeys(compileOptions, ["materialField"], operation + ".options");
+    allowedKeys(compileOptions, operation === "encode" ? ["materialField", "encoding"] : ["materialField"], operation + ".options");
+    const encoding = operation === "encode" ? read(compileOptions, "encoding", "encode.options") : undefined;
+    if (encoding !== undefined && encoding !== "compact") authoringError("encode.options.encoding", "expected compact");
     const declared = read(compileOptions, "materialField", operation + ".options");
+    if (encoding === "compact" && declared === undefined) authoringError("encode.options.materialField", "compact encoding requires a material field");
     let materialField;
     if (declared !== undefined) {
       allowedKeys(declared, ["kind", "coordinate", "opacities"], "materialField");
@@ -289,7 +293,7 @@ export function colors(options = {}) {
       if (!surfaceNames.has(key)) authoringError(`colors.options.reference.${key}`, "unknown surface");
     }
     // An asynchronous compilation must use exactly the relations declared at the call.
-    const options = Object.freeze({ ...systemOptions, relationsByUse, beforeOrdinal: nextOrdinal, operation, materialField });
+    const options = Object.freeze({ ...systemOptions, relationsByUse, beforeOrdinal: nextOrdinal, operation, materialField, encoding });
     return { entries: Object.freeze(entries), options };
   }
 
@@ -397,11 +401,13 @@ export function colors(options = {}) {
     },
     encode(outputs, compileOptions) {
       const { entries, options } = declaration(outputs, "encode", compileOptions);
-      const graph = lowerColorSystem(entries, { ...options, portableMaterialField: true });
+      const compact = options.encoding === "compact";
+      const graph = lowerColorSystem(entries, { ...options, portableMaterialField: !compact });
       return Object.freeze({
-        bytes: graph.wire,
-        ...(options.materialField ? {materialField: options.materialField,
-          materialConstraintBytes: Object.freeze([...graph.constraints].flatMap(([id, constraint]) => {
+        bytes: compact ? encodeMaterialField(graph.wire, graph.materialBindings) : graph.wire,
+        ...(options.materialField ? {materialField: options.materialField} : {}),
+        ...(options.materialField && !compact ? {materialConstraintBytes:
+          Object.freeze([...graph.constraints].flatMap(([id, constraint]) => {
             const byte = constraint.materialByte ?? constraint.node?.materialByte;
             return byte === undefined ? [] : [Object.freeze([id, byte])];
           }))} : {}),

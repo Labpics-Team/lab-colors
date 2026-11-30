@@ -311,6 +311,10 @@ export interface ColorCompileOptions {
   readonly materialField?: ColorMaterialField;
 }
 
+/** Без encoding байтовое поле разворачивается в совместимую декларацию V3. */
+export type ColorEncodeOptions = (ColorCompileOptions & {readonly encoding?: undefined}) |
+  {readonly encoding: "compact"; readonly materialField: ColorMaterialField};
+
 export type ColorMaterialFieldAssessment = ColorMaterialField & Readonly<{ stateCount: 256 }>;
 
 export type ColorDiagnostic =
@@ -506,7 +510,7 @@ export interface ColorProgram<Name extends string = string> {
   dispose(): void;
 }
 
-/** A Program V3 declaration and the names needed to use its ports and output slots. */
+/** A portable program and the names needed to use its ports and output slots. */
 export interface EncodedColorSystem<Name extends string = string> {
   /** Owned by this invocation. Mutating these bytes cannot change other programs. */
   readonly bytes: Uint8Array;
@@ -536,7 +540,7 @@ export interface ColorSystem {
   preserveTonalHierarchy(members: readonly ColorUse[]): void;
   /** Encode once at build time for distribution to compatible Core runtimes. */
   encode<const Outputs extends Readonly<Record<string, ColorUse>>>(
-    outputs: Outputs, options?: ColorCompileOptions,
+    outputs: Outputs, options?: ColorEncodeOptions,
   ): EncodedColorSystem<Extract<keyof Outputs, string>>;
   /** Экспортирует reachable graph. Core совместно выбирает Point-применения без приоритета имён и порядка создания.
    * Связанные reference-применения, включая вложенные адаптивные подложки, подбираются совместно.

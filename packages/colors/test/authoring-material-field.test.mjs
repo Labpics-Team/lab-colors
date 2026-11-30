@@ -150,6 +150,12 @@ test("runtime rows fit a graph whose portable occurrences exceed the V3 section 
     ["ink" + i, ink.on(wash, {separation: [0, 2]})]));
   const options = {materialField: {kind: "unorm8", coordinate: "matte", opacities: {fade: "direct"}}};
   assert.throws(() => c.encode(entries, options), {code: "PROGRAM_WIRE_TOO_MANY_ENTRIES"});
+  const document = c.encode(entries, {...options, encoding: "compact"});
+  assert.equal(document.outputs.length, 17);
+  assert.equal(document.materialConstraintBytes, undefined);
+  assert.equal(document.opacities, undefined);
+  assert.deepEqual(document.bytes.slice(0, 4), Uint8Array.of(76, 67, 77, 70));
+  assert.deepEqual(document.bytes.slice(20), c.encode(entries).bytes);
   const program = await c.compile(entries, options);
   try {
     assert.deepEqual(program.inputs, ["matte"]);
@@ -158,6 +164,27 @@ test("runtime rows fit a graph whose portable occurrences exceed the V3 section 
     assert.equal(Object.keys(frame.values).length, 17);
     assert.deepEqual(frame.values.ink16.rgb, [30, 51, 68]);
   } finally { program.dispose(); }
+});
+
+test("compact bytes carry ordered bindings while the caller supplies the independent scalar by port", () => {
+  const c = colors(), s = c.surface("s");
+  const pigment = c.fixed("pigment", "#345678");
+  const a = pigment.on(s, {opacity: c.opacity("a", 1)});
+  const layer = pigment.on(a, {opacity: c.opacity("progress", 0.75)});
+  const b = pigment.on(layer, {opacity: c.opacity("b", 0)});
+  const outputs = {ink: c.fixed("ink", "#000000").on(b)};
+  const materialField = {kind: "unorm8", coordinate: "progress", opacities: {b: "direct", a: "complement"}};
+  const ordinary = c.encode(outputs);
+  const compact = c.encode(outputs, {materialField, encoding: "compact"});
+  assert.deepEqual(compact.inputs, ordinary.inputs);
+  assert.deepEqual(compact.outputs, ordinary.outputs);
+  const [first, scalar, last] = ordinary.opacities;
+  assert.deepEqual(compact.opacities, [scalar]);
+  const view = new DataView(compact.bytes.buffer);
+  const columns = Array.from({length: 6}, (_, n) => view.getUint32(4 + 4 * n, true));
+  assert.deepEqual(columns, [1, 2, first.port, 2, last.port, 1]);
+  assert.deepEqual(compact.bytes.slice(28), ordinary.bytes);
+  assert.throws(() => c.encode(outputs, {encoding: "compact"}), {code: "color_invalid_definition"});
 });
 
 test("an authored reference with a fixed transition still resolves through portable physical occurrences", async () => {
