@@ -133,6 +133,21 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     return this;
   }
 
+  visibleLightnessOrderHard(id, darker, lighter, ties = "forbid") {
+    const checkedId = u32Value(id, "constraint id");
+    const first = u32Value(darker, "darker occurrence");
+    const second = u32Value(lighter, "lighter occurrence");
+    if (first === second) invalid("lightness order occurrences must be distinct");
+    if (ties !== "forbid" && ties !== "allow") invalid("lightness order ties must be allow or forbid");
+    const sink = this.constraintEntry(true);
+    sink.u32(checkedId);
+    sink.u8(16);
+    sink.u32(first);
+    sink.u32(second);
+    sink.u8(ties === "allow" ? 1 : 0);
+    return this;
+  }
+
   /** Core derives and preserves the authored visible tonal gaps; no numerical margin crosses the wire. */
   preserveTonalHierarchy(id, occurrences) {
     const checkedId = u32Value(id, "constraint id");

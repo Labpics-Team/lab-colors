@@ -132,8 +132,13 @@ impl CompiledCoreProgramV1 {
     ) -> Result<Vec<(u32, u32, u32)>, Error> {
         let epoch = &self.owner_generation;
         let mut pairs = Vec::new();
+        let correlated_pair = |invocation: &CompiledCoreRelationInvocationV1| match invocation {
+            CompiledCoreRelationInvocationV1::PairSeparation(bounds) => bounds.minimum() == 0.0,
+            CompiledCoreRelationInvocationV1::VisibleLightnessOrder { .. } => true,
+            _ => false,
+        };
         if !epoch.constraints.iter().any(|constraint| matches!(&constraint.body,
-            CompiledProgramConstraintBodyV1::VisibleRelation { invocation: CompiledCoreRelationInvocationV1::PairSeparation(bounds), .. } if bounds.minimum() == 0.)) {
+            CompiledProgramConstraintBodyV1::VisibleRelation { invocation, .. } if correlated_pair(invocation))) {
             return Ok(pairs);
         }
         let mut workspace = epoch
@@ -163,12 +168,12 @@ impl CompiledCoreProgramV1 {
             let CompiledProgramConstraintBodyV1::VisibleRelation {
                 reference,
                 candidates,
-                invocation: CompiledCoreRelationInvocationV1::PairSeparation(bounds),
+                invocation,
             } = &constraint.body
             else {
                 continue;
             };
-            if bounds.minimum() > 0. {
+            if !correlated_pair(invocation) {
                 continue;
             }
             let [candidate] = candidates.as_ref() else {

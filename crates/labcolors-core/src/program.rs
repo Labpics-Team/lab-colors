@@ -94,7 +94,9 @@ use crate::program_session::{
 };
 #[cfg(test)]
 pub(crate) use crate::relation::DirectedRelationErrorV1;
-pub(crate) use crate::relation::DirectedRelationV1;
+pub(crate) use crate::relation::{
+    DirectedRelationV1, PairAdmissionError as VisiblePairAdmissionError,
+};
 use crate::selection_release::{MaterialisedSelectionV1, SelectionReleaseIdentityV1};
 use crate::session::{
     PreparedSessionTransition, Session, SessionState, SessionUpdateError, SessionView,
@@ -1964,6 +1966,23 @@ impl DraftV1 {
             ),
         ));
     }
+    pub(crate) fn order_visible_lightness_pair(
+        &mut self,
+        id: ConstraintIdV1,
+        darker: OccurrenceId,
+        lighter: OccurrenceId,
+        allow_ties: bool,
+    ) -> Result<(), VisiblePairAdmissionError> {
+        let constraint = crate::program_session::ConstraintInvocation::visible_lightness_order(
+            id.into_core(),
+            darker,
+            lighter,
+            allow_ties,
+        )?;
+        self.inner.push_hard_constraint(constraint);
+        Ok(())
+    }
+
     pub(crate) fn separate_visible_pair(
         &mut self,
         id: ConstraintIdV1,
@@ -3824,6 +3843,7 @@ impl FamilyCategoryRelationMeasurementV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RelationMeasurementV1 {
+    VisibleLightnessOrder(crate::constraints::ProgramVisibleLightnessOrderMeasurementV1),
     PairSeparation(ProgramVisibleSeparationMeasurementV1),
     TonalHierarchy(crate::constraints::TonalHierarchyPairMeasurementV1),
     ExactSrgb8(ExactSrgb8RelationMeasurementV1),
@@ -3841,6 +3861,8 @@ pub(crate) enum FamilyCategoryViolationKindV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RelationMemberProofV1 {
+    VisibleLightnessOrderPass,
+    VisibleLightnessOrderViolation,
     PairSeparationPass,
     PairSeparationViolation,
     TonalHierarchyPass,
@@ -3855,6 +3877,9 @@ pub(crate) enum RelationMemberProofV1 {
 
 const fn project_relation_measurement(value: CoreRelationMeasurementV1) -> RelationMeasurementV1 {
     match value {
+        CoreRelationMeasurementV1::VisibleLightnessOrder(value) => {
+            RelationMeasurementV1::VisibleLightnessOrder(value)
+        }
         CoreRelationMeasurementV1::PairSeparation(value) => {
             RelationMeasurementV1::PairSeparation(value)
         }
@@ -3892,6 +3917,12 @@ const fn project_relation_verdict(value: ProgramRelationMemberDecisionV1) -> Ver
 
 const fn project_relation_proof(value: ProgramRelationMemberDecisionV1) -> RelationMemberProofV1 {
     match value {
+        ProgramRelationMemberDecisionV1::Pass(CoreRelationPassV1::VisibleLightnessOrder) => {
+            RelationMemberProofV1::VisibleLightnessOrderPass
+        }
+        ProgramRelationMemberDecisionV1::Violation(
+            CoreRelationViolationV1::VisibleLightnessOrder,
+        ) => RelationMemberProofV1::VisibleLightnessOrderViolation,
         ProgramRelationMemberDecisionV1::Pass(CoreRelationPassV1::PairSeparation) => {
             RelationMemberProofV1::PairSeparationPass
         }

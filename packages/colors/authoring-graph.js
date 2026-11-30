@@ -147,8 +147,17 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     }
   }
   for (const relation of [...reachableRelations].sort(declaredOrder)) {
-    const constraint = id();
     const members = relation.nodes.map((node) => nodes.get(node).occurrence);
+    if (relation.requirement === "visible-lightness-order") {
+      for (let i = 1; i < members.length; i++) {
+        const constraint = id();
+        builder.visibleLightnessOrderHard(constraint, members[i - 1], members[i], relation.ties);
+        constraints.set(constraint, { requirement: relation.requirement, ties: relation.ties,
+          nodes: [relation.nodes[i - 1], relation.nodes[i]] });
+      }
+      continue;
+    }
+    const constraint = id();
     if (relation.requirement === "tonal-hierarchy") builder.preserveTonalHierarchy(constraint, members);
     else builder.visiblePairSeparationHard(constraint, members[0], members[1], ...(relation.bounds ?? []));
     constraints.set(constraint, relation);

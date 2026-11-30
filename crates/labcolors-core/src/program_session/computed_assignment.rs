@@ -1376,6 +1376,11 @@ enum RegionConstraintV1 {
     NominalSrgb8Visible {
         slot: CompiledOccurrenceSlotV1,
     },
+    LightnessOrder {
+        slot: CompiledOccurrenceSlotV1,
+        lighter: CompiledOccurrenceSlotV1,
+        allow_ties: bool,
+    },
     Separation {
         slot: CompiledOccurrenceSlotV1,
         other: Option<CompiledOccurrenceSlotV1>,
@@ -1405,6 +1410,7 @@ impl RegionConstraintV1 {
             Self::Wcag { slot, .. }
             | Self::Exact { slot, .. }
             | Self::NominalSrgb8Visible { slot }
+            | Self::LightnessOrder { slot, .. }
             | Self::Separation { slot, .. }
             | Self::TonalHierarchy { slot, .. } => slot,
         };
@@ -1418,7 +1424,10 @@ impl RegionConstraintV1 {
             comparison: match self {
                 Self::Separation {
                     other: Some(peer), ..
-                } => evaluation.occurrence_at(peer)?.visible(),
+                }
+                | Self::LightnessOrder { lighter: peer, .. } => {
+                    evaluation.occurrence_at(peer)?.visible()
+                }
                 _ => point.certificate().backdrop_rgb(),
             },
             weaker,
@@ -1443,6 +1452,20 @@ impl RegionConstraintV1 {
             Self::NominalSrgb8Visible { .. } => {
                 Ok(crate::clean_set::ExactNominalSrgb8CleanSetV2
                     .intersects_box(visible.0, visible.1))
+            }
+            Self::LightnessOrder { allow_ties, .. } => {
+                // A passing emission includes a passing nominal point. Exclude the whole
+                // box only if even its lightest right and darkest left cannot be ordered.
+                let (darkest, _) =
+                    crate::spaces::oklab::srgb8_box_oklab_bounds(visible.0, visible.1);
+                let (_, lightest) =
+                    crate::spaces::oklab::srgb8_box_oklab_bounds(backdrop.0, backdrop.1);
+                Ok(
+                    crate::constraints::ProgramVisibleLightnessOrderMeasurementV1::permits(
+                        lightest[0] - darkest[0],
+                        allow_ties,
+                    ),
+                )
             }
             Self::Separation { bounds, .. } => {
                 let [minimum, maximum] =
@@ -1502,7 +1525,9 @@ fn region_constraints<Evaluation: ProgramConstraintEvaluatorSetV1>(
                 } => occurrences.len().checked_sub(1).ok_or(())?,
                 CompiledProgramConstraintBodyV1::VisibleUnary { .. }
                 | CompiledProgramConstraintBodyV1::VisibleRelation {
-                    invocation: CompiledCoreRelationInvocationV1::PairSeparation(_),
+                    invocation:
+                        CompiledCoreRelationInvocationV1::PairSeparation(_)
+                        | CompiledCoreRelationInvocationV1::VisibleLightnessOrder { .. },
                     ..
                 } => 1,
                 _ => 0,
@@ -1520,17 +1545,32 @@ fn region_constraints<Evaluation: ProgramConstraintEvaluatorSetV1>(
         if let CompiledProgramConstraintBodyV1::VisibleRelation {
             reference,
             candidates,
-            invocation: CompiledCoreRelationInvocationV1::PairSeparation(bounds),
+            invocation,
         } = &constraint.body
         {
-            let [peer] = candidates.as_ref() else {
-                return Err(());
-            };
-            result.push(RegionConstraintV1::Separation {
-                slot: reference.slot,
-                other: Some(peer.slot),
-                bounds: *bounds,
-            });
+            match invocation {
+                CompiledCoreRelationInvocationV1::PairSeparation(bounds) => {
+                    let [peer] = candidates.as_ref() else {
+                        return Err(());
+                    };
+                    result.push(RegionConstraintV1::Separation {
+                        slot: reference.slot,
+                        other: Some(peer.slot),
+                        bounds: *bounds,
+                    });
+                }
+                CompiledCoreRelationInvocationV1::VisibleLightnessOrder { allow_ties } => {
+                    let [peer] = candidates.as_ref() else {
+                        return Err(());
+                    };
+                    result.push(RegionConstraintV1::LightnessOrder {
+                        slot: reference.slot,
+                        lighter: peer.slot,
+                        allow_ties: *allow_ties,
+                    });
+                }
+                _ => {}
+            }
         }
         if let CompiledProgramConstraintBodyV1::ComputedVisibleRelation {
             occurrences,

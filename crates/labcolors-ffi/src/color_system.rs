@@ -326,6 +326,31 @@ impl ColorSystem {
         Ok(())
     }
 
+    #[uniffi::method(default(allow_ties = false))]
+    pub fn order_by_lightness(&self, uses: Vec<Arc<ColorUse>>, allow_ties: bool) -> Result<()> {
+        let op = "orderByLightness";
+        let mut members = Vec::with_capacity(uses.len());
+        let mut seen = HashSet::new();
+        for application in uses {
+            self.local(&application.identity, op)?;
+            if !seen.insert(application.node) {
+                return Err(LabColorsError::new("color_invalid_definition", op));
+            }
+            members.push(application.node);
+        }
+        if members.len() < 2 {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+        self.edit(op)?
+            .graph
+            .relations
+            .push(core::AuthoredColorRelation::LightnessOrder {
+                members,
+                allow_ties,
+            });
+        Ok(())
+    }
+
     pub fn preserve_tonal_hierarchy(&self, uses: Vec<Arc<ColorUse>>) -> Result<()> {
         let op = "preserveTonalHierarchy";
         for u in &uses {

@@ -2456,3 +2456,79 @@ fn chromatic_reference_materials_preserve_readable_hierarchy() {
         }
     }
 }
+
+#[test]
+fn visible_lightness_order_keeps_translucent_adaptive_palette_stops_in_order() {
+    let anchors = [[128, 0, 38], [227, 26, 28]].map(Srgb8::new);
+    let mut p = hierarchy();
+    p.opacities
+        .push(OpacityInput::new(OpacityInputId::new(50), 0.7));
+    for (index, anchor) in anchors.into_iter().enumerate() {
+        let TargetIntentV1::Computed(target) = &mut p.targets[index].intent else {
+            unreachable!()
+        };
+        target.anchor = anchor;
+        target.intent.as_mut().expect("color").identity =
+            ColorIdentityDomainV1::new(anchor, false, IdentityOptionsV1::default())
+                .expect("the sRGB palette stop defines a valid identity");
+        let offset = index as u32 * 10;
+        let paint = PaintId::new(51 + offset);
+        p.paints.push(Paint::Opacity {
+            id: paint,
+            source: PaintId::new(3 + offset),
+            opacity: OpacityInputId::new(50),
+        });
+        p.occurrences[index].subject = paint;
+        p.occurrences[index].composition = CompositionProfile::RasterSrgb8SourceOverV1;
+        p.outputs[index] = OutputBinding::new(OutputSlotId::new(7 + offset), paint);
+    }
+    p.constraints.hard = vec![
+        ConstraintInvocation::visible_lightness_order(
+            ConstraintId::new(30),
+            OccurrenceId::new(5),
+            OccurrenceId::new(15),
+            false,
+        )
+        .expect("the order connects the two palette stops"),
+    ];
+    let owner = compile_reference_composition(p, false);
+    let mut session = owner
+        .instantiate(ObservationStreamId::new(8))
+        .expect("session");
+    let mut actual = vec![];
+    for (i, gray) in [255, 114, 112, 114, 255].into_iter().enumerate() {
+        session
+            .prepare_update(update(i as u64 + 1, gray))
+            .expect("the gray update supplies the declared surface")
+            .commit();
+        let verified = session
+            .state()
+            .current_verified()
+            .expect("ordered pair feasible");
+        let values = &verified.computed_for_test().values;
+        let visible = values
+            .iter()
+            .map(|rgb| {
+                Srgb8::new(
+                    crate::composition::source_over_srgb8(rgb.bytes(), 0.7, [gray; 3])
+                        .expect("the palette material has valid opacity"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let m = crate::constraints::ProgramVisibleLightnessOrderMeasurementV1::between(
+            visible[0],
+            visible[1],
+            [3, 3],
+            false,
+        );
+        assert!(m.delta_bounds()[0] > 0.0, "{gray} {values:?} {m:?}");
+        actual.push(values.to_vec());
+    }
+    assert_eq!(actual[0], anchors);
+    assert_eq!(actual[0], actual[4]);
+    assert_eq!(actual[1], actual[3]);
+    assert!(
+        actual[1] != actual[0] || actual[2] != actual[0],
+        "both stops are adaptive"
+    );
+}

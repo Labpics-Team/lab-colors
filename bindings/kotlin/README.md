@@ -220,6 +220,12 @@ Core вычисляет Oklab L образцов при компиляции.
 При конфликте `frame.snapshot().pairSeparationRange(constraintId)` возвращает
 обе границы по идентификатору из `ColorViolation.detail`.
 
+`c.orderByLightness(listOf(shade, surface, highlight))` задаёт строгий порядок
+видимой светлоты Oklab L. Core проверяет каждую соседнюю пару после наложения
+на её подложки. При `allowTies = true` равная светлота допустима.
+`visibleLightnessOrderHard(id, darker, lighter, allowTies)` задаёт одну пару
+в wire V3. При нарушении `frame.violations()` указывает оба её применения.
+
 Для собственной конечной области поиска есть
 `computedTarget(id, ProgramWireDomainV3.Box(lower, upper), anchor, maxDelta)`
 и `ProgramWireDomainV3.Gray(lower, upper)`. `maxDelta` неотрицателен, его квадрат

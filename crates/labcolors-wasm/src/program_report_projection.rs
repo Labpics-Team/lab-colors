@@ -81,9 +81,9 @@ pub(super) fn project_field(
 
 use super::{
     report_accepted, report_array, report_array_freeze, report_array_push, report_cell,
-    report_cleanliness, report_domain_absent, report_projection, report_reference_capacity,
-    report_reference_case, report_reference_selection, report_rejected, report_scenario,
-    report_separation, report_summary, report_tonal_hierarchy,
+    report_cleanliness, report_domain_absent, report_lightness_order, report_projection,
+    report_reference_capacity, report_reference_case, report_reference_selection, report_rejected,
+    report_scenario, report_separation, report_summary, report_tonal_hierarchy,
 };
 
 /// Неудачное чтение не изменяет Rust snapshot и не имеет sink-эффекта.
@@ -292,6 +292,26 @@ fn project_assessment(assessment: ProgramConstraintAssessmentV1) -> Result<JsVal
                 measurement.distance_bounds()[1],
                 measurement.minimum(),
                 measurement.maximum(),
+            )
+        }
+        Assessment::VisibleLightnessOrder {
+            verdict,
+            measurement,
+        } => {
+            let [[dr, dg, db], [lr, lg, lb]] = measurement.colors().map(|color| color.bytes());
+            let [lower, upper] = measurement.delta_bounds();
+            report_lightness_order(
+                verdict_key(verdict),
+                dr,
+                dg,
+                db,
+                lr,
+                lg,
+                lb,
+                measurement.delta(),
+                lower,
+                upper,
+                measurement.allow_ties(),
             )
         }
         Assessment::ExactSrgb8 { verdict } => report_summary("exact-srgb8", verdict_key(verdict)),

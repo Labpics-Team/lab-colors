@@ -124,7 +124,7 @@ pub(super) fn compile<E: ProgramConstraintEvaluatorSetV1>(
         let bounds = VisibleSeparationBoundsV1::at_least_reference(
             Srgb8::new(first.visible()),
             Srgb8::new(second.visible()),
-            first.distance_radii(second),
+            first.comparison_radii(second),
         );
         reference
             .pair_separations
@@ -315,7 +315,7 @@ mod tests {
         let actual = crate::constraints::ProgramVisibleSeparationMeasurementV1::between(
             Srgb8::new(first.visible()),
             Srgb8::new(second.visible()),
-            first.distance_radii(second),
+            first.comparison_radii(second),
             VisibleSeparationBoundsV1::new(0.0, 2.0).expect("full interval"),
         );
         let forward = reference

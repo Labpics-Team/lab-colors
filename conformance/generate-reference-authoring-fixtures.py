@@ -120,6 +120,15 @@ if __name__ == "__main__":
     pair[11] = [struct.pack("<IBII", 0x01020304, 15, 0x10203040, 0xFFFFFFFF)]
     fixture["referencePairSeparation"] = encode(pair).hex()
     fixture["mixedPairSeparations"] = mixed_pair_program().hex()
+    order = [[] for _ in range(14)]
+    dark, middle, light = 0x10203040, 0xFFFFFFFF, 0x80706050
+    for constraint, darker, lighter, allow_ties in [
+        (0x01020304, dark, middle, False),
+        (0x01020305, middle, light, False),
+        (0x01020306, dark, light, True),
+    ]:
+        order[11].append(struct.pack("<IBIIB", constraint, 16, darker, lighter, allow_ties))
+    fixture["visibleLightnessOrder"] = encode(order).hex()
     fixture["backdropTone"] = tone_program(bytes([2]) + u32(2) + struct.pack("<dddd", 0, 1, 1, 0)).hex()
     fixture["referenceVisibleTone"] = tone_program(bytes([5]), appearance=2).hex()
     fixture["referenceVisibleToneHueChroma"] = tone_program(bytes([5]), appearance=4).hex()

@@ -721,6 +721,23 @@ impl<Invocation> ConstraintInvocation<Invocation, HardModeV1> {
         }
     }
 
+    pub(crate) fn visible_lightness_order(
+        id: ConstraintId,
+        darker: OccurrenceId,
+        lighter: OccurrenceId,
+        allow_ties: bool,
+    ) -> Result<Self, crate::relation::PairAdmissionError> {
+        let relation = DirectedRelationV1::try_pair(darker, lighter)?;
+        Ok(Self {
+            id,
+            body: ProgramConstraintBodyV1::VisibleRelation {
+                relation,
+                invocation: CoreRelationInvocationV1::VisibleLightnessOrder { allow_ties },
+            },
+            mode: PhantomData,
+        })
+    }
+
     pub(crate) fn pair_separation(
         id: ConstraintId,
         relation: DirectedRelationV1<OccurrenceId>,
@@ -5776,7 +5793,7 @@ where
                                 {
                                     [0; 2]
                                 } else {
-                                    reference_pixel.distance_radii(candidate_pixel)
+                                    reference_pixel.comparison_radii(candidate_pixel)
                                 },
                                 runtime.family_artifacts,
                             )
@@ -6328,6 +6345,9 @@ where
 {
     Ok(match invocation {
         CoreRelationInvocationV1::ExactSrgb8 => CompiledCoreRelationInvocationV1::ExactSrgb8,
+        CoreRelationInvocationV1::VisibleLightnessOrder { allow_ties } => {
+            CompiledCoreRelationInvocationV1::VisibleLightnessOrder { allow_ties }
+        }
         CoreRelationInvocationV1::PairSeparation(bounds) => {
             CompiledCoreRelationInvocationV1::PairSeparation(bounds)
         }
@@ -7536,10 +7556,11 @@ where
                     )?);
                 }
                 // Directed legacy relations bind an immutable reference. Geometric
-                // separation compares two outputs of the same proposed assignment.
+                // pair constraints compare two outputs of the same proposed assignment.
                 if !matches!(
                     invocation,
                     CompiledCoreRelationInvocationV1::PairSeparation(_)
+                        | CompiledCoreRelationInvocationV1::VisibleLightnessOrder { .. }
                 ) {
                     dependency_scratch.scan(dependency_index, [reference_id])?;
                     if let Some(target) = dependency_scratch

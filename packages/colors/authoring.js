@@ -231,13 +231,20 @@ export function colors(options = {}) {
     return { entries: Object.freeze(entries), options };
   }
 
-  function declareRelation(requirement, nodes, bounds) {
-    const relation = Object.freeze({ requirement, nodes: Object.freeze(nodes), bounds, ordinal: nextOrdinal++ });
+  function declareRelation(requirement, nodes, details) {
+    const relation = Object.freeze({ requirement, nodes: Object.freeze(nodes), ...details, ordinal: nextOrdinal++ });
     for (const node of nodes) {
       const relations = relationsByUse.get(node);
       if (relations === undefined) relationsByUse.set(node, [relation]);
       else relations.push(relation);
     }
+  }
+
+  function orderedUses(members, path) {
+    const nodes = array(members, path, 2, MAX_SECTION_ENTRIES_V1)
+      .map((handle, index) => localUse(handle, owner, `${path}[${index}]`));
+    if (new Set(nodes).size !== nodes.length) authoringError(path, "members must be distinct uses");
+    return nodes;
   }
 
   function declareUse(role, against, parent, policy, source) {
@@ -304,15 +311,23 @@ export function colors(options = {}) {
       if (arguments.length === 2 && reference === undefined) {
         authoringError("separate.range", "provide a range or an authored reference context");
       }
-      declareRelation("visible-pair-separation", [first, second],
-        arguments.length === 2 ? undefined : range(bounds, "separate.range", 0, 2));
+      declareRelation("visible-pair-separation", [first, second], {
+        bounds: arguments.length === 2 ? undefined : range(bounds, "separate.range", 0, 2),
+      });
+    },
+    orderByLightness(members, options = {}) {
+      const nodes = orderedUses(members, "orderByLightness");
+      allowedKeys(options, ["ties"], "orderByLightness.options");
+      const ties = read(options, "ties", "orderByLightness.options");
+      if (ties !== undefined && ties !== "allow" && ties !== "forbid") {
+        authoringError("orderByLightness.options.ties", "expected allow or forbid");
+      }
+      declareRelation("visible-lightness-order", nodes, { ties: ties ?? "forbid" });
     },
     preserveTonalHierarchy(members) {
       const path = "preserveTonalHierarchy";
       if (reference === undefined) authoringError(path, "requires an authored reference context");
-      const nodes = array(members, path, 2, MAX_SECTION_ENTRIES_V1)
-        .map((handle, index) => localUse(handle, owner, `${path}[${index}]`));
-      if (new Set(nodes).size !== nodes.length) authoringError(path, "members must be distinct uses");
+      const nodes = orderedUses(members, path);
       if (nodes.some((node) => node.against !== nodes[0].against)) authoringError(path, "members must share the same surface");
       // Core derives the visible gaps and validates their direction from the reference composition.
       declareRelation("tonal-hierarchy", nodes);

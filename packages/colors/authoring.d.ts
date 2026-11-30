@@ -317,6 +317,15 @@ export type ColorDiagnostic =
       caseIndex: number;
     } & FieldDiagnostic>
   | Readonly<{
+      kind: "relation";
+      requirement: "visible-lightness-order";
+      evidence: "candidate-witness";
+      darker: AuthoredUse;
+      lighter: AuthoredUse;
+      ties: "forbid" | "allow";
+      caseIndex: number;
+    } & FieldDiagnostic>
+  | Readonly<{
       kind: "requirement";
       role: string;
       use: ColorUse;
@@ -475,6 +484,8 @@ export interface ColorSystem {
   reapply<Role extends ColorRole>(application: ColorUse<Role>, surface: ColorSurface, policy?: ColorMaterialPolicy): ColorUse<Role>;
   /** Обе границы расстояния Oklab между конечными цветами включены. Каждое применение имеет свою подложку. */
   separate(left: ColorUse, right: ColorUse, range: readonly [number, number]): void;
+  /** От тёмного видимого применения к светлому. По умолчанию соседние ступени должны иметь разную светлоту. */
+  orderByLightness(members: readonly ColorUse[], options?: Readonly<{ ties?: "forbid" | "allow" }>): void;
   /** Сохраняет исходные отношения силы контраста сильнее → слабее на общей поверхности. Требует reference. */
   preserveTonalHierarchy(members: readonly ColorUse[]): void;
   /** Encode once at build time for distribution to compatible Core runtimes. */

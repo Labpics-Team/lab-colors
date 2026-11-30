@@ -1379,3 +1379,48 @@ fn foreign_inputs_cannot_reorder_or_duplicate_the_local_search_contexts() {
         }
     }
 }
+
+#[test]
+fn visible_lightness_order_has_directed_identity_and_selects_weak_or_strict_peers() {
+    let pair = |reverse: bool, allow_ties: bool| {
+        let mut p = program(
+            target(10, 60, 60, 62, 0),
+            Wcag22CriterionV1::Sc143TextDefault,
+            Wcag22Srgb8V1,
+        );
+        duplicate_use(&mut p, target(20, 62, 60, 62, 1));
+        let [a, b] = if reverse { [15, 5] } else { [5, 15] };
+        p.constraints.hard = vec![
+            ConstraintInvocation::visible_lightness_order(
+                ConstraintId::new(6),
+                OccurrenceId::new(a),
+                OccurrenceId::new(b),
+                allow_ties,
+            )
+            .expect("the order connects two distinct occurrences"),
+        ];
+        compile_assignment(p, 1024).expect("the gray pair is a valid program")
+    };
+    let forward = pair(false, false);
+    let reversed = pair(true, false);
+    let weak = pair(true, true);
+    assert_ne!(forward.content_identity(), reversed.content_identity());
+    assert_ne!(reversed.content_identity(), weak.content_identity());
+    for (owner, expected) in [(forward, [60, 62]), (reversed, [61, 60]), (weak, [60, 60])] {
+        let mut session = owner
+            .instantiate(ObservationStreamId::new(8))
+            .expect("the ordered gray pair has a session");
+        session
+            .prepare_update(update(1, 255))
+            .expect("white supplies the declared background")
+            .commit();
+        let verified = session
+            .state()
+            .current_verified()
+            .expect("small gray domain has an ordered pair");
+        assert_eq!(
+            verified.computed_for_test().values.as_ref(),
+            expected.map(|v| Srgb8::new([v; 3]))
+        );
+    }
+}

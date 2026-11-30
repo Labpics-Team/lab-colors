@@ -92,6 +92,7 @@ mod release_tag {
     pub(super) const VISIBLE_SEPARATION_FAMILY_V1: u8 = 10;
     pub(super) const PAIR_SEPARATION_FAMILY_V1: u8 = 12;
     pub(super) const REFERENCE_PAIR_SEPARATION_FAMILY_V1: u8 = 13;
+    pub(super) const VISIBLE_LIGHTNESS_ORDER_FAMILY_V1: u8 = 14;
     pub(super) const NOMINAL_SRGB8_VISIBLE_FAMILY_V1: u8 = 11;
     pub(super) const VISIBLE_SEPARATION_IDENTITY_V1: u8 = 1;
     pub(super) const VISIBLE_SEPARATION_RELEASE_V1: u8 = 1;
@@ -725,6 +726,10 @@ fn constraint_color(
             // contribution. The full existing classifier release remains pinned.
             color.push_u8(release_tag::NOMINAL_SRGB8_VISIBLE_FAMILY_V1)?;
             color.push_bytes(&release)?;
+        }
+        ProgramConstraintContentV1::VisibleLightnessOrder { allow_ties } => {
+            color.push_u8(release_tag::VISIBLE_LIGHTNESS_ORDER_FAMILY_V1)?;
+            color.push_u8(u8::from(allow_ties))?;
         }
         ProgramConstraintContentV1::ReferencePairSeparation => {
             color.push_u8(release_tag::REFERENCE_PAIR_SEPARATION_FAMILY_V1)?;
