@@ -93,7 +93,7 @@ pub(super) fn execution_profile_identity(budget: u64) -> [u8; 32] {
 }
 
 pub(super) fn reference_peer_profile_identity(base: [u8; 32]) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.reference-peers.v10.typed-mixed-preferences.tuple-dependent-backdrops.domain-opacity-physical-polarity-ceiling.shared-certified-point-tone-and-source.sorted-operational-transport.immutable-expression-cancellation.observed-component-order.exact-marginal-refinement.joint-domain-bounds.single-assessment-per-region.substitution-equivalent-leaf-variables.measured-incumbent-recovery.independent-finite-transport-minimum\0";
+    const DOMAIN: &[u8] = b"labcolors.reference-peers.v11.authored-range-start.typed-mixed-preferences.tuple-dependent-backdrops.domain-opacity-physical-polarity-ceiling.shared-certified-point-tone-and-source.sorted-operational-transport.immutable-expression-cancellation.observed-component-order.exact-marginal-refinement.joint-domain-bounds.single-assessment-per-region.substitution-equivalent-leaf-variables.measured-incumbent-recovery.independent-finite-transport-minimum\0";
     profile_with_policy(base, DOMAIN)
 }
 
@@ -105,7 +105,7 @@ pub(super) fn profile_with_policy(base: [u8; 32], policy: &[u8]) -> [u8; 32] {
 }
 
 pub(super) fn reference_execution_profile_identity(budget: u64) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.assignment-reference.v10.paired-source-tones.independent-depth-and-sibling-directions.nominal-visible-boxes.continuous-preferred-point.source-identity.immutable-visible-reference.upper-monotone-cubic.continuous-explicit-tone.conditional-prior-paints.actual-backdrop-vector.joint-capped-capacity.ordered-use-keys.shared-component-budget.final-visit-fallback.pending-points.source-tie.identity-projected-tonal256.branch-local-depth-priority-bidirectional-repair.hard-cell-preserving-plateaus.quarter-budget.canonical-case-refinement.full-capacity.terminal-exact-proposal-reserve-tonal256\0";
+    const DOMAIN: &[u8] = b"labcolors.assignment-reference.v11.authored-range-start.paired-source-tones.independent-depth-and-sibling-directions.nominal-visible-boxes.continuous-preferred-point.source-identity.immutable-visible-reference.upper-monotone-cubic.continuous-explicit-tone.conditional-prior-paints.actual-backdrop-vector.joint-capped-capacity.ordered-use-keys.shared-component-budget.final-visit-fallback.pending-points.source-tie.identity-projected-tonal256.branch-local-depth-priority-bidirectional-repair.hard-cell-preserving-plateaus.quarter-budget.canonical-case-refinement.full-capacity.terminal-exact-proposal-reserve-tonal256\0";
     execution_identity_with_budget(DOMAIN, budget)
 }
 
@@ -347,6 +347,29 @@ impl LocalCasesV1 {
 pub(super) use reference_search::refresh_reports;
 
 impl<'a> ContextV1<'a> {
+    /// Предлагает один совместный старт для красок, чья авторская область
+    /// относится к физическому источнику. Прозрачное применение с областью
+    /// на видимом результате требует учёта фона в обычном поиске.
+    fn propose_sources_in_authored_ranges(&self, values: &mut [Srgb8]) -> bool {
+        let mut changed = false;
+        for (index, (value, target)) in values.iter_mut().zip(self.targets.iter()).enumerate() {
+            if !self.represents_target(index)
+                || !(target.opaque || target.declaration.reference_appearance)
+            {
+                continue;
+            }
+            if let Some(source) = target
+                .effective_intent()
+                .and_then(|intent| intent.identity.source_in_authored_range())
+                .filter(|&source| self.domains[index].contains(source))
+            {
+                *value = source;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn new<E: ProgramConstraintEvaluatorSetV1>(
         selection: &'a ComputedSelectionV1,
         component: Option<&'a ComputedComponentV1>,

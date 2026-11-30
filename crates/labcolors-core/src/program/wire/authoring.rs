@@ -9,8 +9,8 @@ use crate::program_session::computed_assignment::ColorAppearanceV1;
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
     AuthoredColorGraph, AuthoredColorNode, AuthoredColorOptions, AuthoredColorOrigin,
-    AuthoredColorRelation, AuthoredColorRole, AuthoredToneCurve, ColorRolePreference,
-    ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
+    AuthoredColorRelation, AuthoredColorRole, AuthoredRoleLimits, AuthoredToneCurve,
+    ColorRolePreference, ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
 };
 use crate::wcag22::Wcag22CriterionV1;
 use std::collections::HashMap;
@@ -19,6 +19,12 @@ enum ApplicationTone<'a> {
     Automatic,
     Curve(&'a AuthoredToneCurve),
     Reference,
+}
+
+struct ApplicationAppearance<'a> {
+    occurrence: u32,
+    kind: ColorAppearanceV1,
+    tone: ApplicationTone<'a>,
 }
 
 impl AuthoredColorRelation {
@@ -155,6 +161,14 @@ impl AuthoredColorGraph {
     ) -> Result<EncodedColorGraph, Error> {
         let shared_paints = options.map(|options| &options.shared_paints);
         if let Some(options) = options {
+            for (&index, limits) in &options.role_limits {
+                let role = self
+                    .roles
+                    .get(index)
+                    .filter(|r| !r.fixed)
+                    .ok_or(Error::Compile)?;
+                limits.validate(role.anchor, role.neutral)?;
+            }
             for node in &options.reference_tones {
                 let Some(AuthoredColorNode::Use {
                     role, tone: None, ..
@@ -249,16 +263,26 @@ impl AuthoredColorGraph {
                             wire.authored_target(
                                 target,
                                 source,
-                                occurrence,
-                                ColorAppearanceV1::new(
-                                    reference,
-                                    preferences.and_then(|p| p.get(role)).copied(),
-                                ),
-                                if options.is_some_and(|o| o.reference_tones.contains(&node)) {
-                                    ApplicationTone::Reference
-                                } else {
-                                    tone.as_ref()
-                                        .map_or(ApplicationTone::Automatic, ApplicationTone::Curve)
+                                options
+                                    .and_then(|o| o.role_limits.get(role))
+                                    .copied()
+                                    .unwrap_or_default(),
+                                ApplicationAppearance {
+                                    occurrence,
+                                    kind: ColorAppearanceV1::new(
+                                        reference,
+                                        preferences.and_then(|p| p.get(role)).copied(),
+                                    ),
+                                    tone: if options
+                                        .is_some_and(|o| o.reference_tones.contains(&node))
+                                    {
+                                        ApplicationTone::Reference
+                                    } else {
+                                        tone.as_ref().map_or(
+                                            ApplicationTone::Automatic,
+                                            ApplicationTone::Curve,
+                                        )
+                                    },
                                 },
                                 &addresses,
                             )?;
@@ -467,20 +491,35 @@ impl ProgramWireBuilderV1 {
         &mut self,
         target: u32,
         role: &AuthoredColorRole,
-        occurrence: u32,
-        appearance: ColorAppearanceV1,
-        tone: ApplicationTone<'_>,
+        limits: AuthoredRoleLimits,
+        appearance: ApplicationAppearance<'_>,
         addresses: &[Addresses],
     ) -> Result<(), Error> {
         let out = &mut self.targets;
         push_u32(out, target);
         out.push(4);
         out.extend_from_slice(&role.anchor.bytes());
-        out.extend_from_slice(&[u8::from(role.neutral), 0]); // identity is inferred by Core
-        push_f64_bits(out, 2.0); // complete Oklab domain of the V3 colorTarget
-        out.push(appearance as u8);
-        push_u32(out, occurrence);
-        if let ApplicationTone::Curve(curve) = tone {
+        out.push(u8::from(role.neutral));
+        let identity = limits.identity;
+        out.push(
+            u8::from(identity.hue_deviation.is_some())
+                | (u8::from(identity.chroma.is_some()) << 1)
+                | (u8::from(identity.lightness.is_some()) << 2),
+        );
+        if let Some(hue) = identity.hue_deviation {
+            push_f64_bits(out, hue);
+        }
+        for [low, high] in [identity.chroma, identity.lightness].into_iter().flatten() {
+            push_f64_bits(out, low);
+            push_f64_bits(out, high);
+        }
+        push_f64_bits(
+            out,
+            limits.max_change.unwrap_or(AuthoredRoleLimits::MAX_CHANGE),
+        );
+        out.push(appearance.kind as u8);
+        push_u32(out, appearance.occurrence);
+        if let ApplicationTone::Curve(curve) = appearance.tone {
             if curve.stops.len() > MAX_SECTION_ENTRIES_V1 as usize {
                 return Err(Error::ResourceExhausted);
             }
@@ -507,7 +546,7 @@ impl ProgramWireBuilderV1 {
                 }
             }
         } else {
-            out.push(if matches!(tone, ApplicationTone::Reference) {
+            out.push(if matches!(appearance.tone, ApplicationTone::Reference) {
                 5
             } else {
                 0

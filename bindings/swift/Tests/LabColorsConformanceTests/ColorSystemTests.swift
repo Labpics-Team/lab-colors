@@ -12,6 +12,19 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testRoleLightnessBoundsApplyToEverySurface() throws {
+        func gray(_ code: UInt8) -> ProgramRgb8 { ProgramRgb8(red: code, green: code, blue: code) }
+        let c = colors()
+        let ink = try c.role(name: "ink", anchor: gray(250), options: .init(
+            neutral: true, lightness: ColorRange(minimum: 0.416, maximum: 0.417)))
+        let uses = try ["page", "card"].map { try ink.on(surface: c.surface(name: $0)) }
+        let program = try c.compile(outputs: uses)
+        let frame = try program.resolve(surfaces: ["page": gray(240), "card": gray(48)])
+        for application in uses {
+            XCTAssertEqual(try frame.paint(application: application)?.rgb, gray(76))
+        }
+    }
+
     func testLightnessOrderUsesVisibleApplicationsOnTheirOwnSurfaces() throws {
         func gray(_ code: UInt8) -> ProgramRgb8 { ProgramRgb8(red: code, green: code, blue: code) }
         for allowTies in [false, true] {
