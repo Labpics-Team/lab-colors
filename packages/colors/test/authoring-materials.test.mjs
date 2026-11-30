@@ -49,14 +49,16 @@ test("two opacity domains distinguish a unique layered paint from interchangeabl
 
     const parallel = ink.on(paper, {opacity: ports[1]});
     c.separate(reverse ? parallel : bottom, reverse ? bottom : parallel, [0.05, 2]);
-    const symmetric = await c.compile(reverse ? {parallel, bottom} : {bottom, parallel});
-    try {
-      const frame = symmetric.resolve(context);
-      assert.equal(frame.state, "unresolved");
-      assert.equal(frame.reason, "ambiguous-preference");
-      assert.deepEqual(frame.diagnostics, [{kind: "ambiguous-preference"}]);
-      assert.equal("values" in frame, false);
-    } finally { symmetric.dispose(); }
+    for (const outputs of [reverse ? {parallel, bottom} : {bottom, parallel}, {only: bottom}, {only: parallel}]) {
+      const symmetric = await c.compile(outputs);
+      try {
+        const frame = symmetric.resolve(context);
+        assert.equal(frame.state, "unresolved");
+        assert.equal(frame.reason, "ambiguous-preference");
+        assert.deepEqual(frame.diagnostics, [{kind: "ambiguous-preference"}]);
+        assert.equal("values" in frame, false);
+      } finally { symmetric.dispose(); }
+    }
   }
 });
 

@@ -55,12 +55,14 @@ final class ColorSystemTests: XCTestCase {
 
         let parallel = try ink.on(surface: paper, opacity: second)
         try c.separate(left: bottom, right: parallel, minimum: 0.05, maximum: 2)
-        let ambiguous = try c.compile(outputs: [bottom, parallel]).resolve(surfaces: white)
-        XCTAssertEqual(ambiguous.state(), "incomplete")
-        XCTAssertEqual(ambiguous.reason(), "ambiguous-preference")
-        XCTAssertEqual(ambiguous.reason(), ambiguous.snapshot().reason())
-        XCTAssertNil(try ambiguous.paint(application: bottom))
-        XCTAssertTrue(try ambiguous.violations().isEmpty)
+        for outputs in [[bottom, parallel], [bottom], [parallel]] {
+            let ambiguous = try c.compile(outputs: outputs).resolve(surfaces: white)
+            XCTAssertEqual(ambiguous.state(), "incomplete")
+            XCTAssertEqual(ambiguous.reason(), "ambiguous-preference")
+            XCTAssertEqual(ambiguous.reason(), ambiguous.snapshot().reason())
+            XCTAssertNil(try ambiguous.paint(application: outputs[0]))
+            XCTAssertTrue(try ambiguous.violations().isEmpty)
+        }
 
         let text = try c.role(name: "text", anchor: gray(102)).on(surface: paper, contrast: .sc143TextDefault)
         let program = try c.compile(outputs: [text])

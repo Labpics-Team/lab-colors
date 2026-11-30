@@ -520,11 +520,13 @@ private fun verifyJointOpacityChoices() {
 
         val parallel = ink.on(paper, second)
         c.separate(bottom, parallel, minimum = 0.05, maximum = 2.0)
-        c.compile(listOf(bottom, parallel)).use { program ->
-            program.resolve(white).use { frame ->
-                check(frame.state() == "incomplete" && frame.reason() == "ambiguous-preference")
-                frame.snapshot().use { check(it.reason() == frame.reason()) }
-                check(frame.paint(bottom) == null && frame.violations().isEmpty())
+        for (outputs in listOf(listOf(bottom, parallel), listOf(bottom), listOf(parallel))) {
+            c.compile(outputs).use { program ->
+                program.resolve(white).use { frame ->
+                    check(frame.state() == "incomplete" && frame.reason() == "ambiguous-preference")
+                    frame.snapshot().use { check(it.reason() == frame.reason()) }
+                    check(frame.paint(outputs.first()) == null && frame.violations().isEmpty())
+                }
             }
         }
         val text = c.role("text", gray(102u)).on(paper, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
