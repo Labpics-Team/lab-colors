@@ -588,8 +588,8 @@ mod located_pixels;
 mod observed_pixels;
 mod scene_session;
 pub use crate::cleanliness::raster_reference::{
-    OpaqueRasterReference, RasterAction, RasterFieldRelation, RasterReferenceError,
-    RasterSelection, RasterTrial, raster_paint_proposal,
+    OpaqueRasterReference, RasterAction, RasterFieldRelation, RasterOpacityDomains,
+    RasterReferenceError, RasterSelection, RasterTrial, raster_paint_proposal,
 };
 pub use crate::field_context::{
     ProgramGradientEventV1, ProgramGradientRegionV1, ProgramGradientStopV1,
@@ -2154,6 +2154,12 @@ impl SchemaOrderedScenarioSourceV1 for MaterialScenario<'_> {
 }
 
 impl ProgramSessionV1 {
+    /// The original physical alternatives for renderer-observed bitmap trials.
+    #[must_use]
+    pub fn raster_opacities(&self) -> RasterOpacityDomains {
+        self.owner.raster_opacities()
+    }
+
     /// Атомарно применяет observed update и возвращает owned snapshot.
     ///
     /// Подготовленный переход либо commit'ится целиком, либо при любом отказе

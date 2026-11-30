@@ -707,13 +707,22 @@ impl ComputedSelectionV1 {
                     unreachable!("compiled material")
                 };
                 let minimum = (0..=alternatives.len())
-                    .map(|rank| ComputedComponentV1::opacity_at(input, rank))
+                    .map(|rank| input.choice_at(rank))
                     .min_by_key(|alpha| alpha.bits())
                     .expect("nonempty authored domain");
                 bindings.set_opacity(input.id, minimum)?;
             }
         }
         Ok(())
+    }
+
+    pub(super) fn raster_opacities(&self) -> crate::program_wire::RasterOpacityDomains {
+        crate::program_wire::RasterOpacityDomains::new(
+            self.material_components
+                .iter()
+                .flat_map(|&index| self.components[index].choices.iter().cloned())
+                .collect(),
+        )
     }
 
     pub(super) fn has_material_choices(&self) -> bool {
@@ -1073,29 +1082,21 @@ struct PointEquivalenceV1 {
 }
 
 impl ComputedComponentV1 {
-    fn opacity_at(input: &OpacityInput, rank: usize) -> AdmittedOpacityV1 {
-        match (&input.source, rank) {
-            (_, 0) => AdmittedOpacityV1::new(input.value()).expect("admitted material reference"),
-            (OpacitySourceV1::Selected(alternatives), _) => alternatives.at(rank - 1),
-            _ => unreachable!("compiled selectable material"),
-        }
-    }
-
     fn bind_choice(
         &self,
         bindings: &mut AdmittedAppearanceBindings,
         rank: usize,
     ) -> Result<(), BindingError> {
         for input in self.choices.iter() {
-            bindings.set_opacity(input.id, Self::opacity_at(input, rank))?;
+            bindings.set_opacity(input.id, input.choice_at(rank))?;
         }
         Ok(())
     }
 
     fn matches_choice(&self, bindings: &AdmittedAppearanceBindings, rank: usize) -> bool {
-        self.choices.iter().all(|input| {
-            bindings.opacity_bits(input.id) == Some(Self::opacity_at(input, rank).bits())
-        })
+        self.choices
+            .iter()
+            .all(|input| bindings.opacity_bits(input.id) == Some(input.choice_at(rank).bits()))
     }
     fn point_representative(&self, local: usize) -> usize {
         self.point_equivalence

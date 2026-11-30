@@ -436,6 +436,15 @@ impl OpacityInput {
         }
     }
 
+    pub(crate) fn choice_at(&self, rank: usize) -> crate::composition::AdmittedOpacityV1 {
+        match (&self.source, rank) {
+            (_, 0) => crate::composition::AdmittedOpacityV1::new(self.value)
+                .expect("admitted material reference"),
+            (OpacitySourceV1::Selected(alternatives), _) => alternatives.at(rank - 1),
+            _ => unreachable!("compiled selectable material"),
+        }
+    }
+
     pub const fn id(&self) -> OpacityInputId {
         self.id
     }
@@ -2534,6 +2543,13 @@ where
     /// заменяет revision-bound evidence.
     pub(crate) fn content_identity(&self) -> ProgramOwnerIdentityV1 {
         self.owner_generation.content_identity
+    }
+
+    pub(crate) fn raster_opacities(&self) -> crate::program_wire::RasterOpacityDomains {
+        match &self.owner_generation.target_selection {
+            CompiledTargetSelectionV1::Computed(selection) => selection.raster_opacities(),
+            _ => Default::default(),
+        }
     }
 
     pub(crate) fn material_ports(&self) -> &[OpacityInputId] {
