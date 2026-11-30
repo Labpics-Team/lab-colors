@@ -18,6 +18,8 @@ sealed class ProgramWireDomainV3 {
 
 enum class ProgramWireColorDomainV3(internal val tag: Int) { SRGB(0), NEUTRAL(1) }
 typealias ProgramWireColorPreferenceV3 = ColorRolePreference
+/** Светлота видимого нанесения берётся из исходной композиции. */
+enum class ColorTone { REFERENCE }
 data class ProgramWireColorIdentityV3(
     val maxHueDeviation: Double? = null,
     val chroma: Pair<Double, Double>? = null,
@@ -271,7 +273,17 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
     internal fun colorTargetV3(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
                                backdropTone: List<Pair<Double, Double>>?,
                                coordinates: List<Pair<ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3>>? = null,
-                               from: UInt? = null, prefer: ProgramWireColorPreferenceV3? = null) = v3Entry(1) { out ->
+                               from: UInt? = null, prefer: ProgramWireColorPreferenceV3? = null) =
+        appendColorTarget(id, anchor, options, backdropTone, coordinates, from, prefer, null)
+
+    internal fun colorTargetV3(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                               tone: ColorTone, prefer: ProgramWireColorPreferenceV3?) =
+        appendColorTarget(id, anchor, options, null, null, null, prefer, tone)
+
+    private fun appendColorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                                  backdropTone: List<Pair<Double, Double>>?,
+                                  coordinates: List<Pair<ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3>>?,
+                                  from: UInt?, prefer: ProgramWireColorPreferenceV3?, toneMode: ColorTone?) = v3Entry(1) { out ->
         val identity = options.identity
         val hue = identity?.maxHueDeviation
         val chroma = identity?.chroma
@@ -296,6 +308,13 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         out.u8(appearanceTag + if (prefer == ProgramWireColorPreferenceV3.HUE_AND_CHROMA) 2 else 0)
         if (visible != null) out.u32(visible)
         val tone = options.tone
+        if (toneMode == ColorTone.REFERENCE) {
+            if (referenceAppearance == null || tone != null) {
+                throw ProgramWireException.InvalidDeclaration("reference tone requires a reference appearance and a single tone source")
+            }
+            out.u8(5)
+            return@v3Entry
+        }
         if (coordinates != null) {
             if (tone != null || (from == null && visible == null)) {
                 throw ProgramWireException.InvalidDeclaration("declare one tone source and an appearance for backdrop tone")
@@ -439,6 +458,12 @@ class ProgramWireBuilderV2 : ProgramWireBuilderV1(2) {
 
 /** LCPW v3 передаёт Core характер цвета и контекст; выбор и композиция принадлежат Core. */
 class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
+    fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                    tone: ColorTone, prefer: ProgramWireColorPreferenceV3? = null): ProgramWireBuilderV3 {
+        colorTargetV3(id, anchor, options, tone, prefer)
+        return this
+    }
+
     fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
                     prefer: ProgramWireColorPreferenceV3, backdropTone: List<Pair<Double, Double>>? = null): ProgramWireBuilderV3 {
         colorTargetV3(id, anchor, options, backdropTone, prefer = prefer)

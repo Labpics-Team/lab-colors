@@ -38,6 +38,12 @@
 без повторяющихся port. `nil` оставляет reference неуказанным, `[]` явно задаёт
 reference без входных поверхностей.
 
+В системе с исходной композицией `ink.on(surface: paper, opacity: 0.5, tone: .reference)`
+задаёт предпочтение исходного видимого цвета этого нанесения. Core берёт
+координаты Oklab после наложения на исходную подложку. Можно передать именованный
+вход `ColorOpacity`. В wire builder вызов `colorTarget(_:anchor:options:tone:prefer:)`
+с `tone: .reference` требует `referenceAppearance`.
+
 `preserveTonalHierarchy(_:occurrences:)` принимает минимум два различных
 occurrence. Общий Core выводит и сохраняет отношения их исходного тонального
 контраста. Потребителю не нужно вычислять величину отношения или назначать

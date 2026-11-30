@@ -5,6 +5,48 @@ use std::sync::{Arc, Mutex};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn reference_tone_preserves_the_visible_translucent_sample() -> TestResult {
+    let c = colors(Some(HashMap::from([("paper".into(), gray(255))])));
+    let root = c.clone().surface("paper".into())?;
+    let role = c.clone().role("ink".into(), gray(100), true)?;
+    let fixed = c.clone().fixed("fixed".into(), gray(100))?;
+    assert!(fixed.on_reference_tone(root.clone(), 0.5, None).is_err());
+    let application = role.on_reference_tone(root.clone(), 0.5, None)?;
+    let alpha = declare_color_opacity(c.clone(), "alpha".into(), 0.5)?;
+    let managed = apply_reference_tone_with_opacity(role, root, alpha, None)?;
+    let program = c.compile(vec![application.clone(), managed.clone()])?;
+    for background in [255, 128, 255] {
+        let frame = resolve_color_opacities(
+            program.clone(),
+            HashMap::from([("paper".into(), gray(background))]),
+            HashMap::from([("alpha".into(), 0.5)]),
+        )?;
+        assert_eq!(frame.state(), "ready");
+        let first = frame
+            .paint(application.clone())?
+            .ok_or("missing constant opacity")?;
+        let second = frame
+            .paint(managed.clone())?
+            .ok_or("missing opacity input")?;
+        assert_eq!(first, second);
+        let visible = (u16::from(first.rgb.red) + u16::from(background)).div_ceil(2);
+        assert!(visible.abs_diff(178) <= 2, "{background}: {visible}");
+        if background == 255 {
+            assert_eq!(first.rgb, gray(100));
+        }
+    }
+    let orphan = colors(None);
+    assert!(
+        orphan
+            .clone()
+            .role("ink".into(), gray(100), true)?
+            .on_reference_tone(orphan.surface("unobserved".into())?, 0.5, None)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn changing_only_opacity_rechecks_covered_pixels_and_keeps_the_installed_frame() -> TestResult {
     let c = colors(None);
     let paper = c.clone().surface("paper".into())?;

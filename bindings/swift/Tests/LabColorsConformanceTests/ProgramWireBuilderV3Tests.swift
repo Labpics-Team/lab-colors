@@ -10,6 +10,8 @@ struct AuthoringV3Fixture: Decodable {
     let sampledBackdropTone: String
     let sampledInputTone: String
     let backdropTone: String
+    let referenceVisibleTone: String
+    let referenceVisibleToneHueChroma: String
     let encodingOnly: String
     let fixedOnly: String
     let referenceSingleton: String
@@ -128,6 +130,22 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         XCTAssertEqual(try frame.outputRgb(index: 0), Data([0, 21, 16]))
         XCTAssertEqual(frame.referencePrefersHueChroma(targetId: 21), true)
         XCTAssertNil(frame.referencePrefersHueChroma(targetId: 22))
+    }
+
+    func testReferenceToneUsesTheDeclaredReferenceAppearanceWithoutACurve() throws {
+        let fixture = try fixtureV3()
+        let cases: [(ProgramWireColorPreferenceV3?, String)] = [
+            (nil, fixture.referenceVisibleTone), (.hueAndChroma, fixture.referenceVisibleToneHueChroma),
+        ]
+        for (prefer, expected) in cases {
+            let builder = try graph(ProgramWireBuilderV3().colorTarget(21, anchor: [68, 68, 68],
+                options: .init(referenceAppearance: 61), tone: .reference, prefer: prefer), contrast: false)
+            let wire = try builder.composeReference([21], reference: [.init(port: 31, rgb: [255, 255, 255])]).finish()
+            XCTAssertEqual(wire, try bytes(expected))
+            _ = try compileProgramWire(bytes: wire, streamId: 1)
+        }
+        let builder = ProgramWireBuilderV3()
+        XCTAssertThrowsError(try builder.colorTarget(21, anchor: [68, 68, 68], options: .init(appearance: 61), tone: .reference))
     }
 
     func testBackdropToneMatchesSharedWireAndFollowsTheObservedSurface() throws {

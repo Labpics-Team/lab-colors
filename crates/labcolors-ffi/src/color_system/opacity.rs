@@ -62,7 +62,27 @@ pub fn apply_color_with_opacity(
     contrast: Option<Wcag22Criterion>,
     tone: Option<ColorToneCurve>,
 ) -> Result<Arc<ColorUse>> {
-    role.apply(surface, MaterialOpacity::Port(&opacity), contrast, tone)
+    role.apply(
+        surface,
+        MaterialOpacity::Port(&opacity),
+        contrast,
+        tone.into(),
+    )
+}
+
+#[uniffi::export(default(contrast = None))]
+pub fn apply_reference_tone_with_opacity(
+    role: Arc<ColorRole>,
+    surface: Arc<ColorSurface>,
+    opacity: Arc<ColorOpacity>,
+    contrast: Option<Wcag22Criterion>,
+) -> Result<Arc<ColorUse>> {
+    role.apply(
+        surface,
+        MaterialOpacity::Port(&opacity),
+        contrast,
+        ApplicationTone::Reference,
+    )
 }
 
 #[uniffi::export(default(contrast = None))]

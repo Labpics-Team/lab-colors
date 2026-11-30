@@ -74,11 +74,15 @@ def composition(targets, reference=None, materials=()):
     return encode(sections)
 
 
-def tone_program(tone):
+def tone_program(tone, appearance=1):
     sections = [[] for _ in range(14)]
     sections[1].append(u32(21) + bytes([4, 68, 68, 68, 0, 0]) + struct.pack("<d", 2.0)
-                       + bytes([1]) + u32(61) + tone)
-    sections[3].append(bytes([5, 0]) + u32(1) + u32(21))
+                       + bytes([appearance]) + u32(61) + tone)
+    reference = appearance in (2, 4)
+    assignment = bytes([7 if reference else 5, 0]) + u32(1) + u32(21)
+    if reference:
+        assignment += u32(1) + u32(31) + bytes([255, 255, 255])
+    sections[3].append(assignment)
     sections[4].append(u32(31))
     sections[6].append(u32(41) + bytes([1]) + u32(21))
     sections[7].append(u32(51) + bytes([1]) + u32(31))
@@ -117,6 +121,8 @@ if __name__ == "__main__":
     fixture["referencePairSeparation"] = encode(pair).hex()
     fixture["mixedPairSeparations"] = mixed_pair_program().hex()
     fixture["backdropTone"] = tone_program(bytes([2]) + u32(2) + struct.pack("<dddd", 0, 1, 1, 0)).hex()
+    fixture["referenceVisibleTone"] = tone_program(bytes([5]), appearance=2).hex()
+    fixture["referenceVisibleToneHueChroma"] = tone_program(bytes([5]), appearance=4).hex()
     # Three mixed knots: 0 -> white, red -> gray 34, white -> 0.
     knots = (u32(3) + struct.pack("<Bd3B", 2, 0, 255, 255, 255)
              + bytes([3, 255, 0, 0, 34, 34, 34]) + struct.pack("<4Bd", 1, 255, 255, 255, 0))

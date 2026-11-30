@@ -20,6 +20,18 @@ public extension ColorSystem {
 }
 
 public extension ColorRole {
+    func on(surface: ColorSurface, opacity: Double = 1, contrast: Wcag22Criterion? = nil,
+            tone: ColorTone) throws -> ColorUse {
+        switch tone { case .reference: return try onReferenceTone(surface: surface, opacity: opacity, contrast: contrast) }
+    }
+
+    func on(surface: ColorSurface, opacity: ColorOpacity, contrast: Wcag22Criterion? = nil,
+            tone: ColorTone) throws -> ColorUse {
+        switch tone {
+        case .reference: return try applyReferenceToneWithOpacity(role: self, surface: surface, opacity: opacity, contrast: contrast)
+        }
+    }
+
     func on(surface: ColorSurface, opacity: ColorOpacity, contrast: Wcag22Criterion? = nil,
             tone: ColorToneCurve? = nil) throws -> ColorUse {
         try applyColorWithOpacity(role: self, surface: surface, opacity: opacity, contrast: contrast, tone: tone)

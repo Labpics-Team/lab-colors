@@ -1,5 +1,8 @@
 import Foundation
 
+/// Светлота видимого нанесения берётся из исходной композиции.
+public enum ColorTone { case reference }
+
 /// Ошибки авторинга не меняют ранее принятую декларацию. Семантику графа проверяет Core.
 public enum ProgramWireError: Error, Equatable {
     case invalidDeclaration(String)
@@ -372,10 +375,15 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
         try appendColorTarget(id, anchor: anchor, options: options, backdropTone: backdropTone)
     }
 
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               tone: ColorTone, prefer: ProgramWireColorPreferenceV3? = nil) throws -> Self {
+        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil, prefer: prefer, toneMode: tone)
+    }
+
     private func appendColorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
                                    backdropTone: [[Double]]?,
                                    coordinates: [(ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3)]? = nil,
-                                   from: UInt32? = nil, prefer: ProgramWireColorPreferenceV3? = nil) throws -> Self {
+                                   from: UInt32? = nil, prefer: ProgramWireColorPreferenceV3? = nil, toneMode: ColorTone? = nil) throws -> Self {
         try append(1) { b in
             b.u32(id); b.u8(4); try b.rgb(anchor)
             b.u8(options.domain == .neutral ? 1 : 0)
@@ -397,6 +405,13 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             let appearanceTag: UInt8 = options.referenceAppearance != nil ? 2 : options.appearance != nil ? 1 : 0
             b.u8(appearanceTag + (prefer == .hueAndChroma ? 2 : 0))
             if let appearance { b.u32(appearance) }
+            if case .reference? = toneMode {
+                guard options.referenceAppearance != nil, options.tone == nil else {
+                    throw ProgramWireError.invalidDeclaration("reference tone requires a reference appearance and a single tone source")
+                }
+                b.u8(5)
+                return
+            }
             if let coordinates {
                 guard options.tone == nil, from != nil || appearance != nil else {
                     throw ProgramWireError.invalidDeclaration("declare one tone source and an appearance for backdrop tone")

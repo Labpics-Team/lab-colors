@@ -17,6 +17,16 @@ fun ColorRole.on(surface: ColorSurface, opacity: ColorOpacity, contrast: Wcag22C
                  tone: ColorToneCurve? = null): ColorUse =
     applyColorWithOpacity(this, surface, opacity, contrast, tone)
 
+fun ColorRole.on(surface: ColorSurface, opacity: Double = 1.0, contrast: Wcag22Criterion? = null,
+                 tone: ColorTone): ColorUse = when (tone) {
+    ColorTone.REFERENCE -> onReferenceTone(surface, opacity, contrast)
+}
+
+fun ColorRole.on(surface: ColorSurface, opacity: ColorOpacity, contrast: Wcag22Criterion? = null,
+                 tone: ColorTone): ColorUse = when (tone) {
+    ColorTone.REFERENCE -> applyReferenceToneWithOpacity(this, surface, opacity, contrast)
+}
+
 fun ColorProgram.resolve(surfaces: Map<String, ProgramRgb8>, opacities: Map<String, Double>): ColorFrame =
     resolveColorOpacities(this, surfaces, opacities)
 

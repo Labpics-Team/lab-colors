@@ -206,6 +206,18 @@ pub struct ColorToneCurve {
     pub from: Option<Arc<ColorSurface>>,
 }
 
+enum ApplicationTone {
+    Automatic,
+    Curve(ColorToneCurve),
+    Reference,
+}
+
+impl From<Option<ColorToneCurve>> for ApplicationTone {
+    fn from(curve: Option<ColorToneCurve>) -> Self {
+        curve.map_or(Self::Automatic, Self::Curve)
+    }
+}
+
 impl ColorSystem {
     fn edit(&self, op: &str) -> Result<MutexGuard<'_, Declaration>> {
         enter(&self.declaration, op, "color_busy")
@@ -403,7 +415,27 @@ impl ColorRole {
         contrast: Option<Wcag22Criterion>,
         tone: Option<ColorToneCurve>,
     ) -> Result<Arc<ColorUse>> {
-        self.apply(surface, MaterialOpacity::Fixed(opacity), contrast, tone)
+        self.apply(
+            surface,
+            MaterialOpacity::Fixed(opacity),
+            contrast,
+            tone.into(),
+        )
+    }
+
+    #[uniffi::method(default(opacity = 1.0, contrast = None))]
+    pub fn on_reference_tone(
+        &self,
+        surface: Arc<ColorSurface>,
+        opacity: f64,
+        contrast: Option<Wcag22Criterion>,
+    ) -> Result<Arc<ColorUse>> {
+        self.apply(
+            surface,
+            MaterialOpacity::Fixed(opacity),
+            contrast,
+            ApplicationTone::Reference,
+        )
     }
 }
 
@@ -413,17 +445,26 @@ impl ColorRole {
         surface: Arc<ColorSurface>,
         opacity: MaterialOpacity<'_>,
         contrast: Option<Wcag22Criterion>,
-        tone: Option<ColorToneCurve>,
+        tone: ApplicationTone,
     ) -> Result<Arc<ColorUse>> {
         let op = "on";
         self.system.local(&surface.identity, op)?;
         let (opacity, port) = opacity.resolve(&self.system, op)?;
         let mut draft = self.system.edit(op)?;
-        if tone.is_some() && draft.graph.roles[self.role].fixed {
+        if !matches!(tone, ApplicationTone::Automatic) && draft.graph.roles[self.role].fixed {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
-        let curve = tone
-            .map(|curve| {
+        let node = draft.graph.nodes.len();
+        let curve = match tone {
+            ApplicationTone::Automatic => None,
+            ApplicationTone::Reference => {
+                if self.system.reference.is_none() {
+                    return Err(LabColorsError::new("color_invalid_definition", op));
+                }
+                draft.options.reference_tones.insert(node);
+                None
+            }
+            ApplicationTone::Curve(curve) => {
                 if let Some(input) = curve.from.as_ref() {
                     self.system.local(&input.identity, op)?;
                     if !matches!(
@@ -433,7 +474,7 @@ impl ColorRole {
                         return Err(LabColorsError::new("color_invalid_definition", op));
                     }
                 }
-                Ok(core::AuthoredToneCurve {
+                Some(core::AuthoredToneCurve {
                     input: curve.from.map(|s| s.node),
                     stops: curve
                         .stops
@@ -441,9 +482,8 @@ impl ColorRole {
                         .map(|s| [s.input.into(), s.desired.into()])
                         .collect(),
                 })
-            })
-            .transpose()?;
-        let node = draft.graph.nodes.len();
+            }
+        };
         if let Some(port) = port {
             draft.options.opacity_ports.insert(node, port);
         }

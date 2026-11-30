@@ -360,6 +360,23 @@ private fun verifyReferencePairSeparation(wire: ByteArray) {
     }
 }
 
+private fun verifyReferenceTone() {
+    fun gray(code: UByte) = ProgramRgb8(code, code, code)
+    colors(mapOf("paper" to gray(255u))).use { c ->
+        val paper = c.surface("paper")
+        val ink = c.role("ink", gray(100u), neutral = true)
+        val constant = ink.on(paper, opacity = 0.5, tone = ColorTone.REFERENCE)
+        val managed = ink.on(paper, opacity = c.opacity("alpha", 0.5), tone = ColorTone.REFERENCE)
+        c.compile(listOf(constant, managed)).use { program ->
+            program.resolve(mapOf("paper" to gray(128u)), mapOf("alpha" to 0.5)).use { frame ->
+                val first = requireNotNull(frame.paint(constant))
+                check(frame.paint(managed) == first)
+                check(kotlin.math.abs((first.rgb.red.toInt() + 129) / 2 - 178) <= 2)
+            }
+        }
+    }
+}
+
 private fun verifyExplicitToneRoleReport() {
     val white = ProgramRgb8(255u, 255u, 255u)
     val dark = ProgramRgb8(36u, 37u, 36u)
@@ -537,6 +554,15 @@ private fun verifyUnavailableColorApplication() {
 }
 
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    verifyReferenceTone()
+    for ((prefer, name) in listOf(null to "referenceVisibleTone",
+        ProgramWireColorPreferenceV3.HUE_AND_CHROMA to "referenceVisibleToneHueChroma")) {
+        val builder = graph(ProgramWireBuilderV3().colorTarget(21u, rgb(68, 68, 68),
+            ProgramWireColorOptionsV3(referenceAppearance = 61u), tone = ColorTone.REFERENCE, prefer = prefer), contrast = false)
+        val wire = builder.composeReference(listOf(21u), listOf(ProgramWireReferenceInputV3(31u, rgb(255, 255, 255)))).finish()
+        bytesEqual(requireNotNull(fixtures[name]).wireBytes(), wire)
+        compileProgramWire(wire, 1u).close()
+    }
     val character = graph(ProgramWireBuilderV3().colorTarget(21u, rgb(13, 61, 56),
         ProgramWireColorOptionsV3(referenceAppearance = 61u), ProgramWireColorPreferenceV3.HUE_AND_CHROMA))
         .composeReference(listOf(21u), listOf(ProgramWireReferenceInputV3(31u, rgb(255, 255, 255)))).finish()
@@ -663,6 +689,8 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     rejects { builder.colorTarget(2u, rgb(1, 2)) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(), backdropTone = inverseTone) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), contextualOptions(), backdropTone = inverseTone) }
+    rejects { builder.colorTarget(21u, rgb(68, 68, 68), ProgramWireColorOptionsV3(appearance = 61u),
+        tone = ColorTone.REFERENCE) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(maxChange = Double.NaN)) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(maxChange = 2.01)) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(appearance = 0u, referenceAppearance = 0u)) }

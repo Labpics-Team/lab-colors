@@ -14,6 +14,12 @@ use crate::program_wire::{
 use crate::wcag22::Wcag22CriterionV1;
 use std::collections::HashMap;
 
+enum ApplicationTone<'a> {
+    Automatic,
+    Curve(&'a AuthoredToneCurve),
+    Reference,
+}
+
 impl AuthoredColorRelation {
     fn members(&self) -> &[usize] {
         match self {
@@ -133,6 +139,22 @@ impl AuthoredColorGraph {
         include_occurrences: bool,
     ) -> Result<EncodedColorGraph, Error> {
         let shared_paints = options.map(|options| &options.shared_paints);
+        if let Some(options) = options {
+            for node in &options.reference_tones {
+                let Some(AuthoredColorNode::Use {
+                    role, tone: None, ..
+                }) = self.nodes.get(*node)
+                else {
+                    return Err(Error::Compile);
+                };
+                if !reference
+                    || self.roles.get(*role).is_none_or(|role| role.fixed)
+                    || options.shared_paints.contains_key(node)
+                {
+                    return Err(Error::Compile);
+                }
+            }
+        }
         if options.is_some_and(|o| {
             o.opacity_ports
                 .keys()
@@ -217,7 +239,12 @@ impl AuthoredColorGraph {
                                     reference,
                                     preferences.and_then(|p| p.get(role)).copied(),
                                 ),
-                                tone.as_ref(),
+                                if options.is_some_and(|o| o.reference_tones.contains(&node)) {
+                                    ApplicationTone::Reference
+                                } else {
+                                    tone.as_ref()
+                                        .map_or(ApplicationTone::Automatic, ApplicationTone::Curve)
+                                },
                                 &addresses,
                             )?;
                             targets.push(target);
@@ -383,7 +410,7 @@ impl ProgramWireBuilderV1 {
         role: &AuthoredColorRole,
         occurrence: u32,
         appearance: ColorAppearanceV1,
-        tone: Option<&AuthoredToneCurve>,
+        tone: ApplicationTone<'_>,
         addresses: &[Addresses],
     ) -> Result<(), Error> {
         let out = &mut self.targets;
@@ -394,7 +421,7 @@ impl ProgramWireBuilderV1 {
         push_f64_bits(out, 2.0); // complete Oklab domain of the V3 colorTarget
         out.push(appearance as u8);
         push_u32(out, occurrence);
-        if let Some(curve) = tone {
+        if let ApplicationTone::Curve(curve) = tone {
             if curve.stops.len() > MAX_SECTION_ENTRIES_V1 as usize {
                 return Err(Error::ResourceExhausted);
             }
@@ -421,7 +448,11 @@ impl ProgramWireBuilderV1 {
                 }
             }
         } else {
-            out.push(0);
+            out.push(if matches!(tone, ApplicationTone::Reference) {
+                5
+            } else {
+                0
+            });
         }
         self.targets_count += 1;
         Ok(())

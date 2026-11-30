@@ -2,7 +2,7 @@
 use super::ProgramRuntimeErrorV1;
 use crate::Srgb8;
 use crate::wcag22::Wcag22CriterionV1;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Предпочтение автора для всех применений роли после обязательных условий.
 #[derive(Debug, Clone, Copy)]
@@ -105,6 +105,8 @@ pub struct AuthoredColorGraph {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct AuthoredColorOptions {
+    /// Индексы адаптивных применений, сохраняющих свой видимый цвет исходной композиции.
+    pub reference_tones: HashSet<usize>,
     /// Индекс повторного нанесения и индекс предыдущего применения той же роли.
     pub shared_paints: HashMap<usize, usize>,
     /// Явное предпочтение адаптивной роли.

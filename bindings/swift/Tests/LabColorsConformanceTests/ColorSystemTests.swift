@@ -119,6 +119,20 @@ final class ColorSystemTests: XCTestCase {
         XCTAssertEqual(try old.paint(application: echo)?.opacity, 0.3)
     }
 
+    func testReferenceToneFollowsItsOwnTranslucentSample() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let gray = ProgramRgb8(red: 128, green: 128, blue: 128)
+        let c = colors(reference: ["paper": white])
+        let paper = try c.surface(name: "paper")
+        let ink = try c.role(name: "ink", anchor: .init(red: 100, green: 100, blue: 100), neutral: true)
+        let constant = try ink.on(surface: paper, opacity: 0.5, tone: .reference)
+        let managed = try ink.on(surface: paper, opacity: c.opacity(name: "alpha", reference: 0.5), tone: .reference)
+        let frame = try c.compile(outputs: [constant, managed]).resolve(surfaces: ["paper": gray], opacities: ["alpha": 0.5])
+        let first = try XCTUnwrap(frame.paint(application: constant))
+        XCTAssertEqual(first, try frame.paint(application: managed))
+        XCTAssertLessThanOrEqual(abs((Int(first.rgb.red) + 129) / 2 - 178), 2)
+    }
+
     func testExplicitToneReportsTheRolePreferenceAndObservedColors() throws {
         let white = ProgramRgb8(red: 255, green: 255, blue: 255)
         let dark = ProgramRgb8(red: 36, green: 37, blue: 36)
