@@ -785,7 +785,6 @@ impl ProgramPhysicalCaseObserverV1 for IntentScoreCollectorV1<'_, '_> {
             if !context.represents_target(index) {
                 continue;
             }
-            let delta = f64::from_bits(target.declaration.max_delta_bits);
             let identity_failed = target.effective_intent().is_some_and(|intent| {
                 let point = target.identity_point(self.values[index], rgb);
                 // This Context fixes the target's identity. Only its actual
@@ -804,7 +803,7 @@ impl ProgramPhysicalCaseObserverV1 for IntentScoreCollectorV1<'_, '_> {
                 };
                 !contains
             });
-            if identity_failed || squared_distance(point_lab, target.anchor_lab) > delta * delta {
+            if identity_failed || !target.admits_displacement(point_lab) {
                 self.has_violation = true;
                 self.violations += usize::from(context.represents_case(case));
                 self.violation_case = context
