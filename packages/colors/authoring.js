@@ -296,7 +296,11 @@ export function colors(options = {}) {
     separate(left, right, bounds) {
       const first = localUse(left, owner, "separate.left"), second = localUse(right, owner, "separate.right");
       if (first === second) authoringError("separate", "members must be distinct uses");
-      declareRelation("visible-pair-separation", [first, second], range(bounds, "separate.range", 0, 2));
+      if (arguments.length === 2 && reference === undefined) {
+        authoringError("separate.range", "provide a range or an authored reference context");
+      }
+      declareRelation("visible-pair-separation", [first, second],
+        arguments.length === 2 ? undefined : range(bounds, "separate.range", 0, 2));
     },
     preserveTonalHierarchy(members) {
       const path = "preserveTonalHierarchy";

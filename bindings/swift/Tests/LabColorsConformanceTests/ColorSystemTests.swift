@@ -12,6 +12,38 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testReferencePairSeparationReportsTheRequiredDistance() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let black = ProgramRgb8(red: 0, green: 0, blue: 0)
+        let reference = ["page": white, "rail": black]
+        let c = colors(reference: reference)
+        let transparent = try c.fixed(name: "clear", anchor: black)
+        let left = try transparent.on(surface: c.surface(name: "page"), opacity: 0)
+        let right = try transparent.on(surface: c.surface(name: "rail"), opacity: 0)
+        try c.separate(left: left, right: right)
+        try c.separate(left: left, right: right, minimum: 0.25, maximum: 2)
+        try c.separate(left: right, right: left)
+        let program = try c.compile(outputs: [left])
+        let runtime = try compileProgramWire(bytes: bytes(fixtureV3().mixedPairSeparations), streamId: 1)
+        let baseline = try runtime.updateObserved(revision: 1, scenarioIds: [1], surfaces: Data([255, 255, 255, 0, 0, 0]), surfaceCount: 2)
+        let expected = try XCTUnwrap(baseline.assessmentReport()).cells
+        let ready = try program.resolve(surfaces: reference)
+        XCTAssertEqual(try ready.snapshot().assessmentReport()?.cells, expected)
+        let failed = try program.resolve(surfaces: ["page": white, "rail": white])
+        let issues = try failed.violations(application: right)
+        XCTAssertFalse(issues.isEmpty)
+        for issue in issues {
+            guard case let .hardConstraint(id, _, _, _) = issue.detail,
+                  let cell = expected.first(where: { $0.constraintId == id }),
+                  case let .visiblePairSeparation(_, _, _, _, _, _, minimum, maximum) = cell.assessment else {
+                return XCTFail("expected the reference pair diagnostic")
+            }
+            let range = try XCTUnwrap(failed.snapshot().pairSeparationRange(constraintId: id))
+            XCTAssertEqual(range.minimum, minimum)
+            XCTAssertEqual(range.maximum, maximum)
+        }
+    }
+
     #if canImport(CoreGraphics)
     func testSharedInkStaysNeutralAndReadableInTheRenderedLabel() throws {
         let black = ProgramRgb8(red: 0, green: 0, blue: 0)

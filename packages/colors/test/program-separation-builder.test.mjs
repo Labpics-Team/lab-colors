@@ -43,6 +43,7 @@ test("invalid pair members and bounds leave the declaration unchanged", () => {
   const before = builder.finish();
   for (const args of [
     [-1, 2, 3, 0, 1], [1, 2.5, 3, 0, 1], [1, 2, 2 ** 32, 0, 1], [1, 2, 2, 0, 1],
+    [1, 2, 2], [1, 2, 3, 0.1], [1, 2, 3, undefined, undefined],
     [1, 2, 3, NaN, 1], [1, 2, 3, 0, Infinity], [1, 2, 3, -0.01, 1],
     [1, 2, 3, 0.5, 0.4], [1, 2, 3, 0, 2.01], [1, 2, 3, "0", 1],
   ]) {

@@ -1138,6 +1138,15 @@ impl ProgramSnapshot {
             })
             .transpose()
     }
+    /// Pair range for a constraint ID in this snapshot's diagnostic witness.
+    pub fn pair_separation_range(&self, constraint_id: u32) -> Option<ProgramPairSeparationRange> {
+        let [minimum, maximum] = self
+            .inner
+            .diagnostics()?
+            .witness()?
+            .pair_separation_range(constraint_id)?;
+        Some(ProgramPairSeparationRange { minimum, maximum })
+    }
     /// Независимая типизированная копия witness текущего отказа или поиска.
     pub fn diagnostics(&self) -> Result<Option<crate::ProgramDiagnostics>, LabColorsError> {
         crate::program_reports::diagnostics(self.inner.diagnostics())
@@ -1162,6 +1171,13 @@ impl ProgramSnapshot {
     pub fn output_opacity(&self, index: u32) -> Result<f64, LabColorsError> {
         Ok(output(&self.inner, index)?.opacity())
     }
+}
+
+/// Included Oklab interval for two visible applications in a program witness.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct ProgramPairSeparationRange {
+    pub minimum: f64,
+    pub maximum: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

@@ -56,7 +56,7 @@ export type ProgramDiagnosticV1 =
       strongerOccurrenceId: number; weakerOccurrenceId: number; requiredRatio: number; actualRatio: number;
       requiredGap: number; actualGap: number;
       strongerPolarity: "darker" | "equal" | "lighter"; weakerPolarity: "darker" | "equal" | "lighter"}>
-  | Readonly<{kind: "hard-constraint"; constraintId: number; caseIndex: number; fieldCase: ProgramFieldCaseV1 | null; subject: ProgramDiagnosticSubjectV1}>
+  | Readonly<{kind: "hard-constraint"; constraintId: number; caseIndex: number; fieldCase: ProgramFieldCaseV1 | null; subject: ProgramDiagnosticSubjectV1; separationRange?: readonly [number, number]}>
   | Readonly<{kind: "target-domain"; targetId: number; source: readonly [number, number, number]}>
   | Readonly<{kind: "color-identity"; targetId: number; caseIndex: number; occurrenceId: number | null;
       fieldCase: ProgramFieldCaseV1 | null;
@@ -399,8 +399,10 @@ export function diagnosticSubject(kind, first, second, third) {
 export function diagnosticFieldCase(inputIndex, caseIndex) {
   return reportFreeze({inputIndex, caseIndex});
 }
-export function diagnosticConstraint(constraintId, caseIndex, fieldCase, subject) {
-  return reportFreeze({kind: "hard-constraint", constraintId, caseIndex, fieldCase, subject});
+export function diagnosticConstraint(constraintId, caseIndex, fieldCase, subject, minimum, maximum) {
+  const detail = {kind: "hard-constraint", constraintId, caseIndex, fieldCase, subject};
+  if (minimum !== undefined) detail.separationRange = reportFreeze([minimum, maximum]);
+  return reportFreeze(detail);
 }
 export function diagnosticTonalHierarchy(constraintId, caseIndex, fieldCase, strongerOccurrenceId, weakerOccurrenceId,
     requiredRatio, actualRatio, requiredGap, actualGap, strongerPolarity, weakerPolarity) {
@@ -625,6 +627,8 @@ extern "C" {
         case: usize,
         field_case: &JsValue,
         subject: &JsValue,
+        minimum: Option<f64>,
+        maximum: Option<f64>,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = diagnosticTonalHierarchy)]
     fn diagnostic_tonal_hierarchy(

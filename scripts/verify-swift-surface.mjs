@@ -70,16 +70,23 @@ export function verifySwiftSurface(expected, documents, graph) {
     const [owner, name] = key.split("::");
     const translated = owner + "::" + camel(name);
     if (required.has(translated)) fail("ambiguous Swift operation name: " + translated);
-    required.set(translated, arity);
+    required.set(translated, new Set([arity]));
   }
-  for (const [key, arity] of authoringSurface(documents)) required.set(key, arity);
+  for (const [key, arities] of authoringSurface(documents)) {
+    if (required.has(key)) fail("ambiguous Swift operation name: " + key);
+    required.set(key, arities);
+  }
   const compiled = compiledSurface(graph), missing = [];
-  for (const [key, arity] of required) {
+  let count = 0;
+  for (const [key, arities] of required) {
     const [owner, method] = key.split("::");
-    if (!compiled.has(owner, method, arity)) missing.push(key + "/" + arity);
+    for (const arity of arities) {
+      count++;
+      if (!compiled.has(owner, method, arity)) missing.push(key + "/" + arity);
+    }
   }
   if (missing.length) fail("compiled Swift API is missing operations: " + missing.join(", "));
-  return required.size;
+  return count;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -1,8 +1,8 @@
 //! Канонический V3 для семантической декларации. Адреса назначаются только
 //! достижимым применениям, после выбора экспортов и замыкания отношений.
 use super::{
-    KIND_TONAL_HIERARCHY, KIND_VISIBLE_PAIR_SEPARATION, MAX_SECTION_ENTRIES_V1,
-    PROGRAM_WIRE_VERSION_V3, ProgramWireBuilderV1, push_f64_bits, push_u32,
+    KIND_REFERENCE_PAIR_SEPARATION, KIND_TONAL_HIERARCHY, KIND_VISIBLE_PAIR_SEPARATION,
+    MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_VERSION_V3, ProgramWireBuilderV1, push_f64_bits, push_u32,
 };
 use crate::program_session::computed_assignment::ColorAppearanceV1;
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
@@ -17,7 +17,7 @@ use std::collections::HashMap;
 impl AuthoredColorRelation {
     fn members(&self) -> &[usize] {
         match self {
-            Self::Separate { members, .. } => members,
+            Self::Separate { members, .. } | Self::SeparateFromReference { members } => members,
             Self::Hierarchy(members) => members,
         }
     }
@@ -288,31 +288,37 @@ impl AuthoredColorGraph {
             let section = wire.constraint_section(true);
             let constraint = id();
             push_u32(section, constraint);
-            match relation {
-                AuthoredColorRelation::Separate {
-                    members,
-                    minimum,
-                    maximum,
-                } => {
-                    origins.push((constraint, AuthoredColorOrigin::Separation(*members)));
+            let origin = match relation {
+                AuthoredColorRelation::Separate { members, .. } => {
                     section.push(KIND_VISIBLE_PAIR_SEPARATION);
-                    for &member in members {
-                        push_u32(section, addresses[member].occurrence.ok_or(Error::Compile)?);
+                    AuthoredColorOrigin::Separation(*members)
+                }
+                AuthoredColorRelation::SeparateFromReference { members } => {
+                    if !reference {
+                        return Err(Error::Compile);
                     }
-                    push_f64_bits(section, *minimum);
-                    push_f64_bits(section, *maximum);
+                    section.push(KIND_REFERENCE_PAIR_SEPARATION);
+                    AuthoredColorOrigin::Separation(*members)
                 }
                 AuthoredColorRelation::Hierarchy(members) => {
                     if members.len() > MAX_SECTION_ENTRIES_V1 as usize {
                         return Err(Error::ResourceExhausted);
                     }
                     section.push(KIND_TONAL_HIERARCHY);
-                    origins.push((constraint, AuthoredColorOrigin::Hierarchy(members.clone())));
                     push_u32(section, members.len() as u32);
-                    for &member in members {
-                        push_u32(section, addresses[member].occurrence.ok_or(Error::Compile)?);
-                    }
+                    AuthoredColorOrigin::Hierarchy(members.clone())
                 }
+            };
+            origins.push((constraint, origin));
+            for &member in relation.members() {
+                push_u32(section, addresses[member].occurrence.ok_or(Error::Compile)?);
+            }
+            if let AuthoredColorRelation::Separate {
+                minimum, maximum, ..
+            } = relation
+            {
+                push_f64_bits(section, *minimum);
+                push_f64_bits(section, *maximum);
             }
         }
         let mut selection_tag = if reference { 7_u16 } else { 5_u16 };

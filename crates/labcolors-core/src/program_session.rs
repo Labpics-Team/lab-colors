@@ -721,16 +721,19 @@ impl<Invocation> ConstraintInvocation<Invocation, HardModeV1> {
         }
     }
 
-    pub(crate) const fn pair_separation(
+    pub(crate) fn pair_separation(
         id: ConstraintId,
         relation: DirectedRelationV1<OccurrenceId>,
-        bounds: VisibleSeparationBoundsV1,
+        bounds: impl Into<Option<VisibleSeparationBoundsV1>>,
     ) -> Self {
         Self {
             id,
             body: ProgramConstraintBodyV1::VisibleRelation {
                 relation,
-                invocation: CoreRelationInvocationV1::PairSeparation(bounds),
+                invocation: match bounds.into() {
+                    Some(bounds) => CoreRelationInvocationV1::PairSeparation(bounds),
+                    None => CoreRelationInvocationV1::ReferencePairSeparation,
+                },
             },
             mode: PhantomData,
         }
@@ -6318,6 +6321,7 @@ fn compile_core_relation_invocation<Evaluation>(
     program: &Program<Evaluation>,
     constraint: ConstraintId,
     invocation: CoreRelationInvocationV1,
+    reference: Option<&reference::ReferenceCompositionV1>,
 ) -> Result<CompiledCoreRelationInvocationV1, ProgramCompileError>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -6325,6 +6329,14 @@ where
     Ok(match invocation {
         CoreRelationInvocationV1::ExactSrgb8 => CompiledCoreRelationInvocationV1::ExactSrgb8,
         CoreRelationInvocationV1::PairSeparation(bounds) => {
+            CompiledCoreRelationInvocationV1::PairSeparation(bounds)
+        }
+        CoreRelationInvocationV1::ReferencePairSeparation => {
+            let bounds = reference
+                .and_then(|r| r.pair_separation(constraint))
+                .ok_or(ProgramCompileError::InvalidComputedAssignment(
+                    computed_assignment::ComputedAdmissionErrorV1::InvalidReferenceComposition,
+                ))?;
             CompiledCoreRelationInvocationV1::PairSeparation(bounds)
         }
         CoreRelationInvocationV1::ExactSrgb8Distinction => {
@@ -7414,8 +7426,12 @@ where
                 relation,
                 invocation,
             } => {
-                let invocation =
-                    compile_core_relation_invocation(program, constraint.id, *invocation)?;
+                let invocation = compile_core_relation_invocation(
+                    program,
+                    constraint.id,
+                    *invocation,
+                    reference,
+                )?;
                 let reference_id = relation.reference();
                 let reference_index = program
                     .targets
@@ -7473,8 +7489,12 @@ where
                 relation,
                 invocation,
             } => {
-                let invocation =
-                    compile_core_relation_invocation(program, constraint.id, *invocation)?;
+                let invocation = compile_core_relation_invocation(
+                    program,
+                    constraint.id,
+                    *invocation,
+                    reference,
+                )?;
                 let compile_endpoint = |occurrence: OccurrenceId,
                                         missing: ProgramCompileError|
                  -> Result<

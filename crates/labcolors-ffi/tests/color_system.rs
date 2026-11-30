@@ -135,6 +135,75 @@ fn context(page: u8, rail: u8) -> HashMap<String, ProgramRgb8> {
 }
 
 #[test]
+fn reference_separation_survives_native_authoring_and_reports_its_bound() -> TestResult {
+    let reference = context(255, 0);
+    let c = colors(Some(reference.clone()));
+    let ink = c.clone().fixed("clear".into(), gray(120))?;
+    let left = ink.on(c.clone().surface("page".into())?, 0.0, None, None)?;
+    let right = ink.on(c.clone().surface("rail".into())?, 0.0, None, None)?;
+    assert!(separate_reference_colors(c.clone(), left.clone(), left.clone()).is_err());
+    let other = colors(None);
+    let paint = other.clone().fixed("clear".into(), gray(120))?;
+    let a = paint.on(other.clone().surface("page".into())?, 0.0, None, None)?;
+    let b = paint.on(other.clone().surface("rail".into())?, 0.0, None, None)?;
+    assert!(
+        matches!(separate_reference_colors(c.clone(), left.clone(), a.clone()),
+        Err(LabColorsError::Refused { code, .. }) if code == "color_foreign_reference")
+    );
+    assert!(matches!(separate_reference_colors(other, a, b),
+        Err(LabColorsError::Refused { code, .. }) if code == "color_invalid_definition"));
+    separate_reference_colors(c.clone(), left.clone(), right.clone())?;
+    c.separate(left.clone(), right.clone(), 0.25, 2.0)?;
+    separate_reference_colors(c.clone(), right.clone(), left.clone())?;
+    let program = c.compile(vec![left])?;
+    let first = program.resolve(reference.clone())?;
+    let report = first
+        .snapshot()
+        .assessment_report()?
+        .ok_or("missing reference report")?;
+    let mut bounds = Vec::new();
+    for cell in report.cells {
+        let ProgramConstraintAssessment::VisiblePairSeparation {
+            minimum, maximum, ..
+        } = cell.assessment
+        else {
+            return Err("expected a visible pair".into());
+        };
+        bounds.push((cell.constraint_id, minimum, maximum));
+    }
+    assert_eq!(bounds.len(), 3);
+    assert!((0.99..=1.01).contains(&bounds[0].1));
+    assert_eq!(
+        bounds,
+        [
+            (16, bounds[0].1, 2.0),
+            (17, 0.25, 2.0),
+            (18, bounds[0].1, 2.0)
+        ]
+    );
+    let failed = program.resolve(context(255, 255))?;
+    let problems = failed.violations(Some(right))?;
+    assert!(!problems.is_empty());
+    assert_eq!(program.resolve(reference)?.state(), "ready");
+    for problem in problems {
+        let ProgramDiagnostic::HardConstraint { constraint_id, .. } = problem.detail else {
+            return Err("expected the reference pair diagnostic".into());
+        };
+        let (_, minimum, maximum) = bounds
+            .iter()
+            .find(|b| b.0 == constraint_id)
+            .ok_or("unknown constraint")?;
+        let range = failed
+            .snapshot()
+            .pair_separation_range(constraint_id)
+            .ok_or("missing pair range")?;
+        assert_eq!((range.minimum, range.maximum), (*minimum, *maximum));
+    }
+    assert!(failed.snapshot().pair_separation_range(u32::MAX).is_none());
+    Ok(())
+}
+
+#[test]
 fn reused_paint_has_one_selected_rgb_and_a_local_material_and_witness() -> TestResult {
     let c = colors(Some(context(255, 238)));
     let page = c.clone().surface("page".into())?;

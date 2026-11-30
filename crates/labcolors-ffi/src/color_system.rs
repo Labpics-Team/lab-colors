@@ -80,6 +80,36 @@ pub fn role_with_preference(
     system.declare_role(name, anchor, false, neutral, Some(prefer), "role")
 }
 
+/// Preserves the separation certified for these applications in the reference composition.
+#[uniffi::export]
+pub fn separate_reference_colors(
+    system: Arc<ColorSystem>,
+    left: Arc<ColorUse>,
+    right: Arc<ColorUse>,
+) -> Result<()> {
+    let members = system.separation_members(&left, &right)?;
+    if system.reference.is_none() {
+        return Err(LabColorsError::new("color_invalid_definition", "separate"));
+    }
+    system
+        .edit("separate")?
+        .graph
+        .relations
+        .push(core::AuthoredColorRelation::SeparateFromReference { members });
+    Ok(())
+}
+
+impl ColorSystem {
+    fn separation_members(&self, left: &ColorUse, right: &ColorUse) -> Result<[usize; 2]> {
+        self.local(&left.identity, "separate")?;
+        self.local(&right.identity, "separate")?;
+        if left.node == right.node {
+            return Err(LabColorsError::new("color_invalid_definition", "separate"));
+        }
+        Ok([left.node, right.node])
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct ColorUse {
     identity: Arc<()>,
@@ -269,19 +299,15 @@ impl ColorSystem {
         maximum: f64,
     ) -> Result<()> {
         let op = "separate";
-        self.local(&left.identity, op)?;
-        self.local(&right.identity, op)?;
-        if left.node == right.node
-            || !(0.0..=maximum).contains(&minimum)
-            || !(0.0..=2.0).contains(&maximum)
-        {
+        let members = self.separation_members(&left, &right)?;
+        if !(0.0..=maximum).contains(&minimum) || !(0.0..=2.0).contains(&maximum) {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
         self.edit(op)?
             .graph
             .relations
             .push(core::AuthoredColorRelation::Separate {
-                members: [left.node, right.node],
+                members,
                 minimum,
                 maximum,
             });

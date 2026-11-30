@@ -6,6 +6,7 @@ use crate::appearance::{ContinuousPointPaintValueV1, ContinuousSrgbV1};
 
 pub(super) struct ReferenceCompositionV1<C = Srgb8> {
     occurrences: Vec<(OccurrenceId, C, C)>,
+    pair_separations: Vec<(ConstraintId, VisibleSeparationBoundsV1)>,
 }
 
 impl<C: Copy> ReferenceCompositionV1<C> {
@@ -63,7 +64,10 @@ fn collect<C>(
         occurrences.push((declaration.id, visible, backdrop));
     }
     occurrences.sort_unstable_by_key(|entry| entry.0);
-    Ok(ReferenceCompositionV1 { occurrences })
+    Ok(ReferenceCompositionV1 {
+        occurrences,
+        pair_separations: Vec::new(),
+    })
 }
 
 pub(super) fn compile<E: ProgramConstraintEvaluatorSetV1>(
@@ -84,14 +88,64 @@ pub(super) fn compile<E: ProgramConstraintEvaluatorSetV1>(
         )
         .map_err(map_binding_compile_error)?;
     let evaluation = paints.evaluate_surface_inputs_canonical(|index| inputs[index].1);
-    collect(&program.occurrences, |id| {
+    let mut reference = collect(&program.occurrences, |id| {
         let point = evaluation.occurrence(id)?;
         Some((
             Srgb8::new(point.visible()),
             Srgb8::new(point.certificate().backdrop_rgb()),
         ))
-    })
-    .map(Some)
+    })?;
+    // Resolve only declared pairs while the reference compositor still owns the
+    // pixel provenance and emission precision of both applications.
+    for condition in &program.constraints.hard {
+        let ProgramConstraintBodyV1::VisibleRelation {
+            relation,
+            invocation: CoreRelationInvocationV1::ReferencePairSeparation,
+        } = condition.body()
+        else {
+            continue;
+        };
+        let &[right] = relation.candidates() else {
+            return Err(ProgramCompileError::InternalInvariant);
+        };
+        let left = relation.reference();
+        let first = evaluation.occurrence(left).ok_or(
+            ProgramCompileError::MissingVisibleRelationReference {
+                constraint: condition.id,
+                reference: left,
+            },
+        )?;
+        let second = evaluation.occurrence(right).ok_or(
+            ProgramCompileError::MissingVisibleRelationCandidate {
+                constraint: condition.id,
+                candidate: right,
+            },
+        )?;
+        let bounds = VisibleSeparationBoundsV1::at_least_reference(
+            Srgb8::new(first.visible()),
+            Srgb8::new(second.visible()),
+            first.distance_radii(second),
+        );
+        reference
+            .pair_separations
+            .try_reserve(1)
+            .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+        reference.pair_separations.push((condition.id, bounds));
+    }
+    reference
+        .pair_separations
+        .sort_unstable_by_key(|entry| entry.0);
+    Ok(Some(reference))
+}
+
+impl ReferenceCompositionV1 {
+    pub(super) fn pair_separation(&self, id: ConstraintId) -> Option<VisibleSeparationBoundsV1> {
+        let index = self
+            .pair_separations
+            .binary_search_by_key(&id, |entry| entry.0)
+            .ok()?;
+        Some(self.pair_separations[index].1)
+    }
 }
 
 /// Authored appearance before RGB8 realization. Current and reference use the
@@ -222,6 +276,59 @@ mod tests {
             .admit_bindings(&lower_bindings(program)?)
             .map_err(map_binding_compile_error)?;
         Ok((graph, bindings))
+    }
+
+    #[test]
+    fn reference_pair_uses_the_certified_lower_bound_of_the_authored_nested_pixels()
+    -> Result<(), ProgramCompileError> {
+        let mut program = nested_program();
+        let left = OccurrenceId::new(0);
+        let right = OccurrenceId::new(1);
+        for (id, first, second) in [(4, left, right), (3, right, left)] {
+            let pair =
+                DirectedRelationV1::try_new(first, vec![second]).expect("two distinct occurrences");
+            program
+                .constraints
+                .hard
+                .push(ConstraintInvocation::pair_separation(
+                    ConstraintId::new(id),
+                    pair,
+                    None,
+                ));
+        }
+        let (mut graph, bindings) = physical(&mut program)?;
+        assert!(graph.set_raster_precision(left));
+        assert!(graph.set_raster_precision(right));
+        let reference =
+            compile(&mut program, &graph, &bindings)?.expect("authored nested composition");
+        let mut workspace = graph.new_workspace().map_err(map_binding_compile_error)?;
+        let mut prepared = graph
+            .prepare_paints_for_surface_cases(
+                &bindings,
+                [SurfaceInputPortId::new(0)],
+                &mut workspace,
+            )
+            .map_err(map_binding_compile_error)?;
+        let current = prepared.evaluate_surface_inputs_canonical(|_| Srgb8::new([255; 3]));
+        let first = current.occurrence(left).expect("visible parent");
+        let second = current.occurrence(right).expect("visible nested layer");
+        let actual = crate::constraints::ProgramVisibleSeparationMeasurementV1::between(
+            Srgb8::new(first.visible()),
+            Srgb8::new(second.visible()),
+            first.distance_radii(second),
+            VisibleSeparationBoundsV1::new(0.0, 2.0).expect("full interval"),
+        );
+        let forward = reference
+            .pair_separation(ConstraintId::new(4))
+            .expect("first pair");
+        assert_eq!(
+            Some(forward),
+            reference.pair_separation(ConstraintId::new(3))
+        );
+        assert!(forward.minimum() > 0.0 && forward.minimum() < actual.distance());
+        assert_eq!(forward.minimum(), actual.distance_bounds()[0]);
+        assert_eq!(forward.maximum(), 2.0);
+        Ok(())
     }
 
     #[test]

@@ -683,7 +683,7 @@ fn sort_profile<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
-    fn has_point_terms(&self, component: &ComputedComponentV1) -> bool {
+    pub(super) fn has_point_terms(&self, component: &ComputedComponentV1) -> bool {
         component
             .targets
             .iter()

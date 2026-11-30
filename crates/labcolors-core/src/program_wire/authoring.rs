@@ -70,6 +70,7 @@ pub enum AuthoredColorNode {
 
 #[derive(Debug)]
 /// Условие над видимыми цветами нескольких применений.
+#[non_exhaustive]
 pub enum AuthoredColorRelation {
     /// Включённый диапазон расстояния в Oklab.
     Separate {
@@ -79,6 +80,11 @@ pub enum AuthoredColorRelation {
         minimum: f64,
         /// Верхняя граница расстояния.
         maximum: f64,
+    },
+    /// Исходный минимум расстояния пары в её авторском окружении.
+    SeparateFromReference {
+        /// Два различных применения.
+        members: [usize; 2],
     },
     /// Порядок исходной тональной силы применений на общей подложке.
     Hierarchy(Vec<usize>),

@@ -29,6 +29,18 @@ test("compiled inheritance and additional lawful SDK operations are admitted", (
   assert.equal(verifySwiftSurface(inventory, declarations, compiled), 6);
 });
 
+test("each published builder overload requires its compiled signature", () => {
+  const overloaded = { ...declarations, "v1.d.ts": declarations["v1.d.ts"].replace(
+    "finish():", "source(id: number): this; finish():") };
+  const compiled = graph();
+  assert.throws(() => verifySwiftSurface(inventory, overloaded, compiled), /source\/1/u);
+  compiled.symbols.push(operation("ProgramWireBuilderV1", "source", 1));
+  assert.equal(verifySwiftSurface(inventory, overloaded, compiled), 7);
+  compiled.symbols = compiled.symbols.filter(symbol =>
+    symbol.pathComponents.at(-1) !== "source(_:_:)");
+  assert.throws(() => verifySwiftSurface(inventory, overloaded, compiled), /source\/2/u);
+});
+
 test("a Rust primary constructor requires a compiled initializer on that class", () => {
   const expected = structuredClone(inventory);
   expected.operations["Grid::init"] = 4;

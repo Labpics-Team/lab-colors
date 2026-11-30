@@ -462,8 +462,10 @@ function copyDiagnostics(snapshot, graph, field, pixelRegion, scene) {
     }
     if (constraint?.requirement === "visible-pair-separation") {
       const [left, right] = constraint.nodes;
+      const range = constraint.bounds ?? violation.separationRange;
+      if (range === undefined) authoringError("resolution.diagnostics", "Core omitted the reference separation bounds", "color_core_contract");
       items.push(Object.freeze({ kind: "relation", requirement: constraint.requirement, evidence: "candidate-witness",
-        left: authoredUse(left, graph), right: authoredUse(right, graph), range: constraint.bounds,
+        left: authoredUse(left, graph), right: authoredUse(right, graph), range: Object.freeze(range),
         caseIndex: violation.caseIndex, ...coordinates }));
       continue;
     }

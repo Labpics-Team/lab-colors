@@ -498,6 +498,7 @@ impl CompiledCoreIntrinsicUnaryInvocationV1 {
 /// Закрытый registry однородных directional-профилей Core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CoreRelationInvocationV1 {
+    ReferencePairSeparation,
     PairSeparation(VisibleSeparationBoundsV1),
     ExactSrgb8,
     ExactSrgb8Distinction,
@@ -563,6 +564,7 @@ impl CoreRelationInvocationV1 {
     pub(crate) const fn content(self) -> ProgramConstraintContentV1 {
         match self {
             Self::PairSeparation(bounds) => ProgramConstraintContentV1::PairSeparation { bounds },
+            Self::ReferencePairSeparation => ProgramConstraintContentV1::ReferencePairSeparation,
             Self::ExactSrgb8 => {
                 let profile = ExactSrgb8RelationV1;
                 ProgramConstraintContentV1::ExactSrgb8Relation {

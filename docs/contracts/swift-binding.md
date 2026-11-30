@@ -25,6 +25,11 @@
 диапазон расстояния Oklab между итоговыми цветами двух разных `pointOccurrence`.
 Каждое применение учитывает собственную подложку и прозрачность. Обе границы
 конечны и удовлетворяют `0 ≤ minimum ≤ maximum ≤ 2`.
+При заданном `reference` вызов `c.separate(left:right:)` сохраняет нижнюю
+границу расстояния, которую Core подтвердил для этой пары в исходной композиции.
+На уровне wire ему соответствует `visiblePairSeparationHard(_:left:right:)`.
+При конфликте `snapshot.pairSeparationRange(constraintId:)` возвращает
+обе границы по идентификатору из `ColorViolation.detail`.
 
 `ProgramWireColorOptionsV3(referenceAppearance: occurrenceId)` объявляет
 исходный вид применения. Его нельзя совмещать с `appearance`.

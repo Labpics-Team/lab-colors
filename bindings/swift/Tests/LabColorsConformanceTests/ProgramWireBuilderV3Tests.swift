@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 import LabColors
 
-private struct AuthoringV3Fixture: Decodable {
+struct AuthoringV3Fixture: Decodable {
     let schemaVersion: Int
     let computedBox: String
     let computedGray: String
@@ -22,6 +22,8 @@ private struct AuthoringV3Fixture: Decodable {
     let composeEmpty: String
     let composeReferenceEmpty: String
     let visiblePairSeparation: String
+    let referencePairSeparation: String
+    let mixedPairSeparations: String
 }
 
 private final class RejectingFieldHost: ProgramUpdateHost, @unchecked Sendable {
@@ -42,14 +44,14 @@ private final class RejectingFieldHost: ProgramUpdateHost, @unchecked Sendable {
     }
 }
 
-final class ProgramWireBuilderV3Tests: XCTestCase {
-    private func fixtureV3() throws -> AuthoringV3Fixture {
-        let url = try XCTUnwrap(Bundle.module.url(forResource: "program-authoring-v3", withExtension: "json", subdirectory: "Fixtures"))
-        let result = try JSONDecoder().decode(AuthoringV3Fixture.self, from: Data(contentsOf: url))
-        XCTAssertEqual(result.schemaVersion, 1)
-        return result
-    }
+func fixtureV3() throws -> AuthoringV3Fixture {
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "program-authoring-v3", withExtension: "json", subdirectory: "Fixtures"))
+    let result = try JSONDecoder().decode(AuthoringV3Fixture.self, from: Data(contentsOf: url))
+    XCTAssertEqual(result.schemaVersion, 1)
+    return result
+}
 
+final class ProgramWireBuilderV3Tests: XCTestCase {
     private func graph(_ builder: ProgramWireBuilderV3, contrast: Bool = true) throws -> ProgramWireBuilderV3 {
         try builder.surfaceInputPort(31).solidPaint(41, target: 21).inputSurface(51, input: 31)
             .pointOccurrence(61, paint: 41, surface: 51)
@@ -113,6 +115,8 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             try bytes(expected.referenceEmpty))
         XCTAssertEqual(try ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304,
             left: 0x10203040, right: .max, minimum: -0.0, maximum: 0.75).finish(), try bytes(expected.visiblePairSeparation))
+        XCTAssertEqual(try ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304,
+            left: 0x10203040, right: .max).finish(), try bytes(expected.referencePairSeparation))
     }
 
     func testPreferredSourceCharacterOnObservedSurface() throws {
@@ -557,6 +561,7 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         XCTAssertThrowsError(try builder.visibleSeparationHard(81, occurrence: 61, minimum: 1, maximum: 0.5))
         XCTAssertThrowsError(try builder.visibleSeparationHard(81, occurrence: 61, minimum: 0, maximum: .nan))
         XCTAssertThrowsError(try builder.visiblePairSeparationHard(81, left: 61, right: 61, minimum: 0, maximum: 2))
+        XCTAssertThrowsError(try builder.visiblePairSeparationHard(81, left: 61, right: 61))
         let invalidBounds: [(Double, Double)] = [(-0.01, 2), (0, 2.01), (1, 0.5), (.nan, 2), (0, .infinity)]
         for (minimum, maximum) in invalidBounds {
             XCTAssertThrowsError(try builder.visiblePairSeparationHard(81, left: 61, right: 62, minimum: minimum, maximum: maximum))

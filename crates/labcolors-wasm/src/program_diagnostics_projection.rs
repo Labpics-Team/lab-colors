@@ -7,7 +7,8 @@ use super::{
 };
 use labcolors_core::program_wire::TonalPolarityV1;
 use labcolors_core::program_wire::{
-    ProgramDiagnosticSubjectV1, ProgramDiagnosticV1, ProgramDiagnosticsV1, ProgramFieldCaseV1,
+    ProgramAttemptWitnessV1, ProgramDiagnosticSubjectV1, ProgramDiagnosticV1, ProgramDiagnosticsV1,
+    ProgramFieldCaseV1,
 };
 use wasm_bindgen::prelude::*;
 
@@ -31,7 +32,7 @@ pub(super) fn project(value: Option<&ProgramDiagnosticsV1>) -> Result<JsValue, J
         }
         let violations = report_array()?;
         for violation in witness.violations() {
-            report_array_push(&violations, &project_violation(*violation)?)?;
+            report_array_push(&violations, &project_violation(*violation, witness)?)?;
         }
         diagnostic_witness(&cases, &targets, &violations)?
     } else {
@@ -40,7 +41,10 @@ pub(super) fn project(value: Option<&ProgramDiagnosticsV1>) -> Result<JsValue, J
     diagnostics_projection(value.search_visited(), value.search_budget(), &witness)
 }
 
-fn project_violation(value: ProgramDiagnosticV1) -> Result<JsValue, JsValue> {
+fn project_violation(
+    value: ProgramDiagnosticV1,
+    witness: &ProgramAttemptWitnessV1,
+) -> Result<JsValue, JsValue> {
     match value {
         ProgramDiagnosticV1::HardConstraint {
             constraint_id,
@@ -68,11 +72,14 @@ fn project_violation(value: ProgramDiagnosticV1) -> Result<JsValue, JsValue> {
                     terminal_id,
                 } => ("presentation", root_id, occurrence_id, terminal_id),
             };
+            let range = witness.pair_separation_range(constraint_id);
             diagnostic_constraint(
                 constraint_id,
                 case_index,
                 &project_field_case(field_case)?,
                 &diagnostic_subject(kind, a, b, c)?,
+                range.map(|bounds| bounds[0]),
+                range.map(|bounds| bounds[1]),
             )
         }
         ProgramDiagnosticV1::TargetDomain { target_id, source } => {

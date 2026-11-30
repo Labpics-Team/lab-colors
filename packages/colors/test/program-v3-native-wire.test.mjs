@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { colors } from "../authoring.js";
 import { ProgramWireBuilderV3, WCAG22_SC143_TEXT_DEFAULT_V1 } from "../program-wire/abi-v3.js";
 
 const fixture = JSON.parse(readFileSync(new URL("../../../conformance/program-authoring-v3.json", import.meta.url), "utf8"));
@@ -10,6 +11,16 @@ function graph(builder, contrast = true) {
   if (contrast) builder.wcag22VisibleUnary(true, 81, 61, WCAG22_SC143_TEXT_DEFAULT_V1);
   return builder.output(91, 41);
 }
+test("reference and numeric pairs retain declaration order across SDKs", () => {
+  const c = colors({reference: {page: "#ffffff", rail: "#000000"}});
+  const clear = c.fixed("clear", "#000000");
+  const left = clear.on(c.surface("page"), {opacity: 0});
+  const right = clear.on(c.surface("rail"), {opacity: 0});
+  c.separate(left, right);
+  c.separate(left, right, [0.25, 2]);
+  c.separate(right, left);
+  assert.equal(Buffer.from(c.encode({left}).bytes).toString("hex"), fixture.mixedPairSeparations);
+});
 const contextual = {
   identity: { maxHueDeviation: 12, chroma: [.02, .35], lightness: [.2, .9] },
   maxChange: 1.5, appearance: 61,
@@ -20,6 +31,8 @@ test("V3 independent wire vectors cover native and JavaScript authoring", () => 
   assert.equal(fixture.schemaVersion, 1);
   assert.equal(hex(new ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304, 0x10203040, 0xffffffff, -0, 0.75)),
     fixture.visiblePairSeparation);
+  assert.equal(hex(new ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304, 0x10203040, 0xffffffff)),
+    fixture.referencePairSeparation);
   assert.equal(hex(graph(new ProgramWireBuilderV3().computedTarget(21,
     { kind: "box", lower: [0, 0, 0], upper: [15, 15, 15] }, [8, 9, 10], 2)).assignment([21])), fixture.computedBox);
   assert.equal(hex(graph(new ProgramWireBuilderV3().computedTarget(21,

@@ -266,6 +266,20 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
     if violations.is_empty() {
         return Err(ProgramSessionEvaluationError::InternalInvariant);
     }
+    // One immutable range per pair, independent of how many physical cases violated it.
+    let mut pair_separations = Vec::new();
+    for constraint in &epoch.constraints {
+        if let CompiledProgramConstraintBodyV1::VisibleRelation {
+            invocation: CompiledCoreRelationInvocationV1::PairSeparation(bounds),
+            ..
+        } = constraint.body
+        {
+            pair_separations
+                .try_reserve(1)
+                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+            pair_separations.push((constraint.id.value(), [bounds.minimum(), bounds.maximum()]));
+        }
+    }
     Ok(ProgramDiagnosticsV1 {
         search_visited: search.visited,
         search_budget: selection.total_budget,
@@ -273,6 +287,7 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
             case_scenario_ids,
             targets,
             violations,
+            pair_separations,
         }),
     })
 }

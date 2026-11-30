@@ -441,7 +441,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             let rgb = values[index].bytes();
             (rgb, rgb)
         };
-        let (measured, precision, order) = self.assess_profile(context, domain_at)?;
+        let (measured, precision, order) = self.assess_profile(context, &domain_at)?;
         let improved = self.incumbent.consider(
             measured,
             precision,
@@ -478,25 +478,30 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     fn compare_profile(
         &mut self,
         context: &ContextV1<'_>,
-        domain_at: impl Fn(usize) -> SourceBounds,
+        domain_at: &dyn Fn(usize) -> SourceBounds,
+        include_source: bool,
     ) -> Option<Ordering> {
         let count = context.targets.len();
         let equal = |index: usize| {
             let (lo, hi) = domain_at(index);
             lo == hi && lo == self.best_values[index].bytes()
         };
-        let tiers: &[usize] = if self.characters.is_empty() {
-            &[0, 1, 2, 3]
+        let visible_tiers: &[usize] = if self.characters.is_empty() {
+            &[0, 1, 2]
         } else {
-            &[0, 4, 1, 2, 3]
+            &[0, 4, 1, 2]
         };
-        for &tier in tiers {
+        for tier in visible_tiers
+            .iter()
+            .copied()
+            .chain(include_source.then_some(3))
+        {
             // Explicit tone and any explicitly preferred source character come
             // first. Compensation that cannot preserve the shared pigment's
             // chromatic family remains ranked by the original visible goal.
             if tier == 1 && !context.shared_characters.is_empty() {
                 let order = context
-                    .shared_character_misses(&domain_at)
+                    .shared_character_misses(domain_at)
                     .cmp(&context.shared_point_misses(&self.best_values));
                 if order != Ordering::Equal {
                     return Some(order);
@@ -532,22 +537,22 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     fn assess_profile(
         &mut self,
         context: &ContextV1<'_>,
-        domain_at: impl Fn(usize) -> SourceBounds,
+        domain_at: &dyn Fn(usize) -> SourceBounds,
     ) -> Result<(bool, PointMeasurementPrecisionV1, Option<Ordering>), EvaluationError<E>> {
         let mut precision = PointMeasurementPrecisionV1::Screened;
         let mut measured =
             self.continuous
-                .measure(context, &domain_at, &mut self.candidate, precision)?;
+                .measure(context, domain_at, &mut self.candidate, precision)?;
         if !measured {
             precision = PointMeasurementPrecisionV1::Refined;
             measured =
                 self.continuous
-                    .measure(context, &domain_at, &mut self.candidate, precision)?;
+                    .measure(context, domain_at, &mut self.candidate, precision)?;
         }
         if self.incumbent.precision().is_none() || !measured {
             return Ok((measured, precision, None));
         }
-        let mut order = self.compare_profile(context, &domain_at);
+        let mut order = self.compare_profile(context, domain_at, true);
         if order.is_none() {
             if self.incumbent.precision() == Some(PointMeasurementPrecisionV1::Screened) {
                 let values = &self.best_values;
@@ -566,14 +571,14 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             if precision == PointMeasurementPrecisionV1::Screened
                 && self.continuous.measure(
                     context,
-                    &domain_at,
+                    domain_at,
                     &mut self.candidate,
                     PointMeasurementPrecisionV1::Refined,
                 )?
             {
                 precision = PointMeasurementPrecisionV1::Refined;
             }
-            order = self.compare_profile(context, &domain_at);
+            order = self.compare_profile(context, domain_at, true);
         }
         Ok((measured, precision, order))
     }
@@ -645,8 +650,22 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         }
         let mut reject = false;
         if self.incumbent.precision().is_some() || !self.backdrop_tones.is_empty() {
-            let (measured, _, order) =
-                self.assess_profile(context, |index| domain_at(index).bounds())?;
+            let domain_bounds = |index| domain_at(index).bounds();
+            // An all-transport region already has its operational RGB8 bounds.
+            // Strict order here makes the last, continuous source tier irrelevant.
+            if self.incumbent.precision().is_some()
+                && !self
+                    .continuous
+                    .prepared
+                    .has_point_terms(self.continuous.component)
+            {
+                let prefix = self.compare_profile(context, &domain_bounds, false);
+                if let Some(order @ (Ordering::Less | Ordering::Greater)) = prefix {
+                    sort_tiers(&mut self.current, count);
+                    return Ok(order == Ordering::Greater);
+                }
+            }
+            let (measured, _, order) = self.assess_profile(context, &domain_bounds)?;
             if measured {
                 // The certified Point profile already includes the curve over
                 // this region's composed backdrop and every enclosed knot.
