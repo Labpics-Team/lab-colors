@@ -1006,6 +1006,7 @@ struct ComputedComponentV1 {
 struct PointBackdropOrderV1 {
     locals: Box<[usize]>,
     ranks: Box<[usize]>,
+    requires_single_context: bool,
 }
 
 /// A substitution proof, not graph symmetry: every grouped source has the

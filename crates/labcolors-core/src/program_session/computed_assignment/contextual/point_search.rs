@@ -751,7 +751,13 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             .try_reserve(count)
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
     }
-    let tree_order = component.backdrop_order.as_ref();
+    // A source has one preferred tone after fixing its physical backdrop.
+    // Different observed backdrops can require a compromise far from any one
+    // of them. Preserve the wide search's starts across those local cases.
+    let tree_order = component
+        .backdrop_order
+        .as_ref()
+        .filter(|order| !order.requires_single_context || context.local_cases.order.len() == 1);
     let mut state = SearchV1 {
         context: &context,
         component,

@@ -770,7 +770,8 @@ fn point_backdrop_order(
                 .cardinality()?,
         )
     });
-    if leaves.is_none_or(|leaves| leaves > selection.budget) {
+    let requires_single_context = leaves.is_none_or(|leaves| leaves > selection.budget);
+    if requires_single_context {
         // Once the parent is fixed, every tone on the full gray axis has an
         // admissible neighbor. Restricted sources or coupled conditions can
         // need a coordinated move away from that hint: keep their sweep starts.
@@ -810,6 +811,7 @@ fn point_backdrop_order(
     Ok(Some(PointBackdropOrderV1 {
         locals: locals.into_boxed_slice(),
         ranks: ranks.into_boxed_slice(),
+        requires_single_context,
     }))
 }
 
