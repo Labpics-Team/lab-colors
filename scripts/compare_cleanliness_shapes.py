@@ -17,7 +17,6 @@ from itertools import combinations
 from pathlib import Path
 
 import numpy as np
-import pymupdf
 
 
 SOURCE_RECORD = "https://scholarworks.unist.ac.kr/handle/201301/1117"
@@ -88,6 +87,8 @@ def normalized_ink(gray):
 
 
 def printed_ink_fields(page, pixels_per_point):
+    import pymupdf
+
     words = page.get_text("words")
     # Captions locate the six study drawings; retain the complete dark-ink field.
     labels = sorted((w for w in words if w[4] in {"rectangle", *STUDY_SHAPES[1:]} and w[1] < 155),
@@ -227,6 +228,8 @@ def blind_limits(samples, ratios):
 
 
 def main():
+    import pymupdf
+
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("pdf", type=Path)
     cli.add_argument("--exclude-ambiguous-paints", action="store_true",

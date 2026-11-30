@@ -1,6 +1,6 @@
 """Retrospective, source-held-out choice among measured alternatives.
-Run: python scripts/compare_cleanliness_local_choice.py AGENTS_CONFIG --output FILE
-Requires NumPy and the existing compare_cleanliness_studies dependencies.
+Run: python scripts/compare_cleanliness_local_choice.py [AGENTS_CONFIG] --output FILE
+The public controls require NumPy and read two pinned upstream CSV files.
 No new observations, author labels, population probabilities, or runtime release.
 """
 import argparse
@@ -16,7 +16,8 @@ import subprocess
 
 import numpy as np
 
-from compare_cleanliness_studies import patches, shirts
+from compare_cleanliness_studies import JIANG_BLOBS, patches, shirts
+from extract_human_ratings import JOIN_SHA256, SOURCE_SHA256
 
 HISTORY = "ecb95bbddaa7cafe8e74c8b31e4406b5e89bcd94"
 FANG = "acbaba5e5506242d6455866071f62b2bbd44f1f0"
@@ -430,12 +431,41 @@ def verify_frozen_predictions(archive, models):
     return count
 
 
-def run(archive):
-    points_sources = {
+def point_sources():
+    return {
         "Sato": points("Sato", patches(), "measured uniform patches; distance only, not author identity"),
         "Jiang": points("Jiang", shirts(), "uniform shirt colour coordinates; group means, no inferred respondent linkage"),
     }
-    by_recipe = load_catalogs(archive, points_sources)
+
+
+def baseline_scores(catalog):
+    return {"NoMove": np.zeros(len(catalog.ids)), "meanL": catalog.raw[:, 0],
+            "tileChroma": catalog.raw[:, 7]+catalog.raw[:, 8]}
+
+
+def public_controls():
+    results = {}
+    for name, catalog in point_sources().items():
+        distance = catalog.distance()
+        scores = baseline_scores(catalog)
+        results[name] = {}
+        for budget in BUDGETS:
+            alternatives = catalog.alternatives(budget)
+            results[name][str(budget)] = {
+                "max_score": {key: readout(catalog, choose(s, alternatives, distance), alternatives, distance)
+                              for key, s in scores.items()},
+                "cheapest_consensus": {
+                    key: readout(catalog, cheapest_consensus([s], alternatives, distance), alternatives, distance)
+                    for key, s in scores.items()},
+            }
+    return {"scope": "Original Sato and Jiang point catalogs; untrained controls only",
+            "source_receipts": {"sha256": {"original-sato-data.zip": SOURCE_SHA256,
+                                           "STIMULUS-JOIN.json": JOIN_SHA256},
+                                "git_blob_sha1": JIANG_BLOBS}, "results": results}
+
+
+def run(archive):
+    by_recipe = load_catalogs(archive, point_sources())
     frozen = frozen_models(archive)
     frozen_verified = verify_frozen_predictions(archive, frozen)
     results = {}
@@ -453,8 +483,7 @@ def run(archive):
             for world in worlds:
                 key = "|".join([recipe, hold]+[n+"="+g for n, g in sorted(world.items())])
                 fitted = fit_models(train, world)
-                score = {"NoMove": np.zeros(len(test.ids)), "meanL": test.raw[:, 0],
-                         "tileChroma": test.raw[:, 7]+test.raw[:, 8]}
+                score = baseline_scores(test)
                 score.update({k: frozen_score(m, test.raw) for k, m in frozen.items()})
                 for k, m in fitted.items():
                     xx = local if k.startswith(("direction_", "surround_")) else x
@@ -494,10 +523,10 @@ def run(archive):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("agents_config", type=Path)
+    p.add_argument("agents_config", type=Path, nargs="?", help="optional historical checkout for trained and field studies")
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
-    result = run(Archive(args.agents_config))
+    result = public_controls() if args.agents_config is None else run(Archive(args.agents_config))
     with args.output.open("x", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2, allow_nan=False)
         f.write("\n")
