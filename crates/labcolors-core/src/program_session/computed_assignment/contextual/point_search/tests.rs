@@ -1090,7 +1090,9 @@ fn nested_backdrop_tones_reach_the_byte_minimum_within_one_axis_scan() -> Result
             }
             p.outputs.reverse();
         }
-        let owner = compile(p, 65_536, reverse);
+        // The two gray axes have 65,536 combinations; the physically ordered
+        // traversal must reach the same minimum without budgeting that product.
+        let owner = compile(p, 4_096, reverse);
         let mut session = owner
             .instantiate(ObservationStreamId::new(8))
             .map_err(fixture_error)?;
