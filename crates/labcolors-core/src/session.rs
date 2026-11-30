@@ -101,7 +101,6 @@ pub(crate) trait SessionPlanV1: private::PlanSealed {
     /// update. Acquiring it is the first operation in the transaction, so an
     /// expired plan cannot admit raw state or reach physical execution.
     type OwnerLease;
-    type Work: Default;
     type Verified: SessionEvidenceV1;
     type Violation: SessionEvidenceV1;
     type Incomplete: SessionEvidenceV1;
@@ -127,7 +126,7 @@ pub(crate) trait SessionPlanV1: private::PlanSealed {
 
     /// Starts one prospective update. Plan-local reuse evidence accumulated by
     /// this call remains pending until the transition commits.
-    fn begin_update(&mut self, _work: Self::Work) {}
+    fn begin_update(&mut self) {}
 
     /// Publishes plan-local evidence only after the prospective transition has
     /// become the Session lifecycle state.
@@ -645,7 +644,7 @@ impl<Plan: SessionPlanV1> Session<Plan> {
             &mut self.deferred_retirement,
             owner,
             prepared,
-            Plan::Work::default(),
+            Plan::begin_update,
         )
     }
 
@@ -672,7 +671,7 @@ impl<Plan: SessionPlanV1> Session<Plan> {
         source: &Source,
         order_scratch: &mut Vec<usize>,
     ) -> SessionPrepareResult<'_, Plan> {
-        self.prepare_schema_ordered_for(revision, source, order_scratch, Plan::Work::default())
+        self.prepare_schema_ordered_for(revision, source, order_scratch, Plan::begin_update)
     }
 
     pub(crate) fn prepare_schema_ordered_for<Source: SchemaOrderedScenarioSourceV1 + ?Sized>(
@@ -680,7 +679,7 @@ impl<Plan: SessionPlanV1> Session<Plan> {
         revision: Revision,
         source: &Source,
         order_scratch: &mut Vec<usize>,
-        goal: Plan::Work,
+        begin_update: impl FnOnce(&mut Plan),
     ) -> SessionPrepareResult<'_, Plan> {
         self.drain_deferred_retirement();
         let owner = self
@@ -705,7 +704,7 @@ impl<Plan: SessionPlanV1> Session<Plan> {
             &mut self.deferred_retirement,
             owner,
             prepared,
-            goal,
+            begin_update,
         )
     }
 
@@ -739,7 +738,7 @@ impl<Plan: SessionPlanV1> Session<Plan> {
             &mut self.deferred_retirement,
             owner,
             prepared,
-            Plan::Work::default(),
+            Plan::begin_update,
         )
     }
 }
@@ -750,9 +749,9 @@ fn prepare_session_transition<'session, Plan: SessionPlanV1>(
     deferred_retirement: &'session mut Option<DeferredSessionRetirement<Plan>>,
     owner: Plan::OwnerLease,
     prepared: PreparedObservationUpdateV1<'session, SessionObservationHeadV1>,
-    goal: Plan::Work,
+    begin_update: impl FnOnce(&mut Plan),
 ) -> SessionPrepareResult<'session, Plan> {
-    plan.begin_update(goal);
+    begin_update(plan);
     let (raw_head, pending) = match prepared {
         PreparedObservationUpdateV1::Idempotent(prepared) => {
             (prepared.into_owner(), PendingSessionTransition::Idempotent)

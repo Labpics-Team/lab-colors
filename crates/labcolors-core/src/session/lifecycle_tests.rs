@@ -30,7 +30,6 @@ struct Plan {
 }
 impl private::PlanSealed for Plan {}
 impl SessionPlanV1 for Plan {
-    type Work = ();
     type OwnerLease = ();
     type Verified = Evidence;
     type Violation = Evidence;

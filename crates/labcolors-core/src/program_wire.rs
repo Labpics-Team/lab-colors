@@ -594,7 +594,6 @@ pub use crate::cleanliness::raster_reference::{
 pub use crate::field_context::{
     ProgramGradientEventV1, ProgramGradientRegionV1, ProgramGradientStopV1,
 };
-pub use crate::program_session::ProgramResolutionGoalV1;
 pub use assessment_report::{
     ProgramAssessmentCellV1, ProgramAssessmentReportV1, ProgramAssessmentVerdictV1,
     ProgramConstraintAssessmentV1, ProgramReferenceCapacityV1, ProgramReferenceCaseV1,
@@ -610,6 +609,17 @@ pub use observed_pixels::{
     ProgramObservedPixelRegionV1, ProgramPixelBindingsV1, ProgramPixelGridV1, ProgramPixelInputV1,
     ProgramPixelPlaneV1, ProgramPixelV1,
 };
+
+/// The caller may request the first verified composition available from the
+/// initial proposals. Both choices require a complete current composition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProgramResolutionGoalV1 {
+    /// Run the normal bounded selection and optimization.
+    #[default]
+    Quality,
+    /// Check the initial proposals and return without the wider search.
+    FirstFrame,
+}
 
 pub struct CompiledProgramV1 {
     scene_bytes: Option<Vec<u8>>,

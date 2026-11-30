@@ -2290,7 +2290,7 @@ impl OwnerV1 {
         session: &'session mut SessionV1,
         revision: u64,
         source: &Source,
-        goal: crate::program_session::ProgramResolutionGoalV1,
+        goal: crate::program_wire::ProgramResolutionGoalV1,
     ) -> Result<PreparedSessionTransitionV1<'session>, UpdateErrorV1>
     where
         Source: SchemaOrderedScenarioSourceV1 + ?Sized,
@@ -2304,7 +2304,7 @@ impl OwnerV1 {
                 Revision::new(revision),
                 source,
                 &mut session.scenario_order_scratch,
-                goal,
+                |plan| plan.begin_update_with_goal(goal),
             )
             .map_err(map_session_update_error)?;
         Ok(PreparedSessionTransitionV1 { transition })

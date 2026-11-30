@@ -186,7 +186,6 @@ struct SceneBindingPlan {
 impl session_private::PlanSealed for SceneBindingPlan {}
 
 impl SessionPlanV1 for SceneBindingPlan {
-    type Work = ();
     type OwnerLease = ();
     type Verified = SceneBindingEvidence;
     type Violation = SceneBindingEvidence;

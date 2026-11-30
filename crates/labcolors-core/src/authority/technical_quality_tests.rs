@@ -48,7 +48,6 @@ struct FieldSessionPlan {
 impl session_private::PlanSealed for FieldSessionPlan {}
 
 impl SessionPlanV1 for FieldSessionPlan {
-    type Work = ();
     type OwnerLease = ();
     type Verified = FieldSessionEvidence;
     type Violation = FieldSessionEvidence;

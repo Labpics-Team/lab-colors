@@ -23,6 +23,7 @@
 //! separate typed capability; neither claim is renderer observation or
 //! human-subject evidence.
 
+use crate::program_wire::ProgramResolutionGoalV1;
 use crate::shared::{Shared, Weak};
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
@@ -4566,17 +4567,6 @@ where
     Ok(counts)
 }
 
-/// The caller may request the first verified composition available from the
-/// initial proposals. Both choices require a complete current composition.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ProgramResolutionGoalV1 {
-    /// Run the normal bounded selection and optimization.
-    #[default]
-    Quality,
-    /// Check the initial proposals and return without the wider search.
-    FirstFrame,
-}
-
 /// Per-Session mutable execution state bound weakly to one immutable compiled
 /// owner generation. A transaction pins the generation before raw admission;
 /// the Session itself cannot prolong the owner lifetime.
@@ -4622,6 +4612,17 @@ struct ProgramEvaluationRuntimeV1<'plan> {
     family_artifacts: &'plan BoundFamilyArtifactBundleV2,
 }
 
+impl<Evaluation> ProgramSessionPlan<Evaluation>
+where
+    Evaluation: ProgramConstraintEvaluatorSetV1,
+    ProgramConstraintInvocationOf<Evaluation>: Copy,
+{
+    pub(crate) fn begin_update_with_goal(&mut self, goal: ProgramResolutionGoalV1) {
+        self.goal = goal;
+        self.reuse_history.begin_update();
+    }
+}
+
 impl<Evaluation> session_private::PlanSealed for ProgramSessionPlan<Evaluation>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -4634,7 +4635,6 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
-    type Work = ProgramResolutionGoalV1;
     type OwnerLease = ProgramOwnerLeaseV1<Evaluation>;
     type Verified = ProgramVerifiedOutcomeV1<Evaluation>;
     type Violation = ProgramViolationOutcomeV1<Evaluation>;
@@ -4685,9 +4685,8 @@ where
         }
     }
 
-    fn begin_update(&mut self, goal: Self::Work) {
-        self.goal = goal;
-        self.reuse_history.begin_update();
+    fn begin_update(&mut self) {
+        self.begin_update_with_goal(ProgramResolutionGoalV1::Quality);
     }
 
     fn commit_update(&mut self) {

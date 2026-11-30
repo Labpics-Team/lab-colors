@@ -123,7 +123,6 @@ struct SentinelPlan {
 impl session_private::PlanSealed for SentinelPlan {}
 
 impl SessionPlanV1 for SentinelPlan {
-    type Work = ();
     type OwnerLease = ();
     type Verified = SentinelVerified;
     type Violation = SentinelViolation;
@@ -194,7 +193,6 @@ struct ReplacingOwnerPlan {
 impl session_private::PlanSealed for ReplacingOwnerPlan {}
 
 impl SessionPlanV1 for ReplacingOwnerPlan {
-    type Work = ();
     type OwnerLease = Rc<ReplacingOwnerGeneration>;
     type Verified = SentinelVerified;
     type Violation = SentinelViolation;
@@ -314,7 +312,6 @@ struct RetirementPlan {
 impl session_private::PlanSealed for RetirementPlan {}
 
 impl SessionPlanV1 for RetirementPlan {
-    type Work = ();
     type OwnerLease = ();
     type Verified = RetirementEvidence;
     type Violation = RetirementEvidence;
@@ -370,7 +367,6 @@ struct DropOrderPlan {
 impl session_private::PlanSealed for DropOrderPlan {}
 
 impl SessionPlanV1 for DropOrderPlan {
-    type Work = ();
     type OwnerLease = Rc<DropOrderOwnerGeneration>;
     type Verified = DropOrderEvidence;
     type Violation = DropOrderEvidence;
