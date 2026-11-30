@@ -39,6 +39,38 @@ final class ColorSystemTests: XCTestCase {
         XCTAssertEqual(try frame.paint(application: local)?.opacity, 0.25)
     }
 
+    func testTwoOpacityDomainsDistinguishSelectionAmbiguityAndTheFirstFrameLimit() throws {
+        func gray(_ value: UInt8) -> ProgramRgb8 { ProgramRgb8(red: value, green: value, blue: value) }
+        let c = colors(), paper = try c.surface(name: "paper"), white = ["paper": gray(255)]
+        let ink = try c.fixed(name: "ink", anchor: gray(0))
+        let first = try c.opacity(preferred: 0.5, alternatives: [1])
+        let second = try c.opacity(preferred: 0.5, alternatives: [1])
+        let bottom = try ink.on(surface: paper, opacity: first)
+        let top = try ink.on(surface: bottom.surface(), opacity: second, contrast: .sc143TextDefault)
+        let layered = try c.compile(outputs: [bottom, top]).resolve(surfaces: white)
+        XCTAssertEqual(layered.state(), "ready")
+        XCTAssertNil(layered.reason())
+        XCTAssertEqual(try layered.paint(application: bottom)?.opacity, 0.5)
+        XCTAssertEqual(try layered.paint(application: top)?.opacity, 1)
+
+        let parallel = try ink.on(surface: paper, opacity: second)
+        try c.separate(left: bottom, right: parallel, minimum: 0.05, maximum: 2)
+        let ambiguous = try c.compile(outputs: [bottom, parallel]).resolve(surfaces: white)
+        XCTAssertEqual(ambiguous.state(), "incomplete")
+        XCTAssertEqual(ambiguous.reason(), "ambiguous-preference")
+        XCTAssertEqual(ambiguous.reason(), ambiguous.snapshot().reason())
+        XCTAssertNil(try ambiguous.paint(application: bottom))
+        XCTAssertTrue(try ambiguous.violations().isEmpty)
+
+        let text = try c.role(name: "text", anchor: gray(102)).on(surface: paper, contrast: .sc143TextDefault)
+        let program = try c.compile(outputs: [text])
+        _ = try program.resolve(surfaces: white, priority: .firstFrame)
+        let stopped = try program.resolve(surfaces: ["paper": gray(102)], priority: .firstFrame)
+        XCTAssertEqual(stopped.reason(), "limit")
+        XCTAssertNil(try stopped.paint(application: text))
+        XCTAssertEqual(try program.resolve(surfaces: ["paper": gray(102)]).state(), "ready")
+    }
+
     func testFirstFrameAndRefinementShareTheProgramAndObservedOpacity() throws {
         let anchor = ProgramRgb8(red: 128, green: 0, blue: 38)
         let c = colors(reference: ["map": ProgramRgb8(red: 255, green: 255, blue: 255)])

@@ -501,6 +501,44 @@ private fun verifySelectedMaterial() {
     }
 }
 
+private fun verifyJointOpacityChoices() {
+    fun gray(code: UByte) = ProgramRgb8(code, code, code)
+    colors().use { c ->
+        val paper = c.surface("paper")
+        val white = mapOf("paper" to gray(255u))
+        val ink = c.fixed("ink", gray(0u))
+        val first = c.opacity(0.5, listOf(1.0))
+        val second = c.opacity(0.5, listOf(1.0))
+        val bottom = ink.on(paper, first)
+        val top = ink.on(bottom.surface(), second, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        c.compile(listOf(bottom, top)).use { program ->
+            program.resolve(white).use { frame ->
+                check(frame.state() == "ready" && frame.reason() == null)
+                check(frame.paint(bottom)?.opacity == 0.5 && frame.paint(top)?.opacity == 1.0)
+            }
+        }
+
+        val parallel = ink.on(paper, second)
+        c.separate(bottom, parallel, minimum = 0.05, maximum = 2.0)
+        c.compile(listOf(bottom, parallel)).use { program ->
+            program.resolve(white).use { frame ->
+                check(frame.state() == "incomplete" && frame.reason() == "ambiguous-preference")
+                frame.snapshot().use { check(it.reason() == frame.reason()) }
+                check(frame.paint(bottom) == null && frame.violations().isEmpty())
+            }
+        }
+        val text = c.role("text", gray(102u)).on(paper, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        c.compile(listOf(text)).use { program ->
+            program.resolve(white, priority = ColorResolutionPriority.FIRST_FRAME).close()
+            val context = mapOf("paper" to gray(102u))
+            program.resolve(context, priority = ColorResolutionPriority.FIRST_FRAME).use { stopped ->
+                check(stopped.reason() == "limit" && stopped.paint(text) == null)
+            }
+            program.resolve(context).use { check(it.state() == "ready") }
+        }
+    }
+}
+
 private fun verifyFirstFrameRefinement() {
     fun rgb(red: Int, green: Int, blue: Int) = ProgramRgb8(red.toUByte(), green.toUByte(), blue.toUByte())
     val anchor = rgb(128, 0, 38)
@@ -657,6 +695,7 @@ private fun verifyUnavailableColorApplication() {
 }
 
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    verifyJointOpacityChoices()
     verifyFirstFrameRefinement()
     verifyReferenceTone()
     verifyRoleLightnessBounds()

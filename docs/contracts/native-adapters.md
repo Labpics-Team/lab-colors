@@ -118,8 +118,11 @@ output с индексом `i`; эти геттеры сохраняются д�
 
 `ProgramSnapshot` отдаёт `snapshot_version`, `revision`, `state`, `reason` и
 `optimality` из Core. Для V3 версия снимка равна 2; `optimality` имеет значения
-`exact` или `unfinished` только у уже допустимого `ready`. `reason` равен
-`limit` у `incomplete`, иначе отсутствует.
+`exact` или `unfinished` только у уже допустимого `ready`. У `incomplete`
+`ColorFrame.reason()` и `ProgramSnapshot.reason()` возвращают одну строку.
+`limit` означает остановку поиска, `ambiguous-preference` — несколько
+допустимых назначений, между которыми объявленные предпочтения не позволяют
+выбрать однозначно. В остальных состояниях причина отсутствует.
 
 `assessment_report()` возвращает `Option<ProgramAssessmentReport>` с identity,
 ревизией, provenance сценариев, типизированными оценками ограничений и сводкой

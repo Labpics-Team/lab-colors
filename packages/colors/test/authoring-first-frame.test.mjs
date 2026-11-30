@@ -72,6 +72,7 @@ test("a changed surface with no admissible initial proposal yields no outputs, a
     assert.equal(accepted.state, "ready");
     const unavailable = program.resolve({ map: "#666666" }, firstFrame);
     assert.equal(unavailable.state, "unresolved");
+    assert.equal(unavailable.reason, "search-limit");
     assert.equal("values" in unavailable, false);
     const stopped = unavailable.diagnostics.find(d => d.kind === "search-limit");
     assert.equal(stopped.stoppedAfter, "initial-proposals");

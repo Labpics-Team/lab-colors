@@ -621,6 +621,10 @@ impl ColorFrame {
     pub fn state(&self) -> String {
         self.snapshot.state()
     }
+    /// Core's reason for an incomplete frame, shared with its low-level snapshot.
+    pub fn reason(&self) -> Option<String> {
+        self.snapshot.reason()
+    }
     pub fn missing_inputs(&self) -> Vec<String> {
         self.missing_inputs.clone()
     }

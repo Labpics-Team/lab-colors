@@ -385,8 +385,13 @@ export function copyColorFrame(snapshot, graph, context) {
     ]) });
   const field = copyFieldAssessment(snapshot, context);
   const pixelScope = observedPixelScope(snapshot, context);
-  const diagnostics = copyDiagnostics(snapshot, graph, field, pixelScope.region, context.scene);
-  if (snapshot.state === "incomplete") return Object.freeze({ state: "unresolved", reason: "search-limit", revision, diagnostics,
+  const coreReason = snapshot.state === "incomplete" ? snapshot.reason : undefined;
+  const reason = coreReason === "limit" ? "search-limit" : coreReason;
+  if (snapshot.state === "incomplete" && reason !== "ambiguous-preference" && reason !== "search-limit") {
+    authoringError("resolution.reason", "Core omitted a supported incomplete reason", "color_core_contract");
+  }
+  const diagnostics = copyDiagnostics(snapshot, graph, field, pixelScope.region, context.scene, reason);
+  if (snapshot.state === "incomplete") return Object.freeze({ state: "unresolved", reason, revision, diagnostics,
     ...declaredContext(context), ...fieldScope(field, "incomplete"), ...pixelScope });
   if (snapshot.state === "unsatisfied" || snapshot.state === "failed") {
     return Object.freeze({ state: "conflict", revision, diagnostics,
@@ -395,11 +400,12 @@ export function copyColorFrame(snapshot, graph, context) {
   authoringError("resolution.state", "Core returned an unknown lifecycle state", "color_core_contract");
 }
 
-function copyDiagnostics(snapshot, graph, field, pixelRegion, scene) {
+function copyDiagnostics(snapshot, graph, field, pixelRegion, scene, reason) {
   const report = snapshot.diagnostics();
   const items = [];
-  if (snapshot.state === "incomplete" && report !== null) {
-    items.push(Object.freeze({ kind: "search-limit", visited: report.searchVisited, budget: report.searchBudget,
+  if (reason === "ambiguous-preference") items.push(Object.freeze({kind: reason}));
+  if (reason === "search-limit" && report !== null) {
+    items.push(Object.freeze({ kind: reason, visited: report.searchVisited, budget: report.searchBudget,
       ...(report.stoppedAfter === undefined ? {} : { stoppedAfter: report.stoppedAfter }) }));
   }
   for (const [index, violation] of (report?.witness?.violations ?? []).entries()) {

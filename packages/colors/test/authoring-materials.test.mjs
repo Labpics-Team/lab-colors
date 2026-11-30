@@ -31,6 +31,35 @@ test("one selected Separator material adapts to its second backdrop and returns 
   }
 });
 
+test("two opacity domains distinguish a unique layered paint from interchangeable assignments", async () => {
+  for (const reverse of [false, true]) {
+    const c = colors(), paper = c.surface(reverse ? "canvas" : "paper");
+    const context = reverse ? {canvas: "#ffffff"} : {paper: "#ffffff"};
+    const ink = c.fixed(reverse ? "pigment" : "ink", "#000000");
+    const ports = [0, 1].map(() => c.opacity({preferred: 0.5, alternatives: [1]}));
+    if (reverse) ports.reverse();
+    const bottom = ink.on(paper, {opacity: ports[0]});
+    const top = ink.on(bottom, {opacity: ports[1], contrast: "wcag22-text"});
+    const ordered = await c.compile(reverse ? {top, bottom} : {bottom, top});
+    try {
+      const frame = ordered.resolve(context);
+      assert.equal(frame.state, "ready");
+      assert.deepEqual([frame.values.bottom.opacity, frame.values.top.opacity], [0.5, 1]);
+    } finally { ordered.dispose(); }
+
+    const parallel = ink.on(paper, {opacity: ports[1]});
+    c.separate(reverse ? parallel : bottom, reverse ? bottom : parallel, [0.05, 2]);
+    const symmetric = await c.compile(reverse ? {parallel, bottom} : {bottom, parallel});
+    try {
+      const frame = symmetric.resolve(context);
+      assert.equal(frame.state, "unresolved");
+      assert.equal(frame.reason, "ambiguous-preference");
+      assert.deepEqual(frame.diagnostics, [{kind: "ambiguous-preference"}]);
+      assert.equal("values" in frame, false);
+    } finally { symmetric.dispose(); }
+  }
+});
+
 test("an explicit material override retains the shared source and exact authored fractions", async () => {
   const c = colors(), page = c.surface("page");
   const alternatives = [0.90123, 1];

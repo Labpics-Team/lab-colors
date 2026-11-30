@@ -348,6 +348,7 @@ export type ColorDiagnostic =
       distanceSquared?: number;
       maximumDistance?: number;
     } & FieldDiagnostic>
+  | Readonly<{ kind: "ambiguous-preference" }>
   | Readonly<{ kind: "search-limit"; visited: bigint; budget: bigint; stoppedAfter?: "initial-proposals" }>
   | Readonly<{ kind: "unknown-input"; input: string }>
   | Readonly<{ kind: "stale-context"; revision: bigint }>;
@@ -357,10 +358,10 @@ export type UnresolvedColorFrame = ObservedMaterialInputs & (
   | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[] } & ObservedPixelScope>
   | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[];
       context: ResolvedFieldContext } & ColorFieldModelScope<"violated">>
-  | Readonly<{ state: "unresolved"; scope?: never; reason: "search-limit"; revision: bigint; diagnostics: readonly ColorDiagnostic[] }>
-  | Readonly<{ state: "unresolved"; reason: "search-limit"; revision: bigint; diagnostics: readonly ColorDiagnostic[] } & ObservedPixelScope>
-  | Readonly<{ state: "unresolved"; reason: "search-limit"; revision: bigint; diagnostics: readonly ColorDiagnostic[];
-      context: ResolvedFieldContext } & ColorFieldModelScope<"incomplete">>
+  | Readonly<{ state: "unresolved"; reason: "search-limit" | "ambiguous-preference"; revision: bigint;
+      diagnostics: readonly ColorDiagnostic[] } & (
+        { scope?: never } | ObservedPixelScope | ({ context: ResolvedFieldContext } & ColorFieldModelScope<"incomplete">)
+      )>
   | Readonly<{ state: "unknown"; revision: bigint; diagnostics: readonly ColorDiagnostic[]; context?: ResolvedColorContext }>
   | Readonly<{ state: "stale"; revision: bigint; diagnostics: readonly ColorDiagnostic[]; context?: ResolvedColorContext }>);
 
