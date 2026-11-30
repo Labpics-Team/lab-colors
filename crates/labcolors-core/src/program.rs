@@ -2018,7 +2018,7 @@ impl DraftV1 {
             OccurrenceIdV1,
             crate::program_session::computed_assignment::ColorAppearanceV1,
         )>,
-        tone: Option<crate::color_intent::ToneCurveV1>,
+        tone: Option<crate::color_intent::ToneIntentV1>,
     ) {
         use crate::program_session::computed_assignment::{ColorUseIntentV1, ComputedTargetV1};
         self.inner.push_target(Target::new(

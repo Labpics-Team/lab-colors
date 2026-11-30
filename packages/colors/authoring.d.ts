@@ -222,7 +222,8 @@ export interface ColorUsePolicy {
   readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic";
   /** Opacity самого paint, а не CSS opacity всей группы с дочерними элементами. */
   readonly opacity?: number | ColorOpacityInput;
-  readonly tone?: ColorTonePolicy;
+  /** "reference" предпочитает видимый цвет этого применения в исходном окружении, включая его материал. */
+  readonly tone?: ColorTonePolicy | "reference";
   /** Требуемый диапазон прямого ΔE Oklab между final visible и backdrop; не JND. */
   readonly separation?: readonly [number, number];
 }

@@ -11,6 +11,26 @@ const textPasses = (foreground, background) =>
 const grayL = (gray) => Math.cbrt(gray <= 10.31475
   ? gray / (255 * 12.92) : ((gray / 255 + 0.055) / 1.055) ** 2.4);
 
+test("reference tone retains the composited color through substrate and material changes", async () => {
+  const c = colors({ reference: { ground: "#fefefe" } });
+  const ground = c.surface("ground");
+  const opacity = c.opacity("ink", 0.5);
+  const color = c.role("ink", "#6f6f6f", { domain: "neutral" }).on(ground, { opacity, tone: "reference" });
+  const program = await c.compile({ color });
+  try {
+    // The reference pixel has a continuous channel of (111 + 254) / 2 = 182.5.
+    // Rounding it first would move the optimum by a source code on the next substrate.
+    for (const [background, alpha, expected] of [[254, 0.5, 111], [154, 0.5, 211], [184, 0.75, 182], [0, 0.5, 255]]) {
+      const frame = program.resolve({ ground: [background, background, background], ink: alpha });
+      assert.equal(frame.state, "ready");
+      assert.deepEqual(frame.values.color.rgb, [expected, expected, expected]);
+      assert.equal(frame.values.color.opacity, alpha);
+      assert.equal(frame.reference[0].preference, "explicit-tone");
+      assert.equal(frame.reference[0].capacity, null);
+    }
+  } finally { program.dispose(); }
+});
+
 test("reapplied paint keeps shared RGB and checks each occurrence on its own substrate", async () => {
   const light = { page: "#ffffff", panel: "#eeeeee" }, dark = { page: "#151515", panel: "#383838" };
   const c = colors({ reference: light }), page = c.surface("page"), panel = c.surface("panel");

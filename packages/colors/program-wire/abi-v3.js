@@ -52,6 +52,9 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     if (visible !== undefined) payload.u32(u32Value(visible, "color appearance"));
     if (tone === undefined) {
       payload.u8(0);
+    } else if (tone === "reference") {
+      if (referenceAppearance === undefined) invalid("reference tone requires a reference appearance occurrence");
+      payload.u8(5);
     } else {
       const from = inputProperty(tone, "from", "tone");
       if (from === undefined && visible === undefined) invalid("backdrop tone requires an appearance occurrence");

@@ -232,7 +232,7 @@ fn compare_primary<E: ProgramConstraintEvaluatorSetV1>(
         // Matching non-singleton bounds never authorize cancellation.
         for variable in 0..component.point_variable_count() {
             let local = component.point_variable(variable);
-            if context.targets[local].tone_input.is_some() != explicit_tone
+            if context.targets[local].has_explicit_tone() != explicit_tone
                 || buffers.constant_primary.get(local) == Some(&true)
                 || prepared.same_point_expression(
                     component,

@@ -256,6 +256,30 @@ pub(crate) enum ToneSourceV1<T> {
     Backdrop,
 }
 
+/// An explicit local tone either follows a response curve or retains the
+/// visible color of this occurrence in the authored material composition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ToneIntentV1 {
+    Curve(ToneCurveV1),
+    Reference,
+}
+
+impl ToneIntentV1 {
+    pub(crate) fn curve(&self) -> Option<&ToneCurveV1> {
+        match self {
+            Self::Curve(curve) => Some(curve),
+            Self::Reference => None,
+        }
+    }
+
+    pub(crate) fn try_clone_v1(&self) -> Result<Self, std::collections::TryReserveError> {
+        match self {
+            Self::Curve(curve) => Ok(Self::Curve(curve.try_clone_v1()?)),
+            Self::Reference => Ok(Self::Reference),
+        }
+    }
+}
+
 /// Map the lightness of the declared context to the preferred visible lightness.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ToneCurveV1 {

@@ -165,7 +165,9 @@ function usePolicy(value = {}, owner, path = "role.on.policy", defaultOpacity = 
   const tone = read(value, "tone", path);
   const separation = read(value, "separation", path);
   let copiedTone;
-  if (tone !== undefined) {
+  if (tone === "reference") {
+    copiedTone = tone;
+  } else if (tone !== undefined) {
     allowedKeys(tone, ["from", "curve"], `${path}.tone`);
     const input = read(tone, "from", `${path}.tone.from`);
     const from = input === undefined ? undefined : inputSurface(input, owner, `${path}.tone.from`);
@@ -258,6 +260,9 @@ export function colors(options = {}) {
         const parent = surface(against, owner, "role.on.surface");
         const copiedPolicy = usePolicy(policy, owner);
         if (!adaptive && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
+        if (copiedPolicy.tone === "reference" && reference === undefined) {
+          authoringError("role.on.policy.tone", "reference tone requires an authored reference context");
+        }
         return declareUse(handle, against, parent, copiedPolicy);
       },
     });

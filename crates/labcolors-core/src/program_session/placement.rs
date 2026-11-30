@@ -255,7 +255,7 @@ impl CoreProgramDraftV1 {
             let Some(intent) = target.color_intent_mut() else {
                 continue;
             };
-            let Some(tone) = &mut intent.tone else {
+            let Some(crate::color_intent::ToneIntentV1::Curve(tone)) = &mut intent.tone else {
                 continue;
             };
             if let ToneSourceV1::Input(source) = tone.source() {

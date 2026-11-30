@@ -4,7 +4,7 @@
 use super::*;
 use crate::appearance::SourceOverCertificateV1;
 use crate::color_intent::character::HueChromaReferenceV1;
-use crate::color_intent::{ColorIdentityDomainV1, ToneCurveV1, ToneSourceV1};
+use crate::color_intent::{ColorIdentityDomainV1, ToneCurveV1, ToneIntentV1, ToneSourceV1};
 use crate::composition::AdmittedOpacityV1;
 use crate::program_wire::{ProgramSelectionComponentV1, ProgramSelectionModeV1};
 use std::cmp::Ordering;
@@ -190,7 +190,7 @@ pub(crate) struct ComputedTargetV1 {
 pub(crate) struct ColorUseIntentV1 {
     pub(crate) identity: ColorIdentityDomainV1,
     pub(crate) appearance: Option<OccurrenceId>,
-    pub(crate) tone: Option<ToneCurveV1>,
+    pub(crate) tone: Option<ToneIntentV1>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,7 +236,7 @@ impl ComputedTargetV1 {
                     tone: intent
                         .tone
                         .as_ref()
-                        .map(ToneCurveV1::try_clone_v1)
+                        .map(ToneIntentV1::try_clone_v1)
                         .transpose()
                         .map_err(|_| ProgramCompileError::ResourceExhausted)?,
                 })
@@ -321,7 +321,8 @@ impl ComputedTargetV1 {
             .intent
             .as_ref()
             .ok_or(ProgramCompileError::InternalInvariant)?;
-        let stops = intent.tone.as_ref().map_or(0, |tone| tone.stops().len());
+        let curve = intent.tone.as_ref().and_then(ToneIntentV1::curve);
+        let stops = curve.map_or(0, |tone| tone.stops().len());
         let size = 27_usize
             .checked_add(46 + 1 + 4)
             .and_then(|n| stops.checked_mul(16).and_then(|s| n.checked_add(s)))
@@ -341,12 +342,19 @@ impl ComputedTargetV1 {
         if self.reference_appearance {
             bytes.push(u8::from(intent.identity.force_neutral()));
         }
+        // An admitted curve has at least two stops. One is reserved for the
+        // reference tone so existing program identities stay byte-for-byte stable.
+        let tone_length = if matches!(intent.tone, Some(ToneIntentV1::Reference)) {
+            1
+        } else {
+            stops
+        };
         bytes.extend_from_slice(
-            &u32::try_from(stops)
+            &u32::try_from(tone_length)
                 .map_err(|_| ProgramCompileError::ResourceExhausted)?
                 .to_le_bytes(),
         );
-        if let Some(tone) = &intent.tone {
+        if let Some(tone) = curve {
             for stop in tone.stops() {
                 for component in stop {
                     bytes.extend_from_slice(&component.to_bits().to_le_bytes());
@@ -572,13 +580,20 @@ impl CompiledComputedTargetV1 {
         }
     }
 
+    fn has_explicit_tone(&self) -> bool {
+        self.declaration
+            .intent
+            .as_ref()
+            .is_some_and(|intent| intent.tone.is_some())
+    }
+
     fn preferred_intent(&self) -> CompiledPreferredIntentV1<'_> {
         let tone = self
             .declaration
             .intent
             .as_ref()
-            .and_then(|intent| intent.tone.as_ref().zip(self.tone_input));
-        if self.declaration.reference_appearance && tone.is_none() {
+            .and_then(|intent| intent.tone.as_ref()?.curve().zip(self.tone_input));
+        if self.declaration.reference_appearance && !self.has_explicit_tone() {
             CompiledPreferredIntentV1::ImplicitReference
         } else {
             CompiledPreferredIntentV1::Point {
@@ -597,7 +612,7 @@ impl CompiledComputedTargetV1 {
         Some(EffectiveColorIntentV1 {
             identity: authored.identity,
             appearance: authored.appearance,
-            tone: authored.tone.as_ref(),
+            tone: authored.tone.as_ref().and_then(ToneIntentV1::curve),
         })
     }
     fn effective_anchor(&self) -> Srgb8 {
@@ -1196,7 +1211,7 @@ pub(super) fn compile_selection(
             tone_input: declaration
                 .intent
                 .as_ref()
-                .and_then(|v| v.tone.as_ref())
+                .and_then(|v| v.tone.as_ref()?.curve())
                 .map(|tone| match tone.source() {
                     ToneSourceV1::Input(port) => graph
                         .surface_input_index(SurfaceInputPortId::new(port))

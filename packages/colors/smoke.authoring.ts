@@ -173,7 +173,7 @@ async function authoredHierarchy(): Promise<void> {
   const canvas = c.surface("canvas");
   const heading = c.role("heading", "#444444").on(canvas, { contrast: "wcag22-text" });
   const opacity = c.opacity("secondary", 0.9);
-  const description = c.role("description", "#666666").on(canvas, { contrast: "wcag22-text", opacity });
+  const description = c.role("description", "#666666").on(canvas, { contrast: "wcag22-text", opacity, tone: "reference" });
   c.preserveTonalHierarchy([heading, description]);
   c.separate(heading, description);
   c.separate(heading, description, [0.1, 0.5]);

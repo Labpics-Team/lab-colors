@@ -30,7 +30,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     if (node.kind === "use") {
       pending.push(node.against);
       if (node.source !== undefined) pending.push(node.source);
-      if (node.policy.tone?.from !== undefined) pending.push(node.policy.tone.from);
+      if (typeof node.policy.tone === "object" && node.policy.tone.from !== undefined) pending.push(node.policy.tone.from);
       for (const relation of options.relationsByUse?.get(node) ?? []) {
         if (relation.ordinal >= options.beforeOrdinal) break;
         if (reachableRelations.has(relation)) continue;
@@ -72,12 +72,12 @@ export function lowerColorSystem(entries, options, rasterProposal) {
         builder.colorTarget(target, role.anchor, {
           ...role.options,
           ...(options.reference === undefined ? { appearance: occurrence } : { referenceAppearance: occurrence }),
-          ...(policy.tone === undefined ? {} : {
-            tone: {
+          tone: typeof policy.tone === "object"
+            ? {
               from: policy.tone.from === undefined ? undefined : nodes.get(policy.tone.from).port,
               curve: policy.tone.curve,
-            },
-          }),
+            }
+            : policy.tone,
         });
         adaptive.push(target);
       } else {

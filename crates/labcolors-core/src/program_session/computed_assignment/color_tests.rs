@@ -16,7 +16,7 @@ fn color(source: [u8; 3], max_change: f64, tone: Option<ToneCurveV1>) -> Result<
             identity: ColorIdentityDomainV1::new(source, false, IdentityOptionsV1::default())
                 .map_err(|error| format!("color identity: {error:?}"))?,
             appearance: Some(OccurrenceId::new(5)),
-            tone,
+            tone: tone.map(ToneIntentV1::Curve),
         },
     );
     value.preference = 0;

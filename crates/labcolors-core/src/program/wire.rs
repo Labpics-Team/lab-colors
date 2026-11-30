@@ -354,7 +354,9 @@ fn decode_body(reader: &mut WireReader<'_>, version: u16) -> Result<DraftV1, Pro
                 draft.push_computed_target(TargetIdV1::new(id), domain, anchor, tolerance);
             }
             4 if version == PROGRAM_WIRE_VERSION_V3 => {
-                use crate::color_intent::{ColorIdentityDomainV1, IdentityOptionsV1, ToneCurveV1};
+                use crate::color_intent::{
+                    ColorIdentityDomainV1, IdentityOptionsV1, ToneCurveV1, ToneIntentV1,
+                };
                 let anchor = reader.read_rgb()?;
                 let neutral = match reader.read_u8()? {
                     0 => false,
@@ -442,7 +444,7 @@ fn decode_body(reader: &mut WireReader<'_>, version: u16) -> Result<DraftV1, Pro
                         if sampled && !has_swatch {
                             return Err(reader.declaration_error(entry_offset));
                         }
-                        Some(
+                        Some(ToneIntentV1::Curve(
                             match input {
                                 Some(port) => ToneCurveV1::new(port, stops),
                                 None => ToneCurveV1::with_source(
@@ -451,7 +453,14 @@ fn decode_body(reader: &mut WireReader<'_>, version: u16) -> Result<DraftV1, Pro
                                 ),
                             }
                             .map_err(|_| reader.declaration_error(entry_offset))?,
-                        )
+                        ))
+                    }
+                    5 if matches!(
+                        kind,
+                        Some(ColorAppearanceV1::Reference | ColorAppearanceV1::ReferenceHueChroma)
+                    ) =>
+                    {
+                        Some(ToneIntentV1::Reference)
                     }
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };

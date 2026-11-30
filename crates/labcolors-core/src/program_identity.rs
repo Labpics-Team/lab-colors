@@ -1392,8 +1392,11 @@ where
         let target_vertex = targets.get(target.id())?;
         if let TargetIntentV1::Computed(value) = target.intent() {
             if let Some(intent) = value.color_intent() {
-                if let Some(crate::color_intent::ToneSourceV1::Input(port)) =
-                    intent.tone.as_ref().map(|tone| tone.source())
+                if let Some(crate::color_intent::ToneSourceV1::Input(port)) = intent
+                    .tone
+                    .as_ref()
+                    .and_then(|tone| tone.curve())
+                    .map(|curve| curve.source())
                 {
                     graph.add_edge(
                         target_vertex,

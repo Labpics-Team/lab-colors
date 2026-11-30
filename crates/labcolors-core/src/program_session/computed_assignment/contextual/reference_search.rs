@@ -357,7 +357,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     }
 
     fn capacity_enabled(&self, target: usize) -> bool {
-        self.models[target].is_some() && self.context.targets[target].tone_input.is_none()
+        self.models[target].is_some() && !self.context.targets[target].has_explicit_tone()
     }
 
     fn virtual_lab(
@@ -809,7 +809,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let Some(character) = target
             .character
             .as_ref()
-            .filter(|_| target.tone_input.is_none())
+            .filter(|_| !target.has_explicit_tone())
         else {
             return Ok(false);
         };
@@ -1384,7 +1384,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 })
                 .max_by_key(|(index, domain)| {
                     (
-                        self.context.targets[*index].tone_input.is_some(),
+                        self.context.targets[*index].has_explicit_tone(),
                         domain.split_depth(),
                         std::cmp::Reverse(*index),
                     )
@@ -1721,7 +1721,7 @@ fn reports(
             continue;
         };
         let model = ReferenceTransportV1::new(compiled.effective_anchor(), backdrop);
-        let capacity_enabled = compiled.tone_input.is_none();
+        let capacity_enabled = !compiled.has_explicit_tone();
         let mut cases = Vec::new();
         cases
             .try_reserve_exact(appearance.len() / count)
@@ -1980,7 +1980,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                 let desired = if let Some(curve) = compiled.backdrop_curve() {
                     curve.preferred_color(compiled.effective_anchor(), backdrop)
                 } else if let Some(model) =
-                    search.models[target].filter(|_| compiled.tone_input.is_none())
+                    search.models[target].filter(|_| !compiled.has_explicit_tone())
                 {
                     let side = model.reference_polarity();
                     let mut aim = model.target_for(backdrop, side);

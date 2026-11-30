@@ -83,6 +83,20 @@ test("mixed tone coordinates match both independent source encodings", () => {
   }
 });
 
+test("reference tone requires a reference appearance and uses the native wire on both character policies", () => {
+  for (const [prefer, expected] of [[undefined, fixture.referenceVisibleTone], ["hue-and-chroma", fixture.referenceVisibleToneHueChroma]]) {
+    const wire = graph(new ProgramWireBuilderV3().colorTarget(21, [68, 68, 68],
+      { referenceAppearance: 61, tone: "reference", prefer }), false).composeReference([21], [[31, [255, 255, 255]]]);
+    assert.equal(hex(wire), expected);
+  }
+  const empty = new ProgramWireBuilderV3();
+  const before = empty.finish();
+  for (const appearance of [undefined, 61]) {
+    assert.throws(() => empty.colorTarget(21, [68, 68, 68], { appearance, tone: "reference" }), /requires a reference appearance/);
+  }
+  assert.deepEqual(empty.finish(), before);
+});
+
 test("composition uses distinct tags with the unchanged assignment field grammar", () => {
   const targets = [0x01020304, 0xffffffff, 0];
   const reference = [[0x10203040, [1, 128, 255]], [0xffffffff, [254, 129, 0]]];
