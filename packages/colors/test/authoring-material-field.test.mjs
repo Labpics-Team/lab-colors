@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import init, { colors, compileProgramWire } from "../index.js";
+import init, { colors, compileProgramWire, isProgramError } from "../index.js";
 
 await init({module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url))});
 const field = {kind: "unorm8", coordinate: "load", opacities: {outgoing: "complement", incoming: "direct"}};
@@ -156,8 +156,18 @@ test("runtime rows fit a graph whose portable occurrences exceed the V3 section 
   assert.equal(document.opacities, undefined);
   assert.deepEqual(document.bytes.slice(0, 4), Uint8Array.of(76, 67, 77, 70));
   assert.deepEqual(document.bytes.slice(20), c.encode(entries).bytes);
+  for (const [offset, value, code] of [[4, 2, "program_material_field_version"],
+    [16, 3, "program_material_field_bindings"], [12, 0xffffffff, "program_material_field_port"]]) {
+    const bytes = document.bytes.slice();
+    new DataView(bytes.buffer).setUint32(offset, value, true);
+    assert.throws(() => compileProgramWire(bytes, 1), error =>
+      isProgramError(error) && error.operation === "compileProgramWire" && error.code === code);
+  }
   const runtime = compileProgramWire(document.bytes, 1);
   try {
+    assert.throws(() => runtime.updateDeclaredField(1n, Uint8Array.of(18,52,86), 0,
+      Uint8Array.of(0,0,0), Uint8Array.of(255,255,255)), error =>
+      isProgramError(error) && error.operation === "updateDeclaredField" && error.code === "program_unsupported_material_field");
     const snapshot = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(18,52,86), 1);
     try {
       assert.equal(snapshot.state, "ready");

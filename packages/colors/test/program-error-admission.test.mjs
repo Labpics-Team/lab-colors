@@ -6,7 +6,9 @@ import { ProgramWireBuilderV1 } from "../program-wire/abi-v1.js";
 
 const errorWith = (code, operation) => Object.assign(new Error("candidate"), { code, operation });
 const infrastructureCodes = ["program_resource_exhausted", "program_internal_invariant"];
-const compileCodes = ["program_wire", "program_compile", "program_family_artifacts_required", "program_instantiate", ...infrastructureCodes];
+const compileCodes = ["program_wire", "program_compile", "program_family_artifacts_required", "program_instantiate",
+  "program_material_field_version", "program_material_field_bindings", "program_material_field_port", "program_unsupported_material_field",
+  ...infrastructureCodes];
 const updateCodes = ["program_update", "program_busy", ...infrastructureCodes];
 const attachmentCodes = [
   ...compileCodes,

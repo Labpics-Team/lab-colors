@@ -416,6 +416,10 @@ const COMPILE_PROGRAM_ERROR_CODES = new Set([
   ...PROGRAM_INFRASTRUCTURE_ERROR_CODES,
   "program_wire",
   "program_compile",
+  "program_material_field_version",
+  "program_material_field_bindings",
+  "program_material_field_port",
+  "program_unsupported_material_field",
   "program_family_artifacts_required",
   "program_instantiate",
 ]);
@@ -483,8 +487,11 @@ export function isProgramError(error) {
     if (operation === "compileProgramWire") return COMPILE_PROGRAM_ERROR_CODES.has(code);
     if (fieldUpdateBuffers.has(operation)) {
       return UPDATE_PROGRAM_ERROR_CODES.has(code) || code === "program_field_correlation_required"
+        || code === "program_unsupported_material_field"
         || (transactionCallbackSlot.has(operation) && code === "program_host_protocol");
     }
+    if (code === "program_unsupported_material_field" && (operation === "updateDeclaredField"
+        || operation === "updateDeclaredFieldWith" || operation === "updateGradient" || operation === "updateGradientWith")) return true;
     if (operation === "updateObserved" || operation === "updateDeclaredField" || operation === "updateGradient" || operation === "updateUnknown") {
       return UPDATE_PROGRAM_ERROR_CODES.has(code);
     }

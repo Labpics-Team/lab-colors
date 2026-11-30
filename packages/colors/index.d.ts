@@ -102,7 +102,7 @@ export type ProgramError = Error & (
   | Readonly<{ code: ProgramCompileErrorCode; operation: "compileProgramWire" }>
   | Readonly<{ code: ProgramUpdateErrorCode; operation: ProgramUpdateOperation }>
   | Readonly<{ code: "program_field_correlation_required"; operation: FieldUpdate }>
-  | Readonly<{ code: "program_unsupported_material_field"; operation: Exclude<ProgramUpdateOperation, "updateUnknown"> }>
+  | Readonly<{ code: "program_unsupported_material_field"; operation: Exclude<ProgramUpdateOperation, "updateUnknown" | "updateObserved" | "updateObservedWith"> }>
   | Readonly<{ code: ProgramTransactionErrorCode; operation: Extract<ProgramUpdateOperation, `${string}With`> }>
   | Readonly<{ code: "program_busy"; operation: "runtimeFree" | "snapshotFree" }>
   | Readonly<{ code: "program_resource_exhausted"; operation: "copyOutputTable" | "assessmentReport" | "cleanlinessAssessment" | "referenceSelections" | "selectionComponents" | "fieldAssessment" | "diagnostics" }>
