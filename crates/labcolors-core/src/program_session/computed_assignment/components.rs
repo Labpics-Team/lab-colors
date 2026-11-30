@@ -903,6 +903,7 @@ fn point_backdrop_order(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluatorSetV1>(
     selection: &mut ComputedSelectionV1,
     partition: ComponentPartitionV1,
