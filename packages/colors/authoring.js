@@ -55,9 +55,9 @@ function allowedKeys(value, allowed, path) {
   }
 }
 
-export function resolutionPriority(options) {
+export function resolutionPriority(options, operation) {
   if (options === undefined) return undefined;
-  const path = "program.resolve.options";
+  const path = operation + ".options";
   if (Array.isArray(options)) authoringError(path, "expected an options object");
   allowedKeys(options, ["priority"], path);
   const priority = read(options, "priority", path + ".priority");

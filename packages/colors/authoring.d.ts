@@ -402,6 +402,7 @@ export type ColorViewUpdate<Name extends string = string, State extends Displaya
 
 /** Каждая выбираемая компонента и каждое условие могут читать несколько полей на одной координате с общими позициями остановок. */
 export type ColorContext = Readonly<Record<string, number | AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | ColorPixelSurface | null | undefined>>;
+type PointColorContext = Readonly<Record<string, number | AuthoredColor | null | undefined>>;
 
 /** Приложение выбирает объём поиска для одной наблюдаемой сцены с точечными цветами. */
 export interface ColorResolveOptions {
@@ -426,11 +427,20 @@ export interface ColorView<Name extends string = string, State extends Displayab
   /** При отклонённом replace имена proposed.values принадлежат новой программе. */
   readonly lastUpdate: ColorViewUpdate<Name, State> | Extract<ColorViewReplacement<string>, { state: "rejected" }> | null;
   /** Предлагает полный контекст. Способ подключения определяет, может ли view отобразить modeled. */
-  set(surfaces: ColorContext): ColorViewUpdate<Name, State>;
+  set(surfaces: PointColorContext, options?: ColorResolveOptions): ColorViewUpdate<Name, State>;
+  set(surfaces: ColorContext, options?: { readonly priority?: "quality" }): ColorViewUpdate<Name, State>;
+  /** Уточняет текущий принятый ранний кадр. Возвращает null, если уточнять нечего. */
+  refine(): ColorViewUpdate<Name, State> | null;
   /** Новая authored revision; успешный полный frame заменяет прежние variables в том же sink. */
   replace<NextName extends string>(
     program: ColorProgram<NextName>,
+    surfaces: PointColorContext,
+    options?: ColorResolveOptions,
+  ): ColorViewReplacement<NextName, State>;
+  replace<NextName extends string>(
+    program: ColorProgram<NextName>,
     surfaces: ColorContext,
+    options?: { readonly priority?: "quality" },
   ): ColorViewReplacement<NextName, State>;
   dispose(): void;
 }
@@ -461,7 +471,7 @@ export interface ColorProgram<Name extends string = string> {
   readonly inputs: readonly string[];
   readonly outputs: readonly Name[];
   /** Явные данные контекста; поле возвращает modeled, недоступный результат не выдаёт старые outputs за свежие. */
-  resolve(surfaces: Readonly<Record<string, number | AuthoredColor | null | undefined>>, options?: ColorResolveOptions): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
+  resolve(surfaces: PointColorContext, options?: ColorResolveOptions): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
   resolve(surfaces: ColorContext, options?: { readonly priority?: "quality" }): ColorResolution<Name>;
   /** Владеет CSS custom properties; modeled остаётся lastUpdate.proposed, автоматически не применяется. */
   attach(element: HTMLElement, surfaces?: ColorContext, options?: ColorAttachOptions): ColorView<Name>;

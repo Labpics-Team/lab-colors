@@ -4,7 +4,7 @@ import { verifyObservedPixels } from "./browser-observed-pixels.mjs";
 const NONCE = "Y29sb3JzLWF1dGhvcmluZy1wcm9vZg==";
 const CHECKS = {
   ownership: ["independent-modules", "independent-roots", "independent-dispose",
-    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery"],
+    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame"],
   csp: ["csp-refusal"],
   nonce: ["nonce-acceptance", "field-preview", "positioned-preview", "preview-solid-update", "raster-reference", "observed-pixels"],
 };
@@ -26,13 +26,13 @@ export function authoringBrowserCases(browserCleanup) {
     scenario(origin) {
       return `const done=arguments[arguments.length-1];
         const browserCleanup=${browserCleanup.toString()};
-        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()})
+        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()})
           .then(proof=>done({proof}),error=>done({proof:browserCleanup(error,[])}));`;
     },
   }));
 }
 
-async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels) {
+async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame) {
   const resources = [];
   const evidence = { acquired: [], released: [], readback: {} };
   const result = { mode, checks: [] };
@@ -112,6 +112,7 @@ async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRast
         check(`${name}-recovery`, update.state === "committed" && secondView.current !== frame
           && read(second).canvas === expectedCanvas && read(second).color === "rgb(0, 0, 255)", read(second));
       }
+      check("managed-first-frame", await verifyFirstFrame(api, host));
     } else if (mode === "csp") {
       let rejection;
       try { attach(program, first, "authoring-unexpected-view"); } catch (error) { rejection = error; }
@@ -163,5 +164,59 @@ export function verifyBrowserAuthoring(result, mode) {
     || result.acquired.some((name) => result.readback?.[name] !== true)
     || result.readback?.["authoring-styles"] !== true) {
     throw new Error(`Program browser proof: authoring ${mode} failed: ${JSON.stringify(result)}`);
+  }
+}
+
+async function verifyManagedFirstFrame(api, host) {
+  const element = document.createElement("section");
+  host.appendChild(element);
+  const c = api.colors({ reference: { map: "#ffffff" } }), map = c.surface("map");
+  const ink = c.role("ink", "#800026").on(map, { opacity: c.opacity("alpha", 0.7), tone: "reference" });
+  const program = await c.compile({ ink });
+  let view, replacement, blocked;
+  try {
+    const options = { priority: "first-frame" };
+    const inputs = { map: [112, 112, 112], alpha: 0.7 };
+    const expected = program.resolve(inputs);
+    view = program.attach(element);
+    if (view.refine() !== null) return false;
+    view.set({ map: "#505050", alpha: 0.4 }, options);
+    const early = view.set(inputs, options);
+    if (early.state !== "committed" || early.frame.values.ink.rgb.join() !== "128,0,38") return false;
+    const sheet = document.querySelector(`style[data-lab-colors="${element.getAttribute("data-lab-colors-scope")}"]`);
+    const before = sheet.textContent;
+    inputs.map.fill(0);
+    inputs.alpha = 0;
+    const rejected = view.set({}, options);
+    blocked = await c.compile({ text: c.role("text", "#666666").on(map, { contrast: "wcag22-text" }) });
+    const unavailable = view.replace(blocked, { map: "#666666" }, options);
+    if (rejected.state !== "rejected" || unavailable.state !== "rejected"
+        || unavailable.proposed.state !== "unresolved" || "values" in unavailable.proposed
+        || view.current !== early.frame || sheet.textContent !== before) return false;
+    element.style.setProperty("--ink", "red");
+    let refused;
+    try { view.refine(); } catch (error) { refused = error.code; }
+    element.style.removeProperty("--ink");
+    if (refused !== "color_host_changed" || view.current !== early.frame || sheet.textContent !== before) return false;
+    const refined = view.refine();
+    if (refined?.state !== "committed" || refined.frame.values.ink.css !== expected.values.ink.css
+        || refined.frame.context.map.join() !== "112,112,112" || refined.frame.opacities.alpha !== 0.7
+        || getComputedStyle(element).getPropertyValue("--ink").trim() !== expected.values.ink.css
+        || view.refine() !== null) return false;
+    const swapped = view.replace(program, { map: "#606060", alpha: 0.6 }, options);
+    if (swapped.state !== "committed") return false;
+    replacement = swapped.view;
+    const disposedError = (old) => {
+      try { old.refine(); return false; } catch (error) { return error.code === "color_disposed"; }
+    };
+    if (!disposedError(view) || replacement.refine()?.frame?.context.map.join() !== "96,96,96") return false;
+    replacement.dispose();
+    return disposedError(replacement);
+  } finally {
+    replacement?.dispose();
+    view?.dispose();
+    blocked?.dispose();
+    program.dispose();
+    element.remove();
   }
 }

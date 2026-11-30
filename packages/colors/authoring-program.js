@@ -42,11 +42,8 @@ export async function compileColorSystem(entries, options) {
       if (busy) authoringError("program.resolve", "program is already updating", "color_busy");
       busy = true;
       try {
-        const priority = resolutionPriority(options);
-        const context = parseColorContext(graph, values);
-        if (priority === "first-frame" && !context.unknown.length && (context.scene || context.pixels.length || context.fields.length)) {
-          authoringError("program.resolve.options.priority", "first-frame requires point observations", "color_unsupported_context");
-        }
+        const priority = resolutionPriority(options, "program.resolve");
+        const context = parseColorContext(graph, values, priority, "program.resolve");
         headless ??= source.createRuntime();
         return resolveColorContext(headless, graph, context, ++revision, priority);
       } finally {

@@ -62,7 +62,7 @@ export function rebindColorContext(graph, context) {
   return {...context, opacities, scene};
 }
 
-export function parseColorContext(graph, values) {
+export function parseColorContext(graph, values, priority, operation) {
   if (values === null || typeof values !== "object") authoringError("context", "expected an input map", "color_invalid_context");
   const placed = pixelScene(values);
   let keys;
@@ -127,6 +127,9 @@ export function parseColorContext(graph, values) {
   }
   if ((scene || pixels.length) && fields.length) {
     authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
+  }
+  if (priority === "first-frame" && !unknown.length && (scene || pixels.length || fields.length)) {
+    authoringError(operation + ".options.priority", "first-frame requires point observations", "color_unsupported_context");
   }
   return { rgb, opacities, materialValues: materialValues && Object.freeze(Object.fromEntries(materialValues)),
     colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
