@@ -38,6 +38,7 @@ struct Description {
 
 pub(super) struct CompiledApplications {
     pub(super) identity: Arc<()>,
+    pub(super) anchor_targets: HashMap<String, Vec<u32>>,
     pub(super) slots: HashMap<usize, u32>,
     occurrences: HashMap<usize, u32>,
     origins: HashMap<u32, Origin>,
@@ -81,8 +82,16 @@ impl CompiledApplications {
                 entry.insert(description);
             }
         }
+        let mut anchor_targets = HashMap::<String, Vec<u32>>::new();
+        for (role, target) in graph_encoding.anchor_targets {
+            anchor_targets
+                .entry(graph.roles[role].name.clone())
+                .or_default()
+                .push(target);
+        }
         Ok(Self {
             identity,
+            anchor_targets,
             slots: encoded.outputs.into_iter().collect(),
             occurrences: graph_encoding.occurrences.into_iter().collect(),
             origins: encoded.origins.into_iter().collect(),

@@ -55,16 +55,46 @@ function allowedKeys(value, allowed, path) {
   }
 }
 
-export function resolutionPriority(options, operation) {
+export function resolutionPriority(options, operation, allowAnchors = false) {
   if (options === undefined) return undefined;
   const path = operation + ".options";
   if (Array.isArray(options)) authoringError(path, "expected an options object");
-  allowedKeys(options, ["priority"], path);
+  allowedKeys(options, allowAnchors ? ["priority", "anchors"] : ["priority"], path);
   const priority = read(options, "priority", path + ".priority");
   if (priority !== undefined && priority !== "quality" && priority !== "first-frame") {
     authoringError(path + ".priority", "expected quality or first-frame");
   }
   return priority;
+}
+
+const roleTargetIndex = new WeakMap();
+
+export function prepareAnchorRuntime(runtime, graph, options, operation) {
+  if (options === undefined) return undefined;
+  const path = operation + ".options.anchors";
+  const changes = read(options, "anchors", path);
+  if (changes === undefined) return undefined;
+  if (Array.isArray(changes)) authoringError(path, "expected role names and colors");
+  let byRole = roleTargetIndex.get(graph);
+  if (byRole === undefined) {
+    byRole = new Map();
+    for (const [target, {role}] of graph.targets) {
+      if (!byRole.has(role.id)) byRole.set(role.id, []);
+      byRole.get(role.id).push(target);
+    }
+    roleTargetIndex.set(graph, byRole);
+  }
+  const targets = [], colors = [];
+  for (const name of keys(changes, path)) {
+    const slots = byRole.get(name), at = path + "." + name;
+    if (slots === undefined) authoringError(at, "unknown or unreachable role", "color_invalid_context");
+    const rgb = authoredRgb(read(changes, name, at), at);
+    for (const target of slots) {
+      targets.push(target);
+      colors.push(...rgb);
+    }
+  }
+  return targets.length ? runtime.withAnchors(Uint32Array.from(targets), Uint8Array.from(colors)) : undefined;
 }
 
 function name(value, path) {

@@ -426,3 +426,72 @@ test("attach validates nonce options before taking ownership of the element", as
     }
   } finally { program.dispose(); }
 });
+
+test("a role anchor updates all its paints in one view and rechecks linked hidden uses", async () => {
+  const white = { paper: "#ffffff", card: "#f4f4f4" };
+  const declare = (print, marker) => {
+    const c = colors({reference: white}), p = c.surface("paper"), q = c.surface("card");
+    const pigment = c.role("print", print, {prefer: "hue-and-chroma"});
+    const a = pigment.on(p, {contrast: "wcag22-text"}), b = pigment.on(q);
+    const visible = c.fixed("marker", marker).on(p);
+    c.separate(a, visible);
+    return c.compile({a, alias: a, b});
+  };
+  const initial = await declare("#664422", "#a098af"), fresh = await declare("#361053", "#8e96cf");
+  const main = host(), sibling = host(), view = initial.attach(main.root, white), other = initial.attach(sibling.root, white);
+  try {
+    const original = other.current.values, expected = fresh.resolve(white);
+    assert.equal(expected.state, "ready");
+    const change = {anchors: {print: "#361053", marker: "#8e96cf"}};
+    const accepted = view.set(white, change);
+    assert.equal(accepted.state, "committed");
+    assert.deepEqual(accepted.frame.values, expected.values);
+    assert.deepEqual(accepted.frame.values.a.rgb, [54, 16, 83]);
+    assert.deepEqual(accepted.frame.values.b.rgb, [54, 16, 83]);
+    assert.deepEqual(view.set(white).frame.values, expected.values);
+    assert.deepEqual(other.set(white).frame.values, original);
+    assert.deepEqual(initial.resolve(white).values, original);
+    assert.deepEqual(initial.resolve(white, change).values, expected.values);
+    assert.deepEqual(initial.resolve(white, {anchors: {}}).values, expected.values);
+    assert.equal(initial.resolve({}, {anchors: {print: "#abcdef"}}).state, "unknown");
+    assert.deepEqual(initial.resolve(white).values, expected.values);
+    assert.throws(() => view.set(white, {anchors: {missing: "#121212"}}), {code: "color_invalid_context"});
+    const previous = view.current;
+    main.state.failure = new Error("host rejected installation");
+    assert.throws(() => view.set(white, {anchors: {print: "#25452a"}}));
+    main.state.failure = null;
+    assert.equal(view.current, previous);
+    assert.deepEqual(view.set(white).frame.values, expected.values);
+  } finally { other.dispose(); view.dispose(); initial.dispose(); fresh.dispose(); }
+});
+
+test("a proposed anchor can invalidate strict order and can change the reference separation itself", async () => {
+  const white = {paper: "#ffffff", alpha: 1};
+  const declare = (a, b, relation) => {
+    const c = colors({reference: {paper: "#ffffff"}}), p = c.surface("paper");
+    const dark = c.fixed("dark", a).on(p), light = c.fixed("light", b).on(p, {opacity: c.opacity("alpha", 1)});
+    if (relation === "order") c.orderByLightness([dark, light]); else c.separate(dark, light);
+    return c.compile({dark, light});
+  };
+  for (const relation of ["order", "separation"]) {
+    const initial = await declare("#000000", "#999999", relation);
+    const next = await declare("#999999", "#999999", relation);
+    const h = host(), v = initial.attach(h.root, white), previous = v.current, sheet = h.sheet;
+    try {
+      const expected = next.resolve(white), proposal = v.set(white, {anchors: {dark: "#999999"}});
+      if (relation === "order") {
+        assert.equal(expected.state, "conflict");
+        assert.equal(proposal.state, "rejected");
+        assert.equal(proposal.proposed.state, expected.state);
+        assert.equal(proposal.proposed.diagnostics.find(d => d.kind === "relation").requirement, "visible-lightness-order");
+        assert.equal(v.current, previous);
+        assert.equal(h.sheet, sheet);
+        assert.deepEqual(v.set(white).frame.values, previous.values);
+      } else {
+        assert.equal(proposal.state, "committed");
+        assert.deepEqual(proposal.frame.values, expected.values);
+        assert.deepEqual(proposal.frame.values.dark.rgb, [153, 153, 153]);
+      }
+    } finally { v.dispose(); initial.dispose(); next.dispose(); }
+  }
+});

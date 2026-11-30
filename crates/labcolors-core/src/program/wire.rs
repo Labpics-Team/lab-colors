@@ -258,17 +258,18 @@ fn read_selection_release(
 /// selection на wire v1 непредставим (0 записей обязательно): материализация
 /// порядка принадлежит `SelectionRelease`-допуску, не авторским байтам.
 pub(crate) fn decode_program_wire_v1(bytes: &[u8]) -> Result<DraftV1, ProgramWireErrorV1> {
-    decode_program_wire_version(bytes, Some(PROGRAM_WIRE_VERSION_V1))
+    decode_program_wire_version(bytes, Some(PROGRAM_WIRE_VERSION_V1), None)
 }
 
 /// Decode a supported envelope into the same admitted Program draft.
 pub(crate) fn decode_program_wire(bytes: &[u8]) -> Result<DraftV1, ProgramWireErrorV1> {
-    decode_program_wire_version(bytes, None)
+    decode_program_wire_version(bytes, None, None)
 }
 
 fn decode_program_wire_version(
     bytes: &[u8],
     required: Option<u16>,
+    anchors: Option<&mut AnchorOffsets>,
 ) -> Result<DraftV1, ProgramWireErrorV1> {
     let mut reader = WireReader::new(bytes);
 
@@ -291,16 +292,37 @@ fn decode_program_wire_version(
         return Err(ProgramWireErrorV1::InvalidLength);
     }
 
-    decode_body(&mut reader, version)
+    decode_body(&mut reader, version, anchors)
 }
 
-fn decode_body(reader: &mut WireReader<'_>, version: u16) -> Result<DraftV1, ProgramWireErrorV1> {
+#[derive(Default)]
+pub(crate) struct AnchorOffsets {
+    sources: std::collections::BTreeMap<u32, usize>,
+    pub(crate) targets: std::collections::BTreeMap<u32, usize>,
+}
+
+pub(crate) fn decode_color_anchor_offsets(
+    bytes: &[u8],
+) -> Result<AnchorOffsets, ProgramWireErrorV1> {
+    let mut anchors = AnchorOffsets::default();
+    let _ = decode_program_wire_version(bytes, Some(PROGRAM_WIRE_VERSION_V3), Some(&mut anchors))?;
+    Ok(anchors)
+}
+
+fn decode_body(
+    reader: &mut WireReader<'_>,
+    version: u16,
+    mut anchors: Option<&mut AnchorOffsets>,
+) -> Result<DraftV1, ProgramWireErrorV1> {
     let mut draft = DraftV1::new();
 
     // Sources: id u32 + rgb.
     reader.enter(WireSectionV1::Sources);
     for _ in 0..reader.read_count()? {
         let id = reader.read_u32()?;
+        if let Some(layout) = anchors.as_deref_mut() {
+            layout.sources.insert(id, reader.offset);
+        }
         let rgb = reader.read_rgb()?;
         draft.push_source(SourceIdV1::new(id), rgb);
     }
@@ -313,6 +335,11 @@ fn decode_body(reader: &mut WireReader<'_>, version: u16) -> Result<DraftV1, Pro
         match reader.read_u8()? {
             1 => {
                 let source = reader.read_u32()?;
+                if let Some(layout) = anchors.as_deref_mut()
+                    && let Some(&offset) = layout.sources.get(&source)
+                {
+                    layout.targets.insert(id, offset);
+                }
                 draft.push_fixed_target(TargetIdV1::new(id), SourceIdV1::new(source));
             }
             2 => {
@@ -359,6 +386,9 @@ fn decode_body(reader: &mut WireReader<'_>, version: u16) -> Result<DraftV1, Pro
                 use crate::color_intent::{
                     ColorIdentityDomainV1, IdentityOptionsV1, ToneCurveV1, ToneIntentV1,
                 };
+                if let Some(layout) = anchors.as_deref_mut() {
+                    layout.targets.insert(id, reader.offset);
+                }
                 let anchor = reader.read_rgb()?;
                 let neutral = match reader.read_u8()? {
                     0 => false,

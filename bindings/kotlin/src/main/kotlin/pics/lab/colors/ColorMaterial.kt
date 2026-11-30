@@ -34,6 +34,16 @@ fun ColorRole.on(surface: ColorSurface, opacity: ColorOpacity, contrast: Wcag22C
     ColorTone.REFERENCE -> applyReferenceToneWithOpacity(this, surface, opacity, contrast)
 }
 
+fun ColorProgram.resolve(surfaces: Map<String, ProgramRgb8>, anchors: Map<String, ProgramRgb8>,
+                         opacities: Map<String, Double>? = null,
+                         priority: ColorResolutionPriority = ColorResolutionPriority.QUALITY): ColorFrame =
+    resolveAnchors(surfaces, anchors, priority, opacities)
+
+fun ColorProgram.resolveWith(surfaces: Map<String, ProgramRgb8>, anchors: Map<String, ProgramRgb8>,
+                             opacities: Map<String, Double>? = null,
+                             priority: ColorResolutionPriority = ColorResolutionPriority.QUALITY, host: ColorUpdateHost): ColorUpdate =
+    resolveAnchorsWith(surfaces, anchors, host, priority, opacities)
+
 fun ColorProgram.resolve(surfaces: Map<String, ProgramRgb8>, opacities: Map<String, Double>? = null,
                          priority: ColorResolutionPriority): ColorFrame =
     resolvePointColors(this, surfaces, priority, opacities)

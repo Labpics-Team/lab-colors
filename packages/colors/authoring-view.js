@@ -1,4 +1,4 @@
-import { authoringError, resolutionPriority } from "./authoring.js";
+import { authoringError, prepareAnchorRuntime, resolutionPriority } from "./authoring.js";
 import { colorProgramSource } from "./authoring-program.js";
 import { copyColorFrame, parseColorContext, unknownColorFrame, updateColorSnapshot } from "./authoring-frame.js";
 import { createCssScope } from "./authoring-css.js";
@@ -10,7 +10,7 @@ function ensureAvailable(state, operation) {
   if (state.busy) authoringError(operation, "view is already updating", "color_busy");
 }
 
-function update(state, context, priority, replacement) {
+function update(state, context, priority, replacement, runtime = state.runtime) {
   const revision = ++state.revision;
   if (context.unknown.length > 0) return reject(unknownColorFrame(revision, context.unknown, context));
   let snapshot, outcome;
@@ -30,7 +30,7 @@ function update(state, context, priority, replacement) {
       state.sink.install(prepared);
       return true;
     };
-    updateColorSnapshot(state.runtime, state.graph, context, revision, accept, priority);
+    updateColorSnapshot(runtime, state.graph, context, revision, accept, priority);
     if (outcome.state === "committed") {
       state.current = state.pendingFrame;
       state.lastUpdate = state.pendingUpdate;
@@ -53,13 +53,23 @@ function createView(source, runtime, sink, active) {
     set(values, options) {
       ensureAvailable(state, "view.set");
       state.busy = true;
+      let nextRuntime;
       try {
-        const priority = resolutionPriority(options, "view.set");
+        const priority = resolutionPriority(options, "view.set", true);
         const context = parseColorContext(state.graph, values, priority, "view.set");
-        const outcome = update(state, context, priority);
+        nextRuntime = prepareAnchorRuntime(state.runtime, state.graph, options, "view.set");
+        const outcome = update(state, context, priority, undefined, nextRuntime);
+        if (nextRuntime !== undefined && outcome.state === "committed") {
+          state.runtime.free();
+          state.runtime = nextRuntime;
+          nextRuntime = undefined;
+        }
         state.lastUpdate = outcome;
         return outcome;
-      } finally { state.busy = false; }
+      } finally {
+        nextRuntime?.free();
+        state.busy = false;
+      }
     },
     refine() {
       ensureAvailable(state, "view.refine");
