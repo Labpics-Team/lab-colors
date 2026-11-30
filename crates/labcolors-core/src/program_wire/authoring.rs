@@ -70,6 +70,7 @@ pub enum AuthoredColorNode {
 
 #[derive(Debug)]
 /// Условие над видимыми цветами нескольких применений.
+#[non_exhaustive]
 pub enum AuthoredColorRelation {
     /// Включённый диапазон расстояния в Oklab.
     Separate {
@@ -79,6 +80,11 @@ pub enum AuthoredColorRelation {
         minimum: f64,
         /// Верхняя граница расстояния.
         maximum: f64,
+    },
+    /// Исходный минимум расстояния пары в её авторском окружении.
+    SeparateFromReference {
+        /// Два различных применения.
+        members: [usize; 2],
     },
     /// Порядок исходной тональной силы применений на общей подложке.
     Hierarchy(Vec<usize>),
@@ -107,15 +113,6 @@ pub struct AuthoredColorOptions {
     /// Ключ — индекс применения, значение — идентификатор входа у автора.
     /// Поле `Use::opacity` задаёт исходную физическую долю этого входа.
     pub opacity_ports: HashMap<usize, usize>,
-    pub(crate) reference_separations: Vec<(usize, [usize; 2])>,
-}
-
-impl AuthoredColorOptions {
-    /// Добавляет пару вслед за уже объявленными связями этого графа.
-    pub fn separate_from_reference(&mut self, graph: &AuthoredColorGraph, members: [usize; 2]) {
-        self.reference_separations
-            .push((graph.relations.len(), members));
-    }
 }
 
 /// Node indices refer to the author's declaration; slots belong to these bytes.
