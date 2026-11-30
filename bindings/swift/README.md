@@ -48,6 +48,11 @@ worker вызывает [Native conformance](../../.github/workflows/native-conf
 с обоими языковыми builders. Тесты также проверяют отказы, повтор ревизии,
 сохранение предыдущего состояния, повторный вход, смену потока и отзыв scope.
 
+`try c.orderByLightness([shade, surface, highlight])` задаёт строгий порядок
+видимой светлоты Oklab L. Core сравнивает каждую соседнюю пару с учётом
+подложек и прозрачности. Параметр `allowTies: true` разрешает равенство.
+При нарушении `frame.violations()` указывает оба применения пары.
+
 [Wire-векторы V3](../../conformance/program-authoring-v3.json) независимо
 задают байты computed domains, visible identity, tone, separation, reference
 appearance, тональной иерархии и пустого assignment. Swift, Kotlin и JavaScript

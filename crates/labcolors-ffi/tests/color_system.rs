@@ -5,6 +5,90 @@ use std::sync::{Arc, Mutex};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn visible_lightness_order_tracks_adjacent_pairs_on_separate_surfaces() -> TestResult {
+    for allow_ties in [false, true] {
+        let c = colors(None);
+        let clear = c.clone().fixed("clear".into(), gray(0))?;
+        let uses = ["low", "middle", "high"]
+            .map(|name| clear.on(c.clone().surface(name.into())?, 0.0, None, None))
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(c.order_by_lightness(vec![uses[0].clone()], false).is_err());
+        assert!(
+            c.order_by_lightness(
+                vec![uses[0].clone(), uses[1].clone(), uses[0].clone()],
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            colors(None)
+                .order_by_lightness(uses.clone(), false)
+                .is_err()
+        );
+        c.order_by_lightness(uses.clone(), allow_ties)?;
+        let program = c.compile(vec![uses[0].clone()])?;
+        let surfaces = |high| {
+            HashMap::from([
+                ("low".into(), gray(0)),
+                ("middle".into(), gray(128)),
+                ("high".into(), gray(high)),
+            ])
+        };
+        let ordered = program.resolve(surfaces(255))?;
+        let pairs: Vec<_> = ordered
+            .snapshot()
+            .assessment_report()?
+            .ok_or("the resolved order must expose its assessment")?
+            .cells
+            .into_iter()
+            .filter_map(|cell| match cell.assessment {
+                ProgramConstraintAssessment::VisibleLightnessOrder {
+                    verdict,
+                    darker,
+                    lighter,
+                    delta,
+                    delta_lower,
+                    delta_upper,
+                    allow_ties: ties,
+                } => {
+                    assert_eq!(verdict, ProgramAssessmentVerdict::Pass);
+                    assert!(delta > 0.0 && delta == delta_lower && delta == delta_upper);
+                    assert_eq!(allow_ties, ties);
+                    Some([darker, lighter])
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pairs, [[gray(0), gray(128)], [gray(128), gray(255)]]);
+        let tied = program.resolve(surfaces(128))?;
+        assert_eq!(
+            tied.state(),
+            if allow_ties { "ready" } else { "unsatisfied" }
+        );
+        if !allow_ties {
+            for node in &uses[1..] {
+                let issues = tied.violations(Some(node.clone()))?;
+                assert_eq!(issues.len(), 1);
+                assert_eq!(issues[0].requirement, ColorRequirement::LightnessOrder);
+                assert!(
+                    issues[0].participants[0]
+                        .application
+                        .same_as(uses[1].clone())
+                );
+                assert!(
+                    issues[0].participants[1]
+                        .application
+                        .same_as(uses[2].clone())
+                );
+            }
+            assert!(tied.violations(Some(uses[0].clone()))?.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn changing_only_opacity_rechecks_covered_pixels_and_keeps_the_installed_frame() -> TestResult {
     let c = colors(None);
     let paper = c.clone().surface("paper".into())?;

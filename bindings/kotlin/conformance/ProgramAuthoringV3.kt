@@ -324,6 +324,39 @@ private fun verifyLocalColorApplications() {
     }
 }
 
+private fun verifyVisibleLightnessOrder() {
+    fun gray(code: UByte) = ProgramRgb8(code, code, code)
+    for (allowTies in listOf(false, true)) {
+        colors().use { c ->
+            val clear = c.fixed("clear", gray(0u))
+            val applications = listOf("low", "middle", "high").map { clear.on(c.surface(it), opacity = 0.0) }
+            if (allowTies) c.orderByLightness(applications, allowTies = true) else c.orderByLightness(applications)
+            c.compile(listOf(applications.first())).use { program ->
+                val surfaces = mapOf("low" to gray(0u), "middle" to gray(128u), "high" to gray(255u))
+                program.resolve(surfaces).use { ready ->
+                    ready.snapshot().use { snapshot ->
+                        val pairs = requireNotNull(snapshot.assessmentReport()).cells.mapNotNull {
+                            it.assessment as? ProgramConstraintAssessment.VisibleLightnessOrder
+                        }
+                        check(pairs.map { it.darker to it.lighter } == listOf(gray(0u) to gray(128u), gray(128u) to gray(255u)))
+                        check(pairs.all { it.verdict == ProgramAssessmentVerdict.PASS && it.allowTies == allowTies &&
+                            it.delta > 0 && it.deltaLower == it.delta && it.deltaUpper == it.delta })
+                    }
+                }
+                program.resolve(surfaces + ("high" to gray(128u))).use { tied ->
+                    check(tied.state() == if (allowTies) "ready" else "unsatisfied")
+                    if (!allowTies) {
+                        val issue = tied.violations(applications[1]).single()
+                        check(issue.requirement == ColorRequirement.LIGHTNESS_ORDER)
+                        check(issue.participants.map { it.backdrop } == listOf(listOf("middle"), listOf("high")))
+                        check(tied.violations(applications[0]).isEmpty())
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun verifyReferencePairSeparation(wire: ByteArray) {
     val white = ProgramRgb8(255u, 255u, 255u)
     val black = ProgramRgb8(0u, 0u, 0u)
@@ -548,6 +581,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
         }
     }
     verifyLocalColorApplications()
+    verifyVisibleLightnessOrder()
     verifyReferencePairSeparation(requireNotNull(fixtures["mixedPairSeparations"]).wireBytes())
     verifyRasterReference()
     verifyPublishedV03AuthoringAbi()
@@ -648,6 +682,10 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
             0x10203040u, UInt.MAX_VALUE, -0.0, 0.75).finish(),
         "referencePairSeparation" to ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304u,
             0x10203040u, UInt.MAX_VALUE).finish(),
+        "visibleLightnessOrder" to ProgramWireBuilderV3()
+            .visibleLightnessOrderHard(0x01020304u, 0x10203040u, UInt.MAX_VALUE)
+            .visibleLightnessOrderHard(0x01020305u, UInt.MAX_VALUE, 0x80706050u)
+            .visibleLightnessOrderHard(0x01020306u, 0x10203040u, 0x80706050u, allowTies = true).finish(),
         "referenceSingleton" to referenceProgram(false), "referenceHierarchy" to referenceProgram(true),
         "referenceEmpty" to ProgramWireBuilderV3().assignment(emptyList(), ProgramWireAssignmentOptionsV3(emptyList())).finish())) {
         bytesEqual(requireNotNull(fixtures[name]) { "missing independent wire fixture $name" }.wireBytes(), actual)
@@ -679,6 +717,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     rejects { builder.visibleSeparationHard(3u, 61u, 0.5, 0.4) }
     rejects { builder.visiblePairSeparationHard(3u, 61u, 61u, 0.0, 2.0) }
     rejects { builder.visiblePairSeparationHard(3u, 61u, 61u) }
+    rejects { builder.visibleLightnessOrderHard(3u, 61u, 61u) }
     for ((minimum, maximum) in listOf(-0.01 to 2.0, 0.0 to 2.01, 1.0 to 0.5, Double.NaN to 2.0, 0.0 to Double.POSITIVE_INFINITY)) {
         rejects { builder.visiblePairSeparationHard(3u, 61u, 62u, minimum, maximum) }
     }

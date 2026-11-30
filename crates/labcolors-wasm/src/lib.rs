@@ -89,6 +89,11 @@ export type ProgramConstraintAssessmentV1 =
       distance: number; distanceBounds: readonly [number, number]; minimum: number; maximum: number;
     }>
   | Readonly<{
+      kind: "visible-lightness-order"; verdict: ProgramAssessmentVerdictV1;
+      darker: readonly [number, number, number]; lighter: readonly [number, number, number];
+      delta: number; deltaBounds: readonly [number, number]; ties: "allow" | "forbid";
+    }>
+  | Readonly<{
       kind: "exact-srgb8" | "wcag22-srgb8" | "intrinsic-unary" | "relation" | "tonal-hierarchy";
       verdict: ProgramAssessmentVerdictV1;
     }>
@@ -435,6 +440,10 @@ export function reportSeparation(pair, verdict, vr, vg, vb, br, bg, bb, distance
     distance, distanceBounds: reportFreeze([distanceLower, distanceUpper]), minimum, maximum,
   });
 }
+export function reportLightnessOrder(verdict, dr, dg, db, lr, lg, lb, delta, lower, upper, allowTies) {
+  return reportFreeze({kind: "visible-lightness-order", verdict, darker: reportFreeze([dr, dg, db]),
+    lighter: reportFreeze([lr, lg, lb]), delta, deltaBounds: reportFreeze([lower, upper]), ties: allowTies ? "allow" : "forbid"});
+}
 export function reportAccepted(kind, red, green, blue) {
   return reportFreeze({
     kind, verdict: "pass",
@@ -688,6 +697,20 @@ extern "C" {
         distance_upper: f64,
         minimum: f64,
         maximum: f64,
+    ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = reportLightnessOrder)]
+    fn report_lightness_order(
+        verdict: &str,
+        dr: u8,
+        dg: u8,
+        db: u8,
+        lr: u8,
+        lg: u8,
+        lb: u8,
+        delta: f64,
+        lower: f64,
+        upper: f64,
+        allow_ties: bool,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = reportAccepted)]
     fn report_accepted(kind: &str, red: u8, green: u8, blue: u8) -> Result<JsValue, JsValue>;

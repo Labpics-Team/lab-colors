@@ -1,8 +1,9 @@
 //! Канонический V3 для семантической декларации. Адреса назначаются только
 //! достижимым применениям, после выбора экспортов и замыкания отношений.
 use super::{
-    KIND_REFERENCE_PAIR_SEPARATION, KIND_TONAL_HIERARCHY, KIND_VISIBLE_PAIR_SEPARATION,
-    MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_VERSION_V3, ProgramWireBuilderV1, push_f64_bits, push_u32,
+    KIND_REFERENCE_PAIR_SEPARATION, KIND_TONAL_HIERARCHY, KIND_VISIBLE_LIGHTNESS_ORDER,
+    KIND_VISIBLE_PAIR_SEPARATION, MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_VERSION_V3,
+    ProgramWireBuilderV1, push_f64_bits, push_u32,
 };
 use crate::program_session::computed_assignment::ColorAppearanceV1;
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
@@ -18,7 +19,7 @@ impl AuthoredColorRelation {
     fn members(&self) -> &[usize] {
         match self {
             Self::Separate { members, .. } | Self::SeparateFromReference { members } => members,
-            Self::Hierarchy(members) => members,
+            Self::Hierarchy(members) | Self::LightnessOrder { members, .. } => members,
         }
     }
 }
@@ -72,6 +73,20 @@ impl AuthoredColorGraph {
         }
         let mut incident = vec![Vec::new(); self.nodes.len()];
         for (i, relation) in self.relations.iter().enumerate() {
+            if let AuthoredColorRelation::LightnessOrder { members, .. } = relation {
+                if members.len() > limit {
+                    return Err(Error::ResourceExhausted);
+                }
+                if members.len() < 2
+                    || members
+                        .iter()
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                        != members.len()
+                {
+                    return Err(Error::Compile);
+                }
+            }
             for &member in relation.members() {
                 if !matches!(self.nodes.get(member), Some(AuthoredColorNode::Use { .. })) {
                     return Err(Error::Compile);
@@ -285,41 +300,66 @@ impl AuthoredColorGraph {
             .enumerate()
             .filter(|(i, _)| reachable.relations[*i])
         {
-            let section = wire.constraint_section(true);
-            let constraint = id();
-            push_u32(section, constraint);
-            let origin = match relation {
-                AuthoredColorRelation::Separate { members, .. } => {
-                    section.push(KIND_VISIBLE_PAIR_SEPARATION);
-                    AuthoredColorOrigin::Separation(*members)
+            let (tag, origin) = match relation {
+                AuthoredColorRelation::LightnessOrder {
+                    members,
+                    allow_ties,
+                } => {
+                    if members.len() - 1
+                        > (MAX_SECTION_ENTRIES_V1 as usize)
+                            .saturating_sub(wire.hard_constraints_count)
+                    {
+                        return Err(Error::ResourceExhausted);
+                    }
+                    for pair in members.windows(2) {
+                        let constraint = id();
+                        let entry = wire.authored_relation(
+                            constraint,
+                            KIND_VISIBLE_LIGHTNESS_ORDER,
+                            pair,
+                            &addresses,
+                        )?;
+                        entry.push(u8::from(*allow_ties));
+                        origins.push((
+                            constraint,
+                            AuthoredColorOrigin::LightnessOrder([pair[0], pair[1]]),
+                        ));
+                    }
+                    continue;
                 }
+                AuthoredColorRelation::Separate { members, .. } => (
+                    KIND_VISIBLE_PAIR_SEPARATION,
+                    AuthoredColorOrigin::Separation(*members),
+                ),
                 AuthoredColorRelation::SeparateFromReference { members } => {
                     if !reference {
                         return Err(Error::Compile);
                     }
-                    section.push(KIND_REFERENCE_PAIR_SEPARATION);
-                    AuthoredColorOrigin::Separation(*members)
+                    (
+                        KIND_REFERENCE_PAIR_SEPARATION,
+                        AuthoredColorOrigin::Separation(*members),
+                    )
                 }
                 AuthoredColorRelation::Hierarchy(members) => {
                     if members.len() > MAX_SECTION_ENTRIES_V1 as usize {
                         return Err(Error::ResourceExhausted);
                     }
-                    section.push(KIND_TONAL_HIERARCHY);
-                    push_u32(section, members.len() as u32);
-                    AuthoredColorOrigin::Hierarchy(members.clone())
+                    (
+                        KIND_TONAL_HIERARCHY,
+                        AuthoredColorOrigin::Hierarchy(members.clone()),
+                    )
                 }
             };
-            origins.push((constraint, origin));
-            for &member in relation.members() {
-                push_u32(section, addresses[member].occurrence.ok_or(Error::Compile)?);
-            }
+            let constraint = id();
+            let entry = wire.authored_relation(constraint, tag, relation.members(), &addresses)?;
             if let AuthoredColorRelation::Separate {
                 minimum, maximum, ..
             } = relation
             {
-                push_f64_bits(section, *minimum);
-                push_f64_bits(section, *maximum);
+                push_f64_bits(entry, *minimum);
+                push_f64_bits(entry, *maximum);
             }
+            origins.push((constraint, origin));
         }
         let mut selection_tag = if reference { 7_u16 } else { 5_u16 };
         if !opacity_ports.is_empty() {
@@ -377,6 +417,25 @@ impl AuthoredColorGraph {
 }
 
 impl ProgramWireBuilderV1 {
+    fn authored_relation(
+        &mut self,
+        constraint: u32,
+        tag: u8,
+        members: &[usize],
+        addresses: &[Addresses],
+    ) -> Result<&mut Vec<u8>, Error> {
+        let entry = self.constraint_section(true);
+        push_u32(entry, constraint);
+        entry.push(tag);
+        if tag == KIND_TONAL_HIERARCHY {
+            push_u32(entry, members.len() as u32);
+        }
+        for &member in members {
+            push_u32(entry, addresses[member].occurrence.ok_or(Error::Compile)?);
+        }
+        Ok(entry)
+    }
+
     fn authored_target(
         &mut self,
         target: u32,

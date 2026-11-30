@@ -13,6 +13,7 @@ pub enum ColorRequirement {
     TargetDomain,
     Identity,
     MaxChange,
+    LightnessOrder,
 }
 
 #[derive(uniffi::Record)]
@@ -140,6 +141,7 @@ impl CompiledApplications {
                 Some(Origin::Contrast(node)) => (R::Contrast, std::slice::from_ref(node)),
                 Some(Origin::Separation(nodes)) => (R::PairSeparation, nodes),
                 Some(Origin::Hierarchy(nodes)) => (R::TonalHierarchy, nodes),
+                Some(Origin::LightnessOrder(nodes)) => (R::LightnessOrder, nodes),
                 _ => return Err(invariant()),
             },
             D::TonalHierarchy {

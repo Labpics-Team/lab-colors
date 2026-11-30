@@ -48,6 +48,8 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
   visiblePairSeparationHard(id: number, left: number, right: number, minimum: number, maximum: number): this;
   /** Core выводит нижнюю границу из двух нанесений в исходной композиции. Требует reference. */
   visiblePairSeparationHard(id: number, left: number, right: number): this;
+  /** Порядок видимой светлоты Oklab на фактических подложках в одном сценарии. */
+  visibleLightnessOrderHard(id: number, darker: number, lighter: number, ties?: "forbid" | "allow"): this;
   /** Сильнее → слабее на одной поверхности; сохраняет reference CRstrong/CRweak, не модель salience. */
   preserveTonalHierarchy(id: number, occurrences: readonly number[]): this;
   /** Опора может лежать вне domain; конечный неотрицательный допуск имеет конечный квадрат. */
