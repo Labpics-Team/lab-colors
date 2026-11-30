@@ -1429,14 +1429,26 @@ where
         self
     }
 
-    pub fn compile(mut self) -> Result<CompiledProgram<Evaluation>, ProgramCompileError> {
+    pub fn compile(self) -> Result<CompiledProgram<Evaluation>, ProgramCompileError> {
+        self.compile_with_prior(None)
+    }
+
+    fn compile_with_prior(
+        mut self,
+        previous: Option<(
+            &ProgramEpochV1<Evaluation>,
+            Option<&ComputedVerifiedV1<Evaluation>>,
+        )>,
+    ) -> Result<CompiledProgram<Evaluation>, ProgramCompileError> {
         computed_assignment::assign_preference(
             &mut self.targets,
             self.assignment
                 .as_ref()
                 .map(ComputedSelectionPolicyV1::legacy_order),
         )?;
-        prepare_program(self).map(|epoch| CompiledProgram {
+        let mut epoch = prepare_program(self)?;
+        computed_assignment::prepare_point_anchors(&mut epoch, previous)?;
+        Ok(CompiledProgram {
             owner_generation: Shared::new(epoch),
         })
     }
@@ -1737,6 +1749,21 @@ impl CoreProgramDraftV1 {
 
     pub(crate) fn push_output(&mut self, output: OutputBinding) {
         self.program.outputs.push(output);
+    }
+
+    pub(crate) fn compile_after_anchor_change(
+        self,
+        previous: &CompiledCoreProgramV1,
+        session: &Session<ProgramSessionPlan<CoreProgramEvaluatorsV1>>,
+    ) -> Result<CompiledCoreProgramV1, ProgramCompileError> {
+        let verified = match session.state().current_verified() {
+            Some(ProgramVerifiedOutcomeV1::Computed(value)) if previous.owns_session(session) => {
+                Some(value)
+            }
+            _ => None,
+        };
+        self.program
+            .compile_with_prior(Some((&previous.owner_generation, verified)))
     }
 
     pub(crate) fn compile(self) -> Result<CompiledCoreProgramV1, ProgramCompileError> {
@@ -6384,7 +6411,7 @@ where
         }
     }
     let families = program.families.into_boxed_slice();
-    let mut epoch = ProgramEpochV1 {
+    Ok(ProgramEpochV1 {
         content_identity,
         evaluator: program.evaluator,
         families,
@@ -6408,9 +6435,7 @@ where
         outputs,
         field,
         target_selection,
-    };
-    computed_assignment::prepare_point_anchors(&mut epoch)?;
-    Ok(epoch)
+    })
 }
 
 fn canonical_required_family_releases(

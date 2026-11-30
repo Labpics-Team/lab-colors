@@ -2064,8 +2064,13 @@ fn runtime_wire_error(error: ProgramWireErrorV1) -> ProgramRuntimeErrorV1 {
 fn compile_draft(
     decoded: Result<crate::program::DraftV1, ProgramWireErrorV1>,
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    let draft = decoded.map_err(runtime_wire_error)?;
-    let owner = draft.compile().map_err(|error| match error {
+    compiled_owner(decoded.map_err(runtime_wire_error)?.compile())
+}
+
+fn compiled_owner(
+    result: Result<crate::program::OwnerV1, crate::program::CompileErrorV1>,
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let owner = result.map_err(|error| match error {
         crate::program::CompileErrorV1::ResourceExhausted => {
             ProgramRuntimeErrorV1::ResourceExhausted
         }
@@ -2197,7 +2202,11 @@ impl ProgramSessionV1 {
         for (offset, rgb) in writes {
             bytes[offset..offset + 3].copy_from_slice(&rgb.bytes());
         }
-        let mut next = compile_color_program_owned(bytes)?.instantiate(template.stream_id)?;
+        let draft = decode_program_wire(&bytes).map_err(runtime_wire_error)?;
+        let mut compiled =
+            compiled_owner(draft.compile_after_anchor_change(&self.owner, &self.session))?;
+        compiled.scene_bytes = Some(bytes);
+        let mut next = compiled.instantiate(template.stream_id)?;
         if let Some(definition) = next.scenes.as_mut() {
             definition.anchor_offsets = std::sync::Arc::clone(&template.anchor_offsets);
         }

@@ -5,8 +5,10 @@ use super::*;
 use crate::program_wire::ProgramReferenceSelectionV1;
 use std::collections::VecDeque;
 
+mod anchor_reuse;
 mod material_visibility;
 mod point_equivalence;
+pub(super) use anchor_reuse::unchanged_anchors;
 pub(super) use material_visibility::{MaterialLayerV1, VisibleMaterialsV1};
 use material_visibility::{MaterialProjectionV1, MaterialRootsV1};
 
@@ -1571,13 +1573,19 @@ pub(in crate::program_session) struct ComponentReuseHistoryV1 {
     retired: Vec<ComponentReuseEntryV1>,
 }
 
-struct ComponentReuseEntryV1 {
+pub(super) struct ComponentReuseEntryV1 {
     ranks: Option<Arc<[usize]>>,
     component: usize,
     support: ComponentSupportV1,
     values: Vec<Srgb8>,
     search: SearchEvidenceV1,
     reports: Option<Arc<[ProgramReferenceSelectionV1]>>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static COMPONENT_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COMPONENT_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl ComponentReuseHistoryV1 {
@@ -2116,7 +2124,14 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 evidence: cached.search,
                 reference_selections,
             }
-        } else if let Some(cached) = reuse_history.lookup(index, &support) {
+        } else if let Some(cached) = reuse_history.lookup(index, &support).or_else(|| {
+            (runtime.goal == ProgramResolutionGoalV1::Quality)
+                .then(|| selection.prior_components.get(&index))
+                .flatten()
+                .filter(|entry| entry.support == support)
+        }) {
+            #[cfg(test)]
+            COMPONENT_HITS.with(|hits| hits.set(hits.get() + 1));
             chosen_ranks = cached.ranks.clone();
             bind_ranks(
                 chosen_ranks.as_deref().unwrap_or_default(),
@@ -2152,6 +2167,8 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             }
         } else {
             local_observation.shared_paints = &paints.exposed;
+            #[cfg(test)]
+            COMPONENT_SEARCHES.with(|calls| calls.set(calls.get() + 1));
             let mut result = search_colors(
                 selection,
                 component,

@@ -994,6 +994,7 @@ pub(super) struct ComputedSelectionV1 {
     execution_profile: [u8; 32],
     selection_components: Arc<[ProgramSelectionComponentV1]>,
     point_anchors: Option<Arc<contextual::reference_completion::CompiledPointAnchorsV1>>,
+    prior_components: std::collections::HashMap<usize, components::ComponentReuseEntryV1>,
 }
 
 impl ComputedSelectionV1 {
@@ -1378,6 +1379,7 @@ pub(super) fn compile_selection(
         },
         selection_components: Arc::from([]),
         point_anchors: None,
+        prior_components: Default::default(),
     })
 }
 
@@ -2187,10 +2189,15 @@ pub(crate) enum ComputedOptimalityV1 {
 
 pub(super) fn prepare_point_anchors<E: ProgramConstraintEvaluatorSetV1>(
     epoch: &mut ProgramEpochV1<E>,
+    previous: Option<(&ProgramEpochV1<E>, Option<&ComputedVerifiedV1<E>>)>,
 ) -> Result<(), ProgramCompileError> {
+    let (points, prior_components) = match previous {
+        Some((old, verified)) => components::unchanged_anchors(old, epoch, verified)?,
+        None => Default::default(),
+    };
     let needed = matches!(&epoch.target_selection, CompiledTargetSelectionV1::Computed(selection) if selection.components.iter().any(|component| matches!(component.mode, ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1)));
     if needed {
-        let anchors = contextual::reference_completion::CompiledPointAnchorsV1::new(epoch)
+        let anchors = contextual::reference_completion::CompiledPointAnchorsV1::new(epoch, &points)
             .map_err(|error| match error {
                 contextual::reference_completion::ReferenceCompletionErrorV1::ResourceExhausted => {
                     ProgramCompileError::ResourceExhausted
@@ -2200,6 +2207,9 @@ pub(super) fn prepare_point_anchors<E: ProgramConstraintEvaluatorSetV1>(
         if let CompiledTargetSelectionV1::Computed(selection) = &mut epoch.target_selection {
             selection.point_anchors = Some(Arc::new(anchors));
         }
+    }
+    if let CompiledTargetSelectionV1::Computed(selection) = &mut epoch.target_selection {
+        selection.prior_components = prior_components;
     }
     Ok(())
 }

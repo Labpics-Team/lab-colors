@@ -23,7 +23,7 @@ final class ColorSystemTests: XCTestCase {
         XCTAssertEqual(try ready.paint(application: dark)?.rgb, gray(70))
         let refused = try p.resolveWith(surfaces: context, anchors: ["dark": gray(120)], host: UnexpectedColorInstall())
         XCTAssertFalse(refused.accepted)
-        XCTAssertEqual(refused.frame.state(), "conflict")
+        XCTAssertEqual(refused.frame.state(), "unsatisfied")
         XCTAssertEqual(try p.resolve(surfaces: context).paint(application: dark)?.rgb, gray(70))
     }
 

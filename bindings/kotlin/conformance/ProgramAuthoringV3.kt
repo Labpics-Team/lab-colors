@@ -338,7 +338,7 @@ private fun verifyChangedAnchors() {
             val refused = p.resolveWith(context, anchors = mapOf("dark" to gray(120u)), host = object : ColorUpdateHost {
                 override fun accept(frame: ColorFrame): Boolean = error("conflict reached the host")
             })
-            refused.frame.use { check(!refused.accepted && it.state() == "conflict") }
+            refused.frame.use { check(!refused.accepted && it.state() == "unsatisfied") }
             p.resolve(context).use { check(it.paint(dark)?.rgb == gray(70u)) }
         }
     }
