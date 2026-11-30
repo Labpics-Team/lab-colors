@@ -1,6 +1,5 @@
 import { MAX_SECTION_ENTRIES_V1 } from "./program-wire/encoding.js";
 import { lowerColorSystem } from "./authoring-graph.js";
-import { encodeMaterialField } from "./authoring-material-field.js";
 export { pixelGrid } from "./authoring-pixels.js";
 
 const surfaces = new WeakMap();
@@ -404,7 +403,7 @@ export function colors(options = {}) {
       const compact = options.encoding === "compact";
       const graph = lowerColorSystem(entries, { ...options, portableMaterialField: !compact });
       return Object.freeze({
-        bytes: compact ? encodeMaterialField(graph.wire, graph.materialBindings) : graph.wire,
+        bytes: graph.wire,
         ...(options.materialField ? {materialField: options.materialField} : {}),
         ...(options.materialField && !compact ? {materialConstraintBytes:
           Object.freeze([...graph.constraints].flatMap(([id, constraint]) => {

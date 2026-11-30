@@ -13,6 +13,136 @@ const FIELD: &[(u32, Material)] = &[
     (13, Material::Byte(Byte::Direct)),
 ];
 
+fn document(graph: &[u8], bindings: &[(u32, u32)]) -> Vec<u8> {
+    let mut bytes = b"LCMF\x01\x00\x00\x00".to_vec();
+    bytes.extend_from_slice(&(bindings.len() as u32).to_le_bytes());
+    for &(port, direction) in bindings {
+        bytes.extend_from_slice(&port.to_le_bytes());
+        bytes.extend_from_slice(&direction.to_le_bytes());
+    }
+    bytes.extend_from_slice(graph);
+    bytes
+}
+
+#[test]
+fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_revision()
+-> Result<(), Error> {
+    use labcolors_core::program_wire::{check_program_wire, compile_color_program_owned};
+    let doc = document(ADAPTIVE, &[(7, 2), (13, 1)]);
+    let owner = compile_program_wire(&doc)?;
+    assert_eq!(check_program_wire(&doc).unwrap(), owner.content_identity());
+    assert_ne!(
+        check_program_wire(ADAPTIVE).unwrap(),
+        owner.content_identity()
+    );
+    assert_ne!(
+        compile_program_wire(&document(ADAPTIVE, &[(7, 1), (13, 2)]))?.content_identity(),
+        owner.content_identity()
+    );
+    let mut session = compile_color_program_owned(doc)?.instantiate(1)?;
+    let rgb = [18; 3];
+    let current = session.update_observed_view(1, matte(&rgb))?;
+    assert_eq!(current.outputs()[0].source().bytes(), [121, 166, 185]);
+    assert_eq!(current.assessment_report().unwrap().cells().len(), 256);
+    let update = session.prepare_observed_view(2, matte(&[32, 32, 34]))?;
+    assert_eq!(
+        update.snapshot().outputs()[0].source().bytes(),
+        [124, 170, 189]
+    );
+    assert!(!update.commit_with(|_| Ok::<_, ()>(false)).unwrap());
+    assert!(matches!(
+        session.prepare_observed_view_with_opacities(2, matte(&rgb), &[(7, 1.0), (13, 0.0)]),
+        Err(Error::Update)
+    ));
+    assert!(matches!(
+        session.prepare_byte_material_field(2, matte(&rgb), FIELD, Goal::Quality),
+        Err(Error::UnsupportedMaterialField)
+    ));
+    let field = labcolors_core::program_wire::ProgramDeclaredFieldV1::from_rgb8(
+        &rgb,
+        0,
+        labcolors_core::Srgb8::new(rgb),
+        labcolors_core::Srgb8::new([100; 3]),
+    )
+    .unwrap();
+    assert!(matches!(
+        session.prepare_declared_field(2, field),
+        Err(Error::UnsupportedMaterialField)
+    ));
+    assert_eq!(
+        session.update_observed_view(1, matte(&rgb))?.outputs(),
+        current.outputs()
+    );
+    let changed = session.update_observed_view(2, matte(&[32, 32, 34]))?;
+    assert_eq!(changed.outputs()[0].source().bytes(), [124, 170, 189]);
+    Ok(())
+}
+
+#[test]
+fn document_admits_remaining_scalars_and_distinguishes_invalid_bindings() -> Result<(), Error> {
+    use labcolors_core::program_wire::{ProgramWireCheckErrorV1::Wire, check_program_wire};
+    let rgb = [18; 3];
+    let mut session = compile_program_wire(&document(ADAPTIVE, &[(13, 2)]))?.instantiate(1)?;
+    let mut points = compile_program_wire(ADAPTIVE)?.instantiate(2)?;
+    for (revision, alpha) in [(1, 0.3), (2, 0.5), (3, 1.0)] {
+        let bound = session
+            .prepare_observed_view_with_opacities(revision, matte(&rgb), &[(7, alpha)])?
+            .commit();
+        let explicit = points
+            .prepare_byte_material_field(
+                revision,
+                matte(&rgb),
+                &[
+                    (7, Material::Constant(alpha)),
+                    (13, Material::Byte(Byte::Complement)),
+                ],
+                Goal::Quality,
+            )?
+            .commit();
+        assert_eq!(bound.outputs(), explicit.outputs());
+    }
+    let doc = document(ADAPTIVE, &[(7, 2)]);
+    let mut unknown_version = doc.clone();
+    unknown_version[4] = 2;
+    assert!(matches!(
+        compile_program_wire(&unknown_version),
+        Err(Error::MaterialFieldVersion)
+    ));
+    for bindings in [&[][..], &[(7, 0)], &[(7, 1), (7, 1)], &[(13, 1), (7, 2)]] {
+        assert!(matches!(
+            compile_program_wire(&document(ADAPTIVE, bindings)),
+            Err(Error::MaterialFieldBindings)
+        ));
+    }
+    assert_eq!(
+        check_program_wire(&document(ADAPTIVE, &[(7, 1), (13, 3)])),
+        Err(Wire {
+            section: "material-field-bindings",
+            offset: 24
+        })
+    );
+    assert_eq!(
+        check_program_wire(&document(b"not a V3 graph", &[(7, 1)])),
+        Err(Wire {
+            section: "header",
+            offset: 20
+        })
+    );
+    assert!(matches!(
+        compile_program_wire(&document(ADAPTIVE, &[(999, 1)])),
+        Err(Error::MaterialFieldPort)
+    ));
+    assert!(matches!(
+        compile_program_wire(&doc[..15]),
+        Err(Error::MaterialFieldBindings)
+    ));
+    assert!(matches!(
+        compile_program_wire(&document(VARYING_OUTPUT, &[(13, 1)])),
+        Err(Error::UnsupportedMaterialField)
+    ));
+    Ok(())
+}
+
 fn matte(rgb: &[u8; 3]) -> ProgramObservationV1<'_> {
     ProgramObservationV1::from_rgb8(&[1], rgb, 1).expect("one matte sample")
 }

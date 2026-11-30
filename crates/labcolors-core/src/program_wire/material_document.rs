@@ -1,0 +1,161 @@
+//! LCMF v1 ties one byte coordinate to an ordinary V3 graph before instantiation.
+
+use super::*;
+use crate::appearance::OpacityInputId;
+use crate::composition::AdmittedOpacityV1;
+use crate::observation::ObservedOpacitiesV1;
+use crate::program::wire::MAX_SECTION_ENTRIES_V1;
+use crate::shared::Shared;
+use ProgramRuntimeErrorV1 as Error;
+
+pub(super) const MAGIC: &[u8; 4] = b"LCMF";
+
+pub(super) struct BoundField {
+    ports: Shared<[(OpacityInputId, ProgramByteOpacityV1)]>,
+    pub(super) identity: [u8; 32],
+}
+
+pub(super) struct Refusal {
+    pub(super) reason: Error,
+    location: Option<(&'static str, usize)>,
+}
+
+impl From<Error> for Refusal {
+    fn from(reason: Error) -> Self {
+        Self {
+            reason,
+            location: None,
+        }
+    }
+}
+
+impl Refusal {
+    fn at(reason: Error, section: &'static str, offset: usize) -> Self {
+        Self {
+            reason,
+            location: Some((section, offset)),
+        }
+    }
+
+    pub(super) fn checked(self) -> ProgramWireCheckErrorV1 {
+        use ProgramWireCheckErrorV1 as Check;
+        match self.reason {
+            Error::ResourceExhausted => Check::ResourceExhausted,
+            Error::InternalInvariant => Check::InternalInvariant,
+            _ => match self.location {
+                Some((section, offset)) => Check::Wire { section, offset },
+                None => Check::Compile,
+            },
+        }
+    }
+}
+
+pub(super) fn compile(bytes: &[u8]) -> Result<CompiledProgramV1, Refusal> {
+    let header = bytes
+        .get(..12)
+        .ok_or_else(|| Refusal::at(Error::Wire, "header", 0))?;
+    if header[4..8] != 1u32.to_le_bytes() {
+        return Err(Refusal::at(
+            Error::MaterialFieldVersion,
+            "material-field-version",
+            4,
+        ));
+    }
+    let invalid_binding = |offset| {
+        Refusal::at(
+            Error::MaterialFieldBindings,
+            "material-field-bindings",
+            offset,
+        )
+    };
+    let count = u32::from_le_bytes(header[8..12].try_into().expect("checked header"));
+    if !(1..=MAX_SECTION_ENTRIES_V1).contains(&count) {
+        return Err(invalid_binding(8));
+    }
+    let (bindings, graph) = bytes[12..]
+        .split_at_checked(count as usize * 8)
+        .ok_or_else(|| invalid_binding(8))?;
+    let graph_start = 12 + bindings.len();
+    if !graph.starts_with(b"LCPW\x03\x00") {
+        return Err(Refusal::at(Error::Wire, "header", graph_start));
+    }
+    let draft = decode_program_wire(graph).map_err(|error| {
+        let (section, offset) = section_name(&error);
+        Refusal::at(runtime_wire_error(error), section, graph_start + offset)
+    })?;
+    let mut compiled = compile_draft(Ok(draft))?;
+    let schema = compiled.owner.material_ports();
+    let mut ports = Vec::new();
+    ports
+        .try_reserve_exact(count as usize)
+        .map_err(|_| Error::ResourceExhausted)?;
+    for (index, entry) in bindings.chunks_exact(8).enumerate() {
+        let offset = 12 + index * 8;
+        let id = u32::from_le_bytes(entry[..4].try_into().expect("complete binding"));
+        if ports
+            .last()
+            .is_some_and(|(last, _): &(OpacityInputId, _)| last.value() >= id)
+        {
+            return Err(invalid_binding(offset));
+        }
+        let direction = match u32::from_le_bytes(entry[4..].try_into().expect("complete binding")) {
+            1 => ProgramByteOpacityV1::Direct,
+            2 => ProgramByteOpacityV1::Complement,
+            _ => return Err(invalid_binding(offset + 4)),
+        };
+        let index = schema
+            .binary_search_by_key(&id, |port| port.value())
+            .map_err(|_| Error::MaterialFieldPort)?;
+        ports.push((schema[index], direction));
+    }
+    if !compiled.owner.accepts_material_coordinate(|port| {
+        ports.binary_search_by_key(&port, |entry| entry.0).is_ok()
+    }) {
+        return Err(Error::UnsupportedMaterialField.into());
+    }
+    let mut digest = crate::sha256::Hasher::new();
+    digest.update(b"labcolors/material-field/v1\0");
+    digest.update(compiled.owner.content_identity().as_bytes());
+    digest.update(bindings);
+    compiled.material_field = Some(Box::new(BoundField {
+        ports: ports.into(),
+        identity: *digest.finalize().as_bytes(),
+    }));
+    Ok(compiled)
+}
+
+impl BoundField {
+    /// Every unbound port needs exactly one scalar. No caller can override a
+    /// direction embedded in the program or resolve only its initial state.
+    pub(super) fn observe(
+        &self,
+        schema: &[OpacityInputId],
+        scalars: &[(u32, f64)],
+    ) -> Result<ObservedOpacitiesV1, Error> {
+        if scalars.len() != schema.len() - self.ports.len() {
+            return Err(Error::Update);
+        }
+        let mut initial = Vec::new();
+        initial
+            .try_reserve_exact(schema.len())
+            .map_err(|_| Error::ResourceExhausted)?;
+        let mut varying = self.ports.iter().peekable();
+        let mut scalars = scalars.iter();
+        for port in schema {
+            let value = if let Some(&(_, direction)) = varying.next_if(|entry| entry.0 == *port) {
+                direction.value(0)
+            } else {
+                let &(id, value) = scalars.next().ok_or(Error::Update)?;
+                if id != port.value() {
+                    return Err(Error::Update);
+                }
+                AdmittedOpacityV1::new(value).map_err(|_| Error::Update)?
+            };
+            initial.push(value);
+        }
+        Ok(ObservedOpacitiesV1::Coordinate {
+            initial: initial.into(),
+            ports: self.ports.clone(),
+        })
+    }
+}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import init, { colors } from "../index.js";
+import init, { colors, compileProgramWire } from "../index.js";
 
 await init({module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url))});
 const field = {kind: "unorm8", coordinate: "load", opacities: {outgoing: "complement", incoming: "direct"}};
@@ -156,6 +156,15 @@ test("runtime rows fit a graph whose portable occurrences exceed the V3 section 
   assert.equal(document.opacities, undefined);
   assert.deepEqual(document.bytes.slice(0, 4), Uint8Array.of(76, 67, 77, 70));
   assert.deepEqual(document.bytes.slice(20), c.encode(entries).bytes);
+  const runtime = compileProgramWire(document.bytes, 1);
+  try {
+    const snapshot = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(18,52,86), 1);
+    try {
+      assert.equal(snapshot.state, "ready");
+      assert.equal(snapshot.outputCount(), 17);
+      assert.deepEqual([...snapshot.outputRgb(16)], [30, 51, 68]);
+    } finally { snapshot.free(); }
+  } finally { runtime.free(); }
   const program = await c.compile(entries, options);
   try {
     assert.deepEqual(program.inputs, ["matte"]);

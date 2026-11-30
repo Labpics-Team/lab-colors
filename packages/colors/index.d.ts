@@ -48,6 +48,10 @@ export type ProgramCompileErrorCode =
   | "program_wire"
   | "program_compile"
   | "program_family_artifacts_required"
+  | "program_material_field_version"
+  | "program_material_field_bindings"
+  | "program_material_field_port"
+  | "program_unsupported_material_field"
   | "program_instantiate";
 export type ProgramUpdateErrorCode = "program_update" | "program_busy" | ProgramInfrastructureErrorCode;
 export type ProgramTransactionErrorCode = ProgramUpdateErrorCode | "program_host_protocol";
@@ -98,6 +102,7 @@ export type ProgramError = Error & (
   | Readonly<{ code: ProgramCompileErrorCode; operation: "compileProgramWire" }>
   | Readonly<{ code: ProgramUpdateErrorCode; operation: ProgramUpdateOperation }>
   | Readonly<{ code: "program_field_correlation_required"; operation: FieldUpdate }>
+  | Readonly<{ code: "program_unsupported_material_field"; operation: Exclude<ProgramUpdateOperation, "updateUnknown"> }>
   | Readonly<{ code: ProgramTransactionErrorCode; operation: Extract<ProgramUpdateOperation, `${string}With`> }>
   | Readonly<{ code: "program_busy"; operation: "runtimeFree" | "snapshotFree" }>
   | Readonly<{ code: "program_resource_exhausted"; operation: "copyOutputTable" | "assessmentReport" | "cleanlinessAssessment" | "referenceSelections" | "selectionComponents" | "fieldAssessment" | "diagnostics" }>

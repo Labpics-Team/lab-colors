@@ -6,7 +6,7 @@ import {
   WCAG22_SC1411_GRAPHICAL_OBJECT_V1,
 } from "./program-wire/abi-v3.js";
 import { authoringError } from "./authoring.js";
-import { analyzeMaterialField, expandMaterialField } from "./authoring-material-field.js";
+import { analyzeMaterialField, encodeMaterialField, expandMaterialField } from "./authoring-material-field.js";
 
 const criteria = Object.freeze({
   "wcag22-text": WCAG22_SC143_TEXT_DEFAULT_V1,
@@ -179,10 +179,6 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   // Canonical observed port order. A scalar stays an ordinary input, even when
   // its name matches the coordinate label.
   const materialInputs = Object.freeze(compact ? observed.filter(({name}) => !field.directions.has(name)) : observed);
-  const materialBindings = compact ? Uint32Array.from(observed.flatMap(({port, name}) => {
-    const direction = field.directions.get(name);
-    return [port, direction === "direct" ? 1 : direction === "complement" ? 2 : 0];
-  })) : undefined;
   const selected = [...materials.values()].filter(material => material.choices !== undefined)
     .map(({ port, choices }) => [port, choices]);
   // A renderer trial supplies the selected tuple through the same actual-input
@@ -215,8 +211,9 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   }
   for (const { name, node } of outputs) outputNames.get(node).push(name);
   for (const names of namesByUse.values()) Object.freeze(names);
+  const wire = builder.finish();
   return {
-    wire: builder.finish(), materialField: options.materialField, materialBindings,
+    wire: compact ? encodeMaterialField(wire, observed, field.directions) : wire, materialField: options.materialField,
     varyingUses: compact ? field.varying : undefined,
     inputs: Object.freeze(inputs.map(Object.freeze)),
     materials: materialInputs,

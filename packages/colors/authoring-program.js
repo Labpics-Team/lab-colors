@@ -19,12 +19,12 @@ export async function compileColorSystem(entries, options) {
   let graph = lowerColorSystem(entries, options);
   await init();
   // Compilation validates Core once. The first independent owner consumes this session.
-  const instantiate = () => compileColorProgram(graph.wire, 1, graph.materialBindings);
+  const instantiate = () => compileColorProgram(graph.wire, 1);
   let reserved, headless;
   try {
     reserved = instantiate();
   } catch (error) {
-    if (!graph.materialBindings || error?.code !== "program_unsupported_material_field") throw error;
+    if (!graph.materialField || error?.code !== "program_unsupported_material_field") throw error;
     graph = lowerColorSystem(entries, { ...options, portableMaterialField: true });
     reserved = instantiate();
   }
