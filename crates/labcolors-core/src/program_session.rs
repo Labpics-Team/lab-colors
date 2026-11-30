@@ -2775,6 +2775,7 @@ where
         Ok(Session::new(
             stream,
             ProgramSessionPlan {
+                goal: ProgramResolutionGoalV1::Quality,
                 owner_generation: Shared::downgrade(&self.owner_generation),
                 bindings,
                 workspace,
@@ -4565,6 +4566,17 @@ where
     Ok(counts)
 }
 
+/// The caller may request the first verified composition available from the
+/// initial proposals. Both choices require a complete current composition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProgramResolutionGoalV1 {
+    /// Run the normal bounded selection and optimization.
+    #[default]
+    Quality,
+    /// Check the initial proposals and return without the wider search.
+    FirstFrame,
+}
+
 /// Per-Session mutable execution state bound weakly to one immutable compiled
 /// owner generation. A transaction pins the generation before raw admission;
 /// the Session itself cannot prolong the owner lifetime.
@@ -4573,6 +4585,7 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
+    goal: ProgramResolutionGoalV1,
     owner_generation: Weak<ProgramEpochV1<Evaluation>>,
     bindings: AdmittedAppearanceBindings,
     workspace: AppearanceWorkspace,
@@ -4602,6 +4615,7 @@ where
 /// Mutable execution state не владеет arena: guard удерживает непересекающееся
 /// заимствование pool на всём fallible evaluator work.
 struct ProgramEvaluationRuntimeV1<'plan> {
+    goal: ProgramResolutionGoalV1,
     bindings: &'plan mut AdmittedAppearanceBindings,
     workspace: &'plan mut AppearanceWorkspace,
     presentation_cache: &'plan mut ProgramPresentationCacheV1,
@@ -4620,6 +4634,7 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
+    type Work = ProgramResolutionGoalV1;
     type OwnerLease = ProgramOwnerLeaseV1<Evaluation>;
     type Verified = ProgramVerifiedOutcomeV1<Evaluation>;
     type Violation = ProgramViolationOutcomeV1<Evaluation>;
@@ -4670,7 +4685,8 @@ where
         }
     }
 
-    fn begin_update(&mut self) {
+    fn begin_update(&mut self, goal: Self::Work) {
+        self.goal = goal;
         self.reuse_history.begin_update();
     }
 
@@ -4713,6 +4729,7 @@ where
     let slot = observation.arena_slot();
     let ProgramSessionPlan {
         owner_generation: _,
+        goal,
         bindings,
         workspace,
         presentation_cache,
@@ -4725,6 +4742,7 @@ where
         .guard(slot)
         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
     let mut runtime = ProgramEvaluationRuntimeV1 {
+        goal: *goal,
         bindings,
         workspace,
         presentation_cache,

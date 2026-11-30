@@ -1,6 +1,6 @@
 import init from "./index.js";
 import { compileColorProgram } from "./pkg/labcolors.js";
-import { authoringError } from "./authoring.js";
+import { authoringError, resolutionPriority } from "./authoring.js";
 import { lowerColorSystem } from "./authoring-graph.js";
 import { parseColorContext, resolveColorContext } from "./authoring-frame.js";
 import { attachColorView } from "./authoring-view.js";
@@ -37,14 +37,18 @@ export async function compileColorSystem(entries, options) {
   const program = Object.freeze({
     inputs: graph.inputNames,
     outputs: Object.freeze(graph.outputs.map((output) => output.name)),
-    resolve(values) {
+    resolve(values, options) {
       ensureLive();
       if (busy) authoringError("program.resolve", "program is already updating", "color_busy");
       busy = true;
       try {
+        const priority = resolutionPriority(options);
         const context = parseColorContext(graph, values);
+        if (priority === "first-frame" && !context.unknown.length && (context.scene || context.pixels.length || context.fields.length)) {
+          authoringError("program.resolve.options.priority", "first-frame requires point observations", "color_unsupported_context");
+        }
         headless ??= source.createRuntime();
-        return resolveColorContext(headless, graph, context, ++revision);
+        return resolveColorContext(headless, graph, context, ++revision, priority);
       } finally {
         busy = false;
       }

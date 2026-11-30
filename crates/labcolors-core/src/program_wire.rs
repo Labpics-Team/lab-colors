@@ -594,6 +594,7 @@ pub use crate::cleanliness::raster_reference::{
 pub use crate::field_context::{
     ProgramGradientEventV1, ProgramGradientRegionV1, ProgramGradientStopV1,
 };
+pub use crate::program_session::ProgramResolutionGoalV1;
 pub use assessment_report::{
     ProgramAssessmentCellV1, ProgramAssessmentReportV1, ProgramAssessmentVerdictV1,
     ProgramConstraintAssessmentV1, ProgramReferenceCapacityV1, ProgramReferenceCaseV1,
@@ -2196,7 +2197,24 @@ impl ProgramSessionV1 {
         observation: ProgramObservationV1<'_>,
         opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
-        self.prepare_material_source(revision, &observation, opacities)
+        self.prepare_observed_view_with_goal(
+            revision,
+            observation,
+            opacities,
+            ProgramResolutionGoalV1::Quality,
+        )
+    }
+
+    /// Prepares a complete point observation for the caller's presentation priority.
+    /// Use a newer revision for further optimization on the same physical inputs.
+    pub fn prepare_observed_view_with_goal(
+        &mut self,
+        revision: u64,
+        observation: ProgramObservationV1<'_>,
+        opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_material_source_for(revision, &observation, opacities, goal)
     }
 
     fn admit_materials(
@@ -2240,6 +2258,21 @@ impl ProgramSessionV1 {
         source: &dyn SchemaOrderedScenarioSourceV1,
         opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_material_source_for(
+            revision,
+            source,
+            opacities,
+            ProgramResolutionGoalV1::Quality,
+        )
+    }
+
+    fn prepare_material_source_for(
+        &mut self,
+        revision: u64,
+        source: &dyn SchemaOrderedScenarioSourceV1,
+        opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         let material;
         let source = if let Some(materials) = self.admit_materials(opacities)? {
             material = MaterialScenario { source, materials };
@@ -2247,13 +2280,14 @@ impl ProgramSessionV1 {
         } else {
             source
         };
-        self.prepare_admitted_source(revision, source)
+        self.prepare_admitted_source(revision, source, goal)
     }
 
     fn prepare_admitted_source(
         &mut self,
         revision: u64,
         source: &dyn SchemaOrderedScenarioSourceV1,
+        goal: ProgramResolutionGoalV1,
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         self.scene_head.check(revision, None)?;
         let computed = self.owner.snapshot_version() == 2;
@@ -2269,7 +2303,7 @@ impl ProgramSessionV1 {
             .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
         let transition = self
             .owner
-            .prepare_schema_ordered_update(&mut self.session, revision, source)
+            .prepare_schema_ordered_update(&mut self.session, revision, source, goal)
             .map_err(map_runtime_update_error)?;
         let evidence = transition.snapshot_evidence();
         let snapshot = if computed {

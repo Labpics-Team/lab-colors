@@ -173,6 +173,7 @@ impl ProgramAttemptWitnessV1 {
 pub struct ProgramDiagnosticsV1 {
     pub(crate) search_visited: u64,
     pub(crate) search_budget: u64,
+    pub(crate) initial_proposals_only: bool,
     pub(crate) witness: Option<ProgramAttemptWitnessV1>,
 }
 
@@ -184,6 +185,10 @@ impl ProgramDiagnosticsV1 {
     #[must_use]
     pub const fn search_budget(&self) -> u64 {
         self.search_budget
+    }
+    #[must_use]
+    pub const fn stopped_after_initial_proposals(&self) -> bool {
+        self.initial_proposals_only
     }
     #[must_use]
     pub const fn witness(&self) -> Option<&ProgramAttemptWitnessV1> {
@@ -214,6 +219,7 @@ impl ProgramDiagnosticsV1 {
         Ok(Self {
             search_visited: self.search_visited,
             search_budget: self.search_budget,
+            initial_proposals_only: self.initial_proposals_only,
             witness,
         })
     }

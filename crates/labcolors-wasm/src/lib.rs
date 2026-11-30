@@ -74,6 +74,7 @@ export interface ProgramAttemptWitnessV1 {
 export interface ProgramDiagnosticsV1 {
   readonly searchVisited: bigint;
   readonly searchBudget: bigint;
+  readonly stoppedAfter?: "initial-proposals";
   readonly witness: ProgramAttemptWitnessV1 | null;
 }
 export type ProgramConstraintAssessmentV1 =
@@ -430,8 +431,8 @@ export function diagnosticWitness(caseScenarioIds, targets, violations) {
   return reportFreeze({kind: "authored-tuple", caseScenarioIds: reportFreeze(caseScenarioIds),
     targets: reportFreeze(targets), violations: reportFreeze(violations)});
 }
-export function diagnosticsProjection(searchVisited, searchBudget, witness) {
-  return reportFreeze({searchVisited, searchBudget, witness});
+export function diagnosticsProjection(searchVisited, searchBudget, witness, initialProposalsOnly) {
+  return reportFreeze(initialProposalsOnly ? {searchVisited, searchBudget, witness, stoppedAfter: "initial-proposals"} : {searchVisited, searchBudget, witness});
 }
 export function reportSeparation(pair, verdict, vr, vg, vb, br, bg, bb, distance, distanceLower, distanceUpper, minimum, maximum) {
   const left = reportFreeze([vr, vg, vb]), right = reportFreeze([br, bg, bb]);
@@ -681,6 +682,7 @@ extern "C" {
         visited: u64,
         budget: u64,
         witness: &JsValue,
+        initial_proposals_only: bool,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = reportSeparation)]
     fn report_separation(
@@ -1646,6 +1648,9 @@ impl ProgramRuntime {
         surfaces: &[u8],
         #[wasm_bindgen(unchecked_param_type = "number")] surface_count: JsValue,
         opacities: Option<Vec<f64>>,
+        #[wasm_bindgen(unchecked_param_type = "\"quality\" | \"first-frame\"")] priority: Option<
+            String,
+        >,
     ) -> Result<ProgramSnapshot, JsValue> {
         use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
         let operation = ProgramOperation::UpdateObserved;
@@ -1661,10 +1666,11 @@ impl ProgramRuntime {
         )
         .map_err(|_| to_program_js_error(E::Update, ProgramOperation::UpdateObserved))?;
         self.inner
-            .prepare_observed_view_with_opacities(
+            .prepare_observed_view_with_goal(
                 revision,
                 observation,
                 &material_inputs(opacities, operation)?,
+                resolution_goal(priority.as_deref(), operation)?,
             )
             .map(core_wire::PreparedProgramUpdateV1::commit)
             .map(|inner| ProgramSnapshot { inner })
@@ -1685,6 +1691,9 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
         opacities: Option<Vec<f64>>,
+        #[wasm_bindgen(unchecked_param_type = "\"quality\" | \"first-frame\"")] priority: Option<
+            String,
+        >,
     ) -> Result<JsValue, JsValue> {
         use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
         let operation = ProgramOperation::UpdateObservedWith;
@@ -1701,10 +1710,11 @@ impl ProgramRuntime {
         .map_err(|_| to_program_js_error(E::Update, operation))?;
         let prepared = self
             .inner
-            .prepare_observed_view_with_opacities(
+            .prepare_observed_view_with_goal(
                 revision,
                 observation,
                 &material_inputs(opacities, operation)?,
+                resolution_goal(priority.as_deref(), operation)?,
             )
             .map_err(|error| to_program_js_error(error, operation))?;
         accept_program_update(prepared, accept, operation)
@@ -1807,6 +1817,21 @@ fn checked_declared_field<'a>(
 
 // Interleaved (wire id, alpha) pairs preserve u32 identity and binary64
 // values in one optional typed column. Old observations have no allocation.
+fn resolution_goal(
+    priority: Option<&str>,
+    operation: ProgramOperation,
+) -> Result<core_wire::ProgramResolutionGoalV1, JsValue> {
+    use core_wire::ProgramResolutionGoalV1 as Goal;
+    match priority {
+        None | Some("quality") => Ok(Goal::Quality),
+        Some("first-frame") => Ok(Goal::FirstFrame),
+        Some(_) => Err(to_program_js_error(
+            core_wire::ProgramRuntimeErrorV1::Update,
+            operation,
+        )),
+    }
+}
+
 fn material_inputs(
     input: Option<Vec<f64>>,
     op: ProgramOperation,
@@ -2635,14 +2660,15 @@ mod browser_tests {
 
         let mut runtime =
             compile_program_wire(&reference_wire(), 7.into()).expect("canonical wire");
-        let update_error = match runtime.update_observed(1_u64.into(), &[], &[], 1.into(), None) {
-            Ok(_) => panic!("empty scenario set must fail"),
-            Err(error) => error,
-        };
+        let update_error =
+            match runtime.update_observed(1_u64.into(), &[], &[], 1.into(), None, None) {
+                Ok(_) => panic!("empty scenario set must fail"),
+                Err(error) => error,
+            };
         assert_program_error(update_error, "program_update", "updateObserved");
 
         let shape_error =
-            match runtime.update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None) {
+            match runtime.update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None, None) {
                 Ok(_) => panic!("incomplete surface matrix must fail"),
                 Err(error) => error,
             };
@@ -2654,7 +2680,7 @@ mod browser_tests {
         let mut runtime =
             compile_program_wire(&reference_wire(), 1.into()).expect("canonical wire");
         let snapshot = runtime
-            .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into(), None)
+            .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into(), None, None)
             .expect("observed update");
 
         assert_eq!(snapshot.state(), "ready");
@@ -2673,12 +2699,12 @@ mod browser_tests {
             compile_program_wire(&reference_wire(), 7.into()).expect("canonical wire");
         assert!(
             runtime
-                .update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None)
+                .update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None, None)
                 .is_err()
         );
 
         let snapshot = runtime
-            .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into(), None)
+            .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into(), None, None)
             .expect("valid update after refusal");
         assert_eq!(snapshot.state(), "ready");
         assert_eq!(snapshot.output_count(), 1);

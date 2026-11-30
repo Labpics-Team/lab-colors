@@ -71,6 +71,7 @@ impl<'program, E: ProgramConstraintEvaluatorSetV1> StandalonePreparedV1<'program
     ) -> Result<ReferenceCompletionResultV1<'program, E>, Error<E>> {
         let mut prepared = prepare(self.epoch, &self.observation, &mut self.scratch)?;
         let mut runtime = ProgramEvaluationRuntimeV1 {
+            goal: ProgramResolutionGoalV1::Quality,
             bindings: &mut self.bindings,
             workspace: &mut self.workspace,
             presentation_cache: &mut self.cache,
@@ -170,6 +171,7 @@ pub(in crate::program_session) fn incoming_test_hook<E: ProgramConstraintEvaluat
             .guard(incoming.arena_slot())
             .expect("incoming update leases its own evaluation arena");
         let mut runtime = ProgramEvaluationRuntimeV1 {
+            goal: ProgramResolutionGoalV1::Quality,
             bindings: &mut plan.bindings,
             workspace: &mut plan.workspace,
             presentation_cache: &mut plan.presentation_cache,

@@ -322,6 +322,7 @@ impl CompiledPointSupportRecheckV1 {
 impl session_private::PlanSealed for CompiledPointSupportRecheckV1 {}
 
 impl SessionPlanV1 for CompiledPointSupportRecheckV1 {
+    type Work = ();
     type OwnerLease = ();
     type Verified = VerifiedPointSupportV1;
     type Violation = PointSupportViolationV1;

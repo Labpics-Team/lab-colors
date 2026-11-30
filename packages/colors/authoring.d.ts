@@ -338,7 +338,7 @@ export type ColorDiagnostic =
       distanceSquared?: number;
       maximumDistance?: number;
     } & FieldDiagnostic>
-  | Readonly<{ kind: "search-limit"; visited: bigint; budget: bigint }>
+  | Readonly<{ kind: "search-limit"; visited: bigint; budget: bigint; stoppedAfter?: "initial-proposals" }>
   | Readonly<{ kind: "unknown-input"; input: string }>
   | Readonly<{ kind: "stale-context"; revision: bigint }>;
 
@@ -403,6 +403,11 @@ export type ColorViewUpdate<Name extends string = string, State extends Displaya
 /** Каждая выбираемая компонента и каждое условие могут читать несколько полей на одной координате с общими позициями остановок. */
 export type ColorContext = Readonly<Record<string, number | AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | ColorPixelSurface | null | undefined>>;
 
+/** Приложение выбирает объём поиска для одной наблюдаемой сцены с точечными цветами. */
+export interface ColorResolveOptions {
+  readonly priority?: "quality" | "first-frame";
+}
+
 export interface ColorAttachOptions {
   /** Доверенный nonce приложения для принадлежащего view stylesheet при CSP. */
   readonly nonce?: string;
@@ -456,8 +461,8 @@ export interface ColorProgram<Name extends string = string> {
   readonly inputs: readonly string[];
   readonly outputs: readonly Name[];
   /** Явные данные контекста; поле возвращает modeled, недоступный результат не выдаёт старые outputs за свежие. */
-  resolve(surfaces: Readonly<Record<string, number | AuthoredColor | null | undefined>>): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
-  resolve(surfaces: ColorContext): ColorResolution<Name>;
+  resolve(surfaces: Readonly<Record<string, number | AuthoredColor | null | undefined>>, options?: ColorResolveOptions): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
+  resolve(surfaces: ColorContext, options?: { readonly priority?: "quality" }): ColorResolution<Name>;
   /** Владеет CSS custom properties; modeled остаётся lastUpdate.proposed, автоматически не применяется. */
   attach(element: HTMLElement, surfaces?: ColorContext, options?: ColorAttachOptions): ColorView<Name>;
   /** Показывает также пригодное в модели поле; точность его растеризации остаётся неизвестной. */

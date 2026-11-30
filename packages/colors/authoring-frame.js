@@ -356,16 +356,16 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
 
 const scenario = new Uint32Array([1]);
 
-export function updateColorSnapshot(runtime, graph, context, revision, accept) {
+export function updateColorSnapshot(runtime, graph, context, revision, accept, priority) {
   if (context.unknown.length > 0) return runtime.updateUnknown(revision, 1);
   if (context.scene || context.pixels.length) return updateObservedPixels(runtime, revision, context, accept);
   if (context.fields.length) return updateColorField(runtime, revision, context, accept);
-  return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length, context.opacities)
-    : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept, context.opacities);
+  return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length, context.opacities, priority)
+    : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept, context.opacities, priority);
 }
 
-export function resolveColorContext(runtime, graph, context, revision) {
-  const snapshot = updateColorSnapshot(runtime, graph, context, revision);
+export function resolveColorContext(runtime, graph, context, revision, priority) {
+  const snapshot = updateColorSnapshot(runtime, graph, context, revision, undefined, priority);
   try { return copyColorFrame(snapshot, graph, context); }
   finally { snapshot.free(); }
 }
@@ -396,7 +396,8 @@ function copyDiagnostics(snapshot, graph, field, pixelRegion, scene) {
   const report = snapshot.diagnostics();
   const items = [];
   if (snapshot.state === "incomplete" && report !== null) {
-    items.push(Object.freeze({ kind: "search-limit", visited: report.searchVisited, budget: report.searchBudget }));
+    items.push(Object.freeze({ kind: "search-limit", visited: report.searchVisited, budget: report.searchBudget,
+      ...(report.stoppedAfter === undefined ? {} : { stoppedAfter: report.stoppedAfter }) }));
   }
   for (const [index, violation] of (report?.witness?.violations ?? []).entries()) {
     let coordinates = {};
