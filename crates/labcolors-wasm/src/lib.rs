@@ -1682,6 +1682,7 @@ impl ProgramRuntime {
     /// `true` принимает ревизию и возвращает тот же снимок; `false` возвращает
     /// undefined. Ошибка callback оставляет прежнюю ревизию и пробрасывается.
     /// Callback владеет переданным снимком и атомарностью своих внешних записей.
+    #[allow(clippy::too_many_arguments)]
     #[wasm_bindgen(js_name = updateObservedWith, unchecked_return_type = "ProgramSnapshot | undefined")]
     pub fn update_observed_with(
         &mut self,
