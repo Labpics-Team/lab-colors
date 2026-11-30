@@ -8,6 +8,7 @@ use labcolors_core::{Srgb8, program_wire as core};
 mod diagnostics;
 mod opacity;
 mod pixels;
+mod role;
 use diagnostics::CompiledApplications;
 pub use diagnostics::{ColorRequirement, ColorViolation, ColorViolationUse};
 pub use opacity::*;
@@ -16,6 +17,8 @@ pub use pixels::{
     ColorPixelPlacement, ColorPixelPlane, ColorPixelScene, ColorPixelViolation,
     ColorPlacedViolation, ColorUsePixel,
 };
+use role::RoleKind;
+pub use role::{ColorRange, ColorRoleOptions};
 
 type Result<T> = std::result::Result<T, LabColorsError>;
 
@@ -77,7 +80,15 @@ pub fn role_with_preference(
     neutral: bool,
     prefer: ColorRolePreference,
 ) -> Result<Arc<ColorRole>> {
-    system.declare_role(name, anchor, false, neutral, Some(prefer), "role")
+    system.role_with_options(
+        name,
+        anchor,
+        ColorRoleOptions {
+            neutral,
+            prefer: Some(prefer),
+            ..Default::default()
+        },
+    )
 }
 
 /// Preserves the separation certified for these applications in the reference composition.
@@ -235,16 +246,33 @@ impl ColorSystem {
         self: &Arc<Self>,
         name: String,
         anchor: ProgramRgb8,
-        fixed: bool,
-        neutral: bool,
-        prefer: Option<ColorRolePreference>,
-        op: &str,
+        kind: RoleKind,
     ) -> Result<Arc<ColorRole>> {
+        let op = match kind {
+            RoleKind::Fixed => "fixed",
+            RoleKind::Adaptive(_) => "role",
+        };
+        let source = Srgb8::from(anchor);
+        let (neutral, prefer, limits) = match kind {
+            RoleKind::Fixed => (false, None, None),
+            RoleKind::Adaptive(options) => {
+                let limits = options.limits();
+                if let Some(limits) = limits {
+                    limits
+                        .validate(source, options.neutral)
+                        .map_err(|_| LabColorsError::new("color_invalid_definition", op))?;
+                }
+                (options.neutral, options.prefer, limits)
+            }
+        };
         let mut draft = self.edit(op)?;
         if name.is_empty() || !draft.roles.insert(name.clone()) {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
         let role = draft.graph.roles.len();
+        if let Some(limits) = limits {
+            draft.options.role_limits.insert(role, limits);
+        }
         if let Some(prefer) = prefer {
             let value = match prefer {
                 ColorRolePreference::HueAndChroma => core::ColorRolePreference::HueAndChroma,
@@ -253,8 +281,8 @@ impl ColorSystem {
         }
         draft.graph.roles.push(core::AuthoredColorRole {
             name,
-            anchor: anchor.into(),
-            fixed,
+            anchor: source,
+            fixed: matches!(kind, RoleKind::Fixed),
             neutral,
         });
         Ok(Arc::new(ColorRole {
@@ -297,10 +325,25 @@ impl ColorSystem {
         anchor: ProgramRgb8,
         neutral: bool,
     ) -> Result<Arc<ColorRole>> {
-        self.declare_role(name, anchor, false, neutral, None, "role")
+        self.role_with_options(
+            name,
+            anchor,
+            ColorRoleOptions {
+                neutral,
+                ..Default::default()
+            },
+        )
+    }
+    pub fn role_with_options(
+        self: Arc<Self>,
+        name: String,
+        anchor: ProgramRgb8,
+        options: ColorRoleOptions,
+    ) -> Result<Arc<ColorRole>> {
+        self.declare_role(name, anchor, RoleKind::Adaptive(options))
     }
     pub fn fixed(self: Arc<Self>, name: String, anchor: ProgramRgb8) -> Result<Arc<ColorRole>> {
-        self.declare_role(name, anchor, true, false, None, "fixed")
+        self.declare_role(name, anchor, RoleKind::Fixed)
     }
 
     pub fn separate(

@@ -393,7 +393,8 @@ fn decode_body(reader: &mut WireReader<'_>, version: u16) -> Result<DraftV1, Pro
                 )
                 .map_err(|_| reader.declaration_error(entry_offset))?;
                 let max_delta = reader.read_f64_bits()?;
-                if !max_delta.is_finite() || max_delta < 0.0 || max_delta > 2.0 {
+                if !(0.0..=crate::program_wire::AuthoredRoleLimits::MAX_CHANGE).contains(&max_delta)
+                {
                     return Err(reader.declaration_error(entry_offset));
                 }
                 use crate::program_session::computed_assignment::ColorAppearanceV1;

@@ -13,10 +13,13 @@ pub(crate) mod reference_transport;
 
 /// Настройки геометрии в Oklch: градусы, абсолютная chroma и светлота [0, 1].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct IdentityOptionsV1 {
-    pub(crate) hue_deviation: Option<f64>,
-    pub(crate) chroma: Option<[f64; 2]>,
-    pub(crate) lightness: Option<[f64; 2]>,
+pub struct IdentityOptionsV1 {
+    /// Наибольшее отклонение от оттенка опорной краски, в градусах.
+    pub hue_deviation: Option<f64>,
+    /// Включённый диапазон абсолютной цветности Oklch.
+    pub chroma: Option<[f64; 2]>,
+    /// Включённый диапазон светлоты Oklab.
+    pub lightness: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +214,39 @@ impl ColorIdentityDomainV1 {
         in_gamut(bounded) && srgb8_from_linear(bounded) == rgb
     }
 
+    /// Начальная краска для явно заданной области, которая исключает саму опору.
+    /// После квантования граница может оказаться снаружи; тогда пробуем внутреннюю
+    /// точку. Полный поиск и проверка конечной композиции сохраняются.
+    pub(crate) fn source_in_authored_range(&self) -> Option<Srgb8> {
+        if self.options.chroma.is_none() && self.options.lightness.is_none()
+            || self.contains(self.source)
+        {
+            return None;
+        }
+        let lab = oklab(self.source);
+        let source_chroma = chroma(lab);
+        let coordinate = |value: f64, [low, high]: [f64; 2], interior: bool| {
+            if interior && !(low..=high).contains(&value) {
+                (low + high) * 0.5
+            } else {
+                value.clamp(low, high)
+            }
+        };
+        for interior in [false, true] {
+            let l = coordinate(lab[0], self.lightness, interior);
+            let scale = if self.neutral || source_chroma == 0.0 {
+                0.0
+            } else {
+                coordinate(source_chroma, self.chroma, interior) / source_chroma
+            };
+            let source = source_tone(self.source, l, scale);
+            if self.contains(source) {
+                return Some(source);
+            }
+        }
+        None
+    }
+
     /// Консервативный ранний отказ; точный predicate остаётся у point-проверки.
     pub(crate) fn may_intersect_rgb_box(&self, lower: [u8; 3], upper: [u8; 3]) -> bool {
         if lower == upper {
@@ -390,7 +426,7 @@ pub(crate) fn color_at_lightness(source: Srgb8, lightness: f64) -> Srgb8 {
 
 pub(crate) fn source_tone(source: Srgb8, lightness: f64, chroma_scale: f64) -> Srgb8 {
     debug_assert!(lightness.is_finite() && (0.0..=1.0).contains(&lightness));
-    debug_assert!((0.0..=1.0).contains(&chroma_scale));
+    debug_assert!(chroma_scale.is_finite() && chroma_scale >= 0.0);
     if lightness == 0.0 {
         return Srgb8::new([0; 3]);
     }

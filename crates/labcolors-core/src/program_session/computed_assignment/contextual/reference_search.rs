@@ -1909,6 +1909,14 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let mut seed_values = cloned(&authored).map_err(allocation)?;
         let mut source_tones = buffer(count, Vec::new()).map_err(allocation)?;
         let mut proposal = cloned(&working).map_err(allocation)?;
+        if search.best.is_none()
+            && search.evidence.visited < seed_limit
+            && search
+                .context
+                .propose_sources_in_authored_ranges(&mut proposal)
+        {
+            search.assess_tuple(runtime, epoch, scenarios, &mut proposal, arena)?;
+        }
         if search.best.is_none() && count >= 2 {
             let targets = search.context.targets;
             let proposals = search

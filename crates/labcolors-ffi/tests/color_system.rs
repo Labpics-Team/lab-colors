@@ -5,6 +5,70 @@ use std::sync::{Arc, Mutex};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn role_character_applies_on_each_surface_without_a_text_requirement() -> TestResult {
+    let anchor = ProgramRgb8 {
+        red: 66,
+        green: 99,
+        blue: 164,
+    };
+    for reference in [
+        None,
+        Some(HashMap::from([
+            ("sheet".into(), gray(255)),
+            ("card".into(), gray(240)),
+        ])),
+    ] {
+        let c = colors(reference);
+        let range = |minimum, maximum| Some(ColorRange { minimum, maximum });
+        let options = ColorRoleOptions {
+            max_hue_deviation: Some(16.0),
+            chroma: range(0.04, 0.07),
+            lightness: range(0.48, 0.62),
+            max_change: Some(0.25),
+            prefer: Some(ColorRolePreference::HueAndChroma),
+            ..Default::default()
+        };
+        for invalid in [
+            ColorRoleOptions {
+                lightness: range(0.8, 0.2),
+                ..options
+            },
+            ColorRoleOptions {
+                max_change: Some(f64::NAN),
+                ..options
+            },
+            ColorRoleOptions {
+                neutral: true,
+                ..options
+            },
+        ] {
+            assert!(
+                c.clone()
+                    .role_with_options("ink".into(), anchor, invalid)
+                    .is_err()
+            );
+        }
+        let ink = c.clone().role_with_options("ink".into(), anchor, options)?;
+        let sheet = ink.on(c.clone().surface("sheet".into())?, 1.0, None, None)?;
+        let card = ink.on(c.clone().surface("card".into())?, 1.0, None, None)?;
+        let p = c.compile(vec![sheet.clone(), card.clone()])?;
+        for (a, b) in [(239, 48), (48, 239)] {
+            let f = p.resolve(HashMap::from([
+                ("sheet".into(), gray(a)),
+                ("card".into(), gray(b)),
+            ]))?;
+            assert_eq!(f.state(), "ready");
+            for handle in [&sheet, &card] {
+                let paint = f.paint(handle.clone())?.ok_or("missing ink")?.rgb;
+                assert_ne!(paint, anchor);
+                assert!(paint.blue > paint.green && paint.green > paint.red);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn reference_tone_preserves_the_visible_translucent_sample() -> TestResult {
     let c = colors(Some(HashMap::from([("paper".into(), gray(255))])));
     let root = c.clone().surface("paper".into())?;

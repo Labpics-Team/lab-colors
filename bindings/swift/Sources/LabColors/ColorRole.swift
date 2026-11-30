@@ -1,4 +1,9 @@
 public extension ColorSystem {
+    /// Объявляет характер краски один раз для всех применений роли.
+    func role(name: String, anchor: ProgramRgb8, options: ColorRoleOptions) throws -> ColorRole {
+        try roleWithOptions(name: name, anchor: anchor, options: options)
+    }
+
     /// Задаёт порядок видимых применений от самого тёмного к самому светлому.
     func orderByLightness(_ uses: [ColorUse], allowTies: Bool = false) throws {
         try orderByLightness(uses: uses, allowTies: allowTies)

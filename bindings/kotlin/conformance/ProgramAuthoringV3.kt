@@ -410,6 +410,20 @@ private fun verifyReferenceTone() {
     }
 }
 
+private fun verifyRoleLightnessBounds() {
+    fun gray(code: UByte) = ProgramRgb8(code, code, code)
+    colors().use { c ->
+        val ink = c.role("ink", gray(250u), ColorRoleOptions(
+            neutral = true, lightness = ColorRange(0.416, 0.417)))
+        val uses = listOf("page", "card").map { ink.on(c.surface(it)) }
+        c.compile(uses).use { program ->
+            program.resolve(mapOf("page" to gray(240u), "card" to gray(48u))).use { frame ->
+                check(uses.all { frame.paint(it)?.rgb == gray(76u) })
+            }
+        }
+    }
+}
+
 private fun verifyExplicitToneRoleReport() {
     val white = ProgramRgb8(255u, 255u, 255u)
     val dark = ProgramRgb8(36u, 37u, 36u)
@@ -588,6 +602,7 @@ private fun verifyUnavailableColorApplication() {
 
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     verifyReferenceTone()
+    verifyRoleLightnessBounds()
     for ((prefer, name) in listOf(null to "referenceVisibleTone",
         ProgramWireColorPreferenceV3.HUE_AND_CHROMA to "referenceVisibleToneHueChroma")) {
         val builder = graph(ProgramWireBuilderV3().colorTarget(21u, rgb(68, 68, 68),

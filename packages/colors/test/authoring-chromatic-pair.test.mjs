@@ -9,6 +9,32 @@ await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", im
 const context = { sheet: "#ffeedd", card: "#778899" };
 const source = [67, 100, 202];
 
+test("a muted role remains feasible when its anchor is more colorful than the authored range", async () => {
+  const anchor = [66, 99, 164];
+  const [, a0, b0] = oklab(anchor);
+  for (const options of [{}, { reference: context }]) {
+    const c = colors(options);
+    const ink = c.role("ink", anchor, {
+      identity: { maxHueDeviation: 16, chroma: [0.04, 0.07], lightness: [0.48, 0.62] },
+      maxChange: 0.25, prefer: "hue-and-chroma",
+    });
+    const program = await c.compile({ a: ink.on(c.surface("sheet")), b: ink.on(c.surface("card")) });
+    try {
+      for (const [sheet, card] of [["#efefef", "#303030"], ["#303030", "#efefef"]]) {
+        const frame = program.resolve({ sheet, card });
+        assert.equal(frame.state, "ready");
+        for (const { rgb } of Object.values(frame.values)) {
+          const [l, a, b] = oklab(rgb);
+          const chroma = Math.hypot(a, b);
+          const angle = Math.atan2(Math.abs(a0 * b - b0 * a), a0 * a + b0 * b);
+          assert.ok(l >= 0.48 && l <= 0.62 && chroma >= 0.04 && chroma <= 0.07);
+          assert.ok(angle <= 16 * Math.PI / 180 && oklabDistance(rgb, anchor) <= 0.25);
+        }
+      }
+    } finally { program.dispose(); }
+  }
+});
+
 for (const [mode, options] of [
   ["joint-point-v1", {}], ["joint-reference-peers-v1", { reference: context }],
 ]) {
