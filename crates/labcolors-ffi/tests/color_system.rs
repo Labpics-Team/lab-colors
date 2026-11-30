@@ -39,7 +39,7 @@ fn visible_lightness_order_tracks_adjacent_pairs_on_separate_surfaces() -> TestR
         let pairs: Vec<_> = ordered
             .snapshot()
             .assessment_report()?
-            .unwrap()
+            .ok_or("the resolved order must expose its assessment")?
             .cells
             .into_iter()
             .filter_map(|cell| match cell.assessment {

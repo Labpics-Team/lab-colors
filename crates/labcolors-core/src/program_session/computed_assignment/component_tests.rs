@@ -1397,9 +1397,9 @@ fn visible_lightness_order_has_directed_identity_and_selects_weak_or_strict_peer
                 OccurrenceId::new(b),
                 allow_ties,
             )
-            .unwrap(),
+            .expect("the order connects two distinct occurrences"),
         ];
-        compile_assignment(p, 1024).unwrap()
+        compile_assignment(p, 1024).expect("the gray pair is a valid program")
     };
     let forward = pair(false, false);
     let reversed = pair(true, false);
@@ -1407,8 +1407,13 @@ fn visible_lightness_order_has_directed_identity_and_selects_weak_or_strict_peer
     assert_ne!(forward.content_identity(), reversed.content_identity());
     assert_ne!(reversed.content_identity(), weak.content_identity());
     for (owner, expected) in [(forward, [60, 62]), (reversed, [61, 60]), (weak, [60, 60])] {
-        let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
-        session.prepare_update(update(1, 255)).unwrap().commit();
+        let mut session = owner
+            .instantiate(ObservationStreamId::new(8))
+            .expect("the ordered gray pair has a session");
+        session
+            .prepare_update(update(1, 255))
+            .expect("white supplies the declared background")
+            .commit();
         let verified = session
             .state()
             .current_verified()

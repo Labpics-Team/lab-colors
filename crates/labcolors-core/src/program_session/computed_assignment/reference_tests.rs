@@ -2467,7 +2467,8 @@ fn visible_lightness_order_keeps_translucent_adaptive_palette_stops_in_order() {
         };
         target.anchor = anchor;
         target.intent.as_mut().expect("color").identity =
-            ColorIdentityDomainV1::new(anchor, false, IdentityOptionsV1::default()).unwrap();
+            ColorIdentityDomainV1::new(anchor, false, IdentityOptionsV1::default())
+                .expect("the sRGB palette stop defines a valid identity");
         let offset = index as u32 * 10;
         let paint = PaintId::new(51 + offset);
         p.paints.push(Paint::Opacity {
@@ -2486,7 +2487,7 @@ fn visible_lightness_order_keeps_translucent_adaptive_palette_stops_in_order() {
             OccurrenceId::new(15),
             false,
         )
-        .unwrap(),
+        .expect("the order connects the two palette stops"),
     ];
     let owner = compile_reference_composition(p, false);
     let mut session = owner
@@ -2496,7 +2497,7 @@ fn visible_lightness_order_keeps_translucent_adaptive_palette_stops_in_order() {
     for (i, gray) in [255, 114, 112, 114, 255].into_iter().enumerate() {
         session
             .prepare_update(update(i as u64 + 1, gray))
-            .unwrap()
+            .expect("the gray update supplies the declared surface")
             .commit();
         let verified = session
             .state()
@@ -2507,7 +2508,8 @@ fn visible_lightness_order_keeps_translucent_adaptive_palette_stops_in_order() {
             .iter()
             .map(|rgb| {
                 Srgb8::new(
-                    crate::composition::source_over_srgb8(rgb.bytes(), 0.7, [gray; 3]).unwrap(),
+                    crate::composition::source_over_srgb8(rgb.bytes(), 0.7, [gray; 3])
+                        .expect("the palette material has valid opacity"),
                 )
             })
             .collect::<Vec<_>>();
