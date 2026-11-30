@@ -105,7 +105,7 @@ impl VisibleDependenciesV1 {
         let layers = if program
             .opacities
             .iter()
-            .any(|input| input.source != MaterialSourceV1::Fixed)
+            .any(|input| input.source != OpacitySourceV1::Fixed)
         {
             // Opacity products are monotone throughout [0,1]. Only a layer that
             // never contributes, or never transmits, removes the corresponding edge.
@@ -114,7 +114,7 @@ impl VisibleDependenciesV1 {
                 for input in program
                     .opacities
                     .iter()
-                    .filter(|input| input.source != MaterialSourceV1::Fixed)
+                    .filter(|input| input.source != OpacitySourceV1::Fixed)
                 {
                     bound
                         .set_opacity(input.id, alpha)
@@ -174,7 +174,7 @@ impl VisibleDependenciesV1 {
         let chosen: Vec<_> = program
             .opacities
             .iter()
-            .filter(|input| matches!(input.source, MaterialSourceV1::Selected(_)))
+            .filter(|input| matches!(input.source, OpacitySourceV1::Selected(_)))
             .map(|input| input.id)
             .collect();
         let choice_by_paint = if chosen.is_empty() {
@@ -517,7 +517,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     let choices: Vec<_> = program
         .opacities
         .iter()
-        .filter(|input| matches!(input.source, MaterialSourceV1::Selected(_)))
+        .filter(|input| matches!(input.source, OpacitySourceV1::Selected(_)))
         .collect();
     let variables = count + choices.len();
     let mut parents = buffer(variables, 0).map_err(|_| ProgramCompileError::ResourceExhausted)?;
@@ -1126,7 +1126,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     let choice_ports: Vec<_> = program
         .opacities
         .iter()
-        .filter(|input| matches!(input.source, MaterialSourceV1::Selected(_)))
+        .filter(|input| matches!(input.source, OpacitySourceV1::Selected(_)))
         .map(|input| input.id)
         .collect();
     for (factor, choices) in report_only_factors.iter_mut().zip(report_choices) {
@@ -2088,7 +2088,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             )?;
             if result.values.is_none() && !component.choices.is_empty() {
                 if let [port] = component.choices.as_ref() {
-                    let MaterialSourceV1::Selected(alternatives) = &port.source else {
+                    let OpacitySourceV1::Selected(alternatives) = &port.source else {
                         return Err(ProgramSessionEvaluationError::InternalInvariant);
                     };
                     for rank in 1..=alternatives.len() {

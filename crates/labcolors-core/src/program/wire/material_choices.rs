@@ -1,6 +1,6 @@
 use super::*;
 use crate::composition::AdmittedOpacityV1;
-use crate::program_session::MaterialAlternativesV1;
+use crate::program_session::OpacityAlternativesV1;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -10,16 +10,16 @@ pub(super) enum EncodedAlternatives {
 }
 
 impl EncodedAlternatives {
-    pub(super) fn admit(self, reference: f64) -> Option<MaterialAlternativesV1> {
+    pub(super) fn admit(self, reference: f64) -> Option<OpacityAlternativesV1> {
         let reference = AdmittedOpacityV1::new(reference).ok()?;
         match self {
             Self::Values(values) => {
-                (!values.contains(&reference)).then_some(MaterialAlternativesV1::Values(values))
+                (!values.contains(&reference)).then_some(OpacityAlternativesV1::Values(values))
             }
             Self::Through(through) => {
                 let from = (reference.value() * 255.0).round() as u8;
                 (from != through && reference.value() == f64::from(from) / 255.0)
-                    .then_some(MaterialAlternativesV1::Unorm8 { from, through })
+                    .then_some(OpacityAlternativesV1::Unorm8 { from, through })
             }
         }
     }

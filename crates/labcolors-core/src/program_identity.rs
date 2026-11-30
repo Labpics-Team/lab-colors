@@ -575,12 +575,12 @@ fn opacity_color(input: &OpacityInput) -> Result<VertexColorV1, ProgramCompileEr
         .map_err(|_| ProgramCompileError::InternalInvariant)?;
     let mut color = VertexColorV1::new(vertex_tag::OPACITY);
     match &input.source {
-        crate::program_session::MaterialSourceV1::Fixed => color.push_u64(admitted.bits())?,
-        crate::program_session::MaterialSourceV1::Observed => {
+        crate::program_session::OpacitySourceV1::Fixed => color.push_u64(admitted.bits())?,
+        crate::program_session::OpacitySourceV1::Observed => {
             color.push_u64(admitted.bits())?;
             color.push_u8(1)?;
         }
-        crate::program_session::MaterialSourceV1::Selected(alternatives) => {
+        crate::program_session::OpacitySourceV1::Selected(alternatives) => {
             color.push_u8(2)?;
             let mut hash = crate::sha256::Hasher::new();
             hash.update(&admitted.bits().to_be_bytes());

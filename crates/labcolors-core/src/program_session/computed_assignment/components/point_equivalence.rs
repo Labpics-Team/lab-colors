@@ -62,7 +62,7 @@ fn same_paint_operations<E: ProgramConstraintEvaluatorSetV1>(
                     .map(|value| {
                         (
                             value.value.to_bits(),
-                            (value.source != MaterialSourceV1::Fixed).then_some(value.id),
+                            (value.source != OpacitySourceV1::Fixed).then_some(value.id),
                         )
                     });
                 let right = program
@@ -72,7 +72,7 @@ fn same_paint_operations<E: ProgramConstraintEvaluatorSetV1>(
                     .map(|value| {
                         (
                             value.value.to_bits(),
-                            (value.source != MaterialSourceV1::Fixed).then_some(value.id),
+                            (value.source != OpacitySourceV1::Fixed).then_some(value.id),
                         )
                     });
                 if left.is_none() || left != right {

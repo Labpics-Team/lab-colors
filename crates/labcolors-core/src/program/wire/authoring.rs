@@ -5,7 +5,7 @@ use super::{
     KIND_VISIBLE_PAIR_SEPARATION, MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_VERSION_V3,
     ProgramWireBuilderV1, push_f64_bits, push_u32,
 };
-use crate::program_session::MaterialAlternativesV1;
+use crate::program_session::OpacityAlternativesV1;
 use crate::program_session::computed_assignment::ColorAppearanceV1;
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
@@ -451,7 +451,7 @@ impl AuthoredColorGraph {
             for (port, choice) in selected_opacities {
                 push_u32(&mut selection, port);
                 match &choice.alternatives {
-                    MaterialAlternativesV1::Values(values) => {
+                    OpacityAlternativesV1::Values(values) => {
                         remaining = remaining.checked_sub(values.len()).ok_or(Error::Compile)?;
                         selection.push(1);
                         push_u32(&mut selection, values.len() as u32);
@@ -459,7 +459,7 @@ impl AuthoredColorGraph {
                             push_f64_bits(&mut selection, value.value());
                         }
                     }
-                    MaterialAlternativesV1::Unorm8 { through, .. } => {
+                    OpacityAlternativesV1::Unorm8 { through, .. } => {
                         selection.extend([2, *through])
                     }
                 }

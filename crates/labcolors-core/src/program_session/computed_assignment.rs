@@ -703,7 +703,7 @@ impl ComputedSelectionV1 {
     ) -> Result<(), BindingError> {
         for &index in &self.material_components {
             for input in self.components[index].choices.iter() {
-                let MaterialSourceV1::Selected(alternatives) = &input.source else {
+                let OpacitySourceV1::Selected(alternatives) = &input.source else {
                     unreachable!("compiled material")
                 };
                 let minimum = (0..=alternatives.len())
@@ -1076,7 +1076,7 @@ impl ComputedComponentV1 {
     fn opacity_at(input: &OpacityInput, rank: usize) -> AdmittedOpacityV1 {
         match (&input.source, rank) {
             (_, 0) => AdmittedOpacityV1::new(input.value()).expect("admitted material reference"),
-            (MaterialSourceV1::Selected(alternatives), _) => alternatives.at(rank - 1),
+            (OpacitySourceV1::Selected(alternatives), _) => alternatives.at(rank - 1),
             _ => unreachable!("compiled selectable material"),
         }
     }

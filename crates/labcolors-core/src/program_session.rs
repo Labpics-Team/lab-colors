@@ -376,24 +376,24 @@ impl DeclaredJointSelectionV1 {
 pub struct OpacityInput {
     id: OpacityInputId,
     value: f64,
-    pub(crate) source: MaterialSourceV1,
+    pub(crate) source: OpacitySourceV1,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum MaterialSourceV1 {
+pub(crate) enum OpacitySourceV1 {
     Fixed,
     Observed,
     /// The authored opacity comes first. Every fallback is a distinct, exact physical value.
-    Selected(MaterialAlternativesV1),
+    Selected(OpacityAlternativesV1),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum MaterialAlternativesV1 {
+pub(crate) enum OpacityAlternativesV1 {
     Values(std::sync::Arc<[crate::composition::AdmittedOpacityV1]>),
     Unorm8 { from: u8, through: u8 },
 }
 
-impl MaterialAlternativesV1 {
+impl OpacityAlternativesV1 {
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Values(values) => values.len(),
@@ -423,7 +423,7 @@ impl OpacityInput {
         Self {
             id,
             value,
-            source: MaterialSourceV1::Fixed,
+            source: OpacitySourceV1::Fixed,
         }
     }
 
@@ -431,7 +431,7 @@ impl OpacityInput {
         Self {
             id,
             value: reference,
-            source: MaterialSourceV1::Observed,
+            source: OpacitySourceV1::Observed,
         }
     }
 
@@ -446,12 +446,12 @@ impl OpacityInput {
     pub(crate) fn selected(
         id: OpacityInputId,
         reference: f64,
-        alternatives: MaterialAlternativesV1,
+        alternatives: OpacityAlternativesV1,
     ) -> Self {
         Self {
             id,
             value: reference,
-            source: MaterialSourceV1::Selected(alternatives),
+            source: OpacitySourceV1::Selected(alternatives),
         }
     }
 }
@@ -6246,7 +6246,7 @@ where
             program
                 .opacities
                 .iter()
-                .filter(|input| input.source == MaterialSourceV1::Observed)
+                .filter(|input| input.source == OpacitySourceV1::Observed)
                 .count(),
         )
         .map_err(|_| ProgramCompileError::ResourceExhausted)?;
@@ -6254,7 +6254,7 @@ where
         program
             .opacities
             .iter()
-            .filter(|input| input.source == MaterialSourceV1::Observed)
+            .filter(|input| input.source == OpacitySourceV1::Observed)
             .map(|input| input.id),
     );
     material_ports.sort_unstable();

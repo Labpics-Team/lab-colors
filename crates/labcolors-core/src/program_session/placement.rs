@@ -373,7 +373,7 @@ impl CoreProgramDraftV1 {
             && program
                 .opacities
                 .iter()
-                .any(|input| matches!(input.source, MaterialSourceV1::Selected(_)))
+                .any(|input| matches!(input.source, OpacitySourceV1::Selected(_)))
         {
             // At identical sampled coordinates, only layers emitted by the
             // same authored occurrence share their raster uncertainty.

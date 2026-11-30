@@ -4,7 +4,7 @@ use crate::Srgb8;
 use crate::color_intent::ColorIdentityDomainV1;
 pub use crate::color_intent::IdentityOptionsV1 as AuthoredColorIdentity;
 use crate::composition::AdmittedOpacityV1;
-use crate::program_session::MaterialAlternativesV1;
+use crate::program_session::OpacityAlternativesV1;
 use crate::wcag22::Wcag22CriterionV1;
 use std::collections::{HashMap, HashSet};
 
@@ -143,7 +143,7 @@ pub struct AuthoredColorGraph {
 #[derive(Debug)]
 pub struct AuthoredOpacityChoice {
     preferred: AdmittedOpacityV1,
-    pub(crate) alternatives: MaterialAlternativesV1,
+    pub(crate) alternatives: OpacityAlternativesV1,
 }
 
 impl AuthoredOpacityChoice {
@@ -168,7 +168,7 @@ impl AuthoredOpacityChoice {
         }
         Ok(Self {
             preferred,
-            alternatives: MaterialAlternativesV1::Values(values.into()),
+            alternatives: OpacityAlternativesV1::Values(values.into()),
         })
     }
 
@@ -181,7 +181,7 @@ impl AuthoredOpacityChoice {
             .map_err(|_| ProgramRuntimeErrorV1::Compile)?;
         Ok(Self {
             preferred,
-            alternatives: MaterialAlternativesV1::Unorm8 { from, through },
+            alternatives: OpacityAlternativesV1::Unorm8 { from, through },
         })
     }
 

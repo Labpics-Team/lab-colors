@@ -1538,7 +1538,7 @@ impl DraftV1 {
         &mut self,
         id: OpacityInputIdV1,
         reference: f64,
-        alternatives: crate::program_session::MaterialAlternativesV1,
+        alternatives: crate::program_session::OpacityAlternativesV1,
     ) {
         self.inner.push_opacity_input(OpacityInput::selected(
             id.into_core(),

@@ -1,7 +1,7 @@
 use super::tests::{compile_assignment, program, target, update};
 use super::*;
 
-fn material_program(alternatives: MaterialAlternativesV1) -> Program<Wcag22Srgb8V1> {
+fn material_program(alternatives: OpacityAlternativesV1) -> Program<Wcag22Srgb8V1> {
     let mut p = program(
         target(10, 0, 0, 0, 0),
         Wcag22CriterionV1::Sc143TextDefault,
@@ -20,8 +20,8 @@ fn material_program(alternatives: MaterialAlternativesV1) -> Program<Wcag22Srgb8
     p
 }
 
-fn literal(values: &[f64]) -> MaterialAlternativesV1 {
-    MaterialAlternativesV1::Values(
+fn literal(values: &[f64]) -> OpacityAlternativesV1 {
+    OpacityAlternativesV1::Values(
         values
             .iter()
             .copied()
@@ -58,7 +58,7 @@ fn declared_order_selects_and_restores_one_complete_material() {
 
 #[test]
 fn equivalent_finite_material_orders_have_one_identity() {
-    let steps = MaterialAlternativesV1::Unorm8 {
+    let steps = OpacityAlternativesV1::Unorm8 {
         from: 128,
         through: 126,
     };
