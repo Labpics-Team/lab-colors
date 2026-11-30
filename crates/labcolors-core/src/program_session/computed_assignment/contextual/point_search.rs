@@ -64,7 +64,7 @@ pub(super) fn measured<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 pub(in crate::program_session) fn execution_profile_identity(budget: u64) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.composition-point.v14.transparent-primary.bounded-opaque-backdrop-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
+    const DOMAIN: &[u8] = b"labcolors.composition-point.v15.transparent-primary.independent-neutral-tone-traversal.bounded-opaque-backdrop-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
     execution_identity_with_budget(DOMAIN, budget)
 }
 
@@ -872,7 +872,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                 break;
             };
             // The physical seed and its containing branch still undergo the full
-            // assessment. A feasible bound lets a small tree skip local sweeps.
+            // assessment. A feasible bound lets the physical tree skip local sweeps.
             if tree_order.is_some() && state.incumbent.has_value() {
                 continue;
             }

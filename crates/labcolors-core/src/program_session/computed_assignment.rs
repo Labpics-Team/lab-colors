@@ -604,6 +604,33 @@ impl CompiledComputedTargetV1 {
         self.effective_anchor
     }
 
+    fn admits_displacement(&self, visible_lab: [f64; 3]) -> bool {
+        let limit = f64::from_bits(self.declaration.max_delta_bits);
+        squared_distance(visible_lab, self.anchor_lab) <= limit * limit
+    }
+
+    fn admits_full_gray_axis(&self) -> bool {
+        if !self.opaque
+            || self.search_domain()
+                != (AssignmentDomainV1::Gray {
+                    lower: 0,
+                    upper: 255,
+                })
+        {
+            return false;
+        }
+        let intent = self.effective_intent();
+        // Through an opaque paint every source gray is its own visible point.
+        // A raw Gray domain alone does not account for identity or maxChange.
+        (0..=u8::MAX).all(|gray| {
+            let rgb = Srgb8::new([gray; 3]);
+            intent
+                .as_ref()
+                .is_none_or(|intent| intent.identity.contains(rgb))
+                && self.admits_displacement(lab(rgb))
+        })
+    }
+
     fn shared_chromatic_family(&self) -> Option<ColorIdentityDomainV1> {
         if matches!(&self.shared_paint, SharedPaintExposureV1::Observed(slots) if slots.is_empty())
         {

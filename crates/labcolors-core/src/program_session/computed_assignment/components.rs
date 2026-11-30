@@ -762,9 +762,6 @@ fn point_backdrop_order(
     }
 
     let variables = component.point_variable_count();
-    // A wide search can spend its entire budget after the coordinate sweeps.
-    // Changing their start can discard an attainable material profile.
-    // Leaf count only chooses the small tree. Its stack proves completion.
     let leaves = (0..variables).try_fold(1_u64, |product, ordinal| {
         let local = component.point_variable(ordinal);
         product.checked_mul(
@@ -774,7 +771,17 @@ fn point_backdrop_order(
         )
     });
     if leaves.is_none_or(|leaves| leaves > selection.budget) {
-        return Ok(None);
+        // Once the parent is fixed, every tone on the full gray axis has an
+        // admissible neighbor. Restricted sources or coupled conditions can
+        // need a coordinated move away from that hint: keep their sweep starts.
+        if !component.point_constraints().is_empty()
+            || !component.targets.iter().all(|&index| {
+                let target = &selection.targets[index];
+                target.backdrop_curve().is_some() && target.admits_full_gray_axis()
+            })
+        {
+            return Ok(None);
+        }
     }
     let mut locals = Vec::new();
     locals
