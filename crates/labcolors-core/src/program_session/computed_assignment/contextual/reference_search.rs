@@ -295,6 +295,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         order: Option<&'a identity::ObservedComponentOrder>,
         prepared: Option<&'p mut PreparedPointSelectionV1<'program, 'scratch, E>>,
     ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        let budget = selection.budget.min(observation.work_limit);
         let component = observation.component;
         let scenarios = observation.scenarios;
         let context = ContextV1::for_observation::<E>(selection, observation, order)?;
@@ -339,7 +340,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 examined: 0,
                 open_regions: 0,
             },
-            budget: selection.budget,
+            budget,
             appearance: buffer(cells, AppearancePointV1::default()).map_err(allocation)?,
             legacy_scores: buffer(count, 0.0).map_err(allocation)?,
             scratch_capacities: buffer(count, None).map_err(allocation)?,

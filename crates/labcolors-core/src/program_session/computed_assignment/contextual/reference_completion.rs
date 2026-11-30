@@ -438,6 +438,16 @@ pub(in crate::program_session) type PreparedPointSelectionV1<'p, 's, E> =
     PreparedObservationV1<'p, 's, E, false>;
 type PreparedReferenceCompletionV1<'p, 's, E> = PreparedObservationV1<'p, 's, E, true>;
 
+impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
+    pub(in crate::program_session::computed_assignment) fn bind_choice(
+        &mut self,
+        component: &ComputedComponentV1,
+        rank: usize,
+    ) -> Result<(), BindingError> {
+        component.bind_choice(&mut self.scratch.bindings, rank)
+    }
+}
+
 /// The caller passes the admitted incoming observation, before Session commit.
 /// This function never reads a Session head or derives a reference from a frame.
 pub(in crate::program_session) fn prepare<

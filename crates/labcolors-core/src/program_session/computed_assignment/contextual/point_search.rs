@@ -716,6 +716,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
     prepared: &mut PreparedPointSelectionV1<'_, '_, E>,
     buffers: &mut BuffersV1,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let budget = selection.budget.min(observation.work_limit);
     let component = observation.component;
     let scenarios = observation.scenarios;
     let context = ContextV1::for_observation::<E>(selection, observation, None)?;
@@ -773,7 +774,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             examined: 0,
             open_regions: 0,
         },
-        budget: selection.budget,
+        budget,
         incumbent: FeasibleIncumbentV1::default(),
         initial_precision: initial_precision(),
     };
@@ -832,7 +833,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                 );
             }
         }
-        let seed_limit = (selection.budget / COORDINATE_BUDGET_DIVISOR).max(state.evidence.visited);
+        let seed_limit = (budget / COORDINATE_BUDGET_DIVISOR).max(state.evidence.visited);
         if !state.incumbent.has_value()
             && state.evidence.visited < seed_limit
             && context.propose_sources_in_authored_ranges(&mut state.buffers.values)
@@ -981,8 +982,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         } else {
             0
         };
-        let tree_limit =
-            selection.budget - polish_work.min(selection.budget / COORDINATE_BUDGET_DIVISOR);
+        let tree_limit = budget - polish_work.min(budget / COORDINATE_BUDGET_DIVISOR);
         let constraints = region_constraints(epoch, context.constraint_indices)
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
         let mut bounds = BoundsV1 {
@@ -1134,7 +1134,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         }
         if complete {
             state.evidence.completion = CompletionV1::Complete;
-        } else if tree_limit < selection.budget {
+        } else if tree_limit < budget {
             if segment_polish {
                 state.polish_toward_authored(runtime, epoch, scenarios, arena)?;
             }

@@ -372,11 +372,50 @@ impl DeclaredJointSelectionV1 {
 }
 
 /// One immutable straight-alpha binding owned by a [`Program`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OpacityInput {
     id: OpacityInputId,
     value: f64,
-    pub(crate) observed: bool,
+    pub(crate) source: MaterialSourceV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MaterialSourceV1 {
+    Fixed,
+    Observed,
+    /// The authored opacity comes first. Every fallback is a distinct, exact physical value.
+    Selected(MaterialAlternativesV1),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MaterialAlternativesV1 {
+    Values(std::sync::Arc<[crate::composition::AdmittedOpacityV1]>),
+    Unorm8 { from: u8, through: u8 },
+}
+
+impl MaterialAlternativesV1 {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Values(values) => values.len(),
+            Self::Unorm8 { from, through } => usize::from(from.abs_diff(*through)),
+        }
+    }
+
+    pub(crate) fn at(&self, fallback: usize) -> crate::composition::AdmittedOpacityV1 {
+        match self {
+            Self::Values(values) => values[fallback],
+            Self::Unorm8 { from, through } => {
+                let step = u8::try_from(fallback + 1).expect("rank inside UNORM8 domain");
+                let byte = if from < through {
+                    from + step
+                } else {
+                    from - step
+                };
+                crate::composition::AdmittedOpacityV1::new(f64::from(byte) / 255.0)
+                    .expect("the UNORM8 grid is inside the admitted unit interval")
+            }
+        }
+    }
 }
 
 impl OpacityInput {
@@ -384,7 +423,7 @@ impl OpacityInput {
         Self {
             id,
             value,
-            observed: false,
+            source: MaterialSourceV1::Fixed,
         }
     }
 
@@ -392,16 +431,28 @@ impl OpacityInput {
         Self {
             id,
             value: reference,
-            observed: true,
+            source: MaterialSourceV1::Observed,
         }
     }
 
-    pub const fn id(self) -> OpacityInputId {
+    pub const fn id(&self) -> OpacityInputId {
         self.id
     }
 
-    pub const fn value(self) -> f64 {
+    pub const fn value(&self) -> f64 {
         self.value
+    }
+
+    pub(crate) fn selected(
+        id: OpacityInputId,
+        reference: f64,
+        alternatives: MaterialAlternativesV1,
+    ) -> Self {
+        Self {
+            id,
+            value: reference,
+            source: MaterialSourceV1::Selected(alternatives),
+        }
     }
 }
 
@@ -1250,6 +1301,7 @@ where
     reference_inputs: Option<Vec<(SurfaceInputPortId, Srgb8)>>,
     /// For a renderer projection, each backdrop still belongs to one authored surface.
     authored_surfaces: Vec<SurfaceId>,
+    projected_origins: Vec<(OccurrenceId, OccurrenceId)>,
     placed_coincidences: Vec<(ConstraintId, usize)>,
     #[cfg(test)]
     computed_budget: Option<u64>,
@@ -1293,6 +1345,7 @@ where
             assignment: None,
             reference_inputs: None,
             authored_surfaces: Vec::new(),
+            projected_origins: Vec::new(),
             placed_coincidences: Vec::new(),
             #[cfg(test)]
             computed_budget: None,
@@ -2376,6 +2429,7 @@ where
     graph: CompiledAppearanceGraph,
     binding_template: AdmittedAppearanceBindings,
     material_ports: Box<[OpacityInputId]>,
+    projected_origins: Box<[(OccurrenceId, OccurrenceId)]>,
     // Retain authored canonical inputs for lazy private continuous preparation.
     // The established ordered path still evaluates only its byte reference.
     reference_inputs: Option<Box<[(SurfaceInputPortId, Srgb8)]>>,
@@ -2399,6 +2453,12 @@ where
 }
 
 impl<E: ProgramConstraintEvaluatorSetV1> ProgramEpochV1<E> {
+    fn original_emission(&self, origin: OccurrenceId) -> OccurrenceId {
+        self.projected_origins
+            .binary_search_by_key(&origin, |entry| entry.0)
+            .map_or(origin, |index| self.projected_origins[index].1)
+    }
+
     fn bind_materials(
         &self,
         bindings: &mut AdmittedAppearanceBindings,
@@ -2410,6 +2470,9 @@ impl<E: ProgramConstraintEvaluatorSetV1> ProgramEpochV1<E> {
             .unwrap_or_default();
         if self.material_ports.len() != values.len() {
             return Err(BindingError::IncompatibleAdmittedBindings);
+        }
+        if let CompiledTargetSelectionV1::Computed(selection) = &self.target_selection {
+            selection.bind_preferred_materials(bindings)?;
         }
         for (&port, &alpha) in self.material_ports.iter().zip(values) {
             bindings.set_opacity(port, alpha)?;
@@ -5790,6 +5853,12 @@ where
                                 if constraint
                                     .same_pixel_input
                                     .is_some_and(|slot| values[slot].srgb8() == Srgb8::new([1; 3]))
+                                    && (epoch.projected_origins.is_empty()
+                                        || epoch
+                                            .original_emission(reference_pixel.emission_origin())
+                                            == epoch.original_emission(
+                                                candidate_pixel.emission_origin(),
+                                            ))
                                 {
                                     [0; 2]
                                 } else {
@@ -6177,7 +6246,7 @@ where
             program
                 .opacities
                 .iter()
-                .filter(|input| input.observed)
+                .filter(|input| input.source == MaterialSourceV1::Observed)
                 .count(),
         )
         .map_err(|_| ProgramCompileError::ResourceExhausted)?;
@@ -6185,7 +6254,7 @@ where
         program
             .opacities
             .iter()
-            .filter(|input| input.observed)
+            .filter(|input| input.source == MaterialSourceV1::Observed)
             .map(|input| input.id),
     );
     material_ports.sort_unstable();
@@ -6287,6 +6356,7 @@ where
         graph,
         binding_template,
         material_ports: material_ports.into_boxed_slice(),
+        projected_origins: program.projected_origins.into_boxed_slice(),
         reference_inputs: program.reference_inputs.map(Vec::into_boxed_slice),
         observation_group: CompiledObservationGroupV1 {
             id: program.observation_group.id,
@@ -6433,6 +6503,7 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
+    program.opacities.sort_unstable_by_key(|input| input.id);
     program.sources.sort_unstable_by_key(|source| source.id);
     if let Some(source) = program
         .sources

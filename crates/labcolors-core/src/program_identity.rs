@@ -314,6 +314,8 @@ declare_edge_roles_v1! {
     TargetAppearance = 39,
     ComputedRelationMember = 40,
     ComputedRelationOccurrence = 41,
+    ProjectedEmissionOrigin = 42,
+    CoincidentSample = 43,
 }
 
 type CanonicalGraphV1 = crate::colored_graph::ColoredGraph<VertexColorV1>;
@@ -568,13 +570,25 @@ fn candidate_color(candidate: TargetCandidateV1) -> Result<VertexColorV1, Progra
     Ok(color)
 }
 
-fn opacity_color(input: OpacityInput) -> Result<VertexColorV1, ProgramCompileError> {
+fn opacity_color(input: &OpacityInput) -> Result<VertexColorV1, ProgramCompileError> {
     let admitted = crate::composition::AdmittedOpacityV1::new(input.value())
         .map_err(|_| ProgramCompileError::InternalInvariant)?;
     let mut color = VertexColorV1::new(vertex_tag::OPACITY);
-    color.push_u64(admitted.bits())?;
-    if input.observed {
-        color.push_u8(1)?;
+    match &input.source {
+        crate::program_session::MaterialSourceV1::Fixed => color.push_u64(admitted.bits())?,
+        crate::program_session::MaterialSourceV1::Observed => {
+            color.push_u64(admitted.bits())?;
+            color.push_u8(1)?;
+        }
+        crate::program_session::MaterialSourceV1::Selected(alternatives) => {
+            color.push_u8(2)?;
+            let mut hash = crate::sha256::Hasher::new();
+            hash.update(&admitted.bits().to_be_bytes());
+            for rank in 0..alternatives.len() {
+                hash.update(&alternatives.at(rank).bits().to_be_bytes());
+            }
+            color.push_bytes(hash.finalize().as_bytes())?;
+        }
     }
     Ok(color)
 }
@@ -1319,7 +1333,7 @@ where
         families.insert(family.id(), graph.add_member(family_color(family)?)?)?;
     }
     for opacity in &program.opacities {
-        opacities.insert(opacity.id(), graph.add_member(opacity_color(*opacity)?)?)?;
+        opacities.insert(opacity.id(), graph.add_member(opacity_color(opacity)?)?)?;
     }
     for paint in &program.paints {
         let (id, tag) = match paint {
@@ -1550,6 +1564,15 @@ where
             EdgeRoleV1::OccurrenceBackdropSurface,
         )?;
     }
+    for &(placed, authored) in &program.projected_origins {
+        if placed != authored {
+            graph.add_edge(
+                occurrences.get(placed)?,
+                occurrences.get(authored)?,
+                EdgeRoleV1::ProjectedEmissionOrigin,
+            )?;
+        }
+    }
     for root in &program.presentation_roots {
         graph.add_edge(
             presentation_roots.get(root.id())?,
@@ -1583,6 +1606,19 @@ where
             .iter()
             .any(|item| item.preference == CanonicalPreferenceV1::JointReferencePeers)
     });
+    let coincidence = |graph: &mut GraphBuilderV1, id, vertex| -> Result<(), ProgramCompileError> {
+        if !program.projected_origins.is_empty() {
+            if let Some(&(_, slot)) = program
+                .placed_coincidences
+                .iter()
+                .find(|(constraint, _)| *constraint == id)
+            {
+                let port = program.observation_group.surface_input_ports[slot];
+                graph.add_edge(vertex, ports.get(port)?, EdgeRoleV1::CoincidentSample)?;
+            }
+        }
+        Ok(())
+    };
     let mut hard = Vec::new();
     if peers {
         hard.try_reserve_exact(program.constraints.hard.len())
@@ -1595,18 +1631,20 @@ where
             vertex_tag::CONSTRAINT_HARD,
             constraint.body(),
         )?;
+        coincidence(&mut graph, constraint.id(), vertex)?;
         if peers {
             hard.push((constraint.id(), vertex));
         }
     }
     ordering::sort_by_key(&mut hard, |entry| entry.0);
     for constraint in &program.constraints.report_only {
-        add_constraint_graph_binding(
+        let vertex = add_constraint_graph_binding(
             &mut graph,
             &constraint_context,
             vertex_tag::CONSTRAINT_REPORT_ONLY,
             constraint.body(),
         )?;
+        coincidence(&mut graph, constraint.id(), vertex)?;
     }
     for output in &program.outputs {
         let vertex = graph.add_member(VertexColorV1::new(vertex_tag::OUTPUT))?;

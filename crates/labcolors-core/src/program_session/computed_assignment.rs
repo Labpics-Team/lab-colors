@@ -480,14 +480,14 @@ struct PaintExposureComparisonV1 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExposureOpacityV1 {
     Fixed(AdmittedOpacityV1),
-    Bound(CompiledPaintSlotV1),
+    Bound(CompiledPaintSlotV1, OccurrenceId),
 }
 
 impl ExposureOpacityV1 {
     fn read(self, paints: &PreparedAppearancePaints<'_, '_, '_>) -> Option<AdmittedOpacityV1> {
         match self {
             Self::Fixed(value) => Some(value),
-            Self::Bound(slot) => paints.paint_opacity(slot),
+            Self::Bound(slot, _) => paints.paint_opacity(slot),
         }
     }
 }
@@ -697,6 +697,38 @@ impl CompiledComputedTargetV1 {
 }
 
 impl ComputedSelectionV1 {
+    pub(super) fn bind_minimum_materials(
+        &self,
+        bindings: &mut AdmittedAppearanceBindings,
+    ) -> Result<(), BindingError> {
+        for &index in &self.material_components {
+            for input in self.components[index].choices.iter() {
+                let MaterialSourceV1::Selected(alternatives) = &input.source else {
+                    unreachable!("compiled material")
+                };
+                let minimum = (0..=alternatives.len())
+                    .map(|rank| ComputedComponentV1::opacity_at(input, rank))
+                    .min_by_key(|alpha| alpha.bits())
+                    .expect("nonempty authored domain");
+                bindings.set_opacity(input.id, minimum)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_material_choices(&self) -> bool {
+        !self.material_components.is_empty()
+    }
+
+    pub(super) fn bind_preferred_materials(
+        &self,
+        bindings: &mut AdmittedAppearanceBindings,
+    ) -> Result<(), BindingError> {
+        for &index in &self.material_components {
+            self.components[index].bind_choice(bindings, 0)?;
+        }
+        Ok(())
+    }
     /// Constraint factors retain compiled constraint order in both phases.
     /// Objectives occupy the tail of the hard-factor array.
     pub(super) fn constraint_inputs(&self, constraint: usize) -> Option<&[usize]> {
@@ -784,10 +816,9 @@ impl ComputedSelectionV1 {
                     .targets
                     .sort_unstable_by_key(|&target| target_ranks[target]);
             }
-            let &first = group
-                .targets
-                .first()
-                .ok_or(ProgramCompileError::InternalInvariant)?;
+            let Some(&first) = group.targets.first() else {
+                continue;
+            };
             old_to_new[first] = group
                 .targets
                 .iter()
@@ -797,7 +828,7 @@ impl ComputedSelectionV1 {
         }
         partition
             .groups
-            .sort_unstable_by_key(|group| old_to_new[group.targets[0]]);
+            .sort_by_key(|group| group.targets.first().map_or(usize::MAX, |&i| old_to_new[i]));
         for (next, index) in partition
             .groups
             .iter_mut()
@@ -946,6 +977,7 @@ pub(super) struct ComputedSelectionV1 {
     components: Box<[ComputedComponentV1]>,
     factors: Box<[ComputedFactorV1]>,
     report_only_factors: Box<[ComputedFactorV1]>,
+    material_components: Box<[usize]>,
     material_layers: Box<[components::MaterialLayerV1]>,
     fixed_constraints: Box<[usize]>,
     budget: u64,
@@ -1011,6 +1043,7 @@ impl ComputedSelectionV1 {
 /// Ascending indices into the compiled target schedule: authored preference
 /// for ordered selection, canonical execution order for Point composition.
 struct ComputedComponentV1 {
+    choices: Arc<[OpacityInput]>,
     targets: Box<[usize]>,
     constraints: Box<[usize]>,
     inputs: Box<[usize]>,
@@ -1040,6 +1073,30 @@ struct PointEquivalenceV1 {
 }
 
 impl ComputedComponentV1 {
+    fn opacity_at(input: &OpacityInput, rank: usize) -> AdmittedOpacityV1 {
+        match (&input.source, rank) {
+            (_, 0) => AdmittedOpacityV1::new(input.value()).expect("admitted material reference"),
+            (MaterialSourceV1::Selected(alternatives), _) => alternatives.at(rank - 1),
+            _ => unreachable!("compiled selectable material"),
+        }
+    }
+
+    fn bind_choice(
+        &self,
+        bindings: &mut AdmittedAppearanceBindings,
+        rank: usize,
+    ) -> Result<(), BindingError> {
+        for input in self.choices.iter() {
+            bindings.set_opacity(input.id, Self::opacity_at(input, rank))?;
+        }
+        Ok(())
+    }
+
+    fn matches_choice(&self, bindings: &AdmittedAppearanceBindings, rank: usize) -> bool {
+        self.choices.iter().all(|input| {
+            bindings.opacity_bits(input.id) == Some(Self::opacity_at(input, rank).bits())
+        })
+    }
     fn point_representative(&self, local: usize) -> usize {
         self.point_equivalence
             .as_ref()
@@ -1301,6 +1358,7 @@ pub(super) fn compile_selection(
         components: Box::new([]),
         factors: Box::new([]),
         report_only_factors: Box::new([]),
+        material_components: Box::new([]),
         material_layers: Box::new([]),
         fixed_constraints: Box::new([]),
         budget,
@@ -1808,6 +1866,7 @@ fn select_component<Evaluation>(
     runtime: &mut ProgramEvaluationRuntimeV1<'_>,
     epoch: &ProgramEpochV1<Evaluation>,
     scenario_set: NonEmptyScenarioSetV1<'_>,
+    budget: u64,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<Evaluation>>>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -1827,7 +1886,7 @@ where
         examined: 0,
         open_regions: 0,
     };
-    if selection.budget == 0 {
+    if budget == 0 {
         return Ok(SearchResultV1 {
             reference_selections: None,
             evidence,
@@ -1894,7 +1953,7 @@ where
     let Some(root) = region_node(
         0,
         targets[0].declaration.domain,
-        selection.budget,
+        budget,
         targets[0].anchor_lab,
         &mut evidence,
     ) else {
@@ -1930,26 +1989,17 @@ where
             }
             if volume > 64 {
                 let (left, right) = node.domain.split();
-                let Some(left) = region_node(
-                    depth,
-                    left,
-                    selection.budget,
-                    target.anchor_lab,
-                    &mut evidence,
-                ) else {
+                let Some(left) = region_node(depth, left, budget, target.anchor_lab, &mut evidence)
+                else {
                     return Ok(SearchResultV1 {
                         reference_selections: None,
                         evidence,
                         values: has_best.then_some(best_values),
                     });
                 };
-                let Some(right) = region_node(
-                    depth,
-                    right,
-                    selection.budget,
-                    target.anchor_lab,
-                    &mut evidence,
-                ) else {
+                let Some(right) =
+                    region_node(depth, right, budget, target.anchor_lab, &mut evidence)
+                else {
                     return Ok(SearchResultV1 {
                         reference_selections: None,
                         evidence,
@@ -1973,7 +2023,7 @@ where
             stack.push(node);
             continue;
         }
-        if evidence.visited == selection.budget {
+        if evidence.visited == budget {
             return Ok(SearchResultV1 {
                 reference_selections: None,
                 evidence,
@@ -2009,7 +2059,7 @@ where
             let Some(next) = region_node(
                 depth + 1,
                 targets[depth + 1].declaration.domain,
-                selection.budget,
+                budget,
                 targets[depth + 1].anchor_lab,
                 &mut evidence,
             ) else {
@@ -2317,6 +2367,11 @@ where
     arena.storage_mut().clear();
     match selected.values {
         Some(values) => {
+            for (component, solved) in selection.components.iter().zip(components.iter()) {
+                component
+                    .bind_choice(runtime.bindings, solved.rank)
+                    .map_err(map_program_execution_binding_error)?;
+            }
             apply::<Evaluation>(selection, &mut runtime, &values)?;
             if selection
                 .targets
@@ -2338,6 +2393,11 @@ where
             let previous_rows = reusable
                 .filter(|accepted| {
                     accepted.values.as_ref() == values.as_slice()
+                        && accepted
+                            .components
+                            .iter()
+                            .zip(components.iter())
+                            .all(|(a, b)| a.rank == b.rank)
                         && observation
                             .added_pixel_cases_since(&accepted.observation)
                             .is_some()
@@ -2372,6 +2432,13 @@ where
             // же compiled slots, которые потребляла реальная композиция.
             if selected_identity != identity
                 || selection
+                    .components
+                    .iter()
+                    .zip(components.iter())
+                    .any(|(component, solved)| {
+                        !component.matches_choice(runtime.bindings, solved.rank)
+                    })
+                || selection
                     .targets
                     .iter()
                     .zip(values.iter())
@@ -2400,6 +2467,9 @@ where
             ))
         }
         None => {
+            selection
+                .bind_preferred_materials(runtime.bindings)
+                .map_err(map_program_execution_binding_error)?;
             let diagnostics = witness::capture(
                 selection,
                 &mut runtime,
@@ -2446,6 +2516,9 @@ mod color_tests;
 
 #[cfg(test)]
 mod color_context_oracle;
+
+#[cfg(test)]
+mod material_choice_tests;
 
 #[cfg(test)]
 mod reuse_tests;

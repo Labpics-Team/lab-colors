@@ -145,6 +145,7 @@ pub(super) struct LocalObservationV1<'a, 's> {
     component: &'a ComputedComponentV1,
     scenarios: NonEmptyScenarioSetV1<'s>,
     pub(super) shared_paints: &'s [bool],
+    pub(super) work_limit: u64,
     cases: LocalCasesV1,
 }
 
@@ -157,6 +158,7 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
             component,
             scenarios,
             shared_paints: &[],
+            work_limit: u64::MAX,
             cases: local_cases::<E>(&component.inputs, scenarios)?,
         })
     }
@@ -403,6 +405,7 @@ impl<'a> ContextV1<'a> {
             scenarios,
             mut cases,
             shared_paints,
+            ..
         } = observation;
         if let Some(order) = order {
             if cases.order.len() > 1 && order.inputs.as_slice() != component.inputs.as_ref() {
@@ -1332,6 +1335,8 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
     arena: &mut ProgramEvaluationArenaV1<E>,
     allow_conditional: bool,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let budget = selection.budget.min(observation.work_limit);
+    let allow_conditional = allow_conditional && observation.component.choices.is_empty();
     let component = observation.component;
     let scenarios = observation.scenarios;
     let targets = ComputedTargetsV1::new(selection, Some(component));
@@ -1351,7 +1356,7 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
         examined: 0,
         open_regions: 0,
     };
-    if selection.budget == 0 {
+    if budget == 0 {
         return Ok(SearchResultV1 {
             reference_selections: None,
             evidence,
@@ -1407,7 +1412,7 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
 
     // Контекстные опоры строятся внутри Core. Изменение parent учитывается
     // физическим графом перед приготовлением source следующего применения.
-    if evidence.visited < selection.budget {
+    if evidence.visited < budget {
         for (index, target) in targets.iter().enumerate() {
             if target.declaration.intent.is_none() {
                 continue;
@@ -1467,7 +1472,7 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
     // parent обменивать одно нарушение на другое до приспособления child.
     // Обратный проход остаётся эвристикой поиска, а не семантикой порядка
     // графа или условием приёмки.
-    let seed_limit = (selection.budget / COORDINATE_BUDGET_DIVISOR).max(evidence.visited);
+    let seed_limit = (budget / COORDINATE_BUDGET_DIVISOR).max(evidence.visited);
     let distinct_origins = preferred_seed
         .iter()
         .zip(targets.iter())
@@ -1667,12 +1672,11 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
     stack
         .try_reserve_exact(stack_limit)
         .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-    let reserve = refinement::reserved_work(&context, selection.budget);
+    let reserve = refinement::reserved_work(&context, budget);
     let may_polish = allow_conditional && count > 1 && conditional_evidence.is_none();
     // Reserve one whole-tuple check only once a feasible result exists. If
     // search never finds one, its entire original budget stays available.
-    let mut work_budget =
-        selection.budget - u64::from(may_polish && has_best && evidence.visited < selection.budget);
+    let mut work_budget = budget - u64::from(may_polish && has_best && evidence.visited < budget);
     let mut search_limit = work_budget - if has_best { reserve } else { 0 };
     let mut complete = true;
     if let Some(root) = region_node(
@@ -1809,8 +1813,7 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
                     == Ordering::Less)
         {
             has_best = true;
-            work_budget =
-                selection.budget - u64::from(may_polish && evidence.visited < selection.budget);
+            work_budget = budget - u64::from(may_polish && evidence.visited < budget);
             search_limit = work_budget - reserve;
             best_scores.copy_from_slice(&scores);
             best_values.copy_from_slice(&values);
@@ -1843,7 +1846,7 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
     }
     // If the first feasible point consumes the very last visit, keep it.
     // No conditional move may evade its accounted whole-tuple recheck.
-    if !complete && has_best && may_polish && evidence.visited < selection.budget {
+    if !complete && has_best && may_polish && evidence.visited < budget {
         conditional_evidence = conditional::attempt(
             selection,
             component,

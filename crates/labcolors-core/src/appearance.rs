@@ -1693,6 +1693,10 @@ pub(crate) struct ResolvedOccurrence {
 }
 
 impl ResolvedOccurrence {
+    pub(crate) const fn emission_origin(&self) -> OccurrenceId {
+        self.emission_origin
+    }
+
     pub(crate) fn same_emission(&self, other: &Self) -> bool {
         self.emission_origin == other.emission_origin
     }

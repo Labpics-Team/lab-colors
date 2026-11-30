@@ -1534,6 +1534,19 @@ impl DraftV1 {
             .push_opacity_input(OpacityInput::observed(id.into_core(), reference));
     }
 
+    pub(crate) fn push_selected_opacity(
+        &mut self,
+        id: OpacityInputIdV1,
+        reference: f64,
+        alternatives: crate::program_session::MaterialAlternativesV1,
+    ) {
+        self.inner.push_opacity_input(OpacityInput::selected(
+            id.into_core(),
+            reference,
+            alternatives,
+        ));
+    }
+
     pub(crate) fn push_opacity_input(&mut self, id: OpacityInputIdV1, value: f64) -> &mut Self {
         self.inner
             .push_opacity_input(OpacityInput::new(id.into_core(), value));
