@@ -714,7 +714,8 @@ fn oklab_memoization_preserves_interval_outputs_without_equality_evidence()
             transforms
                 .evaluate_screened(rgb)?
                 .map(CertifiedScalarV1::bounds),
-            screening::oklab(rgb)?.map(CertifiedScalarV1::bounds),
+            screening::oklab(rgb, &mut screening::DecodeCache::new().unwrap())?
+                .map(CertifiedScalarV1::bounds),
         );
     }
     assert!(

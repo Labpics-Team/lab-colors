@@ -108,6 +108,7 @@ struct TransformEntry {
 /// One bounded workspace for the entire Point session, independent of role
 /// and observation count. A matching refined result also serves screening.
 pub(crate) struct PointTransformCache {
+    screened_decodes: screening::DecodeCache,
     entries: Vec<Option<TransformEntry>>,
     labs: Vec<Option<OklabCacheEntryV1>>,
 }
@@ -120,7 +121,11 @@ impl PointTransformCache {
         let mut labs = Vec::new();
         labs.try_reserve_exact(OKLAB_SLOTS)?;
         labs.resize(OKLAB_SLOTS, None);
-        Ok(Self { entries, labs })
+        Ok(Self {
+            entries,
+            labs,
+            screened_decodes: screening::DecodeCache::new()?,
+        })
     }
 
     fn cached_scalar(
@@ -190,7 +195,7 @@ impl PointTransformCache {
             return Ok(entry.lab);
         }
         let (lab, precision) = if requested == OklabPrecisionV1::Screened {
-            match screening::oklab(rgb) {
+            match screening::oklab(rgb, &mut self.screened_decodes) {
                 Ok(lab) => (lab, OklabPrecisionV1::Screened),
                 Err(_) => (self.oklab(rgb)?, OklabPrecisionV1::Refined),
             }
@@ -203,6 +208,13 @@ impl PointTransformCache {
             precision,
         });
         Ok(lab)
+    }
+    pub(crate) fn region_loss_witness(
+        &mut self,
+        rgb: CertifiedRgbV1,
+        preferred: [CertifiedScalarV1; 3],
+    ) -> Result<CertifiedScalarV1, NumericUncertaintyV1> {
+        screening::region_loss_witness(rgb, preferred, &mut self.screened_decodes)
     }
 }
 
@@ -603,13 +615,6 @@ fn root_point(target: Quad, degree: u32) -> Result<CertifiedScalarV1, NumericUnc
 }
 
 impl CertifiedRgbV1 {
-    pub(crate) fn region_loss_witness(
-        self,
-        preferred: [CertifiedScalarV1; 3],
-    ) -> Result<CertifiedScalarV1, NumericUncertaintyV1> {
-        screening::region_loss_witness(self, preferred)
-    }
-
     /// Exact equality of the encoded real colors, never equality of rounded
     /// output cells or matching non-singleton enclosures.
     pub(crate) fn proves_equal(self, rhs: Self) -> bool {

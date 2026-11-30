@@ -947,9 +947,10 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                     CertifiedRgbV1::from_encoded_bounds(lo, hi)?
                 };
                 let loss = match measurement {
-                    PointMeasurementV1::RegionWitness => {
-                        visible_rgb.region_loss_witness(preferred)?
-                    }
+                    PointMeasurementV1::RegionWitness => self
+                        .scratch
+                        .point_transforms
+                        .region_loss_witness(visible_rgb, preferred)?,
                     PointMeasurementV1::Profile(precision) => {
                         let visible =
                             precision.oklab(&mut self.scratch.point_transforms, visible_rgb)?;

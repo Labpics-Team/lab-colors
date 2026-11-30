@@ -86,6 +86,34 @@ fn screened_basic_operations_enclose_refined_arithmetic() -> Result<(), NumericU
 }
 
 #[test]
+fn directed_root_checks_match_both_sides_of_interval_powers() -> Result<(), NumericUncertaintyV1> {
+    for value in [
+        f64::from_bits(1),
+        1e-99,
+        1e-32,
+        0.04045,
+        0.3,
+        0.999,
+        1.0,
+        42.5,
+        1e60,
+    ] {
+        for degree in [3, 5] {
+            let interval = ScreenedScalarV1::exact(value)?.pow(degree)?;
+            assert_eq!(
+                positive_root_power_bound(value, degree, next_up),
+                interval.hi
+            );
+            assert_eq!(
+                positive_root_power_bound(value, degree, |x| next_down(x).max(0.0)),
+                interval.lo
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn root_brackets_are_verified_independently_of_seed_accuracy() -> Result<(), NumericUncertaintyV1> {
     for degree in [3, 5] {
         for target in [1.0e-120_f64, 0.0001, 0.01, 0.2, 0.9, 2.0, 1.0e100] {
@@ -145,8 +173,9 @@ fn screened_color_bounds_cover_points_composites_and_crossing_regions()
     ] {
         cases.push(CertifiedRgbV1::from_encoded_bounds(lo, hi)?);
     }
+    let mut cache = DecodeCache::new().unwrap();
     for rgb in cases {
-        for (screened, refined) in oklab(rgb)?.into_iter().zip(rgb.oklab()?) {
+        for (screened, refined) in oklab(rgb, &mut cache)?.into_iter().zip(rgb.oklab()?) {
             assert_contains(screened, refined);
         }
     }
@@ -161,9 +190,10 @@ fn screening_does_not_turn_overlap_into_an_order_or_rounding_cell()
         CertifiedRgbV1::from_encoded([45.55648583981751, 80.83558199614441, 185.48517133147033])?,
         CertifiedRgbV1::from_encoded([45.55648583981752, 80.83558199614438, 185.4851713314703])?,
     ];
+    let mut cache = DecodeCache::new().unwrap();
     let coarse = [
-        source_distance_squared(oklab(colors[0])?, anchor)?,
-        source_distance_squared(oklab(colors[1])?, anchor)?,
+        source_distance_squared(oklab(colors[0], &mut cache)?, anchor)?,
+        source_distance_squared(oklab(colors[1], &mut cache)?, anchor)?,
     ];
     assert!(!coarse[0].strictly_below(coarse[1]) && !coarse[1].strictly_below(coarse[0]));
     let refined = [
@@ -172,7 +202,7 @@ fn screening_does_not_turn_overlap_into_an_order_or_rounding_cell()
     ];
     assert!(refined[0].strictly_below(refined[1]) || refined[1].strictly_below(refined[0]));
     assert!(
-        oklab(colors[0])?
+        oklab(colors[0], &mut cache)?
             .iter()
             .all(|value| value.evidence().is_err())
     );
@@ -201,7 +231,7 @@ fn memoization_upgrades_screened_values_and_fallback_uses_original_rgb()
         refined
     );
     let tiny = CertifiedRgbV1::from_encoded([f64::from_bits(1); 3])?;
-    assert!(oklab(tiny).is_err());
+    assert!(oklab(tiny, &mut transforms.screened_decodes).is_err());
     assert_eq!(
         transforms
             .evaluate_screened(tiny)?
@@ -240,14 +270,15 @@ fn region_witness_bounds_the_refined_lower_loss() -> Result<(), NumericUncertain
     // check below, but cannot rule out a region comparison.
     let goal = CertifiedRgbV1::from_encoded(goals[2])?.oklab()?;
     let small = CertifiedScalarV1::exact(1e-30)?;
-    assert!(region_loss_witness(boxes[0], goal)?.strictly_below(small));
+    let mut cache = DecodeCache::new().unwrap();
+    assert!(region_loss_witness(boxes[0], goal, &mut cache)?.strictly_below(small));
     for region in boxes {
         for rgb in [region, region.source_over(alpha, backdrop)?] {
             let lab = rgb.oklab()?;
             for goal in goals {
                 let preferred = CertifiedRgbV1::from_encoded(goal)?.oklab()?;
                 let refined = source_distance_squared(lab, preferred)?;
-                let witness = region_loss_witness(rgb, preferred)?;
+                let witness = region_loss_witness(rgb, preferred, &mut cache)?;
                 assert!(
                     refined.lo <= witness.hi,
                     "refined lower loss exceeds its upper bound"
