@@ -172,3 +172,28 @@ test("an authored reference with a fixed transition still resolves through porta
     assert.equal(frame.materialField.stateCount, 256);
   } finally { program.dispose(); }
 });
+
+test("portable material occurrences remap every backdrop, reused pigment, relation and exported alias", async () => {
+  const c = colors({reference: {s: "#aaaaaa"}});
+  const s = c.surface("s");
+  const first = c.fixed("first", "#ffffff").on(s);
+  const second = c.reapply(first, s);
+  const t = c.fixed("t", "#000000").on(second);
+  const wash = c.reapply(second, s, {opacity: c.opacity("k", 0)});
+  const ink = c.reapply(t, wash);
+  c.separate(second, ink, [0.1, 2]);
+  const outputs = {second, t, ink, alias: ink};
+  const options = {materialField: {kind: "unorm8", coordinate: "phase", opacities: {k: "direct"}}};
+  const artifact = c.encode(outputs, options);
+  assert.equal(artifact.materialConstraintBytes.length, 256);
+  assert.equal(artifact.outputs[2].slot, artifact.outputs[3].slot);
+  const p = await c.compile(outputs, options);
+  try {
+    const frame = p.resolve({s: "#bbbbbb"});
+    assert.equal(frame.state, "ready");
+    assert.deepEqual(frame.values.second.rgb, [255, 255, 255]);
+    assert.deepEqual(frame.values.t.rgb, [0, 0, 0]);
+    assert.deepEqual(frame.values.ink, frame.values.t);
+    assert.equal(frame.values.alias, frame.values.ink);
+  } finally { p.dispose(); }
+});

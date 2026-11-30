@@ -53,18 +53,16 @@ export function expandMaterialField(nodes, relations, entries, {direct, varying,
   // varying use. The first pass remains in original topological order.
   for (let byte = 0; byte <= 255; byte++) {
     for (const node of byte === 0 ? nodes : varying) {
-      if (!varying.has(node)) {
-        const instance = node.source ? {...node, source: current.get(node.source)} : node;
-        current.set(node, instance);
-        expanded.push(instance);
-        continue;
-      }
       const direction = direct.get(node);
-      const instance = {...node, materialByte: byte,
+      const changes = varying.has(node);
+      // Surface inputs keep their identity. Every use edge (also in a
+      // stationary subtree) points into this row's already emitted graph.
+      const instance = node.kind === "input" ? node : {...node,
         against: current.get(node.against),
         source: first.get(node) ?? current.get(node.source),
+        ...(changes ? {materialByte: byte} : {}),
         policy: direction === undefined ? node.policy : {...node.policy, opacity: (direction === "direct" ? byte : 255 - byte) / 255}};
-      if (byte === 0) first.set(node, instance);
+      if (changes && byte === 0) first.set(node, instance);
       current.set(node, instance);
       expanded.push(instance);
     }
