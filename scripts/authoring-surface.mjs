@@ -14,12 +14,15 @@ export function authoringSurface(documents) {
         if (!ts.isMethodDeclaration(method) || !ts.isIdentifier(method.name)) continue;
         if (method.modifiers?.some((modifier) => [ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword].includes(modifier.kind))) continue;
         const key = declaration.name.text + "::" + method.name.text;
-        if (result.has(key)) fail("ambiguous authoring operation: " + key);
-        result.set(key, method.parameters.length);
+        const arities = result.get(key) ?? new Set();
+        const arity = method.parameters.length;
+        if (arities.has(arity)) fail("indistinguishable authoring signatures: " + key + "/" + arity);
+        arities.add(arity);
+        result.set(key, arities);
       }
     }
   }
-  if (result.get("ProgramWireBuilderV1::source") !== 2 || result.get("ProgramWireBuilderV2::selectionRelease") !== 2) {
+  if (!result.get("ProgramWireBuilderV1::source")?.has(2) || !result.get("ProgramWireBuilderV2::selectionRelease")?.has(2)) {
     fail("canonical authoring roots are missing");
   }
   return result;

@@ -305,7 +305,7 @@ mod tests {
         let mut prepared = graph
             .prepare_paints_for_surface_cases(
                 &bindings,
-                [SurfaceInputPortId::new(0)].into_iter(),
+                [SurfaceInputPortId::new(0)],
                 &mut workspace,
             )
             .map_err(map_binding_compile_error)?;
