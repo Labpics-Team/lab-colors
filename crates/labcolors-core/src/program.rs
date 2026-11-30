@@ -2196,6 +2196,13 @@ impl OwnerV1 {
             .ok_or(EvidenceBoundsErrorV1::CardinalityOverflow)
     }
 
+    pub(crate) fn accepts_material_coordinate(
+        &self,
+        varies: impl Fn(crate::appearance::OpacityInputId) -> bool,
+    ) -> bool {
+        self.compiled.accepts_material_coordinate(varies)
+    }
+
     pub(crate) fn accepts_field_coordinates(
         &self,
         coordinate: impl Fn(usize) -> Option<usize>,

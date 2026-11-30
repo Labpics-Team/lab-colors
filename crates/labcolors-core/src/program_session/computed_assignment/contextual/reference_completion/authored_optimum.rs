@@ -65,9 +65,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                     .observation
                     .physical_values(case)
                     .ok_or(Error::<E>::MissingFiniteObservation)?;
-                let view = paints.evaluate_surface_inputs_canonical(|index| {
-                    CertifiedRgbV1::from_encoded(inputs[index].srgb8().bytes().map(f64::from))
-                });
+                let view = paints.evaluate_physical_case(inputs);
                 for (local, &target) in component.targets.iter().enumerate() {
                     let row = local_case * count + local;
                     if whole_domain && storage.authored_minimum_rows[row] {

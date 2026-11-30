@@ -140,8 +140,19 @@ impl MaterialProjectionV1 {
         observed: &[AdmittedOpacityV1],
         layers: &[MaterialLayerV1],
         opacities: &[AdmittedOpacityV1],
+        varies: bool,
     ) -> Result<&[AdmittedOpacityV1], ()> {
         self.values.clear();
+        if varies {
+            // Every reachable layer can become visible at another byte. The
+            // representative alpha at byte zero cannot prove occlusion here.
+            self.values
+                .try_reserve(component.material_inputs.len())
+                .map_err(|_| ())?;
+            self.values
+                .extend(component.material_inputs.iter().map(|&slot| observed[slot]));
+            return Ok(&self.values);
+        }
         let direct = component
             .visible_materials
             .as_ref()

@@ -823,7 +823,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                 runtime.workspace,
             )
             .map_err(map_program_execution_binding_error)?;
-            let evaluation = paints.evaluate_surface_inputs_canonical(|i| inputs[i].srgb8());
+            let evaluation = paints.evaluate_physical_case(inputs);
             for target in context.targets.iter() {
                 constants.push(
                     target.independent_backdrop

@@ -914,9 +914,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                 .observation
                 .physical_values(case)
                 .ok_or(Error::<E>::MissingFiniteObservation)?;
-            let view = paints.evaluate_surface_inputs_canonical(|index| {
-                CertifiedRgbV1::from_encoded(inputs[index].srgb8().bytes().map(f64::from))
-            });
+            let view = paints.evaluate_physical_case(inputs);
             for variable in 0..component.point_variable_count() {
                 let local = component.point_variable(variable);
                 let target = component.targets[local];
@@ -1046,13 +1044,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedReferenceCompletionV1<'_, '_, E
                     let view = usage_indices
                         .iter()
                         .any(|&index| self.scratch.uses[index].slot.is_some())
-                        .then(|| {
-                            paints.evaluate_surface_inputs_canonical(|index| {
-                                CertifiedRgbV1::from_encoded(
-                                    inputs[index].srgb8().bytes().map(f64::from),
-                                )
-                            })
-                        });
+                        .then(|| paints.evaluate_physical_case(inputs));
                     for &usage_index in &usage_indices {
                         let usage = &self.scratch.uses[usage_index];
                         let (visible_lab, backdrop_lab) = if let Some(slot) = usage.slot {

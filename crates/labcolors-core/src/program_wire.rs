@@ -1927,6 +1927,8 @@ pub enum ProgramRuntimeErrorV1 {
     FamilyArtifactsRequired,
     Instantiate,
     Update,
+    /// A scalar output or the program's selection objective cannot represent a varying material.
+    UnsupportedMaterialField,
     /// The compiled graph needs joint geometry for two varying roots.
     FieldCorrelationRequired,
     /// Недостаточно ресурсов для компиляции, создания Session или update.
@@ -2085,6 +2087,21 @@ fn compile_draft(
 }
 
 impl CompiledProgramV1 {
+    /// Whether the graph can expose stable paint outputs and select over this
+    /// coordinate. Supply the varying observed port IDs in canonical order.
+    #[must_use]
+    pub fn supports_byte_material_field(&self, varying_ports: &[u32]) -> bool {
+        let schema = self.owner.material_ports();
+        !varying_ports.is_empty()
+            && varying_ports.windows(2).all(|pair| pair[0] < pair[1])
+            && varying_ports
+                .iter()
+                .all(|port| schema.binary_search_by_key(port, |id| id.value()).is_ok())
+            && self
+                .owner
+                .accepts_material_coordinate(|id| varying_ports.binary_search(&id.value()).is_ok())
+    }
+
     /// Content identity immutable графа.
     #[must_use]
     pub fn content_identity(&self) -> [u8; 32] {
@@ -2121,6 +2138,17 @@ impl CompiledProgramV1 {
             assessment_scratch: ProgramAssessmentReportScratchV1::default(),
         })
     }
+}
+
+pub use crate::observation::ProgramByteOpacityV1;
+
+/// How an observed port is bound for a finite material transition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ProgramMaterialValueV1 {
+    /// A scalar observed opacity in the closed unit interval.
+    Constant(f64),
+    /// A member of the single shared byte coordinate.
+    Byte(ProgramByteOpacityV1),
 }
 
 struct MaterialScenario<'a> {
@@ -2236,6 +2264,60 @@ impl ProgramSessionV1 {
         self.prepare_material_source_for(revision, &observation, opacities, goal)
     }
 
+    /// Prepares one physical coordinate with exactly the 256 normalized byte states.
+    pub fn prepare_byte_material_field(
+        &mut self,
+        revision: u64,
+        observation: ProgramObservationV1<'_>,
+        opacities: &[(u32, ProgramMaterialValueV1)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        use crate::composition::AdmittedOpacityV1;
+        use crate::observation::ObservedOpacitiesV1;
+        let ports = self.owner.material_ports();
+        if observation.scenario_count() != 1 || ports.len() != opacities.len() {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        let mut initial = Vec::new();
+        let mut varying = Vec::new();
+        initial
+            .try_reserve_exact(ports.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        varying
+            .try_reserve_exact(ports.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        for (&port, &(id, value)) in ports.iter().zip(opacities) {
+            if port.value() != id {
+                return Err(ProgramRuntimeErrorV1::Update);
+            }
+            initial.push(match value {
+                ProgramMaterialValueV1::Constant(a) => {
+                    AdmittedOpacityV1::new(a).map_err(|_| ProgramRuntimeErrorV1::Update)?
+                }
+                ProgramMaterialValueV1::Byte(direction) => {
+                    varying.push((port, direction));
+                    direction.value(0)
+                }
+            });
+        }
+        if varying.is_empty() {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        if !self.owner.accepts_material_coordinate(|port| {
+            varying.binary_search_by_key(&port, |entry| entry.0).is_ok()
+        }) {
+            return Err(ProgramRuntimeErrorV1::UnsupportedMaterialField);
+        }
+        let material = MaterialScenario {
+            source: &observation,
+            materials: ObservedOpacitiesV1::Coordinate {
+                initial: initial.into(),
+                ports: varying.into(),
+            },
+        };
+        self.prepare_admitted_source(revision, &material, goal)
+    }
+
     fn admit_materials(
         &self,
         opacities: &[(u32, f64)],
@@ -2315,7 +2397,15 @@ impl ProgramSessionV1 {
                 &self.owner,
                 &mut self.outputs_scratch,
                 &mut self.assessment_scratch,
-                source.scenario_count(),
+                if source
+                    .materials()
+                    .and_then(crate::observation::ObservedOpacitiesV1::byte_ports)
+                    .is_some()
+                {
+                    256
+                } else {
+                    source.scenario_count()
+                },
             )?;
         }
         reserve_snapshot_outputs(&mut self.outputs_scratch, self.owner.output_slots().count())

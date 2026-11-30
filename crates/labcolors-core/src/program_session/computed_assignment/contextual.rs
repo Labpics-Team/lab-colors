@@ -154,12 +154,39 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
         component: &'a ComputedComponentV1,
         scenarios: NonEmptyScenarioSetV1<'s>,
     ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        Self::prepare_for_materials::<E>(
+            component,
+            scenarios,
+            !component.material_inputs.is_empty(),
+        )
+    }
+
+    pub(super) fn prepare_for_materials<E: ProgramConstraintEvaluatorSetV1>(
+        component: &'a ComputedComponentV1,
+        scenarios: NonEmptyScenarioSetV1<'s>,
+        reads_coordinate: bool,
+    ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        let cases = if !reads_coordinate
+            && scenarios
+                .observation()
+                .materials()
+                .and_then(|m| m.byte_ports())
+                .is_some()
+        {
+            LocalCasesV1 {
+                order: vec![0],
+                representatives: buffer(scenarios.len().get(), 0)
+                    .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
+            }
+        } else {
+            local_cases::<E>(&component.inputs, scenarios)?
+        };
         Ok(Self {
             component,
             scenarios,
             shared_paints: &[],
             work_limit: u64::MAX,
-            cases: local_cases::<E>(&component.inputs, scenarios)?,
+            cases,
         })
     }
 
@@ -167,9 +194,20 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
         &self,
     ) -> Result<Vec<ColorSignal>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let inputs = &self.component.inputs;
-        let count = self
-            .cases
-            .order
+        // A material field binds one set of physical RGB inputs across its
+        // 256 states. The separate material support retains their variation.
+        let order = if self
+            .scenarios
+            .observation()
+            .materials()
+            .and_then(|m| m.byte_ports())
+            .is_some()
+        {
+            &self.cases.order[0..1]
+        } else {
+            self.cases.order.as_slice()
+        };
+        let count = order
             .len()
             .checked_mul(inputs.len())
             .ok_or(ProgramSessionEvaluationError::ResourceExhausted)?;
@@ -177,7 +215,7 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
         support
             .try_reserve_exact(count)
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-        for &case in &self.cases.order {
+        for &case in order {
             let values = self
                 .scenarios
                 .physical_values(case)
@@ -260,6 +298,11 @@ fn compare_local_rows(
         .iter()
         .map(|&input| left[input])
         .cmp(inputs.iter().map(|&input| right[input]))
+        .then_with(|| {
+            left.material
+                .map(|row| row.byte)
+                .cmp(&right.material.map(|row| row.byte))
+        })
 }
 
 fn case_order_for_inputs<E: ProgramConstraintEvaluatorSetV1>(
@@ -864,7 +907,7 @@ fn observe_intents<E: ProgramConstraintEvaluatorSetV1>(
         let inputs = scenarios
             .physical_values(case)
             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-        let evaluation = paints.evaluate_surface_inputs_canonical(|i| inputs[i].srgb8());
+        let evaluation = paints.evaluate_physical_case(inputs);
         collector
             .observe(case, &evaluation)
             .map_err(map_physical_case_error)?;
@@ -1106,7 +1149,7 @@ fn physical_context<E: ProgramConstraintEvaluatorSetV1>(
         runtime.workspace,
     )
     .map_err(map_program_execution_binding_error)?;
-    let evaluation = paints.evaluate_surface_inputs_canonical(|i| inputs[i].srgb8());
+    let evaluation = paints.evaluate_physical_case(inputs);
     let point = evaluation
         .occurrence_at(slot)
         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
@@ -1225,7 +1268,7 @@ impl BoundsV1 {
                     runtime.workspace,
                 )
                 .map_err(map_program_execution_binding_error)?;
-                let evaluation = paints.evaluate_surface_inputs_canonical(|i| inputs[i].srgb8());
+                let evaluation = paints.evaluate_physical_case(inputs);
                 self.evaluations += 1;
                 #[cfg(test)]
                 case_refinement_tests::bound_case();

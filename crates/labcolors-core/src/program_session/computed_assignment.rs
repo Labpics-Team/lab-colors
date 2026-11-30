@@ -725,6 +725,16 @@ impl ComputedSelectionV1 {
         )
     }
 
+    pub(super) fn supports_material_coordinate(&self) -> bool {
+        !self.has_material_choices()
+            && self.targets.iter().all(|target| {
+                target.opaque
+                    && !target.declaration.reference_appearance
+                    && !target.has_explicit_tone()
+                    && target.shared_paint.observed().is_empty()
+            })
+    }
+
     pub(super) fn has_material_choices(&self) -> bool {
         !self.material_components.is_empty()
     }
@@ -1828,7 +1838,7 @@ impl RegionPruningV1<'_> {
                         runtime.workspace,
                     )
                     .map_err(map_program_execution_binding_error)?;
-                let evaluation = paints.evaluate_surface_inputs_canonical(|i| observed[i].srgb8());
+                let evaluation = paints.evaluate_physical_case(observed);
                 self.endpoint_evaluations += 1;
                 for (index, constraint) in self.constraints.iter().enumerate() {
                     let point = constraint

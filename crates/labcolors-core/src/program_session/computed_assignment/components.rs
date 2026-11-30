@@ -1551,6 +1551,7 @@ pub(super) fn merge_evidence(
 struct ComponentSupportV1 {
     colors: Arc<[ColorSignal]>,
     materials: Arc<[AdmittedOpacityV1]>,
+    coordinate: Arc<[(usize, crate::observation::ProgramByteOpacityV1)]>,
 }
 
 pub(super) struct VerifiedComponentV1 {
@@ -2046,8 +2047,24 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
         .unwrap_or_default();
     let mut stopped = None;
     for (index, component) in selection.components.iter().enumerate() {
-        let mut local_observation =
-            contextual::LocalObservationV1::prepare::<E>(component, scenarios)?;
+        let mut coordinate = Vec::new();
+        if let Some(ports) = observation.materials().and_then(|m| m.byte_ports()) {
+            coordinate
+                .try_reserve(component.material_inputs.len())
+                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+            for &input in component.material_inputs.iter() {
+                if let Ok(index) =
+                    ports.binary_search_by_key(&epoch.material_ports[input], |entry| entry.0)
+                {
+                    coordinate.push((input, ports[index].1));
+                }
+            }
+        }
+        let mut local_observation = contextual::LocalObservationV1::prepare_for_materials::<E>(
+            component,
+            scenarios,
+            !coordinate.is_empty(),
+        )?;
         let colors = local_observation.support::<E>()?;
         let materials = projection
             .for_component(
@@ -2056,11 +2073,14 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 observed,
                 &selection.material_layers,
                 &paints.opacities,
+                !coordinate.is_empty(),
             )
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
         let reusable = previous.filter(|previous| {
             let support = &previous.components[index].support;
-            support.colors.as_ref() == colors && support.materials.as_ref() == materials
+            support.colors.as_ref() == colors
+                && support.materials.as_ref() == materials
+                && support.coordinate.as_ref() == coordinate
         });
         let support = if let Some(previous) = reusable {
             previous.components[index].support.clone()
@@ -2068,6 +2088,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             ComponentSupportV1 {
                 colors: colors.into(),
                 materials: materials.into(),
+                coordinate: coordinate.into(),
             }
         };
         let mut recorded = true;
@@ -2303,6 +2324,7 @@ mod reuse_history_tests {
             support: ComponentSupportV1 {
                 colors: Arc::from(vec![ColorSignal::from_srgb8(support)]),
                 materials: Arc::default(),
+                coordinate: Arc::default(),
             },
             values: vec![color],
             search: SearchEvidenceV1 {

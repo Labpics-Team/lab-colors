@@ -60,6 +60,7 @@ pub(crate) fn runtime_error(error: core::ProgramRuntimeErrorV1, operation: &str)
             E::FamilyArtifactsRequired => "program_family_artifacts_required",
             E::Instantiate => "program_instantiate",
             E::Update => "program_update",
+            E::UnsupportedMaterialField => "program_unsupported_material_field",
             E::FieldCorrelationRequired => "program_field_correlation_required",
             E::ResourceExhausted => "program_resource_exhausted",
             E::InternalInvariant => "program_internal_invariant",

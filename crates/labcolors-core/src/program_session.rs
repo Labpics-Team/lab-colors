@@ -2560,6 +2560,21 @@ where
         self.owner_generation.target_selection.release_identity()
     }
 
+    pub(crate) fn accepts_material_coordinate(
+        &self,
+        varies: impl Fn(OpacityInputId) -> bool,
+    ) -> bool {
+        let epoch = &self.owner_generation;
+        matches!(&epoch.target_selection, CompiledTargetSelectionV1::Computed(selection)
+            if selection.supports_material_coordinate())
+            && epoch.reference_inputs.is_none()
+            && self.point_presentation_count() == 0
+            && epoch
+                .outputs
+                .iter()
+                .all(|output| !epoch.graph.paint_reads_opacity(output.paint, &varies))
+    }
+
     pub(crate) fn accepts_field_coordinates(
         &self,
         coordinate: impl Fn(usize) -> Option<usize>,
@@ -5602,7 +5617,7 @@ where
         let evaluation = prepared_paints
             .as_mut()
             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?
-            .evaluate_surface_inputs_canonical(|index| values[index].srgb8());
+            .evaluate_physical_case(values);
         if let Some(observer) = physical_case.as_mut() {
             observer
                 .observe(case_index, &evaluation)

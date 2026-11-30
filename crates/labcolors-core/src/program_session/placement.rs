@@ -168,7 +168,7 @@ impl CompiledCoreProgramV1 {
             for (&id, &value) in epoch
                 .material_ports
                 .iter()
-                .zip(materials.into_iter().flat_map(|v| v.iter()))
+                .zip(materials.into_iter().flat_map(|v| v.as_ref().iter()))
             {
                 observed
                     .set_opacity(id, value)
