@@ -636,9 +636,11 @@ if (refined.state === "ready") draw(refined);
 
 ```js
 const view = program.attach(element);
-view.set(context, { priority: "first-frame" });
-// Позже, когда приложение готово к обычному поиску.
-view.refine();
+const earlyUpdate = view.set(context, { priority: "first-frame" });
+if (earlyUpdate.state === "committed") {
+  // Между двумя callbacks у браузера есть возможность отрисовать ранний кадр.
+  requestAnimationFrame(() => requestAnimationFrame(() => view.refine()));
+}
 ```
 
 `refine()` читает собственную копию входов текущего принятого раннего кадра, включая opacity. После успешного `set` на другом фоне уточнение работает уже с ним. Отклонённое предложение сохраняет фактический фон и цвета. Если нужен обычный поиск для *отклонённого* предложения, снова передайте его входы в `set`. При отсутствии раннего кадра для уточнения `refine()` возвращает `null` без изменения DOM. `replace(program, context, { priority: "first-frame" })` передаёт установленный кадр новому представлению; у заменённого или освобождённого представления вызов `refine()` возвращает ошибку `color_disposed`.
