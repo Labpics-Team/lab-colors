@@ -6,14 +6,44 @@
 use rustc_apfloat::Float;
 
 use super::model::{self, EnclosingScalarV1, SplitV1};
-use super::{CertifiedRgbV1, CertifiedScalarV1, DOWN, NumericUncertaintyV1, UP, lift, to_f64};
+use super::{
+    CertifiedRgbV1, CertifiedScalarV1, DOWN, NumericUncertaintyV1, TransformEntry, UP, lift, to_f64,
+};
 
 const ROOT_BRACKET_STEPS: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
-struct ScreenedScalarV1 {
+pub(super) struct ScreenedScalarV1 {
     lo: f64,
     hi: f64,
+}
+
+// Adjacent boxes and their witnesses share encoded channels. Screening uses
+// the existing scalar workspace between refined evaluations. The variant and
+// both exact endpoints identify the operation even when precisions alternate.
+fn linear(
+    encoded: [ScreenedScalarV1; 3],
+    entries: &mut [TransformEntry],
+) -> Result<[ScreenedScalarV1; 3], NumericUncertaintyV1> {
+    let mut linear = encoded;
+    for channel in &mut linear {
+        let key = [channel.lo.to_bits(), channel.hi.to_bits()];
+        let mixed = (key[0] ^ key[0].rotate_left(29)).wrapping_add(key[1].rotate_left(17));
+        let slot = mixed.wrapping_mul(0x9e3779b97f4a7c15) >> (64 - entries.len().ilog2());
+        let entry = &mut entries[slot as usize];
+        *channel = match *entry {
+            TransformEntry::ScreenedDecode {
+                key: stored,
+                result,
+            } if stored == key => result,
+            _ => {
+                let result = model::decode(*channel)?;
+                *entry = TransformEntry::ScreenedDecode { key, result };
+                result
+            }
+        };
+    }
+    Ok(linear)
 }
 
 fn next_down(value: f64) -> f64 {
@@ -101,6 +131,11 @@ impl EnclosingScalarV1 for ScreenedScalarV1 {
         if self.is_zero() || rhs.is_zero() {
             return Self::exact(0.0);
         }
+        if self.lo >= 0.0 && rhs.lo >= 0.0 {
+            let mut result = Self::rounded(self.lo * rhs.lo, self.hi * rhs.hi)?;
+            result.lo = result.lo.max(0.0);
+            return Ok(result);
+        }
         let products = [
             self.lo * rhs.lo,
             self.lo * rhs.hi,
@@ -109,11 +144,7 @@ impl EnclosingScalarV1 for ScreenedScalarV1 {
         ];
         let lo = products.into_iter().fold(f64::INFINITY, f64::min);
         let hi = products.into_iter().fold(f64::NEG_INFINITY, f64::max);
-        let mut result = Self::rounded(lo, hi)?;
-        if self.lo >= 0.0 && rhs.lo >= 0.0 {
-            result.lo = result.lo.max(0.0);
-        }
-        Ok(result)
+        Self::rounded(lo, hi)
     }
 
     fn div(self, rhs: Self) -> Result<Self, NumericUncertaintyV1> {
@@ -123,20 +154,21 @@ impl EnclosingScalarV1 for ScreenedScalarV1 {
         if self.is_zero() {
             return Self::exact(0.0);
         }
+        if self.lo >= 0.0 && rhs.lo > 0.0 {
+            let mut result = Self::rounded(self.lo / rhs.hi, self.hi / rhs.lo)?;
+            result.lo = result.lo.max(0.0);
+            return Ok(result);
+        }
         let quotients = [
             self.lo / rhs.lo,
             self.lo / rhs.hi,
             self.hi / rhs.lo,
             self.hi / rhs.hi,
         ];
-        let mut result = Self::rounded(
+        Self::rounded(
             quotients.into_iter().fold(f64::INFINITY, f64::min),
             quotients.into_iter().fold(f64::NEG_INFINITY, f64::max),
-        )?;
-        if self.lo >= 0.0 && rhs.lo > 0.0 {
-            result.lo = result.lo.max(0.0);
-        }
-        Ok(result)
+        )
     }
 
     fn pow(self, mut power: u32) -> Result<Self, NumericUncertaintyV1> {
@@ -221,8 +253,8 @@ fn root_from_seed(
     for _ in 0..ROOT_BRACKET_STEPS {
         // Monotonic integer powers prove the bracket independently of libm.
         // An inaccurate seed can only cause more work or a Quad fallback.
-        if ScreenedScalarV1::exact(lo)?.pow(degree)?.hi <= target
-            && ScreenedScalarV1::exact(hi)?.pow(degree)?.lo >= target
+        if positive_root_power_bound(lo, degree, next_up) <= target
+            && positive_root_power_bound(hi, degree, |x| next_down(x).max(0.0)) >= target
         {
             return ScreenedScalarV1::range(lo, hi);
         }
@@ -235,12 +267,29 @@ fn root_from_seed(
     Err(NumericUncertaintyV1::PrecisionExhausted)
 }
 
-pub(super) fn oklab(rgb: CertifiedRgbV1) -> Result<[CertifiedScalarV1; 3], NumericUncertaintyV1> {
+// Only one side of each nonnegative power enters the bracket proof. Use the
+// same outward products as interval exponentiation by squaring (including
+// its initial multiplication by one), without constructing the unused side.
+fn positive_root_power_bound(value: f64, degree: u32, outward: impl Fn(f64) -> f64) -> f64 {
+    debug_assert!(value >= 0.0 && matches!(degree, 3 | 5));
+    let square = outward(value * value);
+    let even = if degree == 3 {
+        square
+    } else {
+        outward(square * square)
+    };
+    outward(outward(value) * even)
+}
+
+pub(super) fn oklab(
+    rgb: CertifiedRgbV1,
+    cache: &mut [TransformEntry],
+) -> Result<[CertifiedScalarV1; 3], NumericUncertaintyV1> {
     let mut encoded = [ScreenedScalarV1::exact(0.0)?; 3];
     for (value, source) in encoded.iter_mut().zip(rgb.0) {
         *value = ScreenedScalarV1::range(to_f64(source.lo, DOWN)?, to_f64(source.hi, UP)?)?;
     }
-    let lab = model::oklab(encoded)?;
+    let lab = model::oklab_from_linear(linear(encoded, cache)?, |value| value.root(3))?;
     Ok([
         lab[0].certified()?,
         lab[1].certified()?,
@@ -256,18 +305,19 @@ pub(super) fn oklab(rgb: CertifiedRgbV1) -> Result<[CertifiedScalarV1; 3], Numer
 pub(super) fn region_loss_witness(
     rgb: CertifiedRgbV1,
     preferred: [CertifiedScalarV1; 3],
+    cache: &mut [TransformEntry],
 ) -> Result<CertifiedScalarV1, NumericUncertaintyV1> {
     if rgb.proves_equal(rgb) {
         // Both corners are the same exact input.
-        return super::source_distance_squared(oklab(rgb)?, preferred);
+        return super::source_distance_squared(oklab(rgb, cache)?, preferred);
     }
-    let lms_corner = |upper| {
+    let mut lms_corner = |upper| {
         let mut encoded = [ScreenedScalarV1::exact(0.0)?; 3];
         for (channel, range) in encoded.iter_mut().zip(rgb.0) {
             let end = if upper { range.hi } else { range.lo };
             *channel = ScreenedScalarV1::range(to_f64(end, DOWN)?, to_f64(end, UP)?)?;
         }
-        model::rooted_lms(model::linear(encoded)?, |value| value.root(3))
+        model::rooted_lms(linear(encoded, cache)?, |value| value.root(3))
     };
     let lower = lms_corner(false)?;
     let upper = lms_corner(true)?;
