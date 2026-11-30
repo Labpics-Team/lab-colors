@@ -501,7 +501,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             // chromatic family remains ranked by the original visible goal.
             if tier == 1 && !context.shared_characters.is_empty() {
                 let order = context
-                    .shared_character_misses(&domain_at)
+                    .shared_character_misses(domain_at)
                     .cmp(&context.shared_point_misses(&self.best_values));
                 if order != Ordering::Equal {
                     return Some(order);

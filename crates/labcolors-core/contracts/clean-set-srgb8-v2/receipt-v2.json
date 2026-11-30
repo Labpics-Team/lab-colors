@@ -356,11 +356,11 @@
       "sha256": "21f469c7bad07bb1fba8a3e35fadcd7bb2dfe5f6c8cac21f54730c7ba339db70"
     },
     {
-      "bytes": 36327,
+      "bytes": 36326,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/peers.rs",
       "role": "program_reference_peers_source",
-      "sha256": "b62171993a37454c18d9f3aa6273fbd85ac87a45feace50bbdfd3f2935402d58"
+      "sha256": "966366921200a88264621ec3ff5d700914d8e8380493b70ab195eabff3828396"
     },
     {
       "bytes": 17285,
