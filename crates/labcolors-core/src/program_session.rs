@@ -4667,6 +4667,28 @@ where
     let counts = checked_program_epoch_evaluation_cardinality(epoch, scenario_set.len().get())
         .ok_or(ProgramSessionEvaluationError::ResourceExhausted)?;
 
+    // The full report retains one cell per physical case and constraint.
+    // Bound its product and the objective tables before reserving any of them.
+    // Scalar fields and point observations keep their original budgets.
+    if scenario_set.observation().declared_field().is_some()
+        && scenario_set.observation().material_stride().is_some()
+    {
+        const MAX_PRODUCT_ENTRIES: usize = 1 << 18;
+        let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection else {
+            return Err(ProgramSessionEvaluationError::InternalInvariant);
+        };
+        let rows = scenario_set.len().get();
+        let entries = rows
+            .checked_mul(1 + selection.computed_target_count())
+            .and_then(|v| v.checked_add(counts.selected))
+            .and_then(|v| v.checked_add(counts.selected_relation_members))
+            .and_then(|v| v.checked_add(counts.selected_point_records))
+            .and_then(|v| v.checked_add(counts.selected_replay_steps));
+        if entries.is_none_or(|v| v > MAX_PRODUCT_ENTRIES) {
+            return Err(ProgramSessionEvaluationError::ResourceExhausted);
+        }
+    }
+
     // Search и exhaustive conflict взаимоисключают друг друга в одном update.
     // Покомпонентный максимум резервируется до evaluator work: старые два
     // владельца буферов исчезают без ослабления fail-before-work.
@@ -6133,7 +6155,7 @@ where
                         .constraint_inputs(index)
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
                     field
-                        .case_origin(inputs, case_index)
+                        .case_origin(inputs, observation.spatial_case(case_index))
                         .map_err(|()| ProgramSessionEvaluationError::InternalInvariant)?
                 } else {
                     crate::program_diagnostics::ProgramCaseOriginV1::Observed

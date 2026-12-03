@@ -414,7 +414,10 @@ impl ProgramSessionV1 {
         field: ProgramDeclaredFieldV1<'_>,
         opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
-        let admitted = self.admit_materials(opacities)?;
+        let admitted = match &self.material_field {
+            Some(field) => Some(field.observe(self.owner.material_ports(), opacities)?),
+            None => self.admit_materials(opacities)?,
+        };
         let field = ProgramDeclaredFieldV1 {
             materials: admitted.as_ref(),
             ..field

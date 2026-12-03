@@ -736,6 +736,10 @@ impl ComputedSelectionV1 {
         !self.has_material_choices() && !self.single_state_materials.iter().copied().any(varies)
     }
 
+    pub(super) fn computed_target_count(&self) -> usize {
+        self.targets.len()
+    }
+
     pub(super) fn has_material_choices(&self) -> bool {
         !self.material_components.is_empty()
     }

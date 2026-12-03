@@ -1205,6 +1205,12 @@ pub struct ProgramSnapshot {
 
 #[wasm_bindgen]
 impl ProgramSnapshot {
+    /// Material byte for a physical row of a bound coordinate.
+    #[wasm_bindgen(js_name = materialByteAt)]
+    pub fn material_byte_at(&self, case_index: u32) -> Option<u8> {
+        self.inner.material_byte_at(case_index as usize)
+    }
+
     /// Individual nominal domains. No shared spatial coordinate is implied.
     #[wasm_bindgen(js_name = fieldAssessments, unchecked_return_type = "ReadonlyArray<ProgramFieldAssessmentV1>")]
     pub fn field_assessments(&self) -> Result<JsValue, JsValue> {

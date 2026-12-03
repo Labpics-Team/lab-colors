@@ -1099,6 +1099,11 @@ impl ProgramSnapshot {
             .map(Into::into)
     }
 
+    /// Physical UNORM8 position of a row in a material-field snapshot.
+    pub fn material_byte_at(&self, case_index: u32) -> Option<u8> {
+        self.inner.material_byte_at(case_index as usize)
+    }
+
     /// Per-input assessments in schema order.
     pub fn field_assessments(
         &self,

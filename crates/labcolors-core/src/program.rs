@@ -3140,6 +3140,10 @@ pub(crate) struct ObservationV1<'a> {
 }
 
 impl<'a> ObservationV1<'a> {
+    pub(crate) fn material_stride(self) -> Option<std::num::NonZeroUsize> {
+        self.inner.material_stride()
+    }
+
     pub(crate) fn pixel_capture(
         self,
     ) -> Option<&'a crate::shared::Shared<crate::observation::pixels::PixelCapture>> {

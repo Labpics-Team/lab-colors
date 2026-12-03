@@ -65,7 +65,7 @@ test("one pigment for each of the caption and stroke across all complementary UN
     assert.deepEqual(point.resolve({matte, outgoing: 1, incoming: 0}).values.stroke.rgb, [141, 187, 206]);
     assert.deepEqual(point.resolve({matte, outgoing: 0, incoming: 1}).values.stroke.rgb, [141, 187, 206]);
     assert.throws(() => program.resolve({matte, outgoing: 0.5}), check("color_invalid_context"));
-    assert.throws(() => program.resolve({matte: {kind: "affine-srgb8", from: matte, to: "#ffffff"}}), check("color_unsupported_context"));
+    assert.throws(() => program.resolve({matte: {kind: "affine-srgb8", coordinate: "load", from: matte, to: "#ffffff"}}), check("color_unsupported_context"));
     assert.throws(() => program.captureRaster(() => {}), check("color_unsupported_context"));
     assert.throws(() => c.encode({photo}, options), check("color_unsupported_context"));
   } finally {
@@ -219,7 +219,7 @@ test("runtime rows fit a graph whose portable occurrences exceed the V3 section 
   try {
     assert.throws(() => runtime.updateDeclaredField(1n, Uint8Array.of(18,52,86), 0,
       Uint8Array.of(0,0,0), Uint8Array.of(255,255,255)), error =>
-      isProgramError(error) && error.operation === "updateDeclaredField" && error.code === "program_unsupported_material_field");
+      isProgramError(error) && error.operation === "updateDeclaredField" && error.code === "program_resource_exhausted");
     const snapshot = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(18,18,18), 1);
     try {
       assert.equal(snapshot.state, "ready");
@@ -394,4 +394,70 @@ test("portable material occurrences remap every backdrop, reused pigment, relati
     assert.deepEqual(frame.values.ink, frame.values.t);
     assert.equal(frame.values.alias, frame.values.ink);
   } finally { p.dispose(); }
+});
+
+
+test("an independent gradient and opacity cover all positions and report both coordinates", async () => {
+  const options = {materialField: {kind: "unorm8", coordinate: "time", opacities: {fade: "direct"}}};
+  const black = Uint8Array.of(0,0,0), white = Uint8Array.of(255,255,255);
+  const gradient = {kind: "affine-srgb8", coordinate: "space", from: "#000000", to: "#ffffff"};
+  for (const pigment of ["#aaaaaa", "#00ff00"]) {
+    const c = colors(), fade = c.opacity("fade", 0);
+    const scrim = c.fixed("scrim", "#000000").on(c.surface("matte"), {opacity: fade});
+    const mark = c.fixed("mark", pigment).on(scrim, {separation: [0.09, 2]});
+    const program = await c.compile({mark}, options), wire = c.encode({mark}, options);
+    const complete = compileProgramWire(wire.bytes, 1);
+    try {
+      const result = program.resolve({matte: gradient});
+      const reference = complete.updateDeclaredField(1n, black, 0, black, white);
+      try {
+        assert.equal(result.coverage.rendering, "unknown");
+        if (pigment === "#00ff00") {
+          assert.equal(result.state, "modeled");
+          assert.equal(reference.state, "ready");
+          assert.deepEqual(result.values.mark.rgb, [...reference.outputRgb(0)]);
+        } else {
+          assert.equal(result.state, "conflict");
+          assert.equal(reference.state, "unsatisfied");
+          const positions = new Map(wire.materialConstraintBytes);
+          const colors = reference.fieldAssessment().witnesses;
+          const expected = new Set(reference.diagnostics().witness.violations.map(d =>
+            positions.get(d.constraintId) * 256 + colors[d.fieldCase.caseIndex].nominal[0]));
+          const actual = new Set(result.diagnostics.map(d => {
+            assert.equal(d.materialWitness.coordinate, "time");
+            assert.equal(d.fieldWitness.input, "matte");
+            return d.materialWitness.byte * 256 + d.fieldWitness.nominal[0];
+          }));
+          assert.deepEqual(actual, expected);
+          assert.ok(actual.has(64 * 256 + 227));
+          assert.equal(new Set([...actual].map(pair => pair >>> 8)).size, 116);
+        }
+      } finally { reference.free(); }
+    } finally { complete.free(); program.dispose(); }
+  }
+});
+
+test("spatial changes refresh the shared pigment and an independent adaptive foreground", async () => {
+  const c = colors(), matte = c.surface("matte"), fade = c.opacity("fade", 0);
+  const scrim = c.fixed("scrim", "#f0f0f0").on(matte, {opacity: fade});
+  const label = c.role("label", "#808080", {domain: "neutral"}).on(scrim, inkPolicy);
+  const footer = c.role("footer", "#808080", {domain: "neutral"}).on(matte, inkPolicy);
+  const options = {materialField: {kind: "unorm8", coordinate: "time", opacities: {fade: "direct"}}};
+  const program = await c.compile({label, footer}, options);
+  const complete = compileProgramWire(c.encode({label, footer}, options).bytes, 1);
+  try {
+    let revision = 0n;
+    for (const lo of [240, 239, 240]) {
+      const from = [lo, lo, lo], to = [241,241,241];
+      const current = program.resolve({matte: {kind: "affine-srgb8", from, to}});
+      const ref = complete.updateDeclaredField(++revision, Uint8Array.from(from), 0, Uint8Array.from(from), Uint8Array.from(to));
+      try {
+        assert.equal(current.state, "modeled");
+        assert.equal(ref.state, "ready");
+        assert.deepEqual(current.values.label.rgb, [...ref.outputRgb(0)]);
+        assert.deepEqual(current.values.footer.rgb, [...ref.outputRgb(1)]);
+        assert.notDeepEqual(current.values.label.rgb, [128,128,128]);
+      } finally { ref.free(); }
+    }
+  } finally { complete.free(); program.dispose(); }
 });
