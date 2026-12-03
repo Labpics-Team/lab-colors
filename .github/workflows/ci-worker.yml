@@ -125,7 +125,7 @@ jobs:
           cargo test --doc --manifest-path "$crate_dir/Cargo.toml" --locked
 
   region-proof-worker:
-    name: region proof protocol (${{ matrix.mode }}-${{ matrix.shard }})
+    name: Color regions · Proof soundness (${{ matrix.mode }}, shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -195,7 +195,7 @@ jobs:
             '
 
   region-proof:
-    name: region proof protocol
+    name: Color regions · Proof soundness
     if: ${{ always() }}
     needs: region-proof-worker
     runs-on: ubuntu-latest
@@ -211,14 +211,14 @@ jobs:
           echo 'all required region proof shards succeeded'
 
   authority-mutation-worker:
-    name: authority semantic mutations (${{ matrix.scope }})
+    name: Color constraints · ${{ matrix.scope }} (mutation)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       max-parallel: 8
       matrix:
-        scope: [authority, tq, lifecycle-geometry, cc-selection, cc-binding, eval, science, cli]
+        scope: [authority, technical-quality, lifecycle-geometry, clean-convention-selection, clean-convention-binding, point-evaluation, scientific-law-provenance, command-line-evaluation]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -238,7 +238,7 @@ jobs:
         run: python3 scripts/check_authority_mutations.py --scope "${{ matrix.scope }}"
 
   authority-mutation:
-    name: authority semantic mutations
+    name: Color constraints · Evidence sensitivity
     if: ${{ always() }}
     needs: authority-mutation-worker
     runs-on: ubuntu-latest
@@ -254,14 +254,17 @@ jobs:
           echo 'all required authority mutation shards succeeded'
 
   core-tests-worker:
-    name: core tests and artifact contracts (${{ matrix.lane }})
+    name: Color core · ${{ matrix.property }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       max-parallel: 3
       matrix:
-        lane: [default, private-fixture, proof-contracts]
+        include:
+          - { lane: default, property: Workspace behavior and source contracts }
+          - { lane: private-fixture, property: Program observation and update ABI }
+          - { lane: proof-contracts, property: Numeric bounds and proof provenance }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -441,7 +444,7 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_extract_*.py'
 
   core-tests:
-    name: core tests and artifact contracts
+    name: Color core · Behavior and proof contracts
     if: ${{ always() }}
     needs: core-tests-worker
     runs-on: ubuntu-latest
@@ -479,7 +482,7 @@ jobs:
           echo 'all required proof lanes succeeded'
 
   transport-distribution:
-    name: transport distribution evidence
+    name: Transport CLI · Installed behavior and provenance
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -595,7 +598,7 @@ jobs:
         run: node scripts/ci/distribution_outputs.mjs "$RUNNER_TEMP/transport-distribution" transport.intoto.json "$SOURCE_SHA"
 
   evaluate-distribution:
-    name: evaluate distribution evidence
+    name: Evaluate CLI · Installed behavior and provenance
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
