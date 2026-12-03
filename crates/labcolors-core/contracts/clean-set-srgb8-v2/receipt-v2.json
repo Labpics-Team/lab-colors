@@ -230,11 +230,11 @@
       "sha256": "a87cea667f4d0bfb0a5dd2589b4a2036631a50347b2e7e07eba04adb10a00688"
     },
     {
-      "bytes": 90957,
+      "bytes": 91208,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment/components.rs",
       "role": "program_computed_components_source",
-      "sha256": "76f61d7229ae419a16355f722648df082121fe89440726f2aaadb8ac6a96e406"
+      "sha256": "80b39f42b594f6e4dbc22920d2a8b1668769d175dff171178188f229f3a70423"
     },
     {
       "bytes": 8648,

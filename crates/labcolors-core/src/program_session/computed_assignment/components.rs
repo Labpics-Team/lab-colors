@@ -159,42 +159,44 @@ impl VisibleDependenciesV1 {
         inputs
             .try_reserve_exact(input_count)
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
-        let mut material_by_paint = Vec::new();
-        if !material_ports.is_empty() {
-            material_by_paint
-                .try_reserve_exact(program.paints.len())
-                .map_err(|_| ProgramCompileError::ResourceExhausted)?;
-            material_by_paint.extend(program.paints.iter().map(|paint| match paint {
-                Paint::Opacity { opacity, .. } => material_ports.binary_search(opacity).ok(),
-                Paint::Solid { .. } => None,
-            }));
-        }
+        let ports_by_paint =
+            |ports: &[OpacityInputId]| -> Result<Vec<Option<usize>>, ProgramCompileError> {
+                let mut indices = Vec::new();
+                if !ports.is_empty() {
+                    indices
+                        .try_reserve_exact(program.paints.len())
+                        .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+                    indices.extend(program.paints.iter().map(|paint| match paint {
+                        Paint::Opacity { opacity, .. } => ports.binary_search(opacity).ok(),
+                        Paint::Solid { .. } => None,
+                    }));
+                }
+                Ok(indices)
+            };
+        let material_by_paint = ports_by_paint(material_ports)?;
         let mut materials = Vec::new();
         materials
             .try_reserve_exact(material_ports.len())
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
-        let chosen: Vec<_> = program
+        let selected = program
             .opacities
             .iter()
             .filter(|input| matches!(input.source, OpacitySourceV1::Selected(_)))
-            .map(|input| input.id)
-            .collect();
-        let choice_by_paint = if chosen.is_empty() {
-            Vec::new()
-        } else {
-            program
-                .paints
-                .iter()
-                .map(|paint| match paint {
-                    Paint::Opacity { opacity, .. } => chosen.binary_search(opacity).ok(),
-                    Paint::Solid { .. } => None,
-                })
-                .collect()
-        };
+            .map(|input| input.id);
+        let mut chosen = Vec::new();
+        chosen
+            .try_reserve_exact(selected.clone().count())
+            .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+        chosen.extend(selected);
+        let choice_by_paint = ports_by_paint(&chosen)?;
+        let mut choices = Vec::new();
+        choices
+            .try_reserve_exact(chosen.len())
+            .map_err(|_| ProgramCompileError::ResourceExhausted)?;
         let material_roots = MaterialRootsV1::compile(graph, &layers, &program.occurrences)?;
         Ok(Self {
             choice_by_paint,
-            choices: Vec::new(),
+            choices,
             choice_seen: false_slots(chosen.len())?,
             directly_read: false_slots(material_ports.len())?,
             material_roots,
