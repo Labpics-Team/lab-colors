@@ -2174,6 +2174,13 @@ impl OwnerV1 {
         self.compiled.content_identity()
     }
 
+    pub(crate) fn bind_material_coordinate_identity(
+        &mut self,
+        bindings: &[u8],
+    ) -> Result<(), ProgramCompileError> {
+        self.compiled.bind_material_coordinate_identity(bindings)
+    }
+
     pub(crate) fn snapshot_version(&self) -> u32 {
         self.content_identity().snapshot_version()
     }

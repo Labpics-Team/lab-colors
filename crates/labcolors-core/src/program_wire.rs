@@ -2161,13 +2161,10 @@ impl CompiledProgramV1 {
                 .accepts_material_coordinate(|id| varying_ports.binary_search(&id.value()).is_ok())
     }
 
-    /// Content identity immutable графа.
+    /// Content identity полной декларации, включая направления связанной координаты.
     #[must_use]
     pub fn content_identity(&self) -> [u8; 32] {
-        self.material_field.as_ref().map_or_else(
-            || *self.owner.content_identity().as_bytes(),
-            |field| field.identity,
-        )
+        *self.owner.content_identity().as_bytes()
     }
 
     /// Consuming instantiate: owner и session переходят одному runtime.

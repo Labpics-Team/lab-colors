@@ -39,21 +39,27 @@ fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_
         check_program_wire(ADAPTIVE).expect("check the unbound graph"),
         owner.content_identity()
     );
-    assert_ne!(
-        compile_program_wire(&document(ADAPTIVE, &[(7, 1), (13, 2)]))?.content_identity(),
-        owner.content_identity()
-    );
+    let reversed = compile_program_wire(&document(ADAPTIVE, &[(7, 1), (13, 2)]))?;
+    let reversed_id = reversed.content_identity();
+    assert_ne!(reversed_id, owner.content_identity());
     let mut session = compile_color_program_owned(doc)?.instantiate(1)?;
     let rgb = [18; 3];
     let current = session.update_observed_view(1, matte(&rgb))?;
     assert_eq!(current.outputs()[0].source().bytes(), [121, 166, 185]);
+    let report = current
+        .assessment_report()
+        .expect("ready field carries its assessments");
+    assert_eq!(report.cells().len(), 256);
+    assert_eq!(report.content_identity(), owner.content_identity());
+    let reversed_frame = reversed
+        .instantiate(1)?
+        .update_observed_view(1, matte(&rgb))?;
     assert_eq!(
-        current
+        reversed_frame
             .assessment_report()
-            .expect("ready field carries its assessments")
-            .cells()
-            .len(),
-        256
+            .expect("reversed field is ready")
+            .content_identity(),
+        reversed_id
     );
     let update = session.prepare_observed_view(2, matte(&[32, 32, 34]))?;
     assert_eq!(

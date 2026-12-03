@@ -12,7 +12,6 @@ pub(super) const MAGIC: &[u8; 4] = b"LCMF";
 
 pub(super) struct BoundField {
     ports: Shared<[(OpacityInputId, ProgramByteOpacityV1)]>,
-    pub(super) identity: [u8; 32],
     pub(super) graph_start: usize,
 }
 
@@ -117,13 +116,12 @@ pub(super) fn compile(
     }) {
         return Err(Error::UnsupportedMaterialField.into());
     }
-    let mut digest = crate::sha256::Hasher::new();
-    digest.update(b"labcolors/material-field/v1\0");
-    digest.update(compiled.owner.content_identity().as_bytes());
-    digest.update(bindings);
+    compiled
+        .owner
+        .bind_material_coordinate_identity(bindings)
+        .map_err(|_| Error::InternalInvariant)?;
     compiled.material_field = Some(Box::new(BoundField {
         ports: ports.into(),
-        identity: *digest.finalize().as_bytes(),
         graph_start,
     }));
     Ok(compiled)
