@@ -58,11 +58,11 @@ impl AsRef<[AdmittedOpacityV1]> for ObservedOpacitiesV1 {
 /// objective reads both axes, the 255 remaining bytes use their first spatial
 /// representative; otherwise each byte receives the complete spatial support.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MaterialCases {
+pub(crate) struct OpacityByteCases {
     pub(crate) spatial: std::num::NonZeroUsize,
     pub(crate) separate: bool,
 }
-impl MaterialCases {
+impl OpacityByteCases {
     pub(crate) fn len(self) -> Option<usize> {
         if self.separate {
             self.spatial.get().checked_add(255)
@@ -83,11 +83,11 @@ impl MaterialCases {
     }
 }
 impl ObservedOpacitiesV1 {
-    pub(crate) fn cases(&self, spatial: usize) -> Option<MaterialCases> {
+    pub(crate) fn cases(&self, spatial: usize) -> Option<OpacityByteCases> {
         match self {
             Self::Coordinate {
                 separate_surfaces, ..
-            } => Some(MaterialCases {
+            } => Some(OpacityByteCases {
                 spatial: std::num::NonZeroUsize::new(spatial)?,
                 separate: *separate_surfaces,
             }),

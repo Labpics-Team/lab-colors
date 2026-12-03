@@ -359,7 +359,7 @@ fn local_cases<E: ProgramConstraintEvaluatorSetV1>(
 fn material_cases<E: ProgramConstraintEvaluatorSetV1>(
     inputs: &[usize],
     scenarios: NonEmptyScenarioSetV1<'_>,
-    layout: crate::observation::MaterialCases,
+    layout: crate::observation::OpacityByteCases,
     reads_byte: bool,
 ) -> Result<LocalCasesV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
     let stride = layout.spatial.get();

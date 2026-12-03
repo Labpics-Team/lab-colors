@@ -10,7 +10,7 @@ use crate::shared::Shared;
 use core::cmp::Ordering;
 use core::ops::{Index, Range};
 pub use material_field::ProgramByteOpacityV1;
-pub(crate) use material_field::{MaterialCases, ObservedOpacitiesV1, OpacityCaseV1};
+pub(crate) use material_field::{ObservedOpacitiesV1, OpacityByteCases, OpacityCaseV1};
 use pixels::PixelCapture;
 use std::iter::FusedIterator;
 use std::num::NonZeroUsize;
@@ -619,7 +619,7 @@ impl RevisionBoundObservationV1 {
 
     /// Spatial support is shared by all UNORM8 material states. A scalar
     /// observation contributes exactly one tuple to this product.
-    pub(crate) fn material_cases(&self) -> Option<MaterialCases> {
+    pub(crate) fn material_cases(&self) -> Option<OpacityByteCases> {
         self.materials()?.cases(match self.backing.context() {
             AdmittedContextV1::Observations(_) => 1,
             AdmittedContextV1::Field(field) => field.physical_case_count(),

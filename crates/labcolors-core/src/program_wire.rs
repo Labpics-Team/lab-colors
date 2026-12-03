@@ -880,7 +880,7 @@ impl ProgramOptimalityV1 {
 pub struct ProgramSnapshotV1 {
     observed_pixel_region: Option<ProgramObservedPixelRegionV1>,
     located_pixels: Option<std::sync::Arc<located_pixels::LocatedPixels>>,
-    material_cases: Option<crate::observation::MaterialCases>,
+    material_cases: Option<crate::observation::OpacityByteCases>,
     field_assessment: Vec<ProgramFieldAssessmentV1>,
     diagnostics: Option<ProgramDiagnosticsV1>,
     snapshot_version: u32,

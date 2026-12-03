@@ -3148,7 +3148,7 @@ pub(crate) struct ObservationV1<'a> {
 }
 
 impl<'a> ObservationV1<'a> {
-    pub(crate) fn material_cases(self) -> Option<crate::observation::MaterialCases> {
+    pub(crate) fn material_cases(self) -> Option<crate::observation::OpacityByteCases> {
         self.inner.material_cases()
     }
 
