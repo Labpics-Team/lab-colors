@@ -754,6 +754,20 @@ impl ComputedSelectionV1 {
                 .all(|f| separate(&f.inputs, &f.material_inputs))
     }
 
+    pub(super) fn visit_material_constraints(
+        &self,
+        varies: impl Fn(usize) -> bool,
+        mut visit: impl FnMut(usize),
+    ) {
+        for factor in self.factors.iter().chain(&*self.report_only_factors) {
+            if let Some(index) = factor.constraint() {
+                if factor.material_inputs.iter().copied().any(&varies) {
+                    visit(index);
+                }
+            }
+        }
+    }
+
     pub(super) fn largest_component(&self) -> usize {
         self.components
             .iter()
