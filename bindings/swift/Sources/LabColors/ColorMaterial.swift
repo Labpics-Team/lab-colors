@@ -48,6 +48,17 @@ public extension ColorRole {
 }
 
 public extension ColorProgram {
+    func resolve(surfaces: [String: ProgramRgb8], anchors: [String: ProgramRgb8],
+                 opacities: [String: Double]? = nil, priority: ColorResolutionPriority = .quality) throws -> ColorFrame {
+        try resolveAnchors(surfaces: surfaces, anchors: anchors, priority: priority, opacities: opacities)
+    }
+
+    func resolveWith(surfaces: [String: ProgramRgb8], anchors: [String: ProgramRgb8],
+                     opacities: [String: Double]? = nil, priority: ColorResolutionPriority = .quality,
+                     host: ColorUpdateHost) throws -> ColorUpdate {
+        try resolveAnchorsWith(surfaces: surfaces, anchors: anchors, host: host, priority: priority, opacities: opacities)
+    }
+
     func resolve(surfaces: [String: ProgramRgb8], opacities: [String: Double]? = nil,
                  priority: ColorResolutionPriority) throws -> ColorFrame {
         try resolvePointColors(program: self, surfaces: surfaces, priority: priority, opacities: opacities)

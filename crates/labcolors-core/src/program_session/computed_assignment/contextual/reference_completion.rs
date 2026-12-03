@@ -115,7 +115,7 @@ impl PointMeasurementPrecisionV1 {
 }
 
 #[derive(Clone, Copy)]
-struct ReferenceFactsV1 {
+pub(in crate::program_session::computed_assignment) struct ReferenceFactsV1 {
     visible_lab: [CertifiedScalarV1; 3],
     backdrop_lab: [CertifiedScalarV1; 3],
     contrast: CertifiedScalarV1,
@@ -343,9 +343,20 @@ pub(in crate::program_session) struct CompiledPointAnchorsV1 {
     references: Box<[Option<ReferenceFactsV1>]>,
 }
 
+pub(in crate::program_session::computed_assignment) type RetainedPointV1 =
+    ([CertifiedScalarV1; 3], Option<ReferenceFactsV1>);
+
 impl CompiledPointAnchorsV1 {
+    pub(in crate::program_session::computed_assignment) fn point(
+        &self,
+        index: usize,
+    ) -> RetainedPointV1 {
+        (self.source_labs[index], self.references[index])
+    }
+
     pub(in crate::program_session) fn new<E: ProgramConstraintEvaluatorSetV1>(
         epoch: &ProgramEpochV1<E>,
+        previous: &std::collections::HashMap<usize, RetainedPointV1>,
     ) -> Result<Self, Error<E>> {
         let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection else {
             return Err(Error::<E>::RequiresComputedTargets);
@@ -354,11 +365,14 @@ impl CompiledPointAnchorsV1 {
         let bindings = &epoch.binding_template;
         let sources = bindings.paint_inputs_canonical();
         let mut source_labs = reserve::<_, E>(selection.targets.len())?;
-        for target in &selection.targets {
-            source_labs.push(
-                CertifiedRgbV1::from_encoded(target.declaration.anchor.bytes().map(f64::from))?
-                    .oklab()?,
-            );
+        for (index, target) in selection.targets.iter().enumerate() {
+            source_labs.push(match previous.get(&index) {
+                Some((source, _)) => *source,
+                None => {
+                    CertifiedRgbV1::from_encoded(target.declaration.anchor.bytes().map(f64::from))?
+                        .oklab()?
+                }
+            });
         }
         let mut references =
             buffer(selection.targets.len(), None).map_err(|_| Error::<E>::ResourceExhausted)?;
@@ -389,6 +403,10 @@ impl CompiledPointAnchorsV1 {
             });
             for (index, target) in selection.targets.iter().enumerate() {
                 if !target.declaration.reference_appearance {
+                    continue;
+                }
+                if let Some((_, Some(facts))) = previous.get(&index) {
+                    references[index] = Some(*facts);
                     continue;
                 }
                 let point = view
@@ -551,7 +569,7 @@ impl ReferenceCompletionStorageV1 {
         let anchors = if let Some(anchors) = &selection.point_anchors {
             anchors.clone()
         } else {
-            Arc::new(CompiledPointAnchorsV1::new(epoch)?)
+            Arc::new(CompiledPointAnchorsV1::new(epoch, &Default::default())?)
         };
         let source_labs = anchors.source_labs.clone();
         let references = &anchors.references;

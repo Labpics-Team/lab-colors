@@ -2088,8 +2088,13 @@ fn runtime_wire_error(error: ProgramWireErrorV1) -> ProgramRuntimeErrorV1 {
 fn compile_draft(
     decoded: Result<crate::program::DraftV1, ProgramWireErrorV1>,
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    let draft = decoded.map_err(runtime_wire_error)?;
-    let owner = draft.compile().map_err(|error| match error {
+    compiled_owner(decoded.map_err(runtime_wire_error)?.compile())
+}
+
+fn compiled_owner(
+    result: Result<crate::program::OwnerV1, crate::program::CompileErrorV1>,
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let owner = result.map_err(|error| match error {
         crate::program::CompileErrorV1::ResourceExhausted => {
             ProgramRuntimeErrorV1::ResourceExhausted
         }
@@ -2155,6 +2160,7 @@ impl CompiledProgramV1 {
             scene_head: Default::default(),
             scenes: self.scene_bytes.map(|bytes| {
                 Box::new(scene_session::ScenePrograms {
+                    anchor_offsets: Default::default(),
                     bytes,
                     stream_id,
                     sessions: Default::default(),
@@ -2214,6 +2220,56 @@ impl SchemaOrderedScenarioSourceV1 for MaterialScenario<'_> {
 }
 
 impl ProgramSessionV1 {
+    /// Creates an independent ordinary program on the same authored graph. Anchors
+    /// are addressed by authored target ID, including fixed targets sharing a source.
+    /// Reference appearances and derived requirements belong to the new definition.
+    /// Returns `None` when every proposed anchor already matches the definition.
+    pub fn with_anchors(
+        &self,
+        changes: &[(u32, crate::Srgb8)],
+    ) -> Result<Option<ProgramSessionV1>, ProgramRuntimeErrorV1> {
+        let template = self.scenes.as_ref().ok_or(ProgramRuntimeErrorV1::Update)?;
+        if changes.is_empty() {
+            return Ok(None);
+        }
+
+        let layout = template
+            .anchor_offsets
+            .get_or_init(|| {
+                crate::program::wire::decode_color_anchor_offsets(&template.bytes)
+                    .map(|layout| layout.targets)
+                    .map_err(runtime_wire_error)
+            })
+            .as_ref()
+            .map_err(|e| *e)?;
+        let mut writes = std::collections::BTreeMap::new();
+        for &(target, rgb) in changes {
+            let &offset = layout.get(&target).ok_or(ProgramRuntimeErrorV1::Update)?;
+            if writes.insert(offset, rgb).is_some_and(|prior| prior != rgb) {
+                return Err(ProgramRuntimeErrorV1::Update);
+            }
+        }
+        if writes
+            .iter()
+            .all(|(&offset, rgb)| template.bytes[offset..offset + 3] == rgb.bytes())
+        {
+            return Ok(None);
+        }
+        let mut bytes = template.bytes.clone();
+        for (offset, rgb) in writes {
+            bytes[offset..offset + 3].copy_from_slice(&rgb.bytes());
+        }
+        let draft = decode_program_wire(&bytes).map_err(runtime_wire_error)?;
+        let mut compiled =
+            compiled_owner(draft.compile_after_anchor_change(&self.owner, &self.session))?;
+        compiled.scene_bytes = Some(bytes);
+        let mut next = compiled.instantiate(template.stream_id)?;
+        if let Some(definition) = next.scenes.as_mut() {
+            definition.anchor_offsets = std::sync::Arc::clone(&template.anchor_offsets);
+        }
+        Ok(Some(next))
+    }
+
     /// The original physical alternatives for renderer-observed bitmap trials.
     #[must_use]
     pub fn raster_opacities(&self) -> RasterOpacityDomains {

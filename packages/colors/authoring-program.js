@@ -1,6 +1,6 @@
 import init from "./index.js";
 import { compileColorProgram } from "./pkg/labcolors.js";
-import { authoringError, resolutionPriority } from "./authoring.js";
+import { authoringError, prepareAnchorRuntime, resolutionPriority } from "./authoring.js";
 import { lowerColorSystem } from "./authoring-graph.js";
 import { parseColorContext, resolveColorContext } from "./authoring-frame.js";
 import { attachColorView } from "./authoring-view.js";
@@ -50,12 +50,21 @@ export async function compileColorSystem(entries, options) {
       ensureLive();
       if (busy) authoringError("program.resolve", "program is already updating", "color_busy");
       busy = true;
+      let nextRuntime;
       try {
-        const priority = resolutionPriority(options, "program.resolve");
+        const priority = resolutionPriority(options, "program.resolve", true);
         const context = parseColorContext(graph, values, priority, "program.resolve");
         headless ??= source.createRuntime();
-        return resolveColorContext(headless, graph, context, ++revision, priority);
+        nextRuntime = prepareAnchorRuntime(headless, graph, options, "program.resolve");
+        const frame = resolveColorContext(nextRuntime ?? headless, graph, context, ++revision, priority);
+        if (nextRuntime !== undefined && (frame.state === "ready" || frame.state === "modeled")) {
+          headless.free();
+          headless = nextRuntime;
+          nextRuntime = undefined;
+        }
+        return frame;
       } finally {
+        nextRuntime?.free();
         busy = false;
       }
     },

@@ -325,6 +325,25 @@ private fun verifyLocalColorApplications() {
     }
 }
 
+private fun verifyChangedAnchors() {
+    fun gray(code: UByte) = ProgramRgb8(code, code, code)
+    colors().use { c ->
+        val page = c.surface("page")
+        val dark = c.fixed("dark", gray(32u)).on(page)
+        val light = c.fixed("light", gray(120u)).on(page)
+        c.orderByLightness(listOf(dark, light))
+        val context = mapOf("page" to gray(255u))
+        c.compile(listOf(dark, light)).use { p ->
+            p.resolve(context, anchors = mapOf("dark" to gray(70u))).use { check(it.paint(dark)?.rgb == gray(70u)) }
+            val refused = p.resolveWith(context, anchors = mapOf("dark" to gray(120u)), host = object : ColorUpdateHost {
+                override fun accept(frame: ColorFrame): Boolean = error("conflict reached the host")
+            })
+            refused.frame.use { check(!refused.accepted && it.state() == "unsatisfied") }
+            p.resolve(context).use { check(it.paint(dark)?.rgb == gray(70u)) }
+        }
+    }
+}
+
 private fun verifyVisibleLightnessOrder() {
     fun gray(code: UByte) = ProgramRgb8(code, code, code)
     for (allowTies in listOf(false, true)) {
@@ -739,6 +758,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
         }
     }
     verifyLocalColorApplications()
+    verifyChangedAnchors()
     verifyVisibleLightnessOrder()
     verifyReferencePairSeparation(requireNotNull(fixtures["mixedPairSeparations"]).wireBytes())
     verifyRasterReference()

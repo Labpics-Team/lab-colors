@@ -699,6 +699,7 @@ impl From<ColorResolutionPriority> for core::ProgramResolutionGoalV1 {
 
 enum ColorObservation<'a> {
     Points(ColorResolutionPriority),
+    AnchoredPoints(ColorResolutionPriority, &'a HashMap<String, ProgramRgb8>),
     Pixels(pixels::PixelContext<'a>),
 }
 
@@ -752,14 +753,30 @@ impl ColorProgram {
         complete: impl FnOnce(core::PreparedProgramUpdateV1<'_>, Vec<String>) -> Result<(T, bool)>,
     ) -> Result<T> {
         let mut session = enter(&self.session, op, "color_busy")?;
-        let (runtime, accepted_revision) = &mut *session;
+        let (current, accepted_revision) = &mut *session;
         let revision = accepted_revision
             .checked_add(1)
             .ok_or_else(|| LabColorsError::new("program_resource_exhausted", op))?;
         let invalid = || LabColorsError::new("color_invalid_context", op);
         let mut missing = Vec::new();
+        let mut replacement = None;
         let (pixels, priority) = match observation {
             ColorObservation::Points(priority) => (None, priority),
+            ColorObservation::AnchoredPoints(priority, anchors) => {
+                let mut changes = Vec::new();
+                for (name, &rgb) in anchors {
+                    let targets = self
+                        .applications
+                        .anchor_targets
+                        .get(name)
+                        .ok_or_else(invalid)?;
+                    changes.extend(targets.iter().map(|&target| (target, rgb.into())));
+                }
+                replacement = current
+                    .with_anchors(&changes)
+                    .map_err(|e| runtime_error(e, op))?;
+                (None, priority)
+            }
             ColorObservation::Pixels(pixels) => (Some(pixels), ColorResolutionPriority::Quality),
         };
         let planes = pixels.map(|context| context.planes());
@@ -807,6 +824,7 @@ impl ColorProgram {
         if fractions.len() != opacities.map_or(0, HashMap::len) {
             return Err(invalid());
         }
+        let runtime = replacement.as_mut().unwrap_or(current);
         let proposed = if !missing.is_empty() {
             runtime.prepare_unknown(revision, 1)
         } else if let (Some(grid), Some(placements)) = (grid, placed.as_deref()) {
@@ -821,8 +839,12 @@ impl ColorProgram {
             runtime.prepare_observed_view_with_goal(revision, context, &fractions, priority.into())
         }
         .map_err(|e| runtime_error(e, op))?;
+        let ready = proposed.snapshot().state() == core::ProgramSnapshotStateV1::Ready;
         let (out, accepted) = complete(proposed, missing)?;
         if accepted {
+            if ready && let Some(next) = replacement {
+                *current = next;
+            }
             *accepted_revision = revision;
         }
         Ok(out)
@@ -885,6 +907,48 @@ impl ColorProgram {
 
 #[uniffi::export]
 impl ColorProgram {
+    /// Propose new authored anchors and an observation in a single point update.
+    #[uniffi::method(default(priority = None, opacities = None))]
+    pub fn resolve_anchors(
+        &self,
+        surfaces: HashMap<String, ProgramRgb8>,
+        anchors: HashMap<String, ProgramRgb8>,
+        priority: Option<ColorResolutionPriority>,
+        opacities: Option<HashMap<String, f64>>,
+    ) -> Result<Arc<ColorFrame>> {
+        self.resolve_context(
+            &surfaces,
+            ColorObservation::AnchoredPoints(
+                priority.unwrap_or(ColorResolutionPriority::Quality),
+                &anchors,
+            ),
+            opacities.as_ref(),
+            "resolveAnchors",
+        )
+    }
+
+    /// Install new anchors only when the host accepts the complete ready frame.
+    #[uniffi::method(default(priority = None, opacities = None))]
+    pub fn resolve_anchors_with(
+        &self,
+        surfaces: HashMap<String, ProgramRgb8>,
+        anchors: HashMap<String, ProgramRgb8>,
+        host: Box<dyn ColorUpdateHost>,
+        priority: Option<ColorResolutionPriority>,
+        opacities: Option<HashMap<String, f64>>,
+    ) -> Result<ColorUpdate> {
+        self.resolve_context_with(
+            &surfaces,
+            ColorObservation::AnchoredPoints(
+                priority.unwrap_or(ColorResolutionPriority::Quality),
+                &anchors,
+            ),
+            opacities.as_ref(),
+            host,
+            "resolveAnchorsWith",
+        )
+    }
+
     pub fn resolve(&self, surfaces: HashMap<String, ProgramRgb8>) -> Result<Arc<ColorFrame>> {
         self.resolve_context(
             &surfaces,

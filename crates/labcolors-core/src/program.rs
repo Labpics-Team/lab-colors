@@ -2087,6 +2087,18 @@ impl DraftV1 {
         self.inner.place(placements, shared_emissions)
     }
 
+    // Caller has replaced only source RGB bytes of the previously accepted graph.
+    pub(crate) fn compile_after_anchor_change(
+        self,
+        previous: &OwnerV1,
+        session: &SessionV1,
+    ) -> Result<OwnerV1, CompileErrorV1> {
+        self.inner
+            .compile_after_anchor_change(&previous.compiled, &session.session)
+            .map(OwnerV1::from_compiled)
+            .map_err(map_program_compile_error)
+    }
+
     pub(crate) fn compile(self) -> Result<OwnerV1, CompileErrorV1> {
         let compiled = self.inner.compile().map_err(map_program_compile_error)?;
         Ok(OwnerV1::from_compiled(compiled))

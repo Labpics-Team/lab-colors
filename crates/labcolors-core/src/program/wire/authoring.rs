@@ -211,6 +211,7 @@ impl AuthoredColorGraph {
         let mut references = Vec::new();
         let mut targets = Vec::new();
         let mut origins = Vec::new();
+        let mut anchor_targets = Vec::new();
         let mut managed_alpha = HashMap::<usize, (u32, f64)>::new();
         let mut opacity_ports = Vec::new();
         let mut selected_opacities = Vec::new();
@@ -254,6 +255,7 @@ impl AuthoredColorGraph {
                         let base = id();
                         let occurrence = id();
                         origins.push((target, AuthoredColorOrigin::Use(node)));
+                        anchor_targets.push((*role, target));
                         if source.fixed {
                             let anchor = *sources[*role].get_or_insert_with(|| {
                                 let anchor = id();
@@ -493,6 +495,7 @@ impl AuthoredColorGraph {
                 origins,
             },
             occurrences,
+            anchor_targets,
             opacity_ports,
         })
     }

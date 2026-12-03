@@ -12,6 +12,21 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testChangedAnchorsAreRetainedOnlyAfterTheWholeFrameIsAccepted() throws {
+        func gray(_ value: UInt8) -> ProgramRgb8 { ProgramRgb8(red: value, green: value, blue: value) }
+        let c = colors(), page = try c.surface(name: "page"), context = ["page": gray(255)]
+        let dark = try c.fixed(name: "dark", anchor: gray(32)).on(surface: page)
+        let light = try c.fixed(name: "light", anchor: gray(120)).on(surface: page)
+        try c.orderByLightness([dark, light])
+        let p = try c.compile(outputs: [dark, light])
+        let ready = try p.resolve(surfaces: context, anchors: ["dark": gray(70)])
+        XCTAssertEqual(try ready.paint(application: dark)?.rgb, gray(70))
+        let refused = try p.resolveWith(surfaces: context, anchors: ["dark": gray(120)], host: UnexpectedColorInstall())
+        XCTAssertFalse(refused.accepted)
+        XCTAssertEqual(refused.frame.state(), "unsatisfied")
+        XCTAssertEqual(try p.resolve(surfaces: context).paint(application: dark)?.rgb, gray(70))
+    }
+
     func testSelectedSeparatorMaterialFollowsBothApplications() throws {
         func gray(_ code: UInt8) -> ProgramRgb8 { ProgramRgb8(red: code, green: code, blue: code) }
         let c = colors(reference: ["page": gray(255), "card": gray(128)])

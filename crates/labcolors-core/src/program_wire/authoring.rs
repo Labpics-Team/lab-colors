@@ -230,6 +230,8 @@ pub struct EncodedColorGraph {
     pub composition: EncodedColorComposition,
     /// Пары (индекс достижимого авторского применения, occurrence в этой программе).
     pub occurrences: Vec<(usize, u32)>,
+    /// Индекс достижимой роли и адрес краски, которая получает её опорный цвет.
+    pub anchor_targets: Vec<(usize, u32)>,
     /// Идентификатор авторского входа непрозрачности и его адрес в этой программе.
     pub opacity_ports: Vec<(usize, u32)>,
 }

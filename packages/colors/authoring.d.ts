@@ -435,6 +435,8 @@ type PointColorContext = Readonly<Record<string, number | AuthoredColor | null |
 
 /** Приложение выбирает объём поиска для одной наблюдаемой сцены с точечными цветами. */
 export interface ColorResolveOptions {
+  /** Новые опоры достижимых ролей. После принятия кадра они действуют для следующих обновлений той же сессии. */
+  readonly anchors?: Readonly<Record<string, AuthoredColor>>;
   readonly priority?: "quality" | "first-frame";
 }
 
@@ -457,14 +459,14 @@ export interface ColorView<Name extends string = string, State extends Displayab
   readonly lastUpdate: ColorViewUpdate<Name, State> | Extract<ColorViewReplacement<string>, { state: "rejected" }> | null;
   /** Предлагает полный контекст. Способ подключения определяет, может ли view отобразить modeled. */
   set(surfaces: PointColorContext, options?: ColorResolveOptions): ColorViewUpdate<Name, State>;
-  set(surfaces: ColorContext, options?: { readonly priority?: "quality" }): ColorViewUpdate<Name, State>;
+  set(surfaces: ColorContext, options?: ColorResolveOptions & { readonly priority?: "quality" }): ColorViewUpdate<Name, State>;
   /** Уточняет текущий принятый ранний кадр. Возвращает null, если уточнять нечего. */
   refine(): ColorViewUpdate<Name, State> | null;
   /** Новая authored revision; успешный полный frame заменяет прежние variables в том же sink. */
   replace<NextName extends string>(
     program: ColorProgram<NextName>,
     surfaces: PointColorContext,
-    options?: ColorResolveOptions,
+    options?: Pick<ColorResolveOptions, "priority">,
   ): ColorViewReplacement<NextName, State>;
   replace<NextName extends string>(
     program: ColorProgram<NextName>,
@@ -502,7 +504,7 @@ export interface ColorProgram<Name extends string = string> {
   readonly materialField?: ColorMaterialFieldAssessment;
   /** Явные данные контекста; поле возвращает modeled, недоступный результат не выдаёт старые outputs за свежие. */
   resolve(surfaces: PointColorContext, options?: ColorResolveOptions): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
-  resolve(surfaces: ColorContext, options?: { readonly priority?: "quality" }): ColorResolution<Name>;
+  resolve(surfaces: ColorContext, options?: ColorResolveOptions & { readonly priority?: "quality" }): ColorResolution<Name>;
   /** Владеет CSS custom properties; modeled остаётся lastUpdate.proposed, автоматически не применяется. */
   attach(element: HTMLElement, surfaces?: ColorContext, options?: ColorAttachOptions): ColorView<Name>;
   /** Показывает также пригодное в модели поле; точность его растеризации остаётся неизвестной. */

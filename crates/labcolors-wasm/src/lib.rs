@@ -1451,6 +1451,31 @@ impl ProgramRuntime {
 
 #[wasm_bindgen]
 impl ProgramRuntime {
+    /// Prepare an independent epoch with changed authored RGB anchors.
+    #[wasm_bindgen(js_name = withAnchors)]
+    pub fn with_anchors(
+        &self,
+        targets: &[u32],
+        colors: &[u8],
+    ) -> Result<Option<ProgramRuntime>, JsValue> {
+        let op = ProgramOperation::CompileProgramWire;
+        if targets.len().checked_mul(3) != Some(colors.len()) {
+            return Err(to_program_js_error(
+                core_wire::ProgramRuntimeErrorV1::Update,
+                op,
+            ));
+        }
+        let changes = targets
+            .iter()
+            .zip(colors.chunks_exact(3))
+            .map(|(&target, rgb)| (target, labcolors_core::Srgb8::new([rgb[0], rgb[1], rgb[2]])))
+            .collect::<Vec<_>>();
+        self.inner
+            .with_anchors(&changes)
+            .map(|next| next.map(|inner| Self { inner }))
+            .map_err(|error| to_program_js_error(error, op))
+    }
+
     /// Prepares the model without publishing it until the host explicitly accepts.
     #[wasm_bindgen(js_name = updateDeclaredFieldWith, unchecked_return_type = "ProgramSnapshot | undefined")]
     #[allow(clippy::too_many_arguments)]
