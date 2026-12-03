@@ -454,6 +454,26 @@ private fun verifyAuthoredMaterialField() {
                 }
                 check(original.paint(outline)?.rgb == color(121, 166, 185))
             }
+            val spatial = ColorGradient(
+                listOf(ProgramGradientStop(0.0, color(16, 16, 16)), ProgramGradientStop(1.0, color(20, 20, 20))), "position")
+            val fields = mapOf("matte" to spatial)
+            program.resolve(gradients = fields).use { modeled ->
+                check(modeled.state() == "modeled" && modeled.paint(outline)?.rgb == color(178, 145, 185))
+                check(modeled.snapshot().use { it.gradientAssessment() }?.rendering == "unknown")
+            }
+            val refused = program.resolveWith(gradients = fields, anchors = mapOf("outline" to color(141, 187, 206)),
+                host = object : ColorUpdateHost {
+                    override fun accept(frame: ColorFrame): Boolean {
+                        check(frame.state() == "modeled" && frame.paint(outline)?.rgb == color(121, 166, 185))
+                        return false
+                    }
+                })
+            refused.frame.use { check(!refused.accepted) }
+            program.resolve(gradients = fields).use { check(it.paint(outline)?.rgb == color(178, 145, 185)) }
+            try {
+                program.resolve(gradients = mapOf("matte" to spatial.copy(coordinate = "load"))).close()
+                error("spatial and material coordinates cannot be aliased")
+            } catch (e: LabColorsException.Refused) { check(e.code == "color_unsupported_context") }
         }
     }
 }

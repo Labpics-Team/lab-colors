@@ -759,9 +759,16 @@ impl ProgramRuntime {
     ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
         let operation = "updateGradientFields";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
-        crate::program_gradients::with_coordinate_gradients(&surfaces, fields, operation, |field| {
-            prepare_field(&mut inner, revision, field, opacities, operation).map(commit_snapshot)
-        })
+        crate::program_gradients::with_coordinate_gradients(
+            &surfaces,
+            fields,
+            operation,
+            "program_update",
+            |field| {
+                prepare_field(&mut inner, revision, field, opacities, operation)
+                    .map(commit_snapshot)
+            },
+        )
     }
 
     /// The host accepts the complete shared-coordinate proposal before publication.
@@ -791,10 +798,16 @@ impl ProgramRuntime {
     ) -> Result<bool, LabColorsError> {
         let operation = "updateGradientFieldsWith";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
-        crate::program_gradients::with_coordinate_gradients(&surfaces, fields, operation, |field| {
-            let prepared = prepare_field(&mut inner, revision, field, opacities, operation)?;
-            commit_with_host(prepared, accept, operation)
-        })
+        crate::program_gradients::with_coordinate_gradients(
+            &surfaces,
+            fields,
+            operation,
+            "program_update",
+            |field| {
+                let prepared = prepare_field(&mut inner, revision, field, opacities, operation)?;
+                commit_with_host(prepared, accept, operation)
+            },
+        )
     }
 
     pub fn update_observed(

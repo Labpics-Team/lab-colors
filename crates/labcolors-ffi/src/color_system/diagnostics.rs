@@ -37,6 +37,7 @@ struct Description {
 }
 
 pub(super) struct CompiledApplications {
+    pub(super) inputs: Vec<String>,
     pub(super) material_coordinate: Option<String>,
     pub(super) identity: Arc<()>,
     pub(super) anchor_targets: HashMap<String, Vec<u32>>,
@@ -56,6 +57,7 @@ impl CompiledApplications {
         graph: &core::AuthoredColorGraph,
         graph_encoding: core::EncodedColorGraph,
         material_coordinate: Option<String>,
+        inputs: Vec<String>,
     ) -> Result<Self> {
         let encoded = graph_encoding.composition;
         let mut descriptions = HashMap::new();
@@ -92,6 +94,7 @@ impl CompiledApplications {
                 .push(target);
         }
         Ok(Self {
+            inputs,
             material_coordinate,
             identity,
             anchor_targets,
@@ -198,7 +201,7 @@ impl CompiledApplications {
         &self,
         diagnostics: Option<&core::ProgramDiagnosticsV1>,
         application: Option<&ColorUse>,
-        map: impl Fn(usize, ColorViolation) -> T,
+        map: impl Fn(usize, ColorViolation) -> Result<T>,
     ) -> Result<Vec<T>> {
         if let Some(application) = application {
             if !Arc::ptr_eq(&self.identity, &application.identity) {
@@ -217,7 +220,7 @@ impl CompiledApplications {
             .filter_map(|(index, &violation)| {
                 self.describe(violation, filter)
                     .transpose()
-                    .map(|result| result.map(|v| map(index, v)))
+                    .map(|result| result.and_then(|v| map(index, v)))
             })
             .collect()
     }

@@ -36,6 +36,19 @@ final class ColorSystemTests: XCTestCase {
         guard case let .hardConstraint(_, byte, _, _) = violation.detail else { return XCTFail("expected a material byte") }
         XCTAssertTrue((45...198).contains(byte))
         XCTAssertEqual(try program.resolve(surfaces: context).paint(application: outline)?.rgb, rgb(8, 32, 56))
+        let gradient = ColorGradient(stops: [ProgramGradientStop(at: 0, color: rgb(16, 16, 16)),
+                                             ProgramGradientStop(at: 1, color: rgb(20, 20, 20))], coordinate: "position")
+        let fields = ["matte": gradient]
+        let initial = try program.resolve(gradients: fields)
+        XCTAssertEqual(initial.state(), "modeled")
+        XCTAssertEqual(try initial.snapshot().gradientAssessment()?.rendering, "unknown")
+        let failure = try program.resolveWith(gradients: fields, anchors: ["outline": rgb(141, 187, 206)],
+                                              host: UnexpectedColorInstall())
+        XCTAssertFalse(failure.accepted)
+        let locations = try failure.frame.fieldViolations(application: outline)
+        XCTAssertEqual(locations.count, 773)
+        XCTAssertTrue(locations.contains { $0.materialByte == 80 && $0.gradients["matte"]?.local.nominal == rgb(18,18,18) })
+        XCTAssertEqual(try program.resolve(gradients: fields).paint(application: outline)?.rgb, rgb(8, 32, 56))
     }
 
     func testChangedAnchorsAreRetainedOnlyAfterTheWholeFrameIsAccepted() throws {

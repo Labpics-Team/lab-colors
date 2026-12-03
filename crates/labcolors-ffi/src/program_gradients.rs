@@ -19,9 +19,10 @@ pub(crate) fn with_coordinate_gradients<T>(
     surfaces: &[u8],
     mut fields: Vec<ProgramGradientField>,
     operation: &str,
+    invalid_code: &str,
     update: impl FnOnce(ProgramDeclaredFieldV1<'_>) -> Result<T, LabColorsError>,
 ) -> Result<T, LabColorsError> {
-    let invalid = || LabColorsError::new("program_update", operation);
+    let invalid = || LabColorsError::new(invalid_code, operation);
     let exhausted = || LabColorsError::new("program_resource_exhausted", operation);
     fields.sort_unstable_by_key(|field| field.input_index);
     let stop_count = fields.iter().try_fold(0usize, |count, field| {
