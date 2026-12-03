@@ -106,8 +106,8 @@ impl IntentWitnessV1<'_> {
         self.observation
             .declared_field()
             .map_or(Ok(ProgramCaseOriginV1::Observed), |field| {
-                field
-                    .case_origin(inputs, self.observation.spatial_case(case_index))
+                self.observation
+                    .field_origin(field, inputs, case_index)
                     .map_err(|()| ProgramPhysicalCaseObserverErrorV1::InternalInvariant)
             })
     }

@@ -128,12 +128,18 @@ pub(super) fn compile(
 }
 
 impl BoundField {
-    /// Every unbound port needs exactly one scalar. No caller can override a
-    /// direction embedded in the program or resolve only its initial state.
+    pub(super) fn varies(&self, port: OpacityInputId) -> bool {
+        self.ports
+            .binary_search_by_key(&port, |entry| entry.0)
+            .is_ok()
+    }
+    /// Each remaining port needs one observed scalar. The compiler decides
+    /// whether spatial and material marginals suffice for all factors.
     pub(super) fn observe(
         &self,
         schema: &[OpacityInputId],
         scalars: &[(u32, f64)],
+        separate_surfaces: bool,
     ) -> Result<ObservedOpacitiesV1, Error> {
         if scalars.len() != schema.len() - self.ports.len() {
             return Err(Error::Update);
@@ -157,6 +163,7 @@ impl BoundField {
             initial.push(value);
         }
         Ok(ObservedOpacitiesV1::Coordinate {
+            separate_surfaces,
             initial: initial.into(),
             ports: self.ports.clone(),
         })

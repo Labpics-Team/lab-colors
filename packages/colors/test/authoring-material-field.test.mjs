@@ -461,3 +461,34 @@ test("spatial changes refresh the shared pigment and an independent adaptive for
     }
   } finally { complete.free(); program.dispose(); }
 });
+
+test("17 unrelated checks admit a whole gradient and all material levels using their marginals", async () => {
+  const c = colors(), surface = c.surface("space"), ground = c.surface("ground");
+  const fade = c.opacity("fade", 0);
+  const film = c.fixed("film", "#efefef").on(ground, {opacity: fade});
+  const options = {materialField: {kind: "unorm8", coordinate: "time", opacities: {fade:"direct"}}};
+  const outputs = {caption: c.role("caption", "#808080", {domain: "neutral"}).on(film, inkPolicy)};
+  for (let i = 0; i < 16; i++) {
+    outputs["mark"+i] = c.fixed("role"+i, "#00ff00").on(surface, strokePolicy);
+  }
+  const g = {kind: "affine-srgb8", coordinate: "x", from:"#000000", to:"#ffffff"};
+  const program = await c.compile(outputs, options);
+  const wire = c.encode(outputs, {...options, encoding:"compact"});
+  const runtime = compileProgramWire(wire.bytes, 1);
+  const index = wire.inputs.findIndex(input => input.name === "space");
+  try {
+    const f = program.resolve({space:g, ground:"#ffffff"});
+    assert.equal(f.state, "modeled");
+    assert.notDeepEqual(f.values.caption.rgb, [128,128,128]);
+    const groundRgb = Uint8Array.from(wire.inputs.flatMap((_,i) => i === index ? [0,0,0] : [255,255,255]));
+    const snap = runtime.updateDeclaredField(1n, groundRgb, index, Uint8Array.of(0,0,0), Uint8Array.of(255,255,255));
+    try {
+      assert.equal(snap.state,"ready");
+      assert.equal(snap.materialByteAt(255), 0);
+      assert.equal(snap.materialByteAt(256), 1);
+      assert.equal(snap.materialByteAt(510), 255);
+      assert.equal(snap.materialByteAt(511), undefined);
+      assert.equal(snap.assessmentReport().cells.length, 17 * 511);
+    } finally { snap.free(); }
+  } finally { runtime.free(); program.dispose(); }
+});

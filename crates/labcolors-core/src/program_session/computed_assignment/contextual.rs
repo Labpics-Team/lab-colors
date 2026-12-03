@@ -167,10 +167,10 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
         scenarios: NonEmptyScenarioSetV1<'s>,
         reads_coordinate: bool,
     ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-        let stride = scenarios.observation().material_stride();
-        let cases = match stride {
-            Some(stride) => {
-                material_cases::<E>(&component.inputs, scenarios, stride.get(), reads_coordinate)?
+        let layout = scenarios.observation().material_cases();
+        let cases = match layout {
+            Some(layout) => {
+                material_cases::<E>(&component.inputs, scenarios, layout, reads_coordinate)?
             }
             None => local_cases::<E>(&component.inputs, scenarios)?,
         };
@@ -179,7 +179,7 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
             scenarios,
             shared_paints: &[],
             work_limit: u64::MAX,
-            support_step: if stride.is_some() && reads_coordinate {
+            support_step: if layout.is_some() && reads_coordinate {
                 256
             } else {
                 1
@@ -359,9 +359,10 @@ fn local_cases<E: ProgramConstraintEvaluatorSetV1>(
 fn material_cases<E: ProgramConstraintEvaluatorSetV1>(
     inputs: &[usize],
     scenarios: NonEmptyScenarioSetV1<'_>,
-    stride: usize,
+    layout: crate::observation::MaterialCases,
     reads_byte: bool,
 ) -> Result<LocalCasesV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let stride = layout.spatial.get();
     let exhausted = |_| ProgramSessionEvaluationError::ResourceExhausted;
     let mut representatives = buffer(scenarios.len().get(), 0).map_err(exhausted)?;
     let spatial = case_order_for_inputs::<E>(inputs, scenarios, stride, |case, first| {
@@ -369,6 +370,30 @@ fn material_cases<E: ProgramConstraintEvaluatorSetV1>(
     })?;
     for &case in &spatial {
         representatives[case] = case;
+    }
+    if layout.separate {
+        let first = representatives[0];
+        if reads_byte && spatial.len() != 1 {
+            return Err(ProgramSessionEvaluationError::InternalInvariant);
+        }
+        let mut order = spatial;
+        if reads_byte {
+            order
+                .try_reserve_exact(255)
+                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        }
+        for (case, rep) in representatives.iter_mut().enumerate().skip(stride) {
+            *rep = if reads_byte {
+                order.push(case);
+                case
+            } else {
+                first
+            };
+        }
+        return Ok(LocalCasesV1 {
+            order,
+            representatives,
+        });
     }
     for k in 1..256 {
         let start = k * stride;

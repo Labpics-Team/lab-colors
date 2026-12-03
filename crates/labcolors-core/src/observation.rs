@@ -10,7 +10,7 @@ use crate::shared::Shared;
 use core::cmp::Ordering;
 use core::ops::{Index, Range};
 pub use material_field::ProgramByteOpacityV1;
-pub(crate) use material_field::{ObservedOpacitiesV1, OpacityCaseV1};
+pub(crate) use material_field::{MaterialCases, ObservedOpacitiesV1, OpacityCaseV1};
 use pixels::PixelCapture;
 use std::iter::FusedIterator;
 use std::num::NonZeroUsize;
@@ -540,15 +540,11 @@ mod arena {
                 source,
                 self.field_scratch.get_or_insert_with(Default::default),
             )?;
-            if source
+            if let Some(layout) = source
                 .materials()
-                .and_then(super::ObservedOpacitiesV1::byte_ports)
-                .is_some()
+                .and_then(|m| m.cases(field.physical_case_count()))
             {
-                field
-                    .physical_case_count()
-                    .checked_mul(256)
-                    .ok_or(ObservationError::ResourceExhausted)?;
+                layout.len().ok_or(ObservationError::ResourceExhausted)?;
             }
             backing.opacities = source.materials().cloned();
             Ok(Shared::clone(slot))
@@ -623,22 +619,34 @@ impl RevisionBoundObservationV1 {
 
     /// Spatial support is shared by all UNORM8 material states. A scalar
     /// observation contributes exactly one tuple to this product.
-    pub(crate) fn material_stride(&self) -> Option<NonZeroUsize> {
-        self.materials()?.byte_ports()?;
-        NonZeroUsize::new(match self.backing.context() {
+    pub(crate) fn material_cases(&self) -> Option<MaterialCases> {
+        self.materials()?.cases(match self.backing.context() {
             AdmittedContextV1::Observations(_) => 1,
             AdmittedContextV1::Field(field) => field.physical_case_count(),
         })
     }
 
-    pub(crate) fn spatial_case(&self, case: usize) -> usize {
-        self.material_stride().map_or(case, |stride| case % stride)
+    pub(crate) fn field_origin(
+        &self,
+        field: DeclaredFieldViewV1<'_>,
+        inputs: &[usize],
+        row: usize,
+    ) -> Result<crate::program_diagnostics::ProgramCaseOriginV1, ()> {
+        use crate::program_diagnostics::ProgramCaseOriginV1 as Origin;
+        let Some(layout) = self.material_cases() else {
+            return field.case_origin(inputs, row);
+        };
+        let (x, k) = layout.coordinates(row).ok_or(())?;
+        let origin = field.case_origin(inputs, x)?;
+        if layout.separate && k != 0 && matches!(origin, Origin::Field(_)) {
+            return Ok(Origin::OtherMarginal);
+        }
+        Ok(origin)
     }
 
     pub(crate) fn physical_case_count(&self) -> usize {
-        if let Some(stride) = self.material_stride() {
-            // Field admission validates this product before it publishes the backing.
-            return stride.get() * 256;
+        if let Some(layout) = self.material_cases() {
+            return layout.len().expect("cardinality checked during admission");
         }
         match self.backing.context() {
             AdmittedContextV1::Observations(set) if set.pixel_capture.is_some() => {
@@ -650,9 +658,9 @@ impl RevisionBoundObservationV1 {
     }
 
     pub(crate) fn physical_values(&self, case_index: usize) -> Option<PhysicalValuesV1<'_>> {
-        if let Some(stride) = self.material_stride() {
-            let byte = u8::try_from(case_index / stride).ok()?;
-            let mut values = self.spatial_values(case_index % stride)?;
+        if let Some(layout) = self.material_cases() {
+            let (spatial, byte) = layout.coordinates(case_index)?;
+            let mut values = self.spatial_values(spatial)?;
             values.material = Some(OpacityCaseV1 {
                 byte,
                 ports: self.materials()?.byte_ports()?,

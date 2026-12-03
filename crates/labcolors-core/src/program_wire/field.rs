@@ -415,7 +415,18 @@ impl ProgramSessionV1 {
         opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         let admitted = match &self.material_field {
-            Some(field) => Some(field.observe(self.owner.material_ports(), opacities)?),
+            Some(binding) => {
+                let varies = |input| match field.sources {
+                    FieldSources::One { input: varying, .. } => input == varying,
+                    FieldSources::Multiple { inputs, .. } => {
+                        inputs.binary_search(&(input as u32)).is_ok()
+                    }
+                };
+                let separate = self
+                    .owner
+                    .independent_material_surfaces(varies, |port| binding.varies(port));
+                Some(binding.observe(self.owner.material_ports(), opacities, separate)?)
+            }
             None => self.admit_materials(opacities)?,
         };
         let field = ProgramDeclaredFieldV1 {

@@ -426,6 +426,11 @@ export function diagnosticColor(kind, targetId, caseIndex, fieldCase, occurrence
 export function diagnosticTarget(targetId, red, green, blue) {
   return reportFreeze({targetId, source: reportFreeze([red, green, blue])});
 }
+export function emptyDiagnosticCases(count) {
+  const cases = [], empty = reportFreeze([]);
+  for (let i = 0; i < count; i++) cases[i] = empty;
+  return cases;
+}
 export function diagnosticWitness(caseScenarioIds, targets, violations) {
   for (let index = 0; index < caseScenarioIds.length; index += 1) reportFreeze(caseScenarioIds[index]);
   return reportFreeze({kind: "authored-tuple", caseScenarioIds: reportFreeze(caseScenarioIds),
@@ -671,6 +676,8 @@ extern "C" {
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = diagnosticTarget)]
     fn diagnostic_target(target: u32, red: u8, green: u8, blue: u8) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = emptyDiagnosticCases)]
+    fn empty_diagnostic_cases(count: usize) -> Result<js_sys::Array, JsValue>;
     #[wasm_bindgen(catch, js_name = diagnosticWitness)]
     fn diagnostic_witness(
         cases: &js_sys::Array,

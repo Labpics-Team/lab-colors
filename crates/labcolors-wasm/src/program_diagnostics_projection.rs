@@ -3,7 +3,7 @@
 use super::{
     diagnostic_color, diagnostic_constraint, diagnostic_domain, diagnostic_field_case,
     diagnostic_subject, diagnostic_target, diagnostic_tonal_hierarchy, diagnostic_witness,
-    diagnostics_projection, report_array, report_array_push,
+    diagnostics_projection, empty_diagnostic_cases, report_array, report_array_push,
 };
 use labcolors_core::program_wire::TonalPolarityV1;
 use labcolors_core::program_wire::{
@@ -17,14 +17,22 @@ pub(super) fn project(value: Option<&ProgramDiagnosticsV1>) -> Result<JsValue, J
         return Ok(JsValue::NULL);
     };
     let witness = if let Some(witness) = value.witness() {
-        let cases = report_array()?;
-        for ids in witness.case_scenario_ids() {
-            let case = report_array()?;
-            for id in ids {
-                report_array_push(&case, &JsValue::from(*id))?;
+        let ids = witness.case_scenario_ids();
+        let cases = if ids.iter().all(Vec::is_empty) {
+            // Modeled positions have no observed scenario ID. Keep the public
+            // row count with one immutable empty array instead of one per row.
+            empty_diagnostic_cases(ids.len())?
+        } else {
+            let cases = report_array()?;
+            for ids in ids {
+                let case = report_array()?;
+                for id in ids {
+                    report_array_push(&case, &JsValue::from(*id))?;
+                }
+                report_array_push(&cases, case.as_ref())?;
             }
-            report_array_push(&cases, case.as_ref())?;
-        }
+            cases
+        };
         let targets = report_array()?;
         for target in witness.targets() {
             let [r, g, b] = target.source().bytes();

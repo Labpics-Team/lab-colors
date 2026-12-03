@@ -2222,6 +2222,14 @@ impl OwnerV1 {
         self.compiled.accepts_material_coordinate(varies)
     }
 
+    pub(crate) fn independent_material_surfaces(
+        &self,
+        spatial: impl Fn(usize) -> bool,
+        byte: impl Fn(crate::appearance::OpacityInputId) -> bool,
+    ) -> bool {
+        self.compiled.independent_material_surfaces(spatial, byte)
+    }
+
     pub(crate) fn accepts_field_coordinates(
         &self,
         coordinate: impl Fn(usize) -> Option<usize>,
@@ -3140,8 +3148,8 @@ pub(crate) struct ObservationV1<'a> {
 }
 
 impl<'a> ObservationV1<'a> {
-    pub(crate) fn material_stride(self) -> Option<std::num::NonZeroUsize> {
-        self.inner.material_stride()
+    pub(crate) fn material_cases(self) -> Option<crate::observation::MaterialCases> {
+        self.inner.material_cases()
     }
 
     pub(crate) fn pixel_capture(

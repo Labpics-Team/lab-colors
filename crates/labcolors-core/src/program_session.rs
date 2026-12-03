@@ -2619,6 +2619,16 @@ where
                 .all(|output| !epoch.graph.paint_reads_opacity(output.paint, &varies))
     }
 
+    pub(crate) fn independent_material_surfaces(
+        &self,
+        spatial: impl Fn(usize) -> bool,
+        byte: impl Fn(OpacityInputId) -> bool,
+    ) -> bool {
+        let epoch = &self.owner_generation;
+        matches!(&epoch.target_selection, CompiledTargetSelectionV1::Computed(selection)
+            if selection.independent_material_surfaces(spatial, |slot| byte(epoch.material_ports[slot])))
+    }
+
     pub(crate) fn accepts_field_coordinates(
         &self,
         coordinate: impl Fn(usize) -> Option<usize>,
@@ -4671,20 +4681,49 @@ where
     // Bound its product and the objective tables before reserving any of them.
     // Scalar fields and point observations keep their original budgets.
     if scenario_set.observation().declared_field().is_some()
-        && scenario_set.observation().material_stride().is_some()
+        && scenario_set.observation().material_cases().is_some()
     {
-        const MAX_PRODUCT_ENTRIES: usize = 1 << 18;
+        // One budget for the large, directly sized tables on native and WASM.
+        // Keep two full grayscale axes with a unary report within a mobile
+        // working set, and preserve room for the installed frame on rejection.
+        const MAX_FIELD_TABLE_BYTES: usize = 64 * 1024 * 1024;
         let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection else {
             return Err(ProgramSessionEvaluationError::InternalInvariant);
         };
         let rows = scenario_set.len().get();
-        let entries = rows
-            .checked_mul(1 + selection.computed_target_count())
-            .and_then(|v| v.checked_add(counts.selected))
-            .and_then(|v| v.checked_add(counts.selected_relation_members))
-            .and_then(|v| v.checked_add(counts.selected_point_records))
-            .and_then(|v| v.checked_add(counts.selected_replay_steps));
-        if entries.is_none_or(|v| v > MAX_PRODUCT_ENTRIES) {
+        let targets_per_component = selection.largest_component();
+        let tables = [
+            (
+                rows,
+                size_of::<Vec<u32>>()
+                    + size_of::<crate::program_wire::ProgramScenarioProvenanceV1>(),
+            ),
+            (
+                rows.saturating_mul(targets_per_component),
+                size_of::<[f64; 3]>() + size_of::<Srgb8>(),
+            ),
+            (
+                counts.selected,
+                size_of::<ProgramConstraintCellV1<Evaluation>>()
+                    + size_of::<crate::program_wire::ProgramAssessmentCellV1>(),
+            ),
+            (
+                counts.selected_relation_members,
+                size_of::<ProgramRelationMemberEvidenceV1>(),
+            ),
+            (
+                counts.selected_point_records,
+                size_of::<ProgramPointCausalRecordV1>(),
+            ),
+            (
+                counts.selected_replay_steps,
+                size_of::<PointOccurrenceAbsenceStepV1>(),
+            ),
+        ];
+        let bytes = tables.into_iter().fold(0usize, |sum, (len, item)| {
+            sum.saturating_add(len.saturating_mul(item))
+        });
+        if bytes > MAX_FIELD_TABLE_BYTES {
             return Err(ProgramSessionEvaluationError::ResourceExhausted);
         }
     }
@@ -6154,8 +6193,8 @@ where
                     let inputs = selection
                         .constraint_inputs(index)
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-                    field
-                        .case_origin(inputs, observation.spatial_case(case_index))
+                    observation
+                        .field_origin(field, inputs, case_index)
                         .map_err(|()| ProgramSessionEvaluationError::InternalInvariant)?
                 } else {
                     crate::program_diagnostics::ProgramCaseOriginV1::Observed
