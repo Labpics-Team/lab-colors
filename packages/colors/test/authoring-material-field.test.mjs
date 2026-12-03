@@ -231,17 +231,116 @@ test("compact bytes carry ordered bindings while the caller supplies the indepen
   assert.throws(() => c.encode(outputs, {encoding: "compact"}), {code: "color_invalid_definition"});
 });
 
-test("an authored reference with a fixed transition still resolves through portable physical occurrences", async () => {
+test("an authored reference with a fixed transition opens as a compact material document", async () => {
   const c = colors({reference: {matte: "#101010"}});
   const base = c.fixed("base", "#e0e0e0").on(c.surface("matte"), {opacity: c.opacity("a", 0)});
   const stroke = c.fixed("stroke", "#778899").on(base, {separation: [0, 2]});
-  const program = await c.compile({stroke}, {materialField: {kind: "unorm8", coordinate: "k", opacities: {a: "direct"}}});
+  const options = {materialField: {kind: "unorm8", coordinate: "k", opacities: {a: "direct"}}};
+  const program = await c.compile({stroke}, options);
+  const encoded = c.encode({stroke}, {...options, encoding: "compact"});
+  const runtime = compileProgramWire(encoded.bytes, 1);
   try {
     const frame = program.resolve({matte: "#101010"});
     assert.equal(frame.state, "ready");
     assert.deepEqual(frame.values.stroke.rgb, [119, 136, 153]);
     assert.equal(frame.materialField.stateCount, 256);
-  } finally { program.dispose(); }
+    const snapshot = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(16, 16, 16), 1);
+    try { assert.deepEqual([...snapshot.outputRgb(0)], frame.values.stroke.rgb); }
+    finally { snapshot.free(); }
+  } finally { program.dispose(); runtime.free(); }
+});
+
+test("opaque paint shields reference tone while its own backdrop requirement sees every byte", async () => {
+  const c = colors({reference: {s: "#ffffff"}}), s = c.surface("s");
+  const wash = c.fixed("wash", "#222222").on(s, {opacity: c.opacity("drive", 0)});
+  const coverRole = c.fixed("cover", "#eeeeee"), cover = coverRole.on(wash);
+  const ink = c.role("ink", "#333333", {domain: "neutral"}).on(cover, {tone: "reference", contrast: "wcag22-text"});
+  const guarded = c.reapply(cover, wash, {separation: [0.08, 2]});
+  const options = {materialField: {kind: "unorm8", coordinate: "phase", opacities: {drive: "direct"}}};
+  const outputs = {cover, ink};
+  const point = await c.compile(outputs), both = await c.compile(outputs, options);
+  const requireGap = await c.compile({ink, guarded}, options), pointGap = await c.compile({ink, guarded});
+  const rgb = Uint8Array.of(255, 255, 255), scenario = Uint32Array.of(1);
+  const open = encoding => compileProgramWire(c.encode(outputs, {...options, encoding}).bytes, 1);
+  const compact = open("compact"), expanded = open(undefined);
+  try {
+    const expected = both.resolve({s: "#ffffff"});
+    assert.equal(expected.state, "ready");
+    for (let k = 0; k < 256; k++) {
+      assert.deepEqual(point.resolve({s: "#ffffff", drive: k / 255}).values, expected.values);
+    }
+    for (const runtime of [compact, expanded]) {
+      const snap = runtime.updateObserved(1n, scenario, rgb, 1);
+      try {
+        assert.equal(snap.state, "ready");
+        assert.deepEqual([...snap.outputRgb(0)], expected.values.cover.rgb);
+        assert.deepEqual([...snap.outputRgb(1)], expected.values.ink.rgb);
+      } finally { snap.free(); }
+    }
+    const refusal = requireGap.resolve({s: "#ffffff"});
+    assert.equal(refusal.state, "conflict");
+    const byte = refusal.diagnostics.find(d => d.use === guarded).materialWitness.byte;
+    assert.equal(pointGap.resolve({s: "#ffffff", drive: byte / 255}).state, "conflict");
+    assert.equal(pointGap.resolve({s: "#ffffff", drive: 1}).state, "ready");
+  } finally {
+    compact.free(); expanded.free(); point.dispose(); both.dispose(); requireGap.dispose(); pointGap.dispose();
+  }
+});
+
+test("an opaque reapplication keeps the shared adaptive pigment and the reference of its child", async () => {
+  const c = colors({reference: {s: "#ffffff"}}), s = c.surface("s");
+  const wash = c.fixed("wash", "#222222").on(s, {opacity: c.opacity("drive", 0)});
+  const pigment = c.role("cover", "#eeeeee", {domain: "neutral", maxChange: 0}).on(s, {tone: "reference"});
+  const cover = c.reapply(pigment, wash, {separation: [0, 2]});
+  const ink = c.role("ink", "#222222", {domain: "neutral"}).on(cover, {tone: "reference", contrast: "wcag22-text"});
+  c.separate(pigment, ink);
+  const outputs = {pigment, cover, ink};
+  const options = {materialField: {kind: "unorm8", coordinate: "phase", opacities: {drive: "direct"}}};
+  const field = await c.compile(outputs, options), point = await c.compile(outputs);
+  const document = c.encode(outputs, {...options, encoding: "compact"});
+  const compact = compileProgramWire(document.bytes, 1);
+  try {
+    const original = compact.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(255, 255, 255), 1);
+    try { assert.equal(original.state, "ready"); }
+    finally { original.free(); }
+    const resolved = field.resolve({s: "#ffffff"}, {anchors: {cover: "#dddddd"}});
+    assert.equal(resolved.state, "ready");
+    assert.deepEqual(resolved.values.pigment, resolved.values.cover);
+    assert.deepEqual(resolved.values.cover.rgb, [221, 221, 221]);
+    for (let k = 0; k < 256; k++) {
+      const ordinary = point.resolve({s: "#ffffff", drive: k / 255}, {anchors: {cover: "#dddddd"}});
+      assert.deepEqual(ordinary.values, resolved.values);
+    }
+  } finally { compact.free(); field.dispose(); point.dispose(); }
+});
+
+test("a raw coordinate cannot reuse a reference derived on one changing material state", () => {
+  const c = colors({reference: {s: "#ffffff"}}), s = c.surface("s");
+  const wash = c.fixed("wash", "#222222").on(s, {opacity: c.opacity("drive", 0)});
+  const cover = c.fixed("cover", "#eeeeee").on(wash);
+  const options = {materialField: {kind: "unorm8", coordinate: "phase", opacities: {drive: "direct"}}};
+  const header = c.encode({cover}, {...options, encoding: "compact"}).bytes.slice(0, 20);
+  c.separate(wash, cover);
+  assert.throws(() => c.encode({cover}, options), check("color_unsupported_context"));
+  const raw = c.encode({cover}).bytes, document = new Uint8Array(header.length + raw.length);
+  document.set(header);
+  document.set(raw, header.length);
+  assert.throws(() => compileProgramWire(document, 1), check("program_unsupported_material_field"));
+});
+
+test("explicit compact encoding refuses material choices and a varying pigment exposure before export", () => {
+  const c = colors(), s = c.surface("s"), drive = c.opacity("drive", 0);
+  const wash = c.fixed("wash", "#eeeeee").on(s, {opacity: drive});
+  const dot = c.fixed("dot", "#333333").on(wash, {opacity: c.opacity({preferred: 1, alternatives: [0.5]})});
+  const translucent = c.role("ink", "#222222", {domain: "neutral"}).on(s, {opacity: 0.5});
+  const repeat = c.reapply(translucent, s, {opacity: drive});
+  const below = c.fixed("label", "#eeeeee").on(repeat);
+  const options = {materialField: {kind: "unorm8", coordinate: "phase", opacities: {drive: "direct"}}};
+  for (const outputs of [{dot}, {below}]) {
+    assert.throws(() => c.encode(outputs, {...options, encoding: "compact"}), check("color_unsupported_context"));
+    const runtime = compileProgramWire(c.encode(outputs, options).bytes, 1);
+    runtime.free();
+  }
 });
 
 test("portable material occurrences remap every backdrop, reused pigment, relation and exported alias", async () => {
@@ -253,6 +352,7 @@ test("portable material occurrences remap every backdrop, reused pigment, relati
   const wash = c.reapply(second, s, {opacity: c.opacity("k", 0)});
   const ink = c.reapply(t, wash);
   c.separate(second, ink, [0.1, 2]);
+  c.separate(second, wash, [0, 2]);
   const outputs = {second, t, ink, alias: ink};
   const options = {materialField: {kind: "unorm8", coordinate: "phase", opacities: {k: "direct"}}};
   const artifact = c.encode(outputs, options);

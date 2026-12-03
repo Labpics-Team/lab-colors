@@ -631,6 +631,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         .try_reserve_exact(constraints.len())
         .map_err(|_| ProgramCompileError::ResourceExhausted)?;
     let mut factors = Vec::new();
+    let mut single_state = false_slots(material_ports.len())?;
     let mut report_choices = Vec::new();
     let mut report_only_factors = Vec::new();
     factors
@@ -649,6 +650,11 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         visible.constraint(program, index, scratch, constraint, &mut |target| {
             marked.mark(target)
         })?;
+        if constraint.derived_from_reference {
+            for &slot in &visible.materials {
+                single_state[slot] = true;
+            }
+        }
         marked.collect(&selected, &mut members);
         if !constraint.mode.rejects_candidate() {
             report_choices.push(visible.choices.clone());
@@ -727,9 +733,25 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
                 }
             }
         }
+        if !target.has_fixed_source_preference() || !target.shared_paint.observed().is_empty() {
+            for &slot in &visible.materials {
+                single_state[slot] = true;
+            }
+        }
         members.extend(visible.choices.iter().map(|i| count + *i));
         join(&mut parents, &members);
     }
+    let mut single_state_materials = Vec::new();
+    single_state_materials
+        .try_reserve_exact(single_state.iter().filter(|&&used| used).count())
+        .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+    single_state_materials.extend(
+        material_ports
+            .iter()
+            .zip(single_state)
+            .filter_map(|(&port, used)| used.then_some(port)),
+    );
+    selection.single_state_materials = single_state_materials.into_boxed_slice();
     let mut component_of =
         buffer(variables, usize::MAX).map_err(|_| ProgramCompileError::ResourceExhausted)?;
     let initial_mode = if program

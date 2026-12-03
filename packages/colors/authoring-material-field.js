@@ -27,17 +27,32 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
   const directions = new Map(Object.entries(field.opacities));
   const touchedPorts = new Set();
   const varying = new Set();
+  const visible = new Set();
   const direct = new Map();
+  // The expanded graph can express a pigment progressively revealed by a
+  // reapplication. A compact coordinate needs one invariant pigment preference.
+  const repeated = new Map(), varyingExposure = new Set(), opaqueRepeats = new Set();
   for (const node of nodes) {
     if (node.kind !== "use") continue;
     const material = node.policy.opacity;
     const direction = typeof material === "object" && directions.get(material.id);
+    if (options.encoding === "compact" && node.source && !options.reference) {
+      const original = repeated.get(node.source) ?? node.source;
+      repeated.set(node, original);
+      if (original.role.adaptive && !original.role.options.prefer && original.policy.opacity !== 1) {
+        if (direction) varyingExposure.add(original);
+        else if (material === 1) opaqueRepeats.add(original);
+      }
+    }
     if (direction) {
       direct.set(node, direction);
       touchedPorts.add(material.id);
     }
-    if (!direction && !varying.has(node.against)) continue;
+    if (!direction && !visible.has(node.against)) continue;
     varying.add(node);
+    // An opaque occurrence still tests contrast/separation against its own
+    // backdrop. Its shared pigment, however, covers that backdrop for all children.
+    if (direction || material !== 1) visible.add(node);
     // V3 reapplication shares physical RGB. Opaque adaptive pigments retain
     // exactly their own identity and displacement at every occurrence. A
     // changing visible target or tone would require a per-state objective.
@@ -49,17 +64,23 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
   for (const name of directions.keys()) {
     if (!touchedPorts.has(name)) authoringError("materialField.opacities." + name, "expected a reachable observed opacity input");
   }
+  if ([...varyingExposure].some(original => !opaqueRepeats.has(original))) {
+    authoringError("encode.options.encoding", "a varying reapplication of a translucent adaptive pigment requires expanded material states", "color_unsupported_context");
+  }
   for (const {name, node} of entries) {
     if (direct.has(node)) authoringError(options.operation + ".outputs." + name,
       "a field-varying opacity cannot be projected as a scalar paint", "color_unsupported_context");
   }
-  const changingRelations = new Set(relations.filter(relation => relation.nodes.some(node => varying.has(node))));
+  const changingRelations = new Set(relations.filter(relation => {
+    const dependencies = relation.requirement === "tonal-hierarchy" ? varying : visible;
+    return relation.nodes.some(node => dependencies.has(node));
+  }));
   for (const relation of changingRelations) {
     if (relation.requirement === "tonal-hierarchy" || (relation.requirement === "visible-pair-separation" && relation.bounds === undefined)) {
       authoringError("materialField", "a changing relation derived from the reference needs a per-state reference", "color_unsupported_context");
     }
   }
-  return {directions, direct, varying, changingRelations};
+  return {directions, direct, varying, visible, changingRelations};
 }
 
 /** Older runtimes consume the same shared pigments through row-specific occurrences. */

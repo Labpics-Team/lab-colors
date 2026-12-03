@@ -2123,6 +2123,7 @@ enum CompiledProgramConstraintBodyV1<Invocation> {
 }
 
 struct CompiledPointConstraint<Invocation> {
+    derived_from_reference: bool,
     same_pixel_input: Option<usize>,
     id: ConstraintId,
     mode: CompiledConstraintModeV1,
@@ -2591,8 +2592,7 @@ where
     ) -> bool {
         let epoch = &self.owner_generation;
         matches!(&epoch.target_selection, CompiledTargetSelectionV1::Computed(selection)
-            if selection.supports_material_coordinate())
-            && epoch.reference_inputs.is_none()
+            if selection.supports_material_coordinate(&varies))
             && self.point_presentation_count() == 0
             && epoch
                 .outputs
@@ -7754,6 +7754,14 @@ where
             }
         };
         compiled.push(CompiledPointConstraint {
+            derived_from_reference: matches!(
+                constraint.body,
+                ProgramConstraintBodyV1::ComputedVisibleRelation { .. }
+                    | ProgramConstraintBodyV1::VisibleRelation {
+                        invocation: CoreRelationInvocationV1::ReferencePairSeparation,
+                        ..
+                    }
+            ),
             same_pixel_input: program
                 .placed_coincidences
                 .iter()

@@ -445,7 +445,7 @@ function copyDiagnostics(snapshot, graph, field, pixelRegion, scene, reason) {
     const constraint = violation.kind === "hard-constraint" || violation.kind === "tonal-hierarchy"
       ? graph.constraints.get(violation.constraintId) : undefined;
     const dependsOnMaterial = graph.varyingUses && (graph.varyingUses.has(constraint?.node) ||
-      constraint?.nodes?.some(node => graph.varyingUses.has(node)));
+      constraint?.nodes?.some(node => graph.varyingVisibleUses.has(node)));
     const materialByte = dependsOnMaterial ? violation.caseIndex : constraint?.materialByte ?? constraint?.node?.materialByte;
     if (materialByte !== undefined) coordinates.materialWitness = Object.freeze({coordinate: graph.materialField.coordinate, byte: materialByte});
     if (scene && violation.caseIndex !== undefined) {

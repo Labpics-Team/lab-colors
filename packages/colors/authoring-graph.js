@@ -181,6 +181,9 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   const materialInputs = Object.freeze(compact ? observed.filter(({name}) => !field.directions.has(name)) : observed);
   const selected = [...materials.values()].filter(material => material.choices !== undefined)
     .map(({ port, choices }) => [port, choices]);
+  if (compact && options.encoding === "compact" && selected.length) {
+    authoringError("encode.options.encoding", "selectable opacity requires expanded material states", "color_unsupported_context");
+  }
   // A renderer trial supplies the selected tuple through the same actual-input
   // transport. Every port retains its original reference for derived conditions.
   const trial = rasterProposal?.kind === "try-opacity";
@@ -215,6 +218,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   return {
     wire: compact ? encodeMaterialField(wire, observed, field.directions) : wire, materialField: options.materialField,
     varyingUses: compact ? field.varying : undefined,
+    varyingVisibleUses: compact ? field.visible : undefined,
     inputs: Object.freeze(inputs.map(Object.freeze)),
     materials: materialInputs,
     inputNames: Object.freeze([...inputs, ...materialInputs].map(input => input.name)),

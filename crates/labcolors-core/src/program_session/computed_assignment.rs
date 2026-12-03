@@ -729,11 +729,11 @@ impl ComputedSelectionV1 {
         )
     }
 
-    pub(super) fn supports_material_coordinate(&self) -> bool {
-        !self.has_material_choices()
-            && self.targets.iter().all(|target| {
-                target.has_fixed_source_preference() && target.shared_paint.observed().is_empty()
-            })
+    pub(super) fn supports_material_coordinate(
+        &self,
+        varies: &impl Fn(OpacityInputId) -> bool,
+    ) -> bool {
+        !self.has_material_choices() && !self.single_state_materials.iter().copied().any(varies)
     }
 
     pub(super) fn has_material_choices(&self) -> bool {
@@ -999,6 +999,8 @@ pub(super) struct ComputedSelectionV1 {
     report_only_factors: Box<[ComputedFactorV1]>,
     material_components: Box<[usize]>,
     material_layers: Box<[components::MaterialLayerV1]>,
+    /// A varying port cannot define one constant reference requirement or preference.
+    single_state_materials: Box<[OpacityInputId]>,
     fixed_constraints: Box<[usize]>,
     budget: u64,
     total_budget: u64,
@@ -1378,6 +1380,7 @@ pub(super) fn compile_selection(
         report_only_factors: Box::new([]),
         material_components: Box::new([]),
         material_layers: Box::new([]),
+        single_state_materials: Box::new([]),
         fixed_constraints: Box::new([]),
         budget,
         total_budget: budget,
