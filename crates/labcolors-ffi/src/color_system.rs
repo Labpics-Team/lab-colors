@@ -481,13 +481,13 @@ impl ColorSystem {
         if !directions.is_empty() {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
-        let applications = Arc::new(CompiledApplications::new(
+        let mut applications = CompiledApplications::new(
             self.identity.clone(),
             &draft.graph,
             encoded,
             material_field.map(|field| field.coordinate),
             inputs,
-        )?);
+        )?;
         drop(draft);
         let owner = if bindings.is_empty() {
             core::compile_color_program_owned(bytes)
@@ -495,11 +495,14 @@ impl ColorSystem {
             core::compile_color_program_with_byte_material(&bytes, &bindings)
         }
         .map_err(|e| runtime_error(e, op))?;
+        owner.visit_byte_material_constraints(|id| {
+            applications.material_constraints.insert(id);
+        });
         let session = owner.instantiate(1).map_err(|e| runtime_error(e, op))?;
         Ok(Arc::new(ColorProgram {
             session: Mutex::new((session, 0)),
             opacity_inputs,
-            applications,
+            applications: Arc::new(applications),
         }))
     }
 }

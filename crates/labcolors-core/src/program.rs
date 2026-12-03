@@ -2222,6 +2222,14 @@ impl OwnerV1 {
         self.compiled.accepts_material_coordinate(varies)
     }
 
+    pub(crate) fn visit_material_constraints(
+        &self,
+        varies: impl Fn(crate::appearance::OpacityInputId) -> bool,
+        visit: impl FnMut(u32),
+    ) {
+        self.compiled.visit_material_constraints(varies, visit);
+    }
+
     pub(crate) fn independent_material_surfaces(
         &self,
         spatial: impl Fn(usize) -> bool,

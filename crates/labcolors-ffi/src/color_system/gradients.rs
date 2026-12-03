@@ -49,7 +49,7 @@ pub fn resolve_color_gradients_with(
 pub struct ColorFieldViolation {
     pub violation: ColorViolation,
     pub gradients: HashMap<String, ProgramGradientWitness>,
-    /// Value of the compiled material coordinate at this evaluated position.
+    /// Phase of the witness only when the violated constraint reads the material coordinate.
     pub material_byte: Option<u8>,
 }
 
@@ -64,18 +64,9 @@ impl ColorFrame {
             self.snapshot.inner.diagnostics(),
             application.as_deref(),
             |_, violation| {
-                let (row, spatial) = match &violation.detail {
+                let (material_row, spatial) = match &violation.detail {
                     ProgramDiagnostic::HardConstraint {
-                        case_index,
-                        field_case,
-                        ..
-                    }
-                    | ProgramDiagnostic::ColorIdentity {
-                        case_index,
-                        field_case,
-                        ..
-                    }
-                    | ProgramDiagnostic::MaxChange {
+                        constraint_id,
                         case_index,
                         field_case,
                         ..
@@ -83,8 +74,19 @@ impl ColorFrame {
                     | ProgramDiagnostic::TonalHierarchy {
                         case_index,
                         field_case,
+                        constraint_id,
                         ..
-                    } => (Some(*case_index), field_case.as_ref()),
+                    } => (
+                        self.applications
+                            .material_constraints
+                            .contains(constraint_id)
+                            .then_some(*case_index),
+                        field_case.as_ref(),
+                    ),
+                    ProgramDiagnostic::ColorIdentity { field_case, .. }
+                    | ProgramDiagnostic::MaxChange { field_case, .. } => {
+                        (None, field_case.as_ref())
+                    }
                     ProgramDiagnostic::TargetDomain { .. } => (None, None),
                 };
                 let mut gradients = HashMap::new();
@@ -117,7 +119,7 @@ impl ColorFrame {
                     }
                 }
                 Ok(ColorFieldViolation {
-                    material_byte: row
+                    material_byte: material_row
                         .and_then(|i| self.snapshot.inner.material_byte_at(i as usize)),
                     gradients,
                     violation,

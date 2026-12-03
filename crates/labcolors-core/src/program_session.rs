@@ -2619,6 +2619,20 @@ where
                 .all(|output| !epoch.graph.paint_reads_opacity(output.paint, &varies))
     }
 
+    pub(crate) fn visit_material_constraints(
+        &self,
+        varies: impl Fn(OpacityInputId) -> bool,
+        mut visit: impl FnMut(u32),
+    ) {
+        let epoch = &self.owner_generation;
+        if let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection {
+            selection.visit_material_constraints(
+                |slot| varies(epoch.material_ports[slot]),
+                |index| visit(epoch.constraints[index].id.value()),
+            );
+        }
+    }
+
     pub(crate) fn independent_material_surfaces(
         &self,
         spatial: impl Fn(usize) -> bool,

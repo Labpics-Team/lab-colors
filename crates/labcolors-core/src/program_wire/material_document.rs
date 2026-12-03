@@ -203,3 +203,14 @@ impl BoundField {
         })
     }
 }
+
+impl CompiledProgramV1 {
+    /// Visits the constraints whose compiled dependencies include a bound byte port.
+    /// A representative row may carry a phase even when its constraint does not.
+    pub fn visit_byte_material_constraints(&self, visit: impl FnMut(u32)) {
+        if let Some(field) = &self.material_field {
+            self.owner
+                .visit_material_constraints(|port| field.varies(port), visit);
+        }
+    }
+}

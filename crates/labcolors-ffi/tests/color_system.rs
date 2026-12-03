@@ -5,6 +5,70 @@ use std::sync::{Arc, Mutex};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn independent_requirements_only_report_the_coordinate_they_read() -> TestResult {
+    let c = colors(None);
+    let fade = declare_color_opacity(c.clone(), "fade".into(), 0.0)?;
+    let film = apply_color_with_opacity(
+        c.clone().fixed("film".into(), gray(0))?,
+        c.clone().surface("ground".into())?,
+        fade.clone(),
+        None,
+        None,
+    )?;
+    let ink = c.clone().fixed("ink".into(), gray(255))?;
+    let criterion = Some(Wcag22Criterion::Sc143TextDefault);
+    let on_space = ink.on(c.clone().surface("spatial".into())?, 1.0, criterion, None)?;
+    let on_film = ink.on(film.surface(), 1.0, criterion, None)?;
+    let program = compile_material_colors(
+        c,
+        vec![on_space.clone(), on_film.clone()],
+        ColorMaterialField {
+            coordinate: "load".into(),
+            direct: vec![fade],
+            complement: vec![],
+        },
+    )?;
+    let fields = HashMap::from([(
+        "spatial".into(),
+        ColorGradient {
+            coordinate: None,
+            stops: vec![
+                ProgramGradientStop {
+                    at: 0.0,
+                    color: gray(240),
+                },
+                ProgramGradientStop {
+                    at: 1.0,
+                    color: gray(255),
+                },
+            ],
+        },
+    )]);
+    let frame = resolve_color_gradients(
+        program,
+        HashMap::from([("ground".into(), gray(255))]),
+        fields,
+        HashMap::new(),
+        None,
+    )?;
+    let spatial = frame.field_violations(Some(on_space))?;
+    assert!(!spatial.is_empty());
+    assert!(
+        spatial
+            .iter()
+            .all(|w| w.gradients.contains_key("spatial") && w.material_byte.is_none())
+    );
+    let material = frame.field_violations(Some(on_film))?;
+    assert!(!material.is_empty());
+    assert!(
+        material
+            .iter()
+            .all(|w| w.gradients.is_empty() && w.material_byte.is_some())
+    );
+    Ok(())
+}
+
+#[test]
 fn byte_material_authoring_validates_opaque_handles_and_keeps_other_inputs_scalar() -> TestResult {
     let c = colors(None);
     let alpha = |name: &str| declare_color_opacity(c.clone(), name.into(), 0.5);
