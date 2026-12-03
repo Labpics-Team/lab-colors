@@ -64,7 +64,7 @@ function matrixRows(matrix) {
 
 // References follow local calls; job names retain caller depth and multiplicity.
 function producerGraph(entry, readWorkflow = workflow) {
-  const names = [], references = new Set(), documents = new Map();
+  const names = [], jobKeys = new Set(), references = new Set(), documents = new Map();
   function visit(file, callers, ancestors) {
     assert.ok(!ancestors.includes(file), "recursive workflow call: " + [...ancestors, file].join(" -> "));
     if (!documents.has(file)) {
@@ -98,6 +98,7 @@ function producerGraph(entry, readWorkflow = workflow) {
           visit(local[1], [...callers, name], [...ancestors, file]);
         } else {
           assert.ok(job["runs-on"] && Array.isArray(job.steps) && job.steps.length > 0, "producer lacks an executable job: " + id);
+          jobKeys.add(`${file}:${id}`);
           names.push([...callers, name].join(" / "));
         }
       }
@@ -105,12 +106,12 @@ function producerGraph(entry, readWorkflow = workflow) {
   }
   visit(entry, [], []);
   assert.ok(names.length > 0, "producer fixture must contain actual jobs");
-  return { names, references: [...references] };
+  return { names, jobKeys, references: [...references] };
 }
 
 function evidence(readWorkflow = workflow) {
   const ciGraph = producerGraph("ci.yml", readWorkflow), nativeGraph = producerGraph("native-conformance.yml", readWorkflow);
-  assert.ok(ciGraph.names.some((name) => name.endsWith(" / core tests and artifact contracts")), "healthy control lacks the Core aggregate");
+  assert.ok(ciGraph.jobKeys.has("ci-worker.yml:core-tests"), "healthy control lacks the Core aggregate");
   assert.ok(ciGraph.names.some((name) => name.endsWith(" / test")), "healthy control lacks the full verification aggregate");
   const run = (id, file, references) => ({
     id, run_attempt: 1, path: ".github/workflows/" + file,
