@@ -26,6 +26,7 @@ pub use authoring::{
     AuthoredRoleLimits, AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate,
     EncodedColorComposition, EncodedColorGraph,
 };
+pub use material_document::compile_color_program_with_byte_material;
 
 /// Имя wire-секции в публичной диагностике.
 ///

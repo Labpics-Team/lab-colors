@@ -11,6 +11,23 @@ builder канонических Program-байтов. [Справочник API
 
 Для раннего кадра на однотонных поверхностях вызовите `program.resolve(surfaces: map, priority: .firstFrame)`. Приложение может передать карту текущих `opacities` тому же вызову. Состояние `ready` означает, что весь кадр прошёл проверку. Если стартовых предложений недостаточно, состояние будет `incomplete` и `paint` не выдаст цвет. Обычный `resolve` на тех же входах и той же программе продолжает подбор качества, заново проверяя стартовые предложения.
 
+## Одна обводка на весь переход прозрачностей
+
+```swift
+let outgoing = try c.opacity(name: "outgoing", reference: 1)
+let incoming = try c.opacity(name: "incoming", reference: 0)
+let first = try c.fixed(name: "placeholder", anchor: placeholderRGB).on(surface: matte, opacity: outgoing)
+let photo = try c.fixed(name: "photo", anchor: imageRGB).on(surface: first.surface(), opacity: incoming)
+let stroke = try c.role(name: "outline", anchor: outlineRGB).on(surface: photo.surface())
+try c.separate(left: stroke, right: photo, minimum: 0.09, maximum: 2)
+let load = ColorMaterialField(coordinate: "load", direct: [incoming], complement: [outgoing])
+let program = try c.compile(outputs: [stroke], materialField: load)
+let frame = try program.resolve(surfaces: ["matte": matteRGB], anchors: ["outline": nextOutline])
+if let paint = try frame.paint(application: stroke) { drawOutline(paint.rgb) }
+```
+
+Core проверяет 256 пар непрозрачностей `k/255` и `(255−k)/255` и выбирает один пигмент обводки. В `frame.violations(application: stroke)` причина `.pairSeparation` указывает на заданную различимость. У её `.hardConstraint` индекс случая — байт объявленной координаты `frame.materialCoordinate()`. Другие именованные входы прозрачности задаются через `opacities` как обычно. [Композиция и область применимости](../../docs/reference/javascript-program.md#физическая-координата-двух-материалов).
+
 ## Проверить изменение
 
 Версии Rust, Swift, Xcode и образ Linux-потребителя задаёт
