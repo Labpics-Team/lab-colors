@@ -181,6 +181,7 @@ jobs:
           name: corpus-lane-${{ inputs.window_start }}-${{ inputs.window_points }}
           path: lane-out/
           if-no-files-found: error
+          retention-days: 5
 
   assemble-lanes:
     name: assemble the full-domain transcript from lane evidence
@@ -243,3 +244,4 @@ jobs:
           name: corpus-assembly-receipt
           path: assembly-out/
           if-no-files-found: error
+          retention-days: 5

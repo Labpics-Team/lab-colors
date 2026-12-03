@@ -262,6 +262,7 @@ jobs:
           name: dual-proof-identity
           path: dual-proof-out/
           if-no-files-found: error
+          retention-days: 5
 
       - name: remove disposable inputs and cgroup
         if: always()
