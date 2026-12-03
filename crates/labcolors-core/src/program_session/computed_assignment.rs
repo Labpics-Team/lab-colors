@@ -736,6 +736,32 @@ impl ComputedSelectionV1 {
         !self.has_material_choices() && !self.single_state_materials.iter().copied().any(varies)
     }
 
+    pub(super) fn independent_material_surfaces(
+        &self,
+        spatial: impl Fn(usize) -> bool,
+        byte: impl Fn(usize) -> bool,
+    ) -> bool {
+        let separate = |inputs: &[usize], materials: &[usize]| {
+            !inputs.iter().copied().any(&spatial) || !materials.iter().copied().any(&byte)
+        };
+        self.components
+            .iter()
+            .all(|c| separate(&c.inputs, &c.material_inputs))
+            && self
+                .factors
+                .iter()
+                .chain(&*self.report_only_factors)
+                .all(|f| separate(&f.inputs, &f.material_inputs))
+    }
+
+    pub(super) fn largest_component(&self) -> usize {
+        self.components
+            .iter()
+            .map(|c| c.targets.len())
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(super) fn has_material_choices(&self) -> bool {
         !self.material_components.is_empty()
     }
@@ -1146,6 +1172,7 @@ impl ComputedComponentV1 {
 
 /// The same compiled cone supports both initial and conditional independence.
 struct ComputedFactorV1 {
+    material_inputs: Box<[usize]>,
     targets: Box<[usize]>,
     inputs: Box<[usize]>,
     kind: ComputedFactorKindV1,

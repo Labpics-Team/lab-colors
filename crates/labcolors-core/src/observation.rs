@@ -10,7 +10,7 @@ use crate::shared::Shared;
 use core::cmp::Ordering;
 use core::ops::{Index, Range};
 pub use material_field::ProgramByteOpacityV1;
-pub(crate) use material_field::{ObservedOpacitiesV1, OpacityCaseV1};
+pub(crate) use material_field::{ObservedOpacitiesV1, OpacityByteCases, OpacityCaseV1};
 use pixels::PixelCapture;
 use std::iter::FusedIterator;
 use std::num::NonZeroUsize;
@@ -540,6 +540,12 @@ mod arena {
                 source,
                 self.field_scratch.get_or_insert_with(Default::default),
             )?;
+            if let Some(layout) = source
+                .materials()
+                .and_then(|m| m.cases(field.physical_case_count()))
+            {
+                layout.len().ok_or(ObservationError::ResourceExhausted)?;
+            }
             backing.opacities = source.materials().cloned();
             Ok(Shared::clone(slot))
         }
@@ -611,13 +617,36 @@ impl RevisionBoundObservationV1 {
         self.backing.schema().as_slice()
     }
 
+    /// Spatial support is shared by all UNORM8 material states. A scalar
+    /// observation contributes exactly one tuple to this product.
+    pub(crate) fn material_cases(&self) -> Option<OpacityByteCases> {
+        self.materials()?.cases(match self.backing.context() {
+            AdmittedContextV1::Observations(_) => 1,
+            AdmittedContextV1::Field(field) => field.physical_case_count(),
+        })
+    }
+
+    pub(crate) fn field_origin(
+        &self,
+        field: DeclaredFieldViewV1<'_>,
+        inputs: &[usize],
+        row: usize,
+    ) -> Result<crate::program_diagnostics::ProgramCaseOriginV1, ()> {
+        use crate::program_diagnostics::ProgramCaseOriginV1 as Origin;
+        let Some(layout) = self.material_cases() else {
+            return field.case_origin(inputs, row);
+        };
+        let (x, k) = layout.coordinates(row).ok_or(())?;
+        let origin = field.case_origin(inputs, x)?;
+        if layout.separate && k != 0 && matches!(origin, Origin::Field(_)) {
+            return Ok(Origin::OtherMarginal);
+        }
+        Ok(origin)
+    }
+
     pub(crate) fn physical_case_count(&self) -> usize {
-        if self
-            .materials()
-            .and_then(ObservedOpacitiesV1::byte_ports)
-            .is_some()
-        {
-            return 256;
+        if let Some(layout) = self.material_cases() {
+            return layout.len().expect("cardinality checked during admission");
         }
         match self.backing.context() {
             AdmittedContextV1::Observations(set) if set.pixel_capture.is_some() => {
@@ -629,12 +658,20 @@ impl RevisionBoundObservationV1 {
     }
 
     pub(crate) fn physical_values(&self, case_index: usize) -> Option<PhysicalValuesV1<'_>> {
-        if let Some(ports) = self.materials().and_then(ObservedOpacitiesV1::byte_ports) {
-            let byte = u8::try_from(case_index).ok()?;
-            let mut values = PhysicalValuesV1::from_slice(self.backing.set()?.values(0)?);
-            values.material = Some(OpacityCaseV1 { byte, ports });
-            return Some(values);
+        if let Some(layout) = self.material_cases() {
+            let (spatial, byte) = layout.coordinates(case_index)?;
+            let mut values = self.spatial_values(spatial)?;
+            values.material = Some(OpacityCaseV1 {
+                byte,
+                ports: self.materials()?.byte_ports()?,
+            });
+            Some(values)
+        } else {
+            self.spatial_values(case_index)
         }
+    }
+
+    fn spatial_values(&self, case_index: usize) -> Option<PhysicalValuesV1<'_>> {
         match self.backing.context() {
             AdmittedContextV1::Observations(set) => {
                 set.values(case_index).map(PhysicalValuesV1::from_slice)
@@ -649,7 +686,7 @@ impl RevisionBoundObservationV1 {
             .and_then(ObservedOpacitiesV1::byte_ports)
             .is_some()
         {
-            return u8::try_from(case_index).ok().map(|_| &[][..]);
+            return (case_index < self.physical_case_count()).then_some(&[][..]);
         }
         match self.backing.context() {
             AdmittedContextV1::Observations(set) => set.provenance(case_index),
