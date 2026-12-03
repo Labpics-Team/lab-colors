@@ -430,6 +430,34 @@ private fun verifyReferenceTone() {
     }
 }
 
+private fun verifyAuthoredMaterialField() {
+    fun color(r: Int, g: Int, b: Int) = ProgramRgb8(r.toUByte(), g.toUByte(), b.toUByte())
+    colors().use { c ->
+        val outgoing = c.opacity("outgoing", 1.0)
+        val incoming = c.opacity("incoming", 0.0)
+        val first = c.fixed("placeholder", color(241, 245, 249)).on(c.surface("matte"), opacity = outgoing)
+        val photo = c.fixed("photo", color(255, 247, 237)).on(first.surface(), opacity = incoming)
+        val role = c.role("outline", color(141, 187, 206), ColorRoleOptions(
+            maxHueDeviation = 6.0, chroma = ColorRange(0.045, 0.07), prefer = ColorRolePreference.HUE_AND_CHROMA))
+        val outline = role.on(photo.surface())
+        c.separate(outline, photo, minimum = 0.09, maximum = 2.0)
+        val transition = ColorMaterialField("load", direct = listOf(incoming), complement = listOf(outgoing))
+        val context = mapOf("matte" to color(18, 18, 18))
+        c.compile(listOf(outline), materialField = transition).use { program ->
+            program.resolve(context).use { original ->
+                check(original.materialCoordinate() == "load")
+                check(original.paint(outline)?.rgb == color(121, 166, 185))
+                val cells = requireNotNull(original.snapshot().use { it.assessmentReport() }).cells
+                check(cells.map { it.caseIndex }.toSet() == (0uL..255uL).toSet())
+                program.resolve(context, anchors = mapOf("outline" to color(189, 155, 196))).use { changed ->
+                    check(changed.paint(outline)?.rgb == color(178, 145, 185))
+                }
+                check(original.paint(outline)?.rgb == color(121, 166, 185))
+            }
+        }
+    }
+}
+
 private fun verifyRoleLightnessBounds() {
     fun gray(code: UByte) = ProgramRgb8(code, code, code)
     colors().use { c ->
@@ -739,6 +767,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     verifyFirstFrameRefinement()
     verifyReferenceTone()
     verifyRoleLightnessBounds()
+    verifyAuthoredMaterialField()
     for ((prefer, name) in listOf(null to "referenceVisibleTone",
         ProgramWireColorPreferenceV3.HUE_AND_CHROMA to "referenceVisibleToneHueChroma")) {
         val builder = graph(ProgramWireBuilderV3().colorTarget(21u, rgb(68, 68, 68),

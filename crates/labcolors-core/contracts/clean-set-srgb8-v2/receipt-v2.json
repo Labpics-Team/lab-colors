@@ -405,11 +405,11 @@
       "sha256": "9dd17a86e1d63da37960c582b2f211d510eb7b767ccdcef1562ed7602a282537"
     },
     {
-      "bytes": 121551,
+      "bytes": 121620,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_wire.rs",
       "role": "program_wire_facade_source",
-      "sha256": "97efa726289f82aad77652dececfe75ab71dc766e11a8430ff5b1546ef2a7f68"
+      "sha256": "2624168078534574d9b91fd35b1556f3d8efc5534c01e7de2fb08a3f6b1c5350"
     },
     {
       "bytes": 23187,

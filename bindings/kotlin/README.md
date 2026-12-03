@@ -103,6 +103,27 @@ val tint = ink.on(page, opacity = 0.5)
 исходные координаты Oklab после наложения. Для именованного входа непрозрачности
 применяется та же форма вызова.
 
+### Одна обводка на весь переход прозрачностей
+
+Материалы получают общий байт: при `k=0` видна заглушка, при `k=255` — фотография. Обводка должна отличаться от видимого изображения на всём переходе.
+
+```kotlin
+val outgoing = c.opacity("outgoing", 1.0)
+val incoming = c.opacity("incoming", 0.0)
+val placeholder = c.fixed("placeholder", placeholderRgb).on(matte, opacity = outgoing)
+val photo = c.fixed("photo", imageRgb).on(placeholder.surface(), opacity = incoming)
+val stroke = c.role("outline", outlineRgb).on(photo.surface())
+c.separate(stroke, photo, minimum = 0.09, maximum = 2.0)
+val field = ColorMaterialField("load", direct = listOf(incoming), complement = listOf(outgoing))
+c.compile(listOf(stroke), materialField = field).use { program ->
+    program.resolve(mapOf("matte" to matteRgb), anchors = mapOf("outline" to nextOutline)).use { frame ->
+        frame.paint(stroke)?.let { drawOutline(it.rgb) }
+    }
+}
+```
+
+Поле связывает переданные объекты непрозрачности один раз при компиляции. Остальные именованные `opacities` передаются с кадром. Готовый кадр содержит один RGB для всех 256 состояний. При отказе `frame.violations(stroke)` указывает нарушенное отношение, а `ProgramDiagnostic.HardConstraint.caseIndex` — байт `frame.materialCoordinate()`. Оценка относится к заданным цветам подложек и физическим долям краски. [Композиция и область применимости](../../docs/reference/javascript-program.md#физическая-координата-двух-материалов).
+
 ### Сравнить две текстуры в одном кадре
 
 Снимите обе видимые подложки в одной системе координат устройства, с одинаковой

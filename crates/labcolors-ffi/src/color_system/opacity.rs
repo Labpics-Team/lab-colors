@@ -8,6 +8,49 @@ pub struct ColorOpacity {
     reference: f64,
 }
 
+/// One shared UNORM8 coordinate. Each member is a named opacity of this declaration.
+#[derive(uniffi::Record)]
+pub struct ColorMaterialField {
+    pub coordinate: String,
+    #[uniffi(default = [])]
+    pub direct: Vec<Arc<ColorOpacity>>,
+    #[uniffi(default = [])]
+    pub complement: Vec<Arc<ColorOpacity>>,
+}
+
+impl ColorMaterialField {
+    pub(super) fn directions(
+        &self,
+        system: &ColorSystem,
+        op: &str,
+    ) -> Result<HashMap<usize, core::ProgramByteOpacityV1>> {
+        use super::core::ProgramByteOpacityV1::{Complement, Direct};
+        let mut directions = HashMap::new();
+        if self.coordinate.is_empty() || (self.direct.is_empty() && self.complement.is_empty()) {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+        for (ports, direction) in [(&self.direct, Direct), (&self.complement, Complement)] {
+            for port in ports {
+                system.local(&port.identity, op)?;
+                if directions.insert(port.port, direction).is_some() {
+                    return Err(LabColorsError::new("color_invalid_definition", op));
+                }
+            }
+        }
+        Ok(directions)
+    }
+}
+
+/// Kept separate from the original compile symbol for already built consumers.
+#[uniffi::export]
+pub fn compile_material_colors(
+    system: Arc<ColorSystem>,
+    outputs: Vec<Arc<ColorUse>>,
+    material_field: ColorMaterialField,
+) -> Result<Arc<ColorProgram>> {
+    system.compile_outputs(outputs, Some(material_field))
+}
+
 pub(super) enum MaterialOpacity<'a> {
     Fixed(f64),
     Port(&'a ColorOpacity),

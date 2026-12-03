@@ -1,5 +1,9 @@
 package pics.lab.colors
 
+/** Одна физическая краска на все 256 состояний объявленной координаты. */
+fun ColorSystem.compile(outputs: List<ColorUse>, materialField: ColorMaterialField): ColorProgram =
+    compileMaterialColors(this, outputs, materialField)
+
 /** Наносит выбранные RGB на локальную подложку. Явная opacity заменяет прежнюю. */
 fun ColorSystem.reapply(application: ColorUse, surface: ColorSurface, opacity: Double? = null,
                         contrast: Wcag22Criterion? = null): ColorUse =

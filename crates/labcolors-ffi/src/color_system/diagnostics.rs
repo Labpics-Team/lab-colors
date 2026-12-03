@@ -37,6 +37,7 @@ struct Description {
 }
 
 pub(super) struct CompiledApplications {
+    pub(super) material_coordinate: Option<String>,
     pub(super) identity: Arc<()>,
     pub(super) anchor_targets: HashMap<String, Vec<u32>>,
     pub(super) slots: HashMap<usize, u32>,
@@ -54,6 +55,7 @@ impl CompiledApplications {
         identity: Arc<()>,
         graph: &core::AuthoredColorGraph,
         graph_encoding: core::EncodedColorGraph,
+        material_coordinate: Option<String>,
     ) -> Result<Self> {
         let encoded = graph_encoding.composition;
         let mut descriptions = HashMap::new();
@@ -90,6 +92,7 @@ impl CompiledApplications {
                 .push(target);
         }
         Ok(Self {
+            material_coordinate,
             identity,
             anchor_targets,
             slots: encoded.outputs.into_iter().collect(),

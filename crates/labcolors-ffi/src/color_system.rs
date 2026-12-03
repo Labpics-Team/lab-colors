@@ -424,6 +424,16 @@ impl ColorSystem {
     }
 
     pub fn compile(&self, outputs: Vec<Arc<ColorUse>>) -> Result<Arc<ColorProgram>> {
+        self.compile_outputs(outputs, None)
+    }
+}
+
+impl ColorSystem {
+    fn compile_outputs(
+        &self,
+        outputs: Vec<Arc<ColorUse>>,
+        material_field: Option<ColorMaterialField>,
+    ) -> Result<Arc<ColorProgram>> {
         let op = "compileColors";
         let nodes = outputs
             .iter()
@@ -452,18 +462,36 @@ impl ColorSystem {
             inputs.push(name.clone());
         }
         let bytes = std::mem::take(&mut encoded.composition.bytes);
-        let opacity_inputs = encoded
-            .opacity_ports
-            .iter()
-            .map(|&(port, id)| (draft.opacity_names[&port].clone(), id))
-            .collect();
+        let mut directions = material_field
+            .as_ref()
+            .map(|field| field.directions(self, op))
+            .transpose()?
+            .unwrap_or_default();
+        let mut bindings = Vec::with_capacity(directions.len());
+        let mut opacity_inputs = Vec::new();
+        for &(port, id) in &encoded.opacity_ports {
+            if let Some(direction) = directions.remove(&port) {
+                bindings.push((id, direction));
+            } else {
+                opacity_inputs.push((draft.opacity_names[&port].clone(), id));
+            }
+        }
+        if !directions.is_empty() {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
         let applications = Arc::new(CompiledApplications::new(
             self.identity.clone(),
             &draft.graph,
             encoded,
+            material_field.map(|field| field.coordinate),
         )?);
         drop(draft);
-        let owner = core::compile_color_program_owned(bytes).map_err(|e| runtime_error(e, op))?;
+        let owner = if bindings.is_empty() {
+            core::compile_color_program_owned(bytes)
+        } else {
+            core::compile_color_program_with_byte_material(&bytes, &bindings)
+        }
+        .map_err(|e| runtime_error(e, op))?;
         let session = owner.instantiate(1).map_err(|e| runtime_error(e, op))?;
         Ok(Arc::new(ColorProgram {
             session: Mutex::new((session, 0)),
@@ -615,6 +643,10 @@ pub struct ColorUpdate {
 
 #[uniffi::export]
 impl ColorFrame {
+    /// For an authored byte transition the diagnostic case index is its UNORM8 byte.
+    pub fn material_coordinate(&self) -> Option<String> {
+        self.applications.material_coordinate.clone()
+    }
     pub fn snapshot(&self) -> Arc<ProgramSnapshot> {
         self.snapshot.clone()
     }

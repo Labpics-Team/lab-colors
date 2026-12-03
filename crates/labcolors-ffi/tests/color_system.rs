@@ -5,6 +5,64 @@ use std::sync::{Arc, Mutex};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn byte_material_authoring_validates_opaque_handles_and_keeps_other_inputs_scalar() -> TestResult {
+    let c = colors(None);
+    let alpha = |name: &str| declare_color_opacity(c.clone(), name.into(), 0.5);
+    let drive = alpha("load")?;
+    let scalar = alpha("tint")?;
+    let spare = alpha("unused")?;
+    let base = c.clone().surface("page".into())?;
+    let paint = c.clone().fixed("film".into(), gray(240))?;
+    let one = apply_color_with_opacity(paint.clone(), base, drive.clone(), None, None)?;
+    let two = apply_color_with_opacity(paint, one.surface(), scalar, None, None)?;
+    let stroke = c
+        .clone()
+        .fixed("stroke".into(), gray(20))?
+        .on(two.surface(), 1.0, None, None)?;
+    c.separate(stroke.clone(), two, 0.09, 2.0)?;
+    let with = |direct, complement| {
+        compile_material_colors(
+            c.clone(),
+            vec![stroke.clone()],
+            ColorMaterialField {
+                coordinate: "progress".into(),
+                direct,
+                complement,
+            },
+        )
+    };
+    let foreign = declare_color_opacity(colors(None), "load".into(), 0.5)?;
+    assert!(matches!(with(vec![foreign], vec![]),
+        Err(LabColorsError::Refused { code, .. }) if code == "color_foreign_reference"));
+    for (direct, complement) in [
+        (vec![], vec![]),
+        (vec![spare], vec![]),
+        (vec![drive.clone()], vec![drive.clone()]),
+    ] {
+        assert!(matches!(with(direct, complement),
+            Err(LabColorsError::Refused { code, .. }) if code == "color_invalid_definition"));
+    }
+    let program = with(vec![drive], vec![])?;
+    let page = HashMap::from([("page".into(), gray(240))]);
+    assert_eq!(program.resolve(page.clone())?.missing_inputs(), ["tint"]);
+    let ready = resolve_color_opacities(
+        program.clone(),
+        page.clone(),
+        HashMap::from([("tint".into(), 0.3)]),
+    )?;
+    assert_eq!(ready.material_coordinate().as_deref(), Some("progress"));
+    assert!(ready.paint(stroke.clone())?.is_some());
+    assert_eq!(
+        ready.snapshot().assessment_report()?.unwrap().cells.len(),
+        256
+    );
+    let twice = HashMap::from([("tint".into(), 0.3), ("load".into(), 0.3)]);
+    assert!(matches!(resolve_color_opacities(program, page, twice),
+        Err(LabColorsError::Refused { code, .. }) if code == "color_invalid_context"));
+    Ok(())
+}
+
+#[test]
 fn first_frame_refusal_keeps_outputs_and_host_bound_to_the_right_observation() -> TestResult {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let c = colors(None);
