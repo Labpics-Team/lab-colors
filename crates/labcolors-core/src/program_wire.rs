@@ -597,6 +597,7 @@ pub use crate::cleanliness::raster_reference::{
     OpaqueRasterReference, RasterAction, RasterFieldRelation, RasterOpacityDomains,
     RasterReferenceError, RasterSelection, RasterTrial, raster_paint_proposal,
 };
+
 pub use crate::field_context::{
     ProgramGradientEventV1, ProgramGradientRegionV1, ProgramGradientStopV1,
 };
@@ -615,6 +616,31 @@ pub use observed_pixels::{
     ProgramObservedPixelRegionV1, ProgramPixelBindingsV1, ProgramPixelGridV1, ProgramPixelInputV1,
     ProgramPixelPlaneV1, ProgramPixelV1,
 };
+
+impl RasterSelection {
+    /// Combine the trial with independently observed ports into one unambiguous update.
+    pub fn bind_opacity_trial(
+        &self,
+        mut observed: Vec<(u32, f64)>,
+    ) -> Result<Vec<(u32, f64)>, ProgramRuntimeErrorV1> {
+        if observed
+            .iter()
+            .any(|&(_, alpha)| crate::composition::AdmittedOpacityV1::new(alpha).is_err())
+        {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        let selected = self.opacity_trial_ports();
+        observed
+            .try_reserve_exact(selected.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        observed.extend(selected);
+        observed.sort_unstable_by_key(|&(port, _)| port);
+        if observed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        Ok(observed)
+    }
+}
 
 /// The caller may request the first verified composition available from the
 /// initial proposals. Both choices require a complete current composition.

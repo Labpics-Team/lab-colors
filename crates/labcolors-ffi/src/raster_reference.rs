@@ -75,19 +75,19 @@ impl RasterChoice {
     /// Merge the selected tuple with the renderer's independent observed ports.
     pub fn opacity_trial(
         &self,
-        observed: std::collections::HashMap<u32, f64>,
+        mut observed: std::collections::HashMap<u32, f64>,
     ) -> Result<std::collections::HashMap<u32, f64>, crate::LabColorsError> {
-        let mut values = observed;
-        let trial = self.selection().opacity_trial();
-        values.try_reserve(trial.len()).map_err(|_| {
+        let mut ports = crate::program::storage(observed.len(), "opacityTrial")?;
+        ports.extend(observed.drain());
+        let trial = self
+            .selection()
+            .bind_opacity_trial(ports)
+            .map_err(|error| crate::program::runtime_error(error, "opacityTrial"))?;
+        observed.try_reserve(trial.len()).map_err(|_| {
             crate::LabColorsError::new("program_resource_exhausted", "opacityTrial")
         })?;
-        for (port, alpha) in trial {
-            if values.insert(port, alpha).is_some() {
-                return Err(crate::LabColorsError::new("program_update", "opacityTrial"));
-            }
-        }
-        Ok(values)
+        observed.extend(trial);
+        Ok(observed)
     }
 
     pub fn action(&self) -> String {

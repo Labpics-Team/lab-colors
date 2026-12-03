@@ -99,6 +99,8 @@ export type ProgramMaterializationErrorCode =
 type FieldUpdate = "updateObservedPixels" | "updateObservedPixelsWith" | "updateIndependentGradients" | "updateIndependentGradientsWith" | "updateCoordinateGradients" | "updateCoordinateGradientsWith";
 export type ProgramUpdateOperation = "updateObserved" | "updateUnknown" | "updateObservedWith" | "updateDeclaredField" | "updateDeclaredFieldWith" | "updateGradient" | "updateGradientWith" | FieldUpdate;
 export type ProgramError = Error & (
+  | Readonly<{ code: "program_update" | ProgramCompileErrorCode; operation: "withAnchors" }>
+  | Readonly<{ code: "program_update" | "program_resource_exhausted"; operation: "opacityTrial" }>
   | Readonly<{ code: ProgramCompileErrorCode; operation: "compileProgramWire" }>
   | Readonly<{ code: ProgramUpdateErrorCode; operation: ProgramUpdateOperation }>
   | Readonly<{ code: "program_field_correlation_required"; operation: FieldUpdate }>

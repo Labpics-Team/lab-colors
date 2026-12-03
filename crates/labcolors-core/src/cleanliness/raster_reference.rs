@@ -257,20 +257,22 @@ impl RasterSelection {
     /// Port/value pairs in the current tuple. Each shared port occurs exactly once.
     #[must_use]
     pub fn opacity_trial(&self) -> Vec<(u32, f64)> {
-        if self.action != RasterAction::TryOpacity {
-            return Vec::new();
-        }
+        self.opacity_trial_ports().collect()
+    }
+
+    pub(crate) fn opacity_trial_ports(&self) -> impl ExactSizeIterator<Item = (u32, f64)> + '_ {
+        let inputs = if self.action == RasterAction::TryOpacity {
+            self.opacities.0.as_ref()
+        } else {
+            &[]
+        };
         let mut index = self.tuple;
-        self.opacities
-            .0
-            .iter()
-            .map(|input| {
-                let count = RasterOpacityDomains::count(input);
-                let rank = index % count;
-                index /= count;
-                (input.id().value(), input.choice_at(rank).value())
-            })
-            .collect()
+        inputs.iter().map(move |input| {
+            let count = RasterOpacityDomains::count(input);
+            let rank = index % count;
+            index /= count;
+            (input.id().value(), input.choice_at(rank).value())
+        })
     }
 
     /// Current instruction for the renderer adapter.

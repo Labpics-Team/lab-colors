@@ -874,6 +874,8 @@ fn copy_snapshot_outputs(
 
 #[derive(Clone, Copy)]
 enum ProgramOperation {
+    OpacityTrial,
+    WithAnchors,
     Diagnostics,
     CompileProgramWire,
     UpdateObserved,
@@ -905,6 +907,8 @@ enum ProgramOperation {
 impl ProgramOperation {
     const fn key(self) -> &'static str {
         match self {
+            Self::OpacityTrial => "opacityTrial",
+            Self::WithAnchors => "withAnchors",
             Self::Diagnostics => "diagnostics",
             Self::CompileProgramWire => "compileProgramWire",
             Self::UpdateObserved => "updateObserved",
@@ -1458,7 +1462,7 @@ impl ProgramRuntime {
         targets: &[u32],
         colors: &[u8],
     ) -> Result<Option<ProgramRuntime>, JsValue> {
-        let op = ProgramOperation::CompileProgramWire;
+        let op = ProgramOperation::WithAnchors;
         self.inner
             .with_anchor_bytes(targets, colors)
             .map(|next| next.map(|inner| Self { inner }))

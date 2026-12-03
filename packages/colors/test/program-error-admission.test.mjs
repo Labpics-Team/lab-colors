@@ -56,7 +56,7 @@ const materializationCodes = [
   "program_attachment_busy",
 ];
 const physicalIdentityCodes = ["program_physical_identity"];
-const operations = ["compileProgramWire", "updateObserved", "updateUnknown", "updateObservedWith",
+const operations = ["compileProgramWire", "withAnchors", "opacityTrial", "updateObserved", "updateUnknown", "updateObservedWith",
   "runtimeFree", "snapshotFree", "copyOutputTable", "assessmentReport", "cleanlinessAssessment", "referenceSelections", "selectionComponents", "fieldAssessment", "diagnostics", "other", undefined];
 const attachmentOperations = [
   "attachProgramWire",
@@ -89,6 +89,8 @@ test("error admission recognizes exactly the operation/code relation", () => {
   ]) {
     for (const operation of operations) {
       const expected = operation === "compileProgramWire" ? compileCodes.includes(code)
+        : operation === "withAnchors" ? code === "program_update" || compileCodes.includes(code)
+        : operation === "opacityTrial" ? code === "program_update" || code === "program_resource_exhausted"
         : operation === "copyOutputTable" || operation === "assessmentReport" || operation === "cleanlinessAssessment" || operation === "referenceSelections" || operation === "selectionComponents" || operation === "fieldAssessment" || operation === "diagnostics" ? code === "program_resource_exhausted"
         : operation === "runtimeFree" || operation === "snapshotFree" ? code === "program_busy"
         : operation === "updateObservedWith" ? updateCodes.includes(code) || code === "program_host_protocol"

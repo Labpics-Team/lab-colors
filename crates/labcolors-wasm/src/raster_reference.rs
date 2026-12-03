@@ -72,22 +72,26 @@ pub struct RasterChoice {
 impl RasterChoice {
     /// Merge original external observations with one Core-selected tuple for the trial runtime.
     #[wasm_bindgen(js_name = opacityTrial)]
-    pub fn opacity_trial(&self, observed: Option<Vec<f64>>) -> Vec<f64> {
-        let mut ports: Vec<[f64; 2]> = self
+    pub fn opacity_trial(&self, observed: Option<Vec<f64>>) -> Result<Vec<f64>, JsValue> {
+        let op = super::ProgramOperation::OpacityTrial;
+        let observed = super::material_inputs(observed, op)?;
+        let ports = self
             .selection
-            .opacity_trial()
-            .into_iter()
-            .map(|(port, value)| [f64::from(port), value])
-            .collect();
-        if let Some(observed) = observed {
-            let pairs = observed.chunks_exact(2);
-            if !pairs.remainder().is_empty() {
-                return Vec::new();
-            }
-            ports.extend(pairs.map(|pair| [pair[0], pair[1]]));
-            ports.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
-        }
-        ports.into_flattened()
+            .bind_opacity_trial(observed)
+            .map_err(|error| super::to_program_js_error(error, op))?;
+        let mut values = Vec::new();
+        values.try_reserve_exact(ports.len()).map_err(|_| {
+            super::to_program_js_error(
+                labcolors_core::program_wire::ProgramRuntimeErrorV1::ResourceExhausted,
+                op,
+            )
+        })?;
+        values.extend(
+            ports
+                .into_iter()
+                .map(|(port, alpha)| [f64::from(port), alpha]),
+        );
+        Ok(values.into_flattened())
     }
 
     pub fn action(&self) -> String {

@@ -24,6 +24,29 @@ function card(fixed = false, strokeAnchor = "#8dbbce") {
 }
 function check(code) { return (e) => e.code === code; }
 
+test("a raster trial rejects a second value for the same port before the next readback", () => {
+  const c = colors();
+  const mask = c.fixed("mask", "#778899").on(c.surface("bg"),
+    {opacity: c.opacity({preferred: 1, alternatives: [0.5]})});
+  const runtime = compileColorProgram(c.encode({mask}).bytes, 1);
+  const reference = runtime.captureRasterReference(1, 1, Uint8Array.of(255, 255, 255, 255));
+  const trial = reference.start(1, 1, Uint8Array.of(0, 0, 0, 255), false);
+  try {
+    assert.equal(trial.action(), "try-opacity");
+    const [selected] = trial.opacityTrial();
+    assert.deepEqual([...trial.opacityTrial(Float64Array.of(900, 0.75))], [selected, 1, 900, 0.75]);
+    for (const invalid of [[selected, 0.5], [900, 0.5, 900, 0.5], [900], [900, NaN]]) {
+      assert.throws(() => trial.opacityTrial(Float64Array.from(invalid)),
+        e => isProgramError(e) && e.operation === "opacityTrial" && e.code === "program_update");
+    }
+    assert.deepEqual([...trial.opacityTrial()], [selected, 1]);
+  } finally {
+    trial.free();
+    reference.free();
+    runtime.free();
+  }
+});
+
 test("one pigment for each of the caption and stroke across all complementary UNORM8 states", async () => {
   const {c, photo, ink, stroke} = card();
   const options = {materialField: field};
@@ -85,7 +108,10 @@ test("an anchor update keeps the compact material coordinate and rolls back a re
   const options = {materialField: field};
   const program = await c.compile({stroke}, options);
   const fresh = await freshCard.c.compile({stroke: freshCard.stroke}, options);
+  const runtime = compileColorProgram(c.encode({stroke}, {...options, encoding: "compact"}).bytes, 1);
   try {
+    assert.throws(() => runtime.withAnchors(Uint32Array.of(16), new Uint8Array()),
+      e => isProgramError(e) && e.operation === "withAnchors" && e.code === "program_update");
     const original = program.resolve({matte});
     assert.equal(original.state, "conflict");
     const accepted = program.resolve({matte}, {anchors: {outline: "#082038"}});
@@ -101,6 +127,7 @@ test("an anchor update keeps the compact material coordinate and rolls back a re
   } finally {
     program.dispose();
     fresh.dispose();
+    runtime.free();
   }
 });
 

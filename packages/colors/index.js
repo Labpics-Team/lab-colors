@@ -485,6 +485,8 @@ export function isProgramError(error) {
     const operation = error.operation;
     const code = error.code;
     if (operation === "compileProgramWire") return COMPILE_PROGRAM_ERROR_CODES.has(code);
+    if (operation === "withAnchors") return code === "program_update" || COMPILE_PROGRAM_ERROR_CODES.has(code);
+    if (operation === "opacityTrial") return code === "program_update" || code === "program_resource_exhausted";
     if (fieldUpdateBuffers.has(operation)) {
       return UPDATE_PROGRAM_ERROR_CODES.has(code) || code === "program_field_correlation_required"
         || code === "program_unsupported_material_field"
