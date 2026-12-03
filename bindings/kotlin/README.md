@@ -116,13 +116,15 @@ val stroke = c.role("outline", outlineRgb).on(photo.surface())
 c.separate(stroke, photo, minimum = 0.09, maximum = 2.0)
 val field = ColorMaterialField("load", direct = listOf(incoming), complement = listOf(outgoing))
 c.compile(listOf(stroke), materialField = field).use { program ->
-    program.resolve(mapOf("matte" to matteRgb), anchors = mapOf("outline" to nextOutline)).use { frame ->
+    val matteGradient = ColorGradient(listOf(ProgramGradientStop(0.0, fromRgb),
+                                             ProgramGradientStop(1.0, toRgb)), coordinate = "position")
+    program.resolve(gradients = mapOf("matte" to matteGradient), anchors = mapOf("outline" to nextOutline)).use { frame ->
         frame.paint(stroke)?.let { drawOutline(it.rgb) }
     }
 }
 ```
 
-Поле связывает переданные объекты непрозрачности один раз при компиляции. Остальные именованные `opacities` передаются с кадром. Готовый кадр содержит один RGB для всех 256 состояний. При отказе `frame.violations(stroke)` указывает нарушенное отношение, а `ProgramDiagnostic.HardConstraint.caseIndex` — байт `frame.materialCoordinate()`. Оценка относится к заданным цветам подложек и физическим долям краски. [Композиция и область применимости](../../docs/reference/javascript-program.md#физическая-координата-двух-материалов).
+Один пигмент подходит для всех положений градиента и 256 пар непрозрачностей. Остальные однотонные входы и скалярные прозрачности передаются в том же вызове через `surfaces` и `opacities`. У пригодного градиентного кадра состояние `modeled`: результат растеризации неизвестен. При отказе `frame.fieldViolations(stroke)` возвращает нарушенное отношение, позицию и номинальный цвет в `gradients["matte"]`, а также `materialByte` воспроизводимого состояния. Пространственная координата и байт материала независимы; совпадающие имена отклоняются. [Композиция и область применимости](../../docs/reference/javascript-program.md#физическая-координата-двух-материалов).
 
 ### Сравнить две текстуры в одном кадре
 

@@ -269,14 +269,10 @@ impl ColorFrame {
         &self,
         application: Option<Arc<ColorUse>>,
     ) -> Result<Vec<ColorPlacedViolation>> {
-        let issues = self.applications.violations(
+        self.applications.violations(
             self.snapshot.inner.diagnostics(),
             application.as_deref(),
-            |index, issue| (index, issue),
-        )?;
-        issues
-            .into_iter()
-            .map(|(index, violation)| {
+            |index, violation| {
                 let mut pixels = Vec::new();
                 for participant in &violation.participants {
                     let id = self
@@ -290,8 +286,8 @@ impl ColorFrame {
                     }
                 }
                 Ok(ColorPlacedViolation { violation, pixels })
-            })
-            .collect()
+            },
+        )
     }
     pub fn observed_pixel_region(&self) -> Option<ColorObservedPixelRegion> {
         self.snapshot.observed_pixel_region()
@@ -305,13 +301,15 @@ impl ColorFrame {
         self.applications.violations(
             self.snapshot.inner.diagnostics(),
             application.as_deref(),
-            |index, violation| ColorPixelViolation {
-                violation,
-                pixel: self
-                    .snapshot
-                    .inner
-                    .observed_pixel_witness(index)
-                    .map(Into::into),
+            |index, violation| {
+                Ok(ColorPixelViolation {
+                    violation,
+                    pixel: self
+                        .snapshot
+                        .inner
+                        .observed_pixel_witness(index)
+                        .map(Into::into),
+                })
             },
         )
     }

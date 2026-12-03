@@ -1,5 +1,15 @@
 package pics.lab.colors
 
+/** Имена полей совпадают с именами из surface(). Кадр проверяет всю номинальную область. */
+fun ColorProgram.resolve(gradients: Map<String, ColorGradient>, surfaces: Map<String, ProgramRgb8> = emptyMap(),
+                         anchors: Map<String, ProgramRgb8> = emptyMap(), opacities: Map<String, Double>? = null): ColorFrame =
+    resolveColorGradients(this, surfaces, gradients, anchors, opacities)
+
+fun ColorProgram.resolveWith(gradients: Map<String, ColorGradient>, surfaces: Map<String, ProgramRgb8> = emptyMap(),
+                             anchors: Map<String, ProgramRgb8> = emptyMap(), opacities: Map<String, Double>? = null,
+                             host: ColorUpdateHost): ColorUpdate =
+    resolveColorGradientsWith(this, surfaces, gradients, anchors, opacities, host)
+
 /** One independently varying input field in an atomic multi-field update. */
 data class ProgramIndependentGradient(
     val inputIndex: UInt,

@@ -45,6 +45,39 @@ fn byte_material_authoring_validates_opaque_handles_and_keeps_other_inputs_scala
     let program = with(vec![drive], vec![])?;
     let page = HashMap::from([("page".into(), gray(240))]);
     assert_eq!(program.resolve(page.clone())?.missing_inputs(), ["tint"]);
+    let gradient = |name: &str, end| {
+        HashMap::from([(
+            name.to_owned(),
+            ColorGradient {
+                coordinate: Some("space".into()),
+                stops: vec![
+                    ProgramGradientStop {
+                        at: 0.0,
+                        color: gray(230),
+                    },
+                    ProgramGradientStop {
+                        at: end,
+                        color: gray(240),
+                    },
+                ],
+            },
+        )])
+    };
+    let observe = |surfaces, gradients| {
+        resolve_color_gradients(program.clone(), surfaces, gradients, HashMap::new(), None)
+    };
+    assert_eq!(
+        observe(HashMap::new(), gradient("page", 1.0))?.missing_inputs(),
+        ["tint"]
+    );
+    for (colors, fields) in [
+        (page.clone(), gradient("page", 1.0)),
+        (HashMap::new(), gradient("unknown", 1.0)),
+        (HashMap::new(), gradient("page", 0.5)),
+    ] {
+        assert!(matches!(observe(colors, fields),
+            Err(LabColorsError::Refused { code, .. }) if code == "color_invalid_context"));
+    }
     let ready = resolve_color_opacities(
         program.clone(),
         page.clone(),

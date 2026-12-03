@@ -22,11 +22,12 @@ let stroke = try c.role(name: "outline", anchor: outlineRGB).on(surface: photo.s
 try c.separate(left: stroke, right: photo, minimum: 0.09, maximum: 2)
 let load = ColorMaterialField(coordinate: "load", direct: [incoming], complement: [outgoing])
 let program = try c.compile(outputs: [stroke], materialField: load)
-let frame = try program.resolve(surfaces: ["matte": matteRGB], anchors: ["outline": nextOutline])
+let gradient = ColorGradient(stops: [.init(at: 0, color: fromRGB), .init(at: 1, color: toRGB)], coordinate: "position")
+let frame = try program.resolve(gradients: ["matte": gradient], anchors: ["outline": nextOutline])
 if let paint = try frame.paint(application: stroke) { drawOutline(paint.rgb) }
 ```
 
-Core проверяет 256 пар непрозрачностей `k/255` и `(255−k)/255` и выбирает один пигмент обводки. В `frame.violations(application: stroke)` причина `.pairSeparation` указывает на заданную различимость. У её `.hardConstraint` индекс случая — байт объявленной координаты `frame.materialCoordinate()`. Другие именованные входы прозрачности задаются через `opacities` как обычно. [Композиция и область применимости](../../docs/reference/javascript-program.md#физическая-координата-двух-материалов).
+Один пигмент обводки удовлетворяет условиям на всём градиенте для 256 пар непрозрачностей `k/255` и `(255−k)/255`. Состояние `modeled` относится к номинальному градиенту, точность растеризации неизвестна. При отказе `try frame.fieldViolations(application: stroke)` возвращает причину, градиентный сегмент с локальной координатой в `gradients["matte"]` и `materialByte` для воспроизведения. Однотонные входы и скалярные прозрачности можно передать тем же вызовом через `surfaces` и `opacities`. Пространство и байтовый переход должны иметь разные имена. [Композиция и область применимости](../../docs/reference/javascript-program.md#физическая-координата-двух-материалов).
 
 ## Проверить изменение
 
