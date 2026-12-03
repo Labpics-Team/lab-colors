@@ -13,7 +13,7 @@ export const DEFAULT_BUDGET = resolve(
   REPO_ROOT,
   "packages/colors/bench/wasm.json",
 );
-export const WASM_BUDGET_FILE_SHA256 = "505e09089c518f918dc544fca39b60aaedd17bef597b2160ccbcd27ba03a7bf3";
+export const WASM_BUDGET_FILE_SHA256 = "072df349c19d6c82eb26ee9fdfa77f694a8550b2fc697113a31d7e223f980a8d";
 
 const SCHEMA_VERSION = 3;
 const CANONICAL_ARTIFACT = "packages/colors/pkg/labcolors_bg.wasm";
