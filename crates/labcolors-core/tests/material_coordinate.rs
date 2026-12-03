@@ -149,6 +149,57 @@ fn matte(rgb: &[u8; 3]) -> ProgramObservationV1<'_> {
 }
 
 #[test]
+fn changed_anchors_keep_the_complete_material_document() -> Result<(), Error> {
+    use labcolors_core::Srgb8;
+    use labcolors_core::program_wire::{compile_color_program, compile_color_program_owned};
+    let doc = document(FIXED, &[(7, 2), (13, 1)]);
+    let stroke = 16;
+    for owner in [
+        compile_color_program(&doc)?,
+        compile_color_program_owned(doc)?,
+    ] {
+        let mut original = owner.instantiate(1)?;
+        let background = [18; 3];
+        let first = original.update_observed_view(1, matte(&background))?;
+        assert_eq!(first.state(), State::Unsatisfied);
+        let mut changed = original
+            .with_anchors(&[(stroke, Srgb8::new([8; 3]))])?
+            .unwrap();
+        let ready = changed.update_observed_view(1, matte(&background))?;
+        assert_eq!(ready.state(), State::Ready);
+        assert_eq!(ready.outputs()[0].source().bytes(), [8; 3]);
+        assert_eq!(ready.assessment_report().unwrap().cells().len(), 256);
+        assert!(
+            changed
+                .with_anchors(&[(stroke, Srgb8::new([8; 3]))])?
+                .is_none()
+        );
+        let mut rejected = changed
+            .with_anchors(&[(stroke, Srgb8::new([141, 187, 206]))])?
+            .unwrap();
+        assert_eq!(
+            rejected
+                .update_observed_view(1, matte(&background))?
+                .state(),
+            State::Unsatisfied
+        );
+        assert_eq!(
+            changed
+                .update_observed_view(2, matte(&background))?
+                .outputs(),
+            ready.outputs()
+        );
+        assert_eq!(
+            original
+                .update_observed_view(1, matte(&background))?
+                .state(),
+            State::Unsatisfied
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn one_pigment_passes_every_byte_and_replay_distinguishes_ports() -> Result<(), Error> {
     let owner = compile_program_wire(ADAPTIVE)?;
     assert!(owner.supports_byte_material_field(&[7, 13]));

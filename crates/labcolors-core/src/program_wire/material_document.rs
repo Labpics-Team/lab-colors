@@ -13,6 +13,7 @@ pub(super) const MAGIC: &[u8; 4] = b"LCMF";
 pub(super) struct BoundField {
     ports: Shared<[(OpacityInputId, ProgramByteOpacityV1)]>,
     pub(super) identity: [u8; 32],
+    pub(super) graph_start: usize,
 }
 
 pub(super) struct Refusal {
@@ -50,7 +51,10 @@ impl Refusal {
     }
 }
 
-pub(super) fn compile(bytes: &[u8]) -> Result<CompiledProgramV1, Refusal> {
+pub(super) fn compile(
+    bytes: &[u8],
+    compile_graph: impl FnOnce(crate::program::DraftV1) -> Result<CompiledProgramV1, Error>,
+) -> Result<CompiledProgramV1, Refusal> {
     let header = bytes
         .get(..12)
         .ok_or_else(|| Refusal::at(Error::Wire, "header", 0))?;
@@ -83,7 +87,7 @@ pub(super) fn compile(bytes: &[u8]) -> Result<CompiledProgramV1, Refusal> {
         let (section, offset) = section_name(&error);
         Refusal::at(runtime_wire_error(error), section, graph_start + offset)
     })?;
-    let mut compiled = compile_draft(Ok(draft))?;
+    let mut compiled = compile_graph(draft)?;
     let schema = compiled.owner.material_ports();
     let mut ports = Vec::new();
     ports
@@ -120,6 +124,7 @@ pub(super) fn compile(bytes: &[u8]) -> Result<CompiledProgramV1, Refusal> {
     compiled.material_field = Some(Box::new(BoundField {
         ports: ports.into(),
         identity: *digest.finalize().as_bytes(),
+        graph_start,
     }));
     Ok(compiled)
 }

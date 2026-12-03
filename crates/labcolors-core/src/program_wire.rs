@@ -133,7 +133,7 @@ pub fn check_program_wire_v1(bytes: &[u8]) -> Result<[u8; 32], ProgramWireCheckE
 /// Returns a format, graph, resource or internal-invariant error at its original boundary.
 pub fn check_program_wire(bytes: &[u8]) -> Result<[u8; 32], ProgramWireCheckErrorV1> {
     if bytes.starts_with(material_document::MAGIC) {
-        return material_document::compile(bytes)
+        return material_document::compile(bytes, compile_draft)
             .map(|program| program.content_identity())
             .map_err(material_document::Refusal::checked);
     }
@@ -1957,7 +1957,7 @@ pub enum ProgramRuntimeErrorV1 {
 /// artifact обеспечивает вызывающий, а public trust-параметр будет отдельной
 /// версией seam, не silent assumption.
 pub fn compile_program_wire_v1(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    compile_draft(decode_program_wire_v1(bytes))
+    compile_draft(decode_program_wire_v1(bytes).map_err(runtime_wire_error)?)
 }
 
 /// Compile a supported Program envelope into the existing immutable runtime owner.
@@ -1970,19 +1970,24 @@ pub fn compile_program_wire_v1(bytes: &[u8]) -> Result<CompiledProgramV1, Progra
 /// Returns the same typed format, graph, resource and family admission failures
 /// as the V1-only entry point.
 pub fn compile_program_wire(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    if bytes.starts_with(material_document::MAGIC) {
-        return material_document::compile(bytes).map_err(|failure| failure.reason);
-    }
-    compile_draft(decode_program_wire(bytes))
+    compile_document(bytes, compile_draft)
 }
 
-/// Compile the ordinary color authoring program, retaining its definition for
-/// renderer-local appearances first requested by a later scene observation.
+fn compile_document(
+    bytes: &[u8],
+    compile_graph: impl FnOnce(
+        crate::program::DraftV1,
+    ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1>,
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    if bytes.starts_with(material_document::MAGIC) {
+        return material_document::compile(bytes, compile_graph).map_err(|failure| failure.reason);
+    }
+    compile_graph(decode_program_wire(bytes).map_err(runtime_wire_error)?)
+}
+
+/// Retain the complete authored document for later role edits and scene observations.
 pub fn compile_color_program(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
     let mut compiled = compile_program_wire(bytes)?;
-    if compiled.material_field.is_some() {
-        return Ok(compiled);
-    }
     let mut retained = Vec::new();
     retained
         .try_reserve_exact(bytes.len())
@@ -1992,14 +1997,12 @@ pub fn compile_color_program(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramR
     Ok(compiled)
 }
 
-/// Retains the caller's allocation for compiling later renderer-local appearances.
+/// Retain the caller's allocation for later role edits and scene observations.
 pub fn compile_color_program_owned(
     bytes: Vec<u8>,
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
     let mut compiled = compile_program_wire(&bytes)?;
-    if compiled.material_field.is_none() {
-        compiled.scene_bytes = Some(bytes);
-    }
+    compiled.scene_bytes = Some(bytes);
     Ok(compiled)
 }
 
@@ -2029,7 +2032,7 @@ fn compile_program_at_sites(
     let mut draft = decode_program_wire(bytes).map_err(runtime_wire_error)?;
     let mut placement = draft.place(placements, shared_emissions)?;
     let inputs = &placement.inputs;
-    let mut compiled = compile_draft(Ok(draft))?;
+    let mut compiled = compile_draft(draft)?;
     let mut groups = Vec::<Vec<usize>>::new();
     compiled.owner.sampling_dependencies(|indices, endpoints| {
         let sites = endpoints.map(|pair| {
@@ -2086,9 +2089,9 @@ fn runtime_wire_error(error: ProgramWireErrorV1) -> ProgramRuntimeErrorV1 {
 }
 
 fn compile_draft(
-    decoded: Result<crate::program::DraftV1, ProgramWireErrorV1>,
+    draft: crate::program::DraftV1,
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    compiled_owner(decoded.map_err(runtime_wire_error)?.compile())
+    compiled_owner(draft.compile())
 }
 
 fn compiled_owner(
@@ -2220,7 +2223,7 @@ impl SchemaOrderedScenarioSourceV1 for MaterialScenario<'_> {
 }
 
 impl ProgramSessionV1 {
-    /// Creates an independent ordinary program on the same authored graph. Anchors
+    /// Creates an independent program with the same graph and material coordinate. Anchors
     /// are addressed by authored target ID, including fixed targets sharing a source.
     /// Reference appearances and derived requirements belong to the new definition.
     /// Returns `None` when every proposed anchor already matches the definition.
@@ -2233,10 +2236,14 @@ impl ProgramSessionV1 {
             return Ok(None);
         }
 
+        let graph_start = self
+            .material_field
+            .as_ref()
+            .map_or(0, |field| field.graph_start);
         let layout = template
             .anchor_offsets
             .get_or_init(|| {
-                crate::program::wire::decode_color_anchor_offsets(&template.bytes)
+                crate::program::wire::decode_color_anchor_offsets(&template.bytes[graph_start..])
                     .map(|layout| layout.targets)
                     .map_err(runtime_wire_error)
             })
@@ -2245,7 +2252,10 @@ impl ProgramSessionV1 {
         let mut writes = std::collections::BTreeMap::new();
         for &(target, rgb) in changes {
             let &offset = layout.get(&target).ok_or(ProgramRuntimeErrorV1::Update)?;
-            if writes.insert(offset, rgb).is_some_and(|prior| prior != rgb) {
+            if writes
+                .insert(graph_start + offset, rgb)
+                .is_some_and(|prior| prior != rgb)
+            {
                 return Err(ProgramRuntimeErrorV1::Update);
             }
         }
@@ -2259,9 +2269,9 @@ impl ProgramSessionV1 {
         for (offset, rgb) in writes {
             bytes[offset..offset + 3].copy_from_slice(&rgb.bytes());
         }
-        let draft = decode_program_wire(&bytes).map_err(runtime_wire_error)?;
-        let mut compiled =
-            compiled_owner(draft.compile_after_anchor_change(&self.owner, &self.session))?;
+        let mut compiled = compile_document(&bytes, |draft| {
+            compiled_owner(draft.compile_after_anchor_change(&self.owner, &self.session))
+        })?;
         compiled.scene_bytes = Some(bytes);
         let mut next = compiled.instantiate(template.stream_id)?;
         if let Some(definition) = next.scenes.as_mut() {

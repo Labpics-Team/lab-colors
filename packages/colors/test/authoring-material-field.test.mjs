@@ -9,7 +9,7 @@ const matte = "#121212";
 const inkPolicy = {contrast: "wcag22-text"};
 const strokePolicy = {separation: [0.09, 2]};
 
-function card(fixed = false) {
+function card(fixed = false, strokeAnchor = "#8dbbce") {
   const c = colors();
   const surface = c.surface("matte");
   const outgoing = c.opacity("outgoing", 1);
@@ -17,7 +17,7 @@ function card(fixed = false) {
   const placeholder = c.fixed("placeholder", "#f1f5f9").on(surface, {opacity: outgoing});
   const photo = c.fixed("photo", "#fff7ed").on(placeholder, {opacity: incoming});
   const ink = c.role("caption", "#686868", {domain: "neutral"}).on(photo, inkPolicy);
-  const strokeRole = fixed ? c.fixed("outline", "#8dbbce") : c.role("outline", "#8dbbce",
+  const strokeRole = fixed ? c.fixed("outline", strokeAnchor) : c.role("outline", strokeAnchor,
     {prefer: "hue-and-chroma", identity: {maxHueDeviation: 6, chroma: [0.045, 0.07]}});
   return {c, photo, ink, stroke: strokeRole.on(photo, strokePolicy)};
 }
@@ -75,6 +75,31 @@ test("a fixed stroke fails at an actual physical byte and the ordinary point pro
   } finally {
     point.dispose();
     program.dispose();
+  }
+});
+
+test("an anchor update keeps the compact material coordinate and rolls back a rejected pigment", async () => {
+  const {c, stroke} = card(true);
+  const freshCard = card(true, "#082038");
+  const options = {materialField: field};
+  const program = await c.compile({stroke}, options);
+  const fresh = await freshCard.c.compile({stroke: freshCard.stroke}, options);
+  try {
+    const original = program.resolve({matte});
+    assert.equal(original.state, "conflict");
+    const accepted = program.resolve({matte}, {anchors: {outline: "#082038"}});
+    assert.equal(accepted.state, "ready");
+    assert.deepEqual(accepted.values.stroke, fresh.resolve({matte}).values.stroke);
+    assert.deepEqual(accepted.materialField, {...field, stateCount: 256});
+    const rejected = program.resolve({matte}, {anchors: {outline: "#8dbbce"}});
+    assert.equal(rejected.state, "conflict");
+    const witness = rejected.diagnostics.find(d => d.requirement === "separation").materialWitness;
+    assert.equal(witness.coordinate, "load");
+    assert.ok(witness.byte >= 45 && witness.byte <= 198);
+    assert.deepEqual(program.resolve({matte}).values.stroke.rgb, [8, 32, 56]);
+  } finally {
+    program.dispose();
+    fresh.dispose();
   }
 });
 
