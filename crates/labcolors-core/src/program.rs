@@ -1534,6 +1534,19 @@ impl DraftV1 {
             .push_opacity_input(OpacityInput::observed(id.into_core(), reference));
     }
 
+    pub(crate) fn push_selected_opacity(
+        &mut self,
+        id: OpacityInputIdV1,
+        reference: f64,
+        alternatives: crate::program_session::OpacityAlternativesV1,
+    ) {
+        self.inner.push_opacity_input(OpacityInput::selected(
+            id.into_core(),
+            reference,
+            alternatives,
+        ));
+    }
+
     pub(crate) fn push_opacity_input(&mut self, id: OpacityInputIdV1, value: f64) -> &mut Self {
         self.inner
             .push_opacity_input(OpacityInput::new(id.into_core(), value));
@@ -2037,7 +2050,7 @@ impl DraftV1 {
             OccurrenceIdV1,
             crate::program_session::computed_assignment::ColorAppearanceV1,
         )>,
-        tone: Option<crate::color_intent::ToneCurveV1>,
+        tone: Option<crate::color_intent::ToneIntentV1>,
     ) {
         use crate::program_session::computed_assignment::{ColorUseIntentV1, ComputedTargetV1};
         self.inner.push_target(Target::new(
@@ -2128,6 +2141,10 @@ pub(crate) enum EvidenceBoundsErrorV1 {
 }
 
 impl OwnerV1 {
+    pub(crate) fn raster_opacities(&self) -> crate::program_wire::RasterOpacityDomains {
+        self.compiled.raster_opacities()
+    }
+
     pub(crate) fn material_ports(&self) -> &[crate::appearance::OpacityInputId] {
         self.compiled.material_ports()
     }
@@ -2177,6 +2194,13 @@ impl OwnerV1 {
                 conflict_cells,
             })
             .ok_or(EvidenceBoundsErrorV1::CardinalityOverflow)
+    }
+
+    pub(crate) fn accepts_material_coordinate(
+        &self,
+        varies: impl Fn(crate::appearance::OpacityInputId) -> bool,
+    ) -> bool {
+        self.compiled.accepts_material_coordinate(varies)
     }
 
     pub(crate) fn accepts_field_coordinates(
@@ -2290,6 +2314,7 @@ impl OwnerV1 {
         session: &'session mut SessionV1,
         revision: u64,
         source: &Source,
+        goal: crate::program_wire::ProgramResolutionGoalV1,
     ) -> Result<PreparedSessionTransitionV1<'session>, UpdateErrorV1>
     where
         Source: SchemaOrderedScenarioSourceV1 + ?Sized,
@@ -2297,7 +2322,15 @@ impl OwnerV1 {
         if !self.compiled.owns_session(&session.session) {
             return Err(UpdateErrorV1::OwnerMismatch);
         }
-        let transition = session.prepare_schema_ordered_observed(revision, source)?;
+        let transition = session
+            .session
+            .prepare_schema_ordered_for(
+                Revision::new(revision),
+                source,
+                &mut session.scenario_order_scratch,
+                |plan| plan.begin_update_with_goal(goal),
+            )
+            .map_err(map_session_update_error)?;
         Ok(PreparedSessionTransitionV1 { transition })
     }
 

@@ -438,6 +438,16 @@ pub(in crate::program_session) type PreparedPointSelectionV1<'p, 's, E> =
     PreparedObservationV1<'p, 's, E, false>;
 type PreparedReferenceCompletionV1<'p, 's, E> = PreparedObservationV1<'p, 's, E, true>;
 
+impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
+    pub(in crate::program_session::computed_assignment) fn bind_choice(
+        &mut self,
+        component: &ComputedComponentV1,
+        ranks: &[usize],
+    ) -> Result<(), BindingError> {
+        component.bind_choice(&mut self.scratch.bindings, ranks)
+    }
+}
+
 /// The caller passes the admitted incoming observation, before Session commit.
 /// This function never reads a Session head or derives a reference from a frame.
 pub(in crate::program_session) fn prepare<
@@ -512,6 +522,7 @@ pub(in crate::program_session) fn realize_incoming<'program, E: ProgramConstrain
             ProgramSessionEvaluationError::InternalInvariant,
         ))?;
     let mut runtime = ProgramEvaluationRuntimeV1 {
+        goal: ProgramResolutionGoalV1::Quality,
         bindings: &mut plan.bindings,
         workspace: &mut plan.workspace,
         presentation_cache: &mut plan.presentation_cache,
@@ -683,6 +694,33 @@ fn sort_profile<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
+    /// An opaque source under a fixed authored preference has one visible RGB
+    /// over every byte. Its certified objective needs one representative even
+    /// when its mandatory separation from the changing backdrop needs all rows.
+    pub(super) fn point_objective_cases<'a>(
+        &self,
+        component: &ComputedComponentV1,
+        cases: &'a [usize],
+    ) -> &'a [usize] {
+        let CompiledTargetSelectionV1::Computed(selection) = &self.epoch.target_selection else {
+            return cases;
+        };
+        if self
+            .observation
+            .materials()
+            .and_then(|materials| materials.byte_ports())
+            .is_some()
+            && component
+                .targets
+                .iter()
+                .all(|&index| selection.targets[index].has_fixed_source_preference())
+        {
+            &cases[..cases.len().min(1)]
+        } else {
+            cases
+        }
+    }
+
     pub(super) fn has_point_terms(&self, component: &ComputedComponentV1) -> bool {
         component
             .targets
@@ -695,6 +733,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         component: &ComputedComponentV1,
         cases: &[usize],
     ) -> Result<(), Error<E>> {
+        let cases = self.point_objective_cases(component, cases);
         let CompiledTargetSelectionV1::Computed(selection) = &self.epoch.target_selection else {
             return Err(Error::<E>::RequiresComputedTargets);
         };
@@ -837,6 +876,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         source_profile: &mut Vec<CertifiedScalarV1>,
         measurement: PointMeasurementV1,
     ) -> Result<(), Error<E>> {
+        let cases = self.point_objective_cases(component, cases);
         primary.clear();
         source_profile.clear();
         let CompiledTargetSelectionV1::Computed(selection) = &self.epoch.target_selection else {
@@ -903,9 +943,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                 .observation
                 .physical_values(case)
                 .ok_or(Error::<E>::MissingFiniteObservation)?;
-            let view = paints.evaluate_surface_inputs_canonical(|index| {
-                CertifiedRgbV1::from_encoded(inputs[index].srgb8().bytes().map(f64::from))
-            });
+            let view = paints.evaluate_physical_case(inputs);
             for variable in 0..component.point_variable_count() {
                 let local = component.point_variable(variable);
                 let target = component.targets[local];
@@ -947,9 +985,10 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                     CertifiedRgbV1::from_encoded_bounds(lo, hi)?
                 };
                 let loss = match measurement {
-                    PointMeasurementV1::RegionWitness => {
-                        visible_rgb.region_loss_witness(preferred)?
-                    }
+                    PointMeasurementV1::RegionWitness => self
+                        .scratch
+                        .point_transforms
+                        .region_loss_witness(visible_rgb, preferred)?,
                     PointMeasurementV1::Profile(precision) => {
                         let visible =
                             precision.oklab(&mut self.scratch.point_transforms, visible_rgb)?;
@@ -1034,13 +1073,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedReferenceCompletionV1<'_, '_, E
                     let view = usage_indices
                         .iter()
                         .any(|&index| self.scratch.uses[index].slot.is_some())
-                        .then(|| {
-                            paints.evaluate_surface_inputs_canonical(|index| {
-                                CertifiedRgbV1::from_encoded(
-                                    inputs[index].srgb8().bytes().map(f64::from),
-                                )
-                            })
-                        });
+                        .then(|| paints.evaluate_physical_case(inputs));
                     for &usage_index in &usage_indices {
                         let usage = &self.scratch.uses[usage_index];
                         let (visible_lab, backdrop_lab) = if let Some(slot) = usage.slot {

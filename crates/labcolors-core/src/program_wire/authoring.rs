@@ -1,8 +1,12 @@
 //! Семантические декларации клиентской композиции на границе Program wire.
 use super::ProgramRuntimeErrorV1;
 use crate::Srgb8;
+use crate::color_intent::ColorIdentityDomainV1;
+pub use crate::color_intent::IdentityOptionsV1 as AuthoredColorIdentity;
+use crate::composition::AdmittedOpacityV1;
+use crate::program_session::OpacityAlternativesV1;
 use crate::wcag22::Wcag22CriterionV1;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Предпочтение автора для всех применений роли после обязательных условий.
 #[derive(Debug, Clone, Copy)]
@@ -10,6 +14,33 @@ use std::collections::HashMap;
 pub enum ColorRolePreference {
     /// Сохранять координаты Oklab a/b исходной краски до наложения.
     HueAndChroma,
+}
+
+/// Обязательные границы характера и расстояния от опоры для всех применений роли.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct AuthoredRoleLimits {
+    /// Геометрия Oklch относительно опорного цвета роли.
+    pub identity: AuthoredColorIdentity,
+    /// Наибольшее расстояние от опоры в Oklab.
+    pub max_change: Option<f64>,
+}
+
+impl AuthoredRoleLimits {
+    /// Полная граница расстояния для colorTarget формата V3.
+    pub(crate) const MAX_CHANGE: f64 = 2.0;
+
+    /// Проверяет совместимость заданных границ с опорой и областью роли.
+    pub fn validate(&self, anchor: Srgb8, neutral: bool) -> Result<(), ProgramRuntimeErrorV1> {
+        if self
+            .max_change
+            .is_some_and(|d| !(0.0..=Self::MAX_CHANGE).contains(&d))
+        {
+            return Err(ProgramRuntimeErrorV1::Compile);
+        }
+        ColorIdentityDomainV1::new(anchor, neutral, self.identity)
+            .map(|_| ())
+            .map_err(|_| ProgramRuntimeErrorV1::Compile)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -108,10 +139,66 @@ pub struct AuthoredColorGraph {
     pub relations: Vec<AuthoredColorRelation>,
 }
 
+/// Авторская область физической непрозрачности одной краски.
+#[derive(Debug)]
+pub struct AuthoredOpacityChoice {
+    preferred: AdmittedOpacityV1,
+    pub(crate) alternatives: OpacityAlternativesV1,
+}
+
+impl AuthoredOpacityChoice {
+    /// Сначала исходная доля, затем различные допустимые доли в порядке предпочтения.
+    pub fn values(preferred: f64, alternatives: Vec<f64>) -> Result<Self, ProgramRuntimeErrorV1> {
+        let limit = crate::program::wire::MAX_SECTION_ENTRIES_V1 as usize;
+        if alternatives.is_empty() || alternatives.len() > limit {
+            return Err(ProgramRuntimeErrorV1::Compile);
+        }
+        let admit =
+            |value| AdmittedOpacityV1::new(value).map_err(|_| ProgramRuntimeErrorV1::Compile);
+        let preferred = admit(preferred)?;
+        let mut seen = HashSet::with_capacity(alternatives.len() + 1);
+        seen.insert(preferred.bits());
+        let mut values = Vec::with_capacity(alternatives.len());
+        for value in alternatives {
+            let value = admit(value)?;
+            if !seen.insert(value.bits()) {
+                return Err(ProgramRuntimeErrorV1::Compile);
+            }
+            values.push(value);
+        }
+        Ok(Self {
+            preferred,
+            alternatives: OpacityAlternativesV1::Values(values.into()),
+        })
+    }
+
+    /// Все коды UNORM8 от исходного до конечного включительно, в любом направлении.
+    pub fn unorm8(from: u8, through: u8) -> Result<Self, ProgramRuntimeErrorV1> {
+        if from == through {
+            return Err(ProgramRuntimeErrorV1::Compile);
+        }
+        let preferred = AdmittedOpacityV1::new(f64::from(from) / 255.0)
+            .map_err(|_| ProgramRuntimeErrorV1::Compile)?;
+        Ok(Self {
+            preferred,
+            alternatives: OpacityAlternativesV1::Unorm8 { from, through },
+        })
+    }
+
+    /// Опорная физическая доля для исходного окружения.
+    pub fn preferred(&self) -> f64 {
+        self.preferred.value()
+    }
+}
+
 /// Параметры выбора краски, привязанные к ролям и применениям графа.
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct AuthoredColorOptions {
+    /// Явные границы выбора по индексам адаптивных ролей.
+    pub role_limits: HashMap<usize, AuthoredRoleLimits>,
+    /// Индексы адаптивных применений, сохраняющих свой видимый цвет исходной композиции.
+    pub reference_tones: HashSet<usize>,
     /// Индекс повторного нанесения и индекс предыдущего применения той же роли.
     pub shared_paints: HashMap<usize, usize>,
     /// Явное предпочтение адаптивной роли.
@@ -120,6 +207,8 @@ pub struct AuthoredColorOptions {
     /// Ключ — индекс применения, значение — идентификатор входа у автора.
     /// Поле `Use::opacity` задаёт исходную физическую долю этого входа.
     pub opacity_ports: HashMap<usize, usize>,
+    /// Порты, для которых долю выбирает Core. Остальные именованные порты наблюдаются.
+    pub selected_opacities: HashMap<usize, AuthoredOpacityChoice>,
 }
 
 /// Node indices refer to the author's declaration; slots belong to these bytes.

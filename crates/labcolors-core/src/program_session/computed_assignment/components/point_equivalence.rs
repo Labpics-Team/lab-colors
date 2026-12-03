@@ -59,12 +59,22 @@ fn same_paint_operations<E: ProgramConstraintEvaluatorSetV1>(
                     .opacities
                     .iter()
                     .find(|value| value.id == left)
-                    .map(|value| (value.value.to_bits(), value.observed.then_some(value.id)));
+                    .map(|value| {
+                        (
+                            value.value.to_bits(),
+                            (value.source != OpacitySourceV1::Fixed).then_some(value.id),
+                        )
+                    });
                 let right = program
                     .opacities
                     .iter()
                     .find(|value| value.id == right)
-                    .map(|value| (value.value.to_bits(), value.observed.then_some(value.id)));
+                    .map(|value| {
+                        (
+                            value.value.to_bits(),
+                            (value.source != OpacitySourceV1::Fixed).then_some(value.id),
+                        )
+                    });
                 if left.is_none() || left != right {
                     return false;
                 }

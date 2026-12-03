@@ -55,6 +55,18 @@ function allowedKeys(value, allowed, path) {
   }
 }
 
+export function resolutionPriority(options, operation) {
+  if (options === undefined) return undefined;
+  const path = operation + ".options";
+  if (Array.isArray(options)) authoringError(path, "expected an options object");
+  allowedKeys(options, ["priority"], path);
+  const priority = read(options, "priority", path + ".priority");
+  if (priority !== undefined && priority !== "quality" && priority !== "first-frame") {
+    authoringError(path + ".priority", "expected quality or first-frame");
+  }
+  return priority;
+}
+
 function name(value, path) {
   if (typeof value !== "string" || !/^[A-Za-z_][A-Za-z0-9_-]*$/u.test(value)) {
     authoringError(path, "expected a non-empty ASCII identifier");
@@ -165,7 +177,9 @@ function usePolicy(value = {}, owner, path = "role.on.policy", defaultOpacity = 
   const tone = read(value, "tone", path);
   const separation = read(value, "separation", path);
   let copiedTone;
-  if (tone !== undefined) {
+  if (tone === "reference") {
+    copiedTone = tone;
+  } else if (tone !== undefined) {
     allowedKeys(tone, ["from", "curve"], `${path}.tone`);
     const input = read(tone, "from", `${path}.tone.from`);
     const from = input === undefined ? undefined : inputSurface(input, owner, `${path}.tone.from`);
@@ -190,6 +204,35 @@ function usePolicy(value = {}, owner, path = "role.on.policy", defaultOpacity = 
     separation: separation === undefined ? undefined : range(separation, `${path}.separation`, 0, 2) });
 }
 
+function selectedOpacity(domain, owner) {
+  const path = "opacity.domain";
+  let reference, choices;
+  if (keys(domain, path).includes("fromByte")) {
+    allowedKeys(domain, ["fromByte", "throughByte"], path);
+    const byte = key => {
+      const value = number(read(domain, key, path), path + "." + key, 0, 255);
+      if (!Number.isInteger(value)) authoringError(path + "." + key, "expected a byte");
+      return value;
+    };
+    const from = byte("fromByte"), throughByte = byte("throughByte");
+    if (from === throughByte) authoringError(path, "expected a distinct alternative");
+    reference = from / 255;
+    choices = Object.freeze({ throughByte });
+  } else {
+    allowedKeys(domain, ["preferred", "alternatives"], path);
+    reference = number(read(domain, "preferred", path), path + ".preferred", 0, 1);
+    const alternatives = array(read(domain, "alternatives", path), path + ".alternatives", 1, MAX_SECTION_ENTRIES_V1)
+      .map((value, index) => number(value, path + ".alternatives[" + index + "]", 0, 1));
+    if (new Set([reference, ...alternatives]).size !== 1 + alternatives.length) {
+      authoringError(path, "opacity preferences must be distinct");
+    }
+    choices = Object.freeze({ alternatives: Object.freeze(alternatives) });
+  }
+  const handle = Object.freeze({ reference });
+  opacities.set(handle, Object.freeze({ owner, reference, choices }));
+  return handle;
+}
+
 export function colors(options = {}) {
   allowedKeys(options, ["cleanliness", "reference"], "colors.options");
   const cleanliness = read(options, "cleanliness", "colors.options.cleanliness");
@@ -211,7 +254,31 @@ export function colors(options = {}) {
   const relationsByUse = new WeakMap();
   let nextOrdinal = 0;
 
-  function declaration(outputs, operation) {
+  function declaration(outputs, operation, compileOptions = {}) {
+    allowedKeys(compileOptions, operation === "encode" ? ["materialField", "encoding"] : ["materialField"], operation + ".options");
+    const encoding = operation === "encode" ? read(compileOptions, "encoding", "encode.options") : undefined;
+    if (encoding !== undefined && encoding !== "compact") authoringError("encode.options.encoding", "expected compact");
+    const declared = read(compileOptions, "materialField", operation + ".options");
+    if (encoding === "compact" && declared === undefined) authoringError("encode.options.materialField", "compact encoding requires a material field");
+    let materialField;
+    if (declared !== undefined) {
+      allowedKeys(declared, ["kind", "coordinate", "opacities"], "materialField");
+      const kind = read(declared, "kind", "materialField");
+      const coordinate = read(declared, "coordinate", "materialField");
+      if (kind !== "unorm8" || typeof coordinate !== "string" || coordinate.length === 0) {
+        authoringError("materialField", "expected a named unorm8 coordinate");
+      }
+      const members = read(declared, "opacities", "materialField.opacities");
+      const opacities = Object.fromEntries(keys(members, "materialField.opacities").map(id => {
+        const direction = read(members, id, "materialField.opacities." + id);
+        if (direction !== "direct" && direction !== "complement") {
+          authoringError("materialField.opacities." + id, "expected direct or complement");
+        }
+        return [id, direction];
+      }));
+      if (!Object.keys(opacities).length) authoringError("materialField.opacities", "expected at least one observed opacity");
+      materialField = Object.freeze({kind, coordinate, opacities: Object.freeze(opacities), stateCount: 256});
+    }
     const path = `${operation}.outputs`;
     const entries = keys(outputs, path).map((key) => {
       const checkedKey = name(key, `${operation}.output`);
@@ -225,7 +292,7 @@ export function colors(options = {}) {
       if (!surfaceNames.has(key)) authoringError(`colors.options.reference.${key}`, "unknown surface");
     }
     // An asynchronous compilation must use exactly the relations declared at the call.
-    const options = Object.freeze({ ...systemOptions, relationsByUse, beforeOrdinal: nextOrdinal, operation });
+    const options = Object.freeze({ ...systemOptions, relationsByUse, beforeOrdinal: nextOrdinal, operation, materialField, encoding });
     return { entries: Object.freeze(entries), options };
   }
 
@@ -265,6 +332,9 @@ export function colors(options = {}) {
         const parent = surface(against, owner, "role.on.surface");
         const copiedPolicy = usePolicy(policy, owner);
         if (!adaptive && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
+        if (copiedPolicy.tone === "reference" && reference === undefined) {
+          authoringError("role.on.policy.tone", "reference tone requires an authored reference context");
+        }
         return declareUse(handle, against, parent, copiedPolicy);
       },
     });
@@ -283,6 +353,7 @@ export function colors(options = {}) {
       return handle;
     },
     opacity(id, reference) {
+      if (typeof id === "object" && reference === undefined) return selectedOpacity(id, owner);
       const checkedId = name(id, "opacity.id");
       const checkedReference = number(reference, "opacity.reference", 0, 1);
       if (surfaceNames.has(checkedId) || opacityNames.has(checkedId)) authoringError("opacity.id", "duplicate input id");
@@ -327,18 +398,25 @@ export function colors(options = {}) {
       // Core derives the visible gaps and validates their direction from the reference composition.
       declareRelation("tonal-hierarchy", nodes);
     },
-    encode(outputs) {
-      const { entries, options } = declaration(outputs, "encode");
-      const graph = lowerColorSystem(entries, options);
+    encode(outputs, compileOptions) {
+      const { entries, options } = declaration(outputs, "encode", compileOptions);
+      const compact = options.encoding === "compact";
+      const graph = lowerColorSystem(entries, { ...options, portableMaterialField: !compact });
       return Object.freeze({
         bytes: graph.wire,
+        ...(options.materialField ? {materialField: options.materialField} : {}),
+        ...(options.materialField && !compact ? {materialConstraintBytes:
+          Object.freeze([...graph.constraints].flatMap(([id, constraint]) => {
+            const byte = constraint.materialByte ?? constraint.node?.materialByte;
+            return byte === undefined ? [] : [Object.freeze([id, byte])];
+          }))} : {}),
         inputs: Object.freeze(graph.inputs.map(({ name, port }) => Object.freeze({ name, port }))),
         ...(graph.materials.length ? { opacities: Object.freeze(graph.materials.map(({ name, port }) => Object.freeze({ name, port }))) } : {}),
         outputs: Object.freeze(graph.outputs.map(({ name, slot }) => Object.freeze({ name, slot }))),
       });
     },
-    async compile(outputs) {
-      const { entries, options } = declaration(outputs, "compile");
+    async compile(outputs, compileOptions) {
+      const { entries, options } = declaration(outputs, "compile", compileOptions);
       const { compileColorSystem } = await import("./authoring-program.js");
       return compileColorSystem(entries, options);
     },

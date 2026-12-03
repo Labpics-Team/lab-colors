@@ -282,6 +282,14 @@ fn partition_cells_into(
     Ok(())
 }
 
+/// Equitable classes are invariant before any arbitrary vertex individualization.
+pub(crate) fn structural_classes<Color: Ord + AsRef<[u8]>>(
+    graph: &ColoredGraph<Color>,
+) -> Result<Vec<usize>, CanonicalGraphError> {
+    let refined = refine_partition(graph, PartitionV1::initial(graph)?)?;
+    partition_cells(&refined.0, graph.vertex_count())
+}
+
 fn refine_partition<Color: Ord + AsRef<[u8]>>(
     graph: &ColoredGraph<Color>,
     partition: PartitionV1,

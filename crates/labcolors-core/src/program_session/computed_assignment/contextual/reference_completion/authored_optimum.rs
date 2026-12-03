@@ -16,6 +16,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         let CompiledTargetSelectionV1::Computed(selection) = &self.epoch.target_selection else {
             return Err(Error::<E>::RequiresComputedTargets);
         };
+        let cases = self.point_objective_cases(component, cases);
         if !self.has_point_terms(component) {
             return Ok(true);
         }
@@ -65,9 +66,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                     .observation
                     .physical_values(case)
                     .ok_or(Error::<E>::MissingFiniteObservation)?;
-                let view = paints.evaluate_surface_inputs_canonical(|index| {
-                    CertifiedRgbV1::from_encoded(inputs[index].srgb8().bytes().map(f64::from))
-                });
+                let view = paints.evaluate_physical_case(inputs);
                 for (local, &target) in component.targets.iter().enumerate() {
                     let row = local_case * count + local;
                     if whole_domain && storage.authored_minimum_rows[row] {
@@ -101,20 +100,21 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                             return Ok(false);
                         }
                     } else {
-                        let minimum =
-                            match selection.targets[target].preferred_intent() {
-                                CompiledPreferredIntentV1::Point {
-                                    tone: None,
-                                    anchor: PreferredPointAnchorV1::AuthoredSource,
-                                } => visible.proves_equal(source(target)?),
-                                CompiledPreferredIntentV1::Point {
-                                    tone: None,
-                                    anchor: PreferredPointAnchorV1::ReferenceVisible,
-                                } => {
-                                    self.epoch.authored_materials(
+                        let minimum = match selection.targets[target].preferred_intent() {
+                            CompiledPreferredIntentV1::Point {
+                                tone: None,
+                                anchor: PreferredPointAnchorV1::AuthoredSource,
+                            } => visible.proves_equal(source(target)?),
+                            CompiledPreferredIntentV1::Point {
+                                tone: None,
+                                anchor: PreferredPointAnchorV1::ReferenceVisible,
+                            } => {
+                                component.matches_choice(&storage.bindings, &[])
+                                    && self.epoch.authored_materials(
                                         &self.observation,
                                         &component.material_inputs,
-                                    ) && self.epoch.reference_inputs.as_ref().is_some_and(
+                                    )
+                                    && self.epoch.reference_inputs.as_ref().is_some_and(
                                         |reference| {
                                             selection.factors[storage.uses[target].factor]
                                                 .inputs
@@ -124,9 +124,9 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                                                 })
                                         },
                                     )
-                                }
-                                _ => false,
-                            };
+                            }
+                            _ => false,
+                        };
                         storage.authored_minimum_rows.push(minimum);
                     }
                 }

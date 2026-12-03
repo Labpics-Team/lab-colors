@@ -230,10 +230,10 @@ pub(super) fn white_backdrop_tone_peer() -> CompiledProgram<Wcag22Srgb8V1> {
         .intent
         .as_mut()
         .expect("color target has an intent")
-        .tone = Some(
+        .tone = Some(ToneIntentV1::Curve(
         ToneCurveV1::with_source(ToneSourceV1::Backdrop, vec![[0.0, 0.0], [1.0, 1.0]])
             .expect("identity lightness curve"),
-    );
+    ));
     p.targets[1] = white;
     // Keep both uses in one component; either half of the tone's domain is feasible.
     p.constraints.hard = vec![ConstraintInvocation::pair_separation(
@@ -585,8 +585,9 @@ fn explicit_point_tone_priority_survives_a_redundant_reference_constraint() {
                 unreachable!()
             };
             let tone = lab(gray(124))[0];
-            first.intent.as_mut().expect("color use").tone =
-                Some(ToneCurveV1::new(2, vec![[0.0, tone], [1.0, tone]]).expect("constant tone"));
+            first.intent.as_mut().expect("color use").tone = Some(ToneIntentV1::Curve(
+                ToneCurveV1::new(2, vec![[0.0, tone], [1.0, tone]]).expect("constant tone"),
+            ));
             p.constraints.hard = vec![separation(30, 5, 15, 0.20)];
             let mut extra = color(40, 45, 0, 2);
             let TargetIntentV1::Computed(value) = &mut extra.intent else {
@@ -696,10 +697,10 @@ fn reference_peers_tone_selects_the_nearest_feasible_surface_across_polarities()
             let TargetIntentV1::Computed(value) = &mut target.intent else {
                 unreachable!()
             };
-            value.intent.as_mut().expect("computed color intent").tone = Some(
+            value.intent.as_mut().expect("computed color intent").tone = Some(ToneIntentV1::Curve(
                 ToneCurveV1::new(2, vec![[0.0, dark], [1.0, light]])
                     .expect("finite authored tone curve"),
-            );
+            ));
             p.targets.push(target);
             p.paints.push(Paint::Solid {
                 id: PaintId::new(paint),
@@ -1479,10 +1480,10 @@ fn contextual_reference_identity_has_a_cross_platform_golden() {
         .intent
         .as_mut()
         .expect("reference target carries color intent")
-        .tone = Some(
+        .tone = Some(ToneIntentV1::Curve(
         ToneCurveV1::new(2, vec![[0.0, 0.8], [1.0, 0.2]])
             .expect("finite descending tone curve is valid"),
-    );
+    ));
     let (_, roles) = crate::program_session::program_identity_graph_schema_for_test(&p)
         .expect("reference hierarchy has valid identity graph bindings");
     // The legacy V9 golden covers roles 1..=37. Pin the added tone-input,
@@ -1591,8 +1592,9 @@ fn redundant_reference_relation_preserves_continuous_translucent_tone() {
             let TargetIntentV1::Computed(first) = &mut p.targets[0].intent else {
                 unreachable!()
             };
-            first.intent.as_mut().expect("color use").tone =
-                Some(ToneCurveV1::new(2, vec![[0.0, tone], [1.0, tone]]).expect("constant tone"));
+            first.intent.as_mut().expect("color use").tone = Some(ToneIntentV1::Curve(
+                ToneCurveV1::new(2, vec![[0.0, tone], [1.0, tone]]).expect("constant tone"),
+            ));
             p.targets.push(color(20, 15, 64, 1));
             p.paints.push(Paint::Solid {
                 id: PaintId::new(13),
@@ -1909,10 +1911,10 @@ fn explicit_tone_reports_override_without_implicit_capacity() {
         .intent
         .as_mut()
         .expect("color fixture should carry source-identity intent")
-        .tone = Some(
+        .tone = Some(ToneIntentV1::Curve(
         ToneCurveV1::new(2, vec![[0.0, 0.5], [1.0, 0.5]])
             .expect("constant midpoint tone fixture should form a valid curve"),
-    );
+    ));
     let owner = compile_assignment(p, 4096).expect("explicit midpoint tone fixture should compile");
     let mut session = owner
         .instantiate(ObservationStreamId::new(8))
@@ -1950,10 +1952,10 @@ fn explicit_reference_tone_retains_lightness_below_rgb8_resolution() {
         .intent
         .as_mut()
         .expect("color fixture has intent")
-        .tone = Some(
+        .tone = Some(ToneIntentV1::Curve(
         ToneCurveV1::new(2, vec![[0.0, lightness], [1.0, lightness]])
             .expect("constant finite tone is valid"),
-    );
+    ));
     let owner = compile_assignment(p, 4096).expect("black reference fixture compiles");
     let mut session = owner
         .instantiate(ObservationStreamId::new(8))

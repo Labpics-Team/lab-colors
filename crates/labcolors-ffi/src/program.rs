@@ -60,6 +60,10 @@ pub(crate) fn runtime_error(error: core::ProgramRuntimeErrorV1, operation: &str)
             E::FamilyArtifactsRequired => "program_family_artifacts_required",
             E::Instantiate => "program_instantiate",
             E::Update => "program_update",
+            E::MaterialFieldVersion => "program_material_field_version",
+            E::MaterialFieldBindings => "program_material_field_bindings",
+            E::MaterialFieldPort => "program_material_field_port",
+            E::UnsupportedMaterialField => "program_unsupported_material_field",
             E::FieldCorrelationRequired => "program_field_correlation_required",
             E::ResourceExhausted => "program_resource_exhausted",
             E::InternalInvariant => "program_internal_invariant",
@@ -786,14 +790,34 @@ impl ProgramRuntime {
         surface_count: u32,
         opacities: HashMap<u32, f64>,
     ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
+        self.update_observed_with_priority(
+            revision,
+            scenario_ids,
+            surfaces,
+            surface_count,
+            opacities,
+            crate::ColorResolutionPriority::Quality,
+        )
+    }
+
+    pub fn update_observed_with_priority(
+        &self,
+        revision: u64,
+        scenario_ids: Vec<u32>,
+        surfaces: Vec<u8>,
+        surface_count: u32,
+        opacities: HashMap<u32, f64>,
+        priority: crate::ColorResolutionPriority,
+    ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
         let operation = "updateObserved";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let values = observation(&scenario_ids, &surfaces, surface_count, operation)?;
         inner
-            .prepare_observed_view_with_opacities(
+            .prepare_observed_view_with_goal(
                 revision,
                 values,
                 &ordered_opacities(opacities, operation)?,
+                priority.into(),
             )
             .map(commit_snapshot)
             .map_err(|e| runtime_error(e, operation))
@@ -925,14 +949,37 @@ impl ProgramRuntime {
         opacities: HashMap<u32, f64>,
         accept: Box<dyn ProgramUpdateHost>,
     ) -> Result<bool, LabColorsError> {
+        self.update_observed_with_priority_and_host(
+            revision,
+            scenario_ids,
+            surfaces,
+            surface_count,
+            opacities,
+            crate::ColorResolutionPriority::Quality,
+            accept,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_observed_with_priority_and_host(
+        &self,
+        revision: u64,
+        scenario_ids: Vec<u32>,
+        surfaces: Vec<u8>,
+        surface_count: u32,
+        opacities: HashMap<u32, f64>,
+        priority: crate::ColorResolutionPriority,
+        accept: Box<dyn ProgramUpdateHost>,
+    ) -> Result<bool, LabColorsError> {
         let operation = "updateObservedWith";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
         let values = observation(&scenario_ids, &surfaces, surface_count, operation)?;
         let prepared = inner
-            .prepare_observed_view_with_opacities(
+            .prepare_observed_view_with_goal(
                 revision,
                 values,
                 &ordered_opacities(opacities, operation)?,
+                priority.into(),
             )
             .map_err(|error| runtime_error(error, operation))?;
         commit_with_host(prepared, accept, operation)

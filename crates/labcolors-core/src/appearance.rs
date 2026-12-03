@@ -1433,6 +1433,14 @@ pub(crate) struct PointPaintV1<C> {
 pub(crate) type EncodedPointPaintV1 = PointPaintV1<Srgb8>;
 
 impl<C: Copy> PointPaintV1<C> {
+    fn with_material(self, id: PaintId, alpha: crate::composition::AdmittedOpacityV1) -> Self {
+        let value = self.value();
+        Self::from_value(
+            id,
+            PointPaintValueV1::from_admitted(value.source(), value.opacity().multiply(alpha)),
+        )
+    }
+
     pub(crate) const fn from_value(id: PaintId, value: PointPaintValueV1<C>) -> Self {
         Self {
             id,
@@ -1693,6 +1701,10 @@ pub(crate) struct ResolvedOccurrence {
 }
 
 impl ResolvedOccurrence {
+    pub(crate) const fn emission_origin(&self) -> OccurrenceId {
+        self.emission_origin
+    }
+
     pub(crate) fn same_emission(&self, other: &Self) -> bool {
         self.emission_origin == other.emission_origin
     }
@@ -1946,6 +1958,19 @@ impl<'program> PreparedAppearancePaints<'program, '_, '_> {
         (paint.id == slot.id).then_some(paint.opacity())
     }
 
+    pub(crate) fn evaluate_physical_case(
+        &mut self,
+        values: crate::observation::PhysicalValuesV1<'_>,
+    ) -> AppearanceEvaluationView<'program, '_> {
+        self.program.apply_material_case(
+            self.scope,
+            self._bindings,
+            self.workspace,
+            values.material,
+        );
+        self.evaluate_surface_inputs_canonical(|index| values[index].srgb8())
+    }
+
     /// Свежий render полной либо замкнутой scoped области по canonical
     /// Surface-схеме. Каждый case перезаписывает все включённые render slots.
     pub(crate) fn evaluate_surface_inputs_canonical(
@@ -2196,6 +2221,26 @@ impl AppearanceEvaluationView<'_, '_> {
 }
 
 impl CompiledAppearanceGraph {
+    pub(crate) fn paint_reads_opacity(
+        &self,
+        slot: CompiledPaintSlotV1,
+        mut varies: impl FnMut(OpacityInputId) -> bool,
+    ) -> bool {
+        let mut index = slot.index;
+        while let CompiledPaintSpec::Opacity {
+            source,
+            opacity_index,
+            ..
+        } = self.paints[index]
+        {
+            if varies(self.opacity_inputs[opacity_index]) {
+                return true;
+            }
+            index = source;
+        }
+        false
+    }
+
     fn program(&self) -> CompiledAppearanceProgram<'_> {
         CompiledAppearanceProgram::from_validated_parts(
             CompiledInputSchema::new(
@@ -2645,6 +2690,38 @@ impl<'program> CompiledAppearanceProgram<'program> {
         );
     }
 
+    fn apply_material_case<K: AppearanceNumericKernel>(
+        &self,
+        scope: Option<&CompiledAppearanceConeV1>,
+        bindings: &AdmittedAppearanceBindings,
+        workspace: &mut AppearanceWorkspace<K>,
+        material: Option<crate::observation::OpacityCaseV1<'_>>,
+    ) {
+        let Some(material) = material else {
+            return;
+        };
+        let order = if scope.is_some() {
+            &workspace.cone.paints
+        } else {
+            self.paint_topo
+        };
+        for &index in order {
+            if let CompiledPaintSpec::Opacity {
+                id,
+                source,
+                opacity_index,
+            } = self.paints[index]
+            {
+                let (port, scalar) = bindings.opacities[opacity_index];
+                // The candidate's atomic colors, including certified RGB boxes,
+                // stay in their prepared input slots throughout the traversal.
+                let source = workspace.paints[source].expect("topologically prepared paint");
+                workspace.paints[index] =
+                    Some(source.with_material(id, material.opacity(port, scalar)));
+            }
+        }
+    }
+
     fn execute_paints_into<K, P, O>(
         &self,
         paint_input_value: P,
@@ -2691,14 +2768,7 @@ impl<'program> CompiledAppearanceProgram<'program> {
                     // Валидированный `paint_topo` всегда материализует source
                     // раньше зависимого Opacity-узла.
                     let source = resolved_paints[source].unwrap_or_else(|| unreachable!());
-                    let value = source.value();
-                    PointPaintV1::from_value(
-                        id,
-                        PointPaintValueV1::from_admitted(
-                            value.source(),
-                            value.opacity().multiply(opacity_value(opacity_index)),
-                        ),
-                    )
+                    source.with_material(id, opacity_value(opacity_index))
                 }
             };
             resolved_paints[index] = Some(paint);

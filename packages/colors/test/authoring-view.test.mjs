@@ -53,6 +53,38 @@ function host() {
     get sheet() { return document.head.children[0]?.textContent ?? ""; } };
 }
 
+test("a scalar sharing a material coordinate's name updates independently and rejected rows preserve the view", async () => {
+  const h = host(), c = colors();
+  const matte = c.surface("matte");
+  const layer = c.fixed("base", "#ffffff").on(matte, {opacity: c.opacity("fade", 0)});
+  const stroke = c.fixed("mark", "#000000").on(layer, {separation: [0.1, 2]});
+  const wash = c.fixed("wash", "#884422").on(matte, {opacity: c.opacity("progress", 0.5)});
+  const program = await c.compile({stroke, wash}, {materialField: {
+    kind: "unorm8", coordinate: "progress", opacities: {fade: "direct"},
+  }});
+  const view = program.attach(h.root, {matte: "#ffffff", progress: 0.5});
+  try {
+    assert.deepEqual(program.inputs, ["matte", "progress"]);
+    assert.equal(view.lastUpdate.state, "committed");
+    const changed = view.set({matte: "#ffffff", progress: 0.25});
+    assert.equal(changed.state, "committed");
+    const current = changed.frame, sheet = h.sheet;
+    assert.deepEqual(current.opacities, {progress: 0.25});
+    assert.equal(current.values.wash.opacity, 0.25);
+    const unknown = view.set({matte: "#101010"});
+    assert.equal(unknown.proposed.state, "unknown");
+    assert.deepEqual(unknown.proposed.diagnostics, [{kind: "unknown-input", input: "progress"}]);
+    const failure = view.set({matte: "#000000", progress: 0.75});
+    assert.equal(failure.state, "rejected");
+    assert.equal(failure.proposed.state, "conflict");
+    assert.deepEqual(failure.proposed.diagnostics[0].materialWitness, {coordinate: "progress", byte: 0});
+    assert.equal(view.current, current);
+    assert.equal(h.sheet, sheet);
+    assert.deepEqual(program.resolve(current.context).opacities, {progress: 0.25});
+    assert.equal(view.set({matte: "#ffffff", progress: 0.75}).frame.values.wash.opacity, 0.75);
+  } finally { view.dispose(); program.dispose(); }
+});
+
 async function fixedProgram(name, source = "#808080", options = { separation: [0.1, 2] }) {
   const c = colors(), canvas = c.surface("canvas");
   return c.compile({ [name]: c.fixed(name, source).on(canvas, options) });

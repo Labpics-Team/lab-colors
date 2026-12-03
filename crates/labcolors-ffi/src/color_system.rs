@@ -8,6 +8,7 @@ use labcolors_core::{Srgb8, program_wire as core};
 mod diagnostics;
 mod opacity;
 mod pixels;
+mod role;
 use diagnostics::CompiledApplications;
 pub use diagnostics::{ColorRequirement, ColorViolation, ColorViolationUse};
 pub use opacity::*;
@@ -16,6 +17,8 @@ pub use pixels::{
     ColorPixelPlacement, ColorPixelPlane, ColorPixelScene, ColorPixelViolation,
     ColorPlacedViolation, ColorUsePixel,
 };
+use role::RoleKind;
+pub use role::{ColorRange, ColorRoleOptions};
 
 type Result<T> = std::result::Result<T, LabColorsError>;
 
@@ -31,7 +34,8 @@ struct Declaration {
     options: core::AuthoredColorOptions,
     roles: HashSet<String>,
     inputs: HashSet<String>,
-    opacity_names: Vec<String>,
+    opacity_names: HashMap<usize, String>,
+    next_material: usize,
 }
 
 #[derive(uniffi::Object)]
@@ -77,7 +81,15 @@ pub fn role_with_preference(
     neutral: bool,
     prefer: ColorRolePreference,
 ) -> Result<Arc<ColorRole>> {
-    system.declare_role(name, anchor, false, neutral, Some(prefer), "role")
+    system.role_with_options(
+        name,
+        anchor,
+        ColorRoleOptions {
+            neutral,
+            prefer: Some(prefer),
+            ..Default::default()
+        },
+    )
 }
 
 /// Preserves the separation certified for these applications in the reference composition.
@@ -206,6 +218,18 @@ pub struct ColorToneCurve {
     pub from: Option<Arc<ColorSurface>>,
 }
 
+enum ApplicationTone {
+    Automatic,
+    Curve(ColorToneCurve),
+    Reference,
+}
+
+impl From<Option<ColorToneCurve>> for ApplicationTone {
+    fn from(curve: Option<ColorToneCurve>) -> Self {
+        curve.map_or(Self::Automatic, Self::Curve)
+    }
+}
+
 impl ColorSystem {
     fn edit(&self, op: &str) -> Result<MutexGuard<'_, Declaration>> {
         enter(&self.declaration, op, "color_busy")
@@ -223,16 +247,33 @@ impl ColorSystem {
         self: &Arc<Self>,
         name: String,
         anchor: ProgramRgb8,
-        fixed: bool,
-        neutral: bool,
-        prefer: Option<ColorRolePreference>,
-        op: &str,
+        kind: RoleKind,
     ) -> Result<Arc<ColorRole>> {
+        let op = match kind {
+            RoleKind::Fixed => "fixed",
+            RoleKind::Adaptive(_) => "role",
+        };
+        let source = Srgb8::from(anchor);
+        let (neutral, prefer, limits) = match kind {
+            RoleKind::Fixed => (false, None, None),
+            RoleKind::Adaptive(options) => {
+                let limits = options.limits();
+                if let Some(limits) = limits {
+                    limits
+                        .validate(source, options.neutral)
+                        .map_err(|_| LabColorsError::new("color_invalid_definition", op))?;
+                }
+                (options.neutral, options.prefer, limits)
+            }
+        };
         let mut draft = self.edit(op)?;
         if name.is_empty() || !draft.roles.insert(name.clone()) {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
         let role = draft.graph.roles.len();
+        if let Some(limits) = limits {
+            draft.options.role_limits.insert(role, limits);
+        }
         if let Some(prefer) = prefer {
             let value = match prefer {
                 ColorRolePreference::HueAndChroma => core::ColorRolePreference::HueAndChroma,
@@ -241,8 +282,8 @@ impl ColorSystem {
         }
         draft.graph.roles.push(core::AuthoredColorRole {
             name,
-            anchor: anchor.into(),
-            fixed,
+            anchor: source,
+            fixed: matches!(kind, RoleKind::Fixed),
             neutral,
         });
         Ok(Arc::new(ColorRole {
@@ -285,10 +326,25 @@ impl ColorSystem {
         anchor: ProgramRgb8,
         neutral: bool,
     ) -> Result<Arc<ColorRole>> {
-        self.declare_role(name, anchor, false, neutral, None, "role")
+        self.role_with_options(
+            name,
+            anchor,
+            ColorRoleOptions {
+                neutral,
+                ..Default::default()
+            },
+        )
+    }
+    pub fn role_with_options(
+        self: Arc<Self>,
+        name: String,
+        anchor: ProgramRgb8,
+        options: ColorRoleOptions,
+    ) -> Result<Arc<ColorRole>> {
+        self.declare_role(name, anchor, RoleKind::Adaptive(options))
     }
     pub fn fixed(self: Arc<Self>, name: String, anchor: ProgramRgb8) -> Result<Arc<ColorRole>> {
-        self.declare_role(name, anchor, true, false, None, "fixed")
+        self.declare_role(name, anchor, RoleKind::Fixed)
     }
 
     pub fn separate(
@@ -399,7 +455,7 @@ impl ColorSystem {
         let opacity_inputs = encoded
             .opacity_ports
             .iter()
-            .map(|&(port, id)| (draft.opacity_names[port].clone(), id))
+            .map(|&(port, id)| (draft.opacity_names[&port].clone(), id))
             .collect();
         let applications = Arc::new(CompiledApplications::new(
             self.identity.clone(),
@@ -428,7 +484,27 @@ impl ColorRole {
         contrast: Option<Wcag22Criterion>,
         tone: Option<ColorToneCurve>,
     ) -> Result<Arc<ColorUse>> {
-        self.apply(surface, MaterialOpacity::Fixed(opacity), contrast, tone)
+        self.apply(
+            surface,
+            MaterialOpacity::Fixed(opacity),
+            contrast,
+            tone.into(),
+        )
+    }
+
+    #[uniffi::method(default(opacity = 1.0, contrast = None))]
+    pub fn on_reference_tone(
+        &self,
+        surface: Arc<ColorSurface>,
+        opacity: f64,
+        contrast: Option<Wcag22Criterion>,
+    ) -> Result<Arc<ColorUse>> {
+        self.apply(
+            surface,
+            MaterialOpacity::Fixed(opacity),
+            contrast,
+            ApplicationTone::Reference,
+        )
     }
 }
 
@@ -438,17 +514,26 @@ impl ColorRole {
         surface: Arc<ColorSurface>,
         opacity: MaterialOpacity<'_>,
         contrast: Option<Wcag22Criterion>,
-        tone: Option<ColorToneCurve>,
+        tone: ApplicationTone,
     ) -> Result<Arc<ColorUse>> {
         let op = "on";
         self.system.local(&surface.identity, op)?;
         let (opacity, port) = opacity.resolve(&self.system, op)?;
         let mut draft = self.system.edit(op)?;
-        if tone.is_some() && draft.graph.roles[self.role].fixed {
+        if !matches!(tone, ApplicationTone::Automatic) && draft.graph.roles[self.role].fixed {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
-        let curve = tone
-            .map(|curve| {
+        let node = draft.graph.nodes.len();
+        let curve = match tone {
+            ApplicationTone::Automatic => None,
+            ApplicationTone::Reference => {
+                if self.system.reference.is_none() {
+                    return Err(LabColorsError::new("color_invalid_definition", op));
+                }
+                draft.options.reference_tones.insert(node);
+                None
+            }
+            ApplicationTone::Curve(curve) => {
                 if let Some(input) = curve.from.as_ref() {
                     self.system.local(&input.identity, op)?;
                     if !matches!(
@@ -458,7 +543,7 @@ impl ColorRole {
                         return Err(LabColorsError::new("color_invalid_definition", op));
                     }
                 }
-                Ok(core::AuthoredToneCurve {
+                Some(core::AuthoredToneCurve {
                     input: curve.from.map(|s| s.node),
                     stops: curve
                         .stops
@@ -466,9 +551,8 @@ impl ColorRole {
                         .map(|s| [s.input.into(), s.desired.into()])
                         .collect(),
                 })
-            })
-            .transpose()?;
-        let node = draft.graph.nodes.len();
+            }
+        };
         if let Some(port) = port {
             draft.options.opacity_ports.insert(node, port);
         }
@@ -537,6 +621,10 @@ impl ColorFrame {
     pub fn state(&self) -> String {
         self.snapshot.state()
     }
+    /// Core's reason for an incomplete frame, shared with its low-level snapshot.
+    pub fn reason(&self) -> Option<String> {
+        self.snapshot.reason()
+    }
     pub fn missing_inputs(&self) -> Vec<String> {
         self.missing_inputs.clone()
     }
@@ -592,11 +680,73 @@ pub trait ColorUpdateHost: Send + Sync {
     fn accept(&self, frame: Arc<ColorFrame>) -> std::result::Result<bool, ColorUpdateError>;
 }
 
+/// Search priority of one observed point update. The compiled program is shared.
+#[derive(Clone, Copy, Debug, Default, uniffi::Enum)]
+pub enum ColorResolutionPriority {
+    #[default]
+    Quality,
+    FirstFrame,
+}
+
+impl From<ColorResolutionPriority> for core::ProgramResolutionGoalV1 {
+    fn from(priority: ColorResolutionPriority) -> Self {
+        match priority {
+            ColorResolutionPriority::Quality => Self::Quality,
+            ColorResolutionPriority::FirstFrame => Self::FirstFrame,
+        }
+    }
+}
+
+enum ColorObservation<'a> {
+    Points(ColorResolutionPriority),
+    Pixels(pixels::PixelContext<'a>),
+}
+
+#[uniffi::export(default(opacities = None))]
+pub fn resolve_point_colors(
+    program: Arc<ColorProgram>,
+    surfaces: HashMap<String, ProgramRgb8>,
+    priority: ColorResolutionPriority,
+    opacities: Option<HashMap<String, f64>>,
+) -> Result<Arc<ColorFrame>> {
+    program.resolve_context(
+        &surfaces,
+        ColorObservation::Points(priority),
+        opacities.as_ref(),
+        "resolve",
+    )
+}
+
+#[uniffi::export(default(opacities = None))]
+pub fn resolve_point_colors_with(
+    program: Arc<ColorProgram>,
+    surfaces: HashMap<String, ProgramRgb8>,
+    priority: ColorResolutionPriority,
+    host: Box<dyn ColorUpdateHost>,
+    opacities: Option<HashMap<String, f64>>,
+) -> Result<ColorUpdate> {
+    program.resolve_context_with(
+        &surfaces,
+        ColorObservation::Points(priority),
+        opacities.as_ref(),
+        host,
+        "resolveWith",
+    )
+}
+
+#[uniffi::export]
+pub fn stopped_after_initial_proposals(snapshot: Arc<ProgramSnapshot>) -> bool {
+    snapshot
+        .inner
+        .diagnostics()
+        .is_some_and(core::ProgramDiagnosticsV1::stopped_after_initial_proposals)
+}
+
 impl ColorProgram {
     fn with_proposal<T>(
         &self,
         values: &HashMap<String, ProgramRgb8>,
-        pixels: Option<pixels::PixelContext<'_>>,
+        observation: ColorObservation<'_>,
         opacities: Option<&HashMap<String, f64>>,
         op: &str,
         complete: impl FnOnce(core::PreparedProgramUpdateV1<'_>, Vec<String>) -> Result<(T, bool)>,
@@ -608,6 +758,10 @@ impl ColorProgram {
             .ok_or_else(|| LabColorsError::new("program_resource_exhausted", op))?;
         let invalid = || LabColorsError::new("color_invalid_context", op);
         let mut missing = Vec::new();
+        let (pixels, priority) = match observation {
+            ColorObservation::Points(priority) => (None, priority),
+            ColorObservation::Pixels(pixels) => (Some(pixels), ColorResolutionPriority::Quality),
+        };
         let planes = pixels.map(|context| context.planes());
         let plane_count = planes.map_or(0, HashMap::len);
         let grid = pixels
@@ -664,7 +818,7 @@ impl ColorProgram {
         } else {
             let context = core::ProgramObservationV1::from_rgb8(&[1], &rgb, self.inputs.len())
                 .map_err(|_| invalid())?;
-            runtime.prepare_observed_view_with_opacities(revision, context, &fractions)
+            runtime.prepare_observed_view_with_goal(revision, context, &fractions, priority.into())
         }
         .map_err(|e| runtime_error(e, op))?;
         let (out, accepted) = complete(proposed, missing)?;
@@ -691,11 +845,11 @@ impl ColorProgram {
     fn resolve_context(
         &self,
         surfaces: &HashMap<String, ProgramRgb8>,
-        pixels: Option<pixels::PixelContext<'_>>,
+        observation: ColorObservation<'_>,
         opacities: Option<&HashMap<String, f64>>,
         op: &str,
     ) -> Result<Arc<ColorFrame>> {
-        self.with_proposal(surfaces, pixels, opacities, op, |proposal, missing| {
+        self.with_proposal(surfaces, observation, opacities, op, |proposal, missing| {
             Ok((self.frame(proposal.commit(), missing), true))
         })
     }
@@ -703,12 +857,12 @@ impl ColorProgram {
     fn resolve_context_with(
         &self,
         surfaces: &HashMap<String, ProgramRgb8>,
-        pixels: Option<pixels::PixelContext<'_>>,
+        observation: ColorObservation<'_>,
         opacities: Option<&HashMap<String, f64>>,
         host: Box<dyn ColorUpdateHost>,
         op: &str,
     ) -> Result<ColorUpdate> {
-        self.with_proposal(surfaces, pixels, opacities, op, |proposal, missing| {
+        self.with_proposal(surfaces, observation, opacities, op, |proposal, missing| {
             proposal.commit_with_result(|snapshot| {
                 let ready = snapshot.state() == core::ProgramSnapshotStateV1::Ready;
                 let frame = self.frame(snapshot, missing);
@@ -732,7 +886,12 @@ impl ColorProgram {
 #[uniffi::export]
 impl ColorProgram {
     pub fn resolve(&self, surfaces: HashMap<String, ProgramRgb8>) -> Result<Arc<ColorFrame>> {
-        self.resolve_context(&surfaces, None, None, "resolve")
+        self.resolve_context(
+            &surfaces,
+            ColorObservation::Points(ColorResolutionPriority::Quality),
+            None,
+            "resolve",
+        )
     }
 
     pub fn resolve_with(
@@ -740,6 +899,12 @@ impl ColorProgram {
         surfaces: HashMap<String, ProgramRgb8>,
         host: Box<dyn ColorUpdateHost>,
     ) -> Result<ColorUpdate> {
-        self.resolve_context_with(&surfaces, None, None, host, "resolveWith")
+        self.resolve_context_with(
+            &surfaces,
+            ColorObservation::Points(ColorResolutionPriority::Quality),
+            None,
+            host,
+            "resolveWith",
+        )
     }
 }

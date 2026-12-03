@@ -4,10 +4,13 @@
 //! The F2 Session is the sole production owner of the current payload and the
 //! only code allowed to bind an admitted observation to evaluator evidence.
 
+mod material_field;
 pub(crate) mod pixels;
 use crate::shared::Shared;
 use core::cmp::Ordering;
 use core::ops::{Index, Range};
+pub use material_field::ProgramByteOpacityV1;
+pub(crate) use material_field::{ObservedOpacitiesV1, OpacityCaseV1};
 use pixels::PixelCapture;
 use std::iter::FusedIterator;
 use std::num::NonZeroUsize;
@@ -24,6 +27,7 @@ use crate::lcs_occurrence::ColorSignal;
 pub(crate) struct PhysicalValuesV1<'a> {
     fixed: &'a [ColorSignal],
     replacement: FieldReplacement<'a>,
+    pub(crate) material: Option<OpacityCaseV1<'a>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -38,6 +42,7 @@ impl<'a> PhysicalValuesV1<'a> {
         Self {
             fixed,
             replacement: FieldReplacement::None,
+            material: None,
         }
     }
 
@@ -49,6 +54,7 @@ impl<'a> PhysicalValuesV1<'a> {
         Self {
             fixed,
             replacement: FieldReplacement::One(index, value),
+            material: None,
         }
     }
 
@@ -56,6 +62,7 @@ impl<'a> PhysicalValuesV1<'a> {
         Self {
             fixed: field.fixed_values(),
             replacement: FieldReplacement::Joint(field, row),
+            material: None,
         }
     }
 
@@ -96,7 +103,7 @@ impl Index<usize> for PhysicalValuesV1<'_> {
 
 impl PartialEq for PhysicalValuesV1<'_> {
     fn eq(&self, other: &Self) -> bool {
-        self.iter().eq(other.iter())
+        self.material == other.material && self.iter().eq(other.iter())
     }
 }
 
@@ -250,7 +257,6 @@ pub(crate) struct ObservationUpdateInput {
 /// The trait is crate-private. Callers provide one
 /// value per compiled schema ordinal; no port IDs, transport words, or
 /// intermediate keyed binding collections enter Core admission.
-pub(crate) type ObservedOpacitiesV1 = Shared<[crate::composition::AdmittedOpacityV1]>;
 
 pub(crate) trait SchemaOrderedScenarioSourceV1 {
     fn materials(&self) -> Option<&ObservedOpacitiesV1> {
@@ -607,6 +613,13 @@ impl RevisionBoundObservationV1 {
     }
 
     pub(crate) fn physical_case_count(&self) -> usize {
+        if self
+            .materials()
+            .and_then(ObservedOpacitiesV1::byte_ports)
+            .is_some()
+        {
+            return 256;
+        }
         match self.backing.context() {
             AdmittedContextV1::Observations(set) if set.pixel_capture.is_some() => {
                 set.provenance.len()
@@ -617,6 +630,12 @@ impl RevisionBoundObservationV1 {
     }
 
     pub(crate) fn physical_values(&self, case_index: usize) -> Option<PhysicalValuesV1<'_>> {
+        if let Some(ports) = self.materials().and_then(ObservedOpacitiesV1::byte_ports) {
+            let byte = u8::try_from(case_index).ok()?;
+            let mut values = PhysicalValuesV1::from_slice(self.backing.set()?.values(0)?);
+            values.material = Some(OpacityCaseV1 { byte, ports });
+            return Some(values);
+        }
         match self.backing.context() {
             AdmittedContextV1::Observations(set) => {
                 set.values(case_index).map(PhysicalValuesV1::from_slice)
@@ -626,6 +645,13 @@ impl RevisionBoundObservationV1 {
     }
 
     pub(crate) fn provenance(&self, case_index: usize) -> Option<&[ScenarioId]> {
+        if self
+            .materials()
+            .and_then(ObservedOpacitiesV1::byte_ports)
+            .is_some()
+        {
+            return u8::try_from(case_index).ok().map(|_| &[][..]);
+        }
         match self.backing.context() {
             AdmittedContextV1::Observations(set) => set.provenance(case_index),
             // A valid field case has no observed scenario IDs. Its provenance

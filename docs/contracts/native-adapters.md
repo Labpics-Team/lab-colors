@@ -38,6 +38,14 @@ RGB-краску на другую поверхность. Явная непро
 В `ColorToneCurve` пары `ColorToneStop` принимают светлоту или образец sRGB8.
 Кривая читает видимую подложку применения. Параметр `from` выбирает внешний вход.
 
+Для совместного выбора RGB и доли краски создайте материал через
+`try c.opacity(fromByte: 38, throughByte: 255)` в Swift или
+`c.opacity(fromByte = 38u, throughByte = 255u)` в Kotlin. Передайте его в `on`.
+При повторном нанесении `reapply` наследует этот материал. В `resolve` передайте
+поверхности. Метод `paint` вернёт выбранные RGB и долю для обоих применений.
+Перегрузка `opacity(preferred:alternatives:)` принимает исходную долю и
+упорядоченные альтернативы в `Double`.
+
 В Swift объявите `let secondary = try c.opacity(name: "secondary", reference: 0.6)`,
 в Kotlin — `val secondary = c.opacity("secondary", 0.6)`. Применение принимает
 этот вход как `opacity`. Для полного кадра передайте в `resolve` поверхности и
@@ -110,8 +118,14 @@ output с индексом `i`; эти геттеры сохраняются д�
 
 `ProgramSnapshot` отдаёт `snapshot_version`, `revision`, `state`, `reason` и
 `optimality` из Core. Для V3 версия снимка равна 2; `optimality` имеет значения
-`exact` или `unfinished` только у уже допустимого `ready`. `reason` равен
-`limit` у `incomplete`, иначе отсутствует.
+`exact` или `unfinished` только у уже допустимого `ready`. У `incomplete`
+`ColorFrame.reason()` и `ProgramSnapshot.reason()` возвращают одну строку.
+`limit` означает остановку поиска, `ambiguous-preference` — несколько
+допустимых назначений, между которыми объявленные предпочтения не позволяют
+выбрать однозначно. Несравнимые по нескольким портам ранги встречаются и
+у физически разных ролей. В остальных состояниях причина отсутствует.
+У допустимого `ready` с пересекающимися численными границами предпочтительности
+`optimality` может оставаться `unfinished`.
 
 `assessment_report()` возвращает `Option<ProgramAssessmentReport>` с identity,
 ревизией, provenance сценариев, типизированными оценками ограничений и сводкой
@@ -229,7 +243,7 @@ Swift и Kotlin принимают полный снимок непрозрач�
 При `try-visible` проверяются видимые цели. Обе попытки клиент разрешает исходной
 программой V3 со всеми её обязательными условиями. Готовый кадр он отрисовывает и передаёт в
 `choice.inspect(width, height, rgba)`. При структурном пределе графа вызывается
-`proposalLimit()`, при незавершённом поиске — `refused(true)`, при другом
+`proposalLimit()`, при `snapshot.reason() == "limit"` — `refused(true)`, при другом
 отсутствии готового решения — `refused(false)`.
 
 `preserved` выбирает обычный кадр, `restored` — последнюю проверенную
