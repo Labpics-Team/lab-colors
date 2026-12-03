@@ -20,7 +20,7 @@ fn push_violation(
 
 struct IntentWitnessV1<'a> {
     selection: &'a ComputedSelectionV1,
-    field: Option<crate::field_context::DeclaredFieldViewV1<'a>>,
+    observation: &'a RevisionBoundObservationV1,
     values: &'a [Srgb8],
     violations: &'a mut Vec<ProgramDiagnosticV1>,
 }
@@ -103,10 +103,11 @@ impl IntentWitnessV1<'_> {
         inputs: &[usize],
         case_index: usize,
     ) -> Result<ProgramCaseOriginV1, ProgramPhysicalCaseObserverErrorV1> {
-        self.field
+        self.observation
+            .declared_field()
             .map_or(Ok(ProgramCaseOriginV1::Observed), |field| {
-                field
-                    .case_origin(inputs, case_index)
+                self.observation
+                    .field_origin(field, inputs, case_index)
                     .map_err(|()| ProgramPhysicalCaseObserverErrorV1::InternalInvariant)
             })
     }
@@ -145,7 +146,7 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
     let mut violations = Vec::new();
     let mut collector = IntentWitnessV1 {
         selection,
-        field: scenarios.observation().declared_field(),
+        observation: scenarios.observation(),
         values: &values,
         violations: &mut violations,
     };

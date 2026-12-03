@@ -880,6 +880,7 @@ impl ProgramOptimalityV1 {
 pub struct ProgramSnapshotV1 {
     observed_pixel_region: Option<ProgramObservedPixelRegionV1>,
     located_pixels: Option<std::sync::Arc<located_pixels::LocatedPixels>>,
+    material_cases: Option<crate::observation::OpacityByteCases>,
     field_assessment: Vec<ProgramFieldAssessmentV1>,
     diagnostics: Option<ProgramDiagnosticsV1>,
     snapshot_version: u32,
@@ -916,6 +917,14 @@ impl ProgramSnapshotV1 {
             [field] => Some(field),
             _ => None,
         }
+    }
+
+    /// Material position of a physical report or diagnostic case, when its
+    /// observation covers a bound UNORM8 coordinate.
+    pub fn material_byte_at(&self, case_index: usize) -> Option<u8> {
+        self.material_cases?
+            .coordinates(case_index)
+            .map(|(_, byte)| byte)
     }
 
     /// Per-input coverage. Witnesses of one coordinate group share a local case index.
@@ -2454,6 +2463,7 @@ impl ProgramSessionV1 {
         let material = MaterialScenario {
             source: &observation,
             materials: ObservedOpacitiesV1::Coordinate {
+                separate_surfaces: false,
                 initial: initial.into(),
                 ports: varying.into(),
             },
@@ -2510,7 +2520,7 @@ impl ProgramSessionV1 {
             if source.scenario_count() != 1 {
                 return Err(ProgramRuntimeErrorV1::Update);
             }
-            let materials = field.observe(self.owner.material_ports(), opacities)?;
+            let materials = field.observe(self.owner.material_ports(), opacities, false)?;
             self.prepare_admitted_source(revision, &MaterialScenario { source, materials }, goal)
         } else {
             self.prepare_material_source_for(revision, source, opacities, goal)
@@ -2748,6 +2758,7 @@ fn snapshot_from_evidence_into(
                         .observation()
                         .and_then(|observed| observed.pixel_capture())
                         .map(|capture| capture.region()),
+                    material_cases: None,
                     field_assessment: Vec::new(),
                     diagnostics: None,
                     state,
@@ -2770,6 +2781,7 @@ fn snapshot_from_evidence_into(
             .observation()
             .and_then(|observed| observed.pixel_capture())
             .map(|capture| capture.region()),
+        material_cases: None,
         field_assessment: Vec::new(),
         diagnostics: None,
         state,
@@ -2835,6 +2847,9 @@ fn snapshot_from_computed_evidence_into(
             .observation()
             .and_then(|observed| observed.pixel_capture())
             .map(|capture| capture.region()),
+        material_cases: evidence
+            .observation()
+            .and_then(|observation| observation.material_cases()),
         field_assessment: field::copy_field_assessment(evidence)?,
         diagnostics: evidence
             .diagnostics()

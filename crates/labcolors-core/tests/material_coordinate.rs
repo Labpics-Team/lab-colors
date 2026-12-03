@@ -83,13 +83,13 @@ fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_
         &rgb,
         0,
         labcolors_core::Srgb8::new(rgb),
-        labcolors_core::Srgb8::new([100; 3]),
+        labcolors_core::Srgb8::new(rgb),
     )
     .expect("one input surface and one varying slot");
-    assert!(matches!(
-        session.prepare_declared_field(2, field),
-        Err(Error::UnsupportedMaterialField)
-    ));
+    let proposal = session.prepare_declared_field(2, field)?;
+    assert_eq!(proposal.snapshot().outputs(), current.outputs());
+    assert_eq!(proposal.snapshot().material_byte_at(255), Some(255));
+    drop(proposal);
     assert_eq!(
         session.update_observed_view(1, matte(&rgb))?.outputs(),
         current.outputs()

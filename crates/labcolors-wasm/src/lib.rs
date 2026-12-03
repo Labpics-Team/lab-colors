@@ -426,6 +426,11 @@ export function diagnosticColor(kind, targetId, caseIndex, fieldCase, occurrence
 export function diagnosticTarget(targetId, red, green, blue) {
   return reportFreeze({targetId, source: reportFreeze([red, green, blue])});
 }
+export function emptyDiagnosticCases(count) {
+  const cases = [], empty = reportFreeze([]);
+  for (let i = 0; i < count; i++) cases[i] = empty;
+  return cases;
+}
 export function diagnosticWitness(caseScenarioIds, targets, violations) {
   for (let index = 0; index < caseScenarioIds.length; index += 1) reportFreeze(caseScenarioIds[index]);
   return reportFreeze({kind: "authored-tuple", caseScenarioIds: reportFreeze(caseScenarioIds),
@@ -671,6 +676,8 @@ extern "C" {
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = diagnosticTarget)]
     fn diagnostic_target(target: u32, red: u8, green: u8, blue: u8) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = emptyDiagnosticCases)]
+    fn empty_diagnostic_cases(count: usize) -> Result<js_sys::Array, JsValue>;
     #[wasm_bindgen(catch, js_name = diagnosticWitness)]
     fn diagnostic_witness(
         cases: &js_sys::Array,
@@ -1205,6 +1212,12 @@ pub struct ProgramSnapshot {
 
 #[wasm_bindgen]
 impl ProgramSnapshot {
+    /// Material byte for a physical row of a bound coordinate.
+    #[wasm_bindgen(js_name = materialByteAt)]
+    pub fn material_byte_at(&self, case_index: u32) -> Option<u8> {
+        self.inner.material_byte_at(case_index as usize)
+    }
+
     /// Individual nominal domains. No shared spatial coordinate is implied.
     #[wasm_bindgen(js_name = fieldAssessments, unchecked_return_type = "ReadonlyArray<ProgramFieldAssessmentV1>")]
     pub fn field_assessments(&self) -> Result<JsValue, JsValue> {

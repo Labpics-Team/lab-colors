@@ -437,6 +437,7 @@ fn join(parents: &mut [usize], members: &[usize]) {
 fn copy_factor(
     targets: &[usize],
     inputs: &[usize],
+    material_inputs: &[usize],
     kind: ComputedFactorKindV1,
 ) -> Result<ComputedFactorV1, ProgramCompileError> {
     let copy = |source: &[usize]| -> Result<Box<[usize]>, ProgramCompileError> {
@@ -448,6 +449,7 @@ fn copy_factor(
         Ok(result.into_boxed_slice())
     };
     Ok(ComputedFactorV1 {
+        material_inputs: copy(material_inputs)?,
         targets: copy(targets)?,
         inputs: copy(inputs)?,
         kind,
@@ -663,6 +665,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
             report_only_factors.push(copy_factor(
                 &members,
                 &visible.inputs,
+                &visible.materials,
                 ComputedFactorKindV1::Constraint(ordinal),
             )?);
             continue;
@@ -670,6 +673,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         factors.push(copy_factor(
             &members,
             &visible.inputs,
+            &visible.materials,
             ComputedFactorKindV1::Constraint(ordinal),
         )?);
         members.extend(visible.choices.iter().map(|i| count + *i));
@@ -715,6 +719,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         factors.push(copy_factor(
             &members,
             &visible.inputs,
+            &[], // Adaptive objectives and shared exposures are covered by their full component.
             ComputedFactorKindV1::Objective(ordinal),
         )?);
         // Exposure on another use can change the pigment objective.

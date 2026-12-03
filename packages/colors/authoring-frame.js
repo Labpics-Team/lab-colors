@@ -125,8 +125,8 @@ export function parseColorContext(graph, values, priority, operation) {
     rgb.set(Array.isArray(copied) ? copied : copied.from ?? copied.stops[0].color, index * 3);
     colors.push(Object.freeze({ name, value: copied, css: cssContextValue(copied) }));
   }
-  if (graph.materialField && (scene || pixels.length || fields.length)) {
-    authoringError("context", "a byte material coordinate currently accepts point surface observations", "color_unsupported_context");
+  if (graph.materialField && (scene || pixels.length || fields.some(({descriptor}) => descriptor.coordinate === graph.materialField.coordinate))) {
+    authoringError("context", "the byte material coordinate requires an independent declared gradient or point surfaces", "color_unsupported_context");
   }
   if ((scene || pixels.length) && fields.length) {
     authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
@@ -446,7 +446,7 @@ function copyDiagnostics(snapshot, graph, field, pixelRegion, scene, reason) {
       ? graph.constraints.get(violation.constraintId) : undefined;
     const dependsOnMaterial = graph.varyingUses && (graph.varyingUses.has(constraint?.node) ||
       constraint?.nodes?.some(node => graph.varyingVisibleUses.has(node)));
-    const materialByte = dependsOnMaterial ? violation.caseIndex : constraint?.materialByte ?? constraint?.node?.materialByte;
+    const materialByte = dependsOnMaterial && violation.caseIndex !== undefined ? snapshot.materialByteAt(violation.caseIndex) : constraint?.materialByte ?? constraint?.node?.materialByte;
     if (materialByte !== undefined) coordinates.materialWitness = Object.freeze({coordinate: graph.materialField.coordinate, byte: materialByte});
     if (scene && violation.caseIndex !== undefined) {
       let nodes;
