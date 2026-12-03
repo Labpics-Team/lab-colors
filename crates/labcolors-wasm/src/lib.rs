@@ -74,6 +74,7 @@ export interface ProgramAttemptWitnessV1 {
 export interface ProgramDiagnosticsV1 {
   readonly searchVisited: bigint;
   readonly searchBudget: bigint;
+  readonly stoppedAfter?: "initial-proposals";
   readonly witness: ProgramAttemptWitnessV1 | null;
 }
 export type ProgramConstraintAssessmentV1 =
@@ -430,8 +431,8 @@ export function diagnosticWitness(caseScenarioIds, targets, violations) {
   return reportFreeze({kind: "authored-tuple", caseScenarioIds: reportFreeze(caseScenarioIds),
     targets: reportFreeze(targets), violations: reportFreeze(violations)});
 }
-export function diagnosticsProjection(searchVisited, searchBudget, witness) {
-  return reportFreeze({searchVisited, searchBudget, witness});
+export function diagnosticsProjection(searchVisited, searchBudget, witness, initialProposalsOnly) {
+  return reportFreeze(initialProposalsOnly ? {searchVisited, searchBudget, witness, stoppedAfter: "initial-proposals"} : {searchVisited, searchBudget, witness});
 }
 export function reportSeparation(pair, verdict, vr, vg, vb, br, bg, bb, distance, distanceLower, distanceUpper, minimum, maximum) {
   const left = reportFreeze([vr, vg, vb]), right = reportFreeze([br, bg, bb]);
@@ -681,6 +682,7 @@ extern "C" {
         visited: u64,
         budget: u64,
         witness: &JsValue,
+        initial_proposals_only: bool,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = reportSeparation)]
     fn report_separation(
@@ -872,6 +874,8 @@ fn copy_snapshot_outputs(
 
 #[derive(Clone, Copy)]
 enum ProgramOperation {
+    OpacityTrial,
+    WithAnchors,
     Diagnostics,
     CompileProgramWire,
     UpdateObserved,
@@ -903,6 +907,8 @@ enum ProgramOperation {
 impl ProgramOperation {
     const fn key(self) -> &'static str {
         match self {
+            Self::OpacityTrial => "opacityTrial",
+            Self::WithAnchors => "withAnchors",
             Self::Diagnostics => "diagnostics",
             Self::CompileProgramWire => "compileProgramWire",
             Self::UpdateObserved => "updateObserved",
@@ -945,6 +951,37 @@ fn to_program_js_error(
         E::Compile => 1,
         E::FamilyArtifactsRequired => 2,
         E::Instantiate => 3,
+        E::MaterialFieldVersion => {
+            return program_error(
+                "Unknown material field version",
+                "program_material_field_version",
+                operation.key(),
+            )
+            .into();
+        }
+        E::MaterialFieldBindings => {
+            return program_error(
+                "Invalid material field table",
+                "program_material_field_bindings",
+                operation.key(),
+            )
+            .into();
+        }
+        E::MaterialFieldPort => {
+            return program_error(
+                "The graph has no such observed opacity port",
+                "program_material_field_port",
+                operation.key(),
+            )
+            .into();
+        }
+        E::UnsupportedMaterialField => {
+            return program_error(
+                "The program requires an appearance or scalar output that varies over the material field",
+                "program_unsupported_material_field",
+                operation.key(),
+            ).into();
+        }
         E::FieldCorrelationRequired => {
             return program_error(
                 "The declared gradients require a joint spatial observation",
@@ -1354,7 +1391,15 @@ mod color_program_ingress {
     pub fn compile_color_program(
         bytes: Vec<u8>,
         #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
+        material_bindings: Option<Vec<u32>>,
     ) -> Result<ProgramRuntime, JsValue> {
+        // Older authoring glue can recover through its expanded V3 path.
+        if material_bindings.is_some() {
+            return Err(to_program_js_error(
+                core_wire::ProgramRuntimeErrorV1::UnsupportedMaterialField,
+                ProgramOperation::CompileProgramWire,
+            ));
+        }
         compile_runtime(stream_id, || core_wire::compile_color_program_owned(bytes))
     }
 }
@@ -1375,14 +1420,55 @@ fn compile_runtime(
     use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
     let stream_id = checked_u32(stream_id)
         .ok_or_else(|| to_program_js_error(E::Instantiate, ProgramOperation::CompileProgramWire))?;
-    compile()
-        .and_then(|program| program.instantiate(stream_id))
-        .map(|inner| ProgramRuntime { inner })
-        .map_err(|e| to_program_js_error(e, ProgramOperation::CompileProgramWire))
+    let error = |e| to_program_js_error(e, ProgramOperation::CompileProgramWire);
+    let program = compile().map_err(error)?;
+    Ok(ProgramRuntime {
+        inner: program.instantiate(stream_id).map_err(error)?,
+    })
+}
+
+impl ProgramRuntime {
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_points(
+        &mut self,
+        revision: JsValue,
+        scenario_ids: &[u32],
+        surfaces: &[u8],
+        surface_count: JsValue,
+        opacities: Option<Vec<f64>>,
+        priority: Option<String>,
+        operation: ProgramOperation,
+    ) -> Result<core_wire::PreparedProgramUpdateV1<'_>, JsValue> {
+        use core_wire::ProgramRuntimeErrorV1 as E;
+        let error = |e| to_program_js_error(e, operation);
+        let revision = u64::try_from(revision).map_err(|_| error(E::Update))?;
+        let count = checked_u32(surface_count).ok_or_else(|| error(E::Update))? as usize;
+        let observation = core_wire::ProgramObservationV1::from_rgb8(scenario_ids, surfaces, count)
+            .map_err(|_| error(E::Update))?;
+        let values = material_inputs(opacities, operation)?;
+        let goal = resolution_goal(priority.as_deref(), operation)?;
+        self.inner
+            .prepare_observed_view_with_goal(revision, observation, &values, goal)
+            .map_err(error)
+    }
 }
 
 #[wasm_bindgen]
 impl ProgramRuntime {
+    /// Prepare an independent epoch with changed authored RGB anchors.
+    #[wasm_bindgen(js_name = withAnchors)]
+    pub fn with_anchors(
+        &self,
+        targets: &[u32],
+        colors: &[u8],
+    ) -> Result<Option<ProgramRuntime>, JsValue> {
+        let op = ProgramOperation::WithAnchors;
+        self.inner
+            .with_anchor_bytes(targets, colors)
+            .map(|next| next.map(|inner| Self { inner }))
+            .map_err(|error| to_program_js_error(error, op))
+    }
+
     /// Prepares the model without publishing it until the host explicitly accepts.
     #[wasm_bindgen(js_name = updateDeclaredFieldWith, unchecked_return_type = "ProgramSnapshot | undefined")]
     #[allow(clippy::too_many_arguments)]
@@ -1645,36 +1731,30 @@ impl ProgramRuntime {
         scenario_ids: &[u32],
         surfaces: &[u8],
         #[wasm_bindgen(unchecked_param_type = "number")] surface_count: JsValue,
-        opacities: Option<Vec<f64>>,
+        #[wasm_bindgen(unchecked_optional_param_type = "Float64Array | null")] opacities: Option<
+            Vec<f64>,
+        >,
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
+        priority: Option<String>,
     ) -> Result<ProgramSnapshot, JsValue> {
-        use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
-        let operation = ProgramOperation::UpdateObserved;
-        let revision = u64::try_from(revision)
-            .map_err(|_| to_program_js_error(E::Update, ProgramOperation::UpdateObserved))?;
-        let surface_count = checked_u32(surface_count)
-            .ok_or_else(|| to_program_js_error(E::Update, ProgramOperation::UpdateObserved))?
-            as usize;
-        let observation = labcolors_core::program_wire::ProgramObservationV1::from_rgb8(
+        self.prepare_points(
+            revision,
             scenario_ids,
             surfaces,
             surface_count,
+            opacities,
+            priority,
+            ProgramOperation::UpdateObserved,
         )
-        .map_err(|_| to_program_js_error(E::Update, ProgramOperation::UpdateObserved))?;
-        self.inner
-            .prepare_observed_view_with_opacities(
-                revision,
-                observation,
-                &material_inputs(opacities, operation)?,
-            )
-            .map(core_wire::PreparedProgramUpdateV1::commit)
-            .map(|inner| ProgramSnapshot { inner })
-            .map_err(|error| to_program_js_error(error, ProgramOperation::UpdateObserved))
+        .map(core_wire::PreparedProgramUpdateV1::commit)
+        .map(|inner| ProgramSnapshot { inner })
     }
 
     /// Готовит один owned-снимок, затем синхронно вызывает `accept(snapshot)`.
     /// `true` принимает ревизию и возвращает тот же снимок; `false` возвращает
     /// undefined. Ошибка callback оставляет прежнюю ревизию и пробрасывается.
     /// Callback владеет переданным снимком и атомарностью своих внешних записей.
+    #[allow(clippy::too_many_arguments)]
     #[wasm_bindgen(js_name = updateObservedWith, unchecked_return_type = "ProgramSnapshot | undefined")]
     pub fn update_observed_with(
         &mut self,
@@ -1684,29 +1764,22 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_param_type = "number")] surface_count: JsValue,
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
-        opacities: Option<Vec<f64>>,
+        #[wasm_bindgen(unchecked_optional_param_type = "Float64Array | null")] opacities: Option<
+            Vec<f64>,
+        >,
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
+        priority: Option<String>,
     ) -> Result<JsValue, JsValue> {
-        use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
         let operation = ProgramOperation::UpdateObservedWith;
-        let revision =
-            u64::try_from(revision).map_err(|_| to_program_js_error(E::Update, operation))?;
-        let surface_count = checked_u32(surface_count)
-            .ok_or_else(|| to_program_js_error(E::Update, operation))?
-            as usize;
-        let observation = labcolors_core::program_wire::ProgramObservationV1::from_rgb8(
+        let prepared = self.prepare_points(
+            revision,
             scenario_ids,
             surfaces,
             surface_count,
-        )
-        .map_err(|_| to_program_js_error(E::Update, operation))?;
-        let prepared = self
-            .inner
-            .prepare_observed_view_with_opacities(
-                revision,
-                observation,
-                &material_inputs(opacities, operation)?,
-            )
-            .map_err(|error| to_program_js_error(error, operation))?;
+            opacities,
+            priority,
+            operation,
+        )?;
         accept_program_update(prepared, accept, operation)
     }
 
@@ -1807,6 +1880,21 @@ fn checked_declared_field<'a>(
 
 // Interleaved (wire id, alpha) pairs preserve u32 identity and binary64
 // values in one optional typed column. Old observations have no allocation.
+fn resolution_goal(
+    priority: Option<&str>,
+    operation: ProgramOperation,
+) -> Result<core_wire::ProgramResolutionGoalV1, JsValue> {
+    use core_wire::ProgramResolutionGoalV1 as Goal;
+    match priority {
+        None | Some("quality") => Ok(Goal::Quality),
+        Some("first-frame") => Ok(Goal::FirstFrame),
+        Some(_) => Err(to_program_js_error(
+            core_wire::ProgramRuntimeErrorV1::Update,
+            operation,
+        )),
+    }
+}
+
 fn material_inputs(
     input: Option<Vec<f64>>,
     op: ProgramOperation,
@@ -2635,14 +2723,15 @@ mod browser_tests {
 
         let mut runtime =
             compile_program_wire(&reference_wire(), 7.into()).expect("canonical wire");
-        let update_error = match runtime.update_observed(1_u64.into(), &[], &[], 1.into(), None) {
-            Ok(_) => panic!("empty scenario set must fail"),
-            Err(error) => error,
-        };
+        let update_error =
+            match runtime.update_observed(1_u64.into(), &[], &[], 1.into(), None, None) {
+                Ok(_) => panic!("empty scenario set must fail"),
+                Err(error) => error,
+            };
         assert_program_error(update_error, "program_update", "updateObserved");
 
         let shape_error =
-            match runtime.update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None) {
+            match runtime.update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None, None) {
                 Ok(_) => panic!("incomplete surface matrix must fail"),
                 Err(error) => error,
             };
@@ -2654,7 +2743,7 @@ mod browser_tests {
         let mut runtime =
             compile_program_wire(&reference_wire(), 1.into()).expect("canonical wire");
         let snapshot = runtime
-            .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into(), None)
+            .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into(), None, None)
             .expect("observed update");
 
         assert_eq!(snapshot.state(), "ready");
@@ -2673,12 +2762,12 @@ mod browser_tests {
             compile_program_wire(&reference_wire(), 7.into()).expect("canonical wire");
         assert!(
             runtime
-                .update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None)
+                .update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None, None)
                 .is_err()
         );
 
         let snapshot = runtime
-            .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into(), None)
+            .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into(), None, None)
             .expect("valid update after refusal");
         assert_eq!(snapshot.state(), "ready");
         assert_eq!(snapshot.output_count(), 1);

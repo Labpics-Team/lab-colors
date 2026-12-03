@@ -159,10 +159,12 @@ fn field_program(nested: bool, tone: bool) -> Result<Program<Wcag22Srgb8V1>, Str
             identity: ColorIdentityDomainV1::new(value.anchor, true, IdentityOptionsV1::default())
                 .map_err(fixture_error)?,
             appearance: Some(OccurrenceId::new(occurrence)),
-            tone: tone.then(|| {
-                ToneCurveV1::new(input, vec![[0.0, 0.5], [1.0, 0.25]])
-                    .expect("fixture tone curve is valid")
-            }),
+            tone: tone
+                .then(|| {
+                    ToneCurveV1::new(input, vec![[0.0, 0.5], [1.0, 0.25]])
+                        .expect("fixture tone curve is valid")
+                })
+                .map(ToneIntentV1::Curve),
         });
     }
     if nested {
@@ -648,7 +650,9 @@ fn shared_coordinate_preserves_cross_input_tones_on_the_actual_material() -> Res
         .intent
         .as_mut()
         .ok_or("fixture has a color-use intent")?
-        .tone = Some(ToneCurveV1::new(12, vec![[0.0, 0.5], [1.0, 0.25]]).map_err(fixture_error)?);
+        .tone = Some(ToneIntentV1::Curve(
+        ToneCurveV1::new(12, vec![[0.0, 0.5], [1.0, 0.25]]).map_err(fixture_error)?,
+    ));
     let (owner, mut modeled) = fixture_session(declaration, 64)?;
     let colors = [[240; 3], [241; 3], [250; 3], [249; 3]].concat();
     let joint = ProgramDeclaredFieldV1::from_coordinate_gradients_rgb8(

@@ -1,0 +1,119 @@
+import { authoringError } from "./authoring.js";
+import { MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_TOO_MANY_ENTRIES, ProgramWireError } from "./program-wire/encoding.js";
+
+/** The LCMF document binds the coordinate before a runtime can open its V3 graph. */
+export function encodeMaterialField(wire, observed, directions) {
+  const count = directions.size;
+  const graphOffset = 12 + 8 * count;
+  const document = new Uint8Array(graphOffset + wire.length);
+  document.set([0x4c, 0x43, 0x4d, 0x46]); // LCMF
+  const header = new DataView(document.buffer);
+  header.setUint32(4, 1, true);
+  header.setUint32(8, count, true);
+  let offset = 12;
+  for (const {port, name} of observed) {
+    const direction = directions.get(name);
+    if (direction === undefined) continue;
+    header.setUint32(offset, port, true);
+    header.setUint32(offset + 4, direction === "direct" ? 1 : 2, true);
+    offset += 8;
+  }
+  document.set(wire, graphOffset);
+  return document;
+}
+
+/** Identify the affected uses once for validation, diagnostics and portable V3. */
+export function analyzeMaterialField(nodes, relations, entries, field, options) {
+  const directions = new Map(Object.entries(field.opacities));
+  const touchedPorts = new Set();
+  const varying = new Set();
+  const visible = new Set();
+  const direct = new Map();
+  // The expanded graph can express a pigment progressively revealed by a
+  // reapplication. A compact coordinate needs one invariant pigment preference.
+  const repeated = new Map(), varyingExposure = new Set(), opaqueRepeats = new Set();
+  for (const node of nodes) {
+    if (node.kind !== "use") continue;
+    const material = node.policy.opacity;
+    const direction = typeof material === "object" && directions.get(material.id);
+    if (options.encoding === "compact" && node.source && !options.reference) {
+      const original = repeated.get(node.source) ?? node.source;
+      repeated.set(node, original);
+      if (original.role.adaptive && !original.role.options.prefer && original.policy.opacity !== 1) {
+        if (direction) varyingExposure.add(original);
+        else if (material === 1) opaqueRepeats.add(original);
+      }
+    }
+    if (direction) {
+      direct.set(node, direction);
+      touchedPorts.add(material.id);
+    }
+    if (!direction && !visible.has(node.against)) continue;
+    varying.add(node);
+    // An opaque occurrence still tests contrast/separation against its own
+    // backdrop. Its shared pigment, however, covers that backdrop for all children.
+    if (direction || material !== 1) visible.add(node);
+    // V3 reapplication shares physical RGB. Opaque adaptive pigments retain
+    // exactly their own identity and displacement at every occurrence. A
+    // changing visible target or tone would require a per-state objective.
+    if (node.source === undefined && node.role.adaptive &&
+        (material !== 1 || options.reference !== undefined || node.policy.tone !== undefined)) {
+      authoringError("materialField", "a varying adaptive appearance requires a per-state selection objective", "color_unsupported_context");
+    }
+  }
+  for (const name of directions.keys()) {
+    if (!touchedPorts.has(name)) authoringError("materialField.opacities." + name, "expected a reachable observed opacity input");
+  }
+  if ([...varyingExposure].some(original => !opaqueRepeats.has(original))) {
+    authoringError("encode.options.encoding", "a varying reapplication of a translucent adaptive pigment requires expanded material states", "color_unsupported_context");
+  }
+  for (const {name, node} of entries) {
+    if (direct.has(node)) authoringError(options.operation + ".outputs." + name,
+      "a field-varying opacity cannot be projected as a scalar paint", "color_unsupported_context");
+  }
+  const changingRelations = new Set(relations.filter(relation => {
+    const dependencies = relation.requirement === "tonal-hierarchy" ? varying : visible;
+    return relation.nodes.some(node => dependencies.has(node));
+  }));
+  for (const relation of changingRelations) {
+    if (relation.requirement === "tonal-hierarchy" || (relation.requirement === "visible-pair-separation" && relation.bounds === undefined)) {
+      authoringError("materialField", "a changing relation derived from the reference needs a per-state reference", "color_unsupported_context");
+    }
+  }
+  return {directions, direct, varying, visible, changingRelations};
+}
+
+/** Older runtimes consume the same shared pigments through row-specific occurrences. */
+export function expandMaterialField(nodes, relations, entries, {direct, varying, changingRelations}) {
+  const occurrenceCount = nodes.reduce((total, node) => total + Number(node.kind === "use"), 0) + 255 * varying.size;
+  if (occurrenceCount > MAX_SECTION_ENTRIES_V1 || relations.length + 255 * changingRelations.size > MAX_SECTION_ENTRIES_V1) {
+    throw new ProgramWireError(PROGRAM_WIRE_TOO_MANY_ENTRIES, "material states exceed the V3 section capacity");
+  }
+  const expanded = [], expandedRelations = [];
+  const first = new Map(), current = new Map();
+  // Independent nodes can depend on a shared base pigment of an earlier
+  // varying use. The first pass remains in original topological order.
+  for (let byte = 0; byte <= 255; byte++) {
+    for (const node of byte === 0 ? nodes : varying) {
+      const direction = direct.get(node);
+      const changes = varying.has(node);
+      // Surface inputs keep their identity. Every use edge (also in a
+      // stationary subtree) points into this row's already emitted graph.
+      const instance = node.kind === "input" ? node : {...node,
+        against: current.get(node.against),
+        source: first.get(node) ?? current.get(node.source),
+        ...(changes ? {materialByte: byte} : {}),
+        policy: direction === undefined ? node.policy : {...node.policy, opacity: (direction === "direct" ? byte : 255 - byte) / 255}};
+      if (changes && byte === 0) first.set(node, instance);
+      current.set(node, instance);
+      expanded.push(instance);
+    }
+    for (const relation of byte === 0 ? relations : changingRelations) {
+      const changes = changingRelations.has(relation);
+      expandedRelations.push({...relation, nodes: relation.nodes.map(node => current.get(node)),
+        ...(changes ? {materialByte: byte} : {})});
+    }
+  }
+  return {nodes: expanded, relations: expandedRelations,
+    entries: entries.map(({name, node}) => ({name, node: current.get(node)}))};
+}

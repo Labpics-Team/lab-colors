@@ -19,7 +19,7 @@ const assessment = () => ({ inputIndex: 0, coordinateInputIndex: 0, from: [0, 0,
     { coordinate: [1, 2], nominal: [1, 0, 0] },
   ] });
 const snapshot = (state = "ready", report = assessment()) => ({
-  state, revision: 5n, optimality: "exact", fieldAssessment: () => report,
+  state, reason: state === "incomplete" ? "limit" : undefined, revision: 5n, optimality: "exact", fieldAssessment: () => report,
   cleanlinessAssessment: () => Object.freeze({ status: "not-assessed", reason: "no-declared-profile" }),
   referenceSelections: () => [], copyOutputTable: () => new Float64Array([graph.outputs[0].slot, 255, 255, 255, 1]),
   selectionComponents: () => [{ mode: "ordered-v1", targets: [targetId] }],

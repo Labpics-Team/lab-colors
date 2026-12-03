@@ -916,13 +916,14 @@ fn interior_tone_extremum_changes_the_later_lexicographic_target() {
     let TargetIntentV1::Computed(first) = &mut p.targets[0].intent else {
         unreachable!()
     };
-    first.intent.as_mut().expect("first intent").tone =
-        Some(ToneCurveV1::new(2, vec![[0.0, 1.0], [1.0, 1.0]]).expect("constant first preference"));
+    first.intent.as_mut().expect("first intent").tone = Some(ToneIntentV1::Curve(
+        ToneCurveV1::new(2, vec![[0.0, 1.0], [1.0, 1.0]]).expect("constant first preference"),
+    ));
     p.targets.push(color(20, 15, 80, 64, 192, false));
     let TargetIntentV1::Computed(second) = &mut p.targets[1].intent else {
         unreachable!()
     };
-    second.intent.as_mut().expect("later intent").tone = Some(curve);
+    second.intent.as_mut().expect("later intent").tone = Some(ToneIntentV1::Curve(curve));
     p.paints.push(Paint::Solid {
         id: PaintId::new(13),
         target: TargetId::new(20),

@@ -165,7 +165,7 @@ pub(crate) struct CanonicalExecutionLayoutV1 {
 pub(crate) struct CompiledProgramIdentityV1 {
     pub(crate) content: ProgramOwnerIdentityV1,
     pub(crate) execution: Option<CanonicalExecutionLayoutV1>,
-    pub(crate) peer_order: Option<ProgramIdentityGraphV1>,
+    pub(crate) selection_topology: Option<ProgramIdentityGraphV1>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -259,20 +259,9 @@ mod vertex_tag {
     pub(super) const TONAL_HIERARCHY_ENDPOINT: u8 = 32;
 }
 
-macro_rules! declare_edge_roles_v1 {
-    ($($name:ident = $value:literal),+ $(,)?) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-        #[repr(u8)]
-        enum EdgeRoleV1 {
-            $($name = $value),+
-        }
-
-        #[cfg(test)]
-        const EDGE_ROLES_V1: &[EdgeRoleV1] = &[$(EdgeRoleV1::$name),+];
-    };
-}
-
-declare_edge_roles_v1! {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+enum EdgeRoleV1 {
     ProgramMember = 1,
     TargetSource = 2,
     TargetCandidate = 3,
@@ -314,6 +303,8 @@ declare_edge_roles_v1! {
     TargetAppearance = 39,
     ComputedRelationMember = 40,
     ComputedRelationOccurrence = 41,
+    ProjectedEmissionOrigin = 42,
+    CoincidentSample = 43,
 }
 
 type CanonicalGraphV1 = crate::colored_graph::ColoredGraph<VertexColorV1>;
@@ -323,6 +314,7 @@ pub(crate) struct ProgramIdentityGraphV1 {
     hard: Vec<(ConstraintId, usize)>,
     graph: CanonicalGraphV1,
     computed_targets: Vec<(TargetId, usize)>,
+    opacities: Vec<(OpacityInputId, usize)>,
     inputs: Vec<(SurfaceInputPortId, usize)>,
 }
 
@@ -335,11 +327,12 @@ impl ProgramIdentityGraphV1 {
             graph,
             hard,
             mut computed_targets,
+            opacities,
             mut inputs,
         } = self;
         let vertex_count = graph.vertex_count();
-        // Only multi-port reference peers may need the topology after projection.
-        let peer_graph = (!hard.is_empty()).then_some(graph);
+        // Joint reference and opacity selection project their own physical dependencies.
+        let selection_graph = (!hard.is_empty() || !opacities.is_empty()).then_some(graph);
         if order.len() != vertex_count {
             return Err(ProgramCompileError::InternalInvariant);
         }
@@ -375,17 +368,18 @@ impl ProgramIdentityGraphV1 {
             targets: project(&mut computed_targets, &rank_of)?,
             inputs: project(&mut inputs, &rank_of)?,
         };
-        let peer_order = peer_graph.map(|graph| {
+        let selection_topology = selection_graph.map(|graph| {
             ordering::sort_by_key(&mut inputs, |entry| entry.0);
             ordering::sort_by_key(&mut computed_targets, |entry| entry.0);
             Self {
                 graph,
                 hard,
                 computed_targets,
+                opacities,
                 inputs,
             }
         });
-        Ok((layout, peer_order))
+        Ok((layout, selection_topology))
     }
 }
 
@@ -568,13 +562,25 @@ fn candidate_color(candidate: TargetCandidateV1) -> Result<VertexColorV1, Progra
     Ok(color)
 }
 
-fn opacity_color(input: OpacityInput) -> Result<VertexColorV1, ProgramCompileError> {
+fn opacity_color(input: &OpacityInput) -> Result<VertexColorV1, ProgramCompileError> {
     let admitted = crate::composition::AdmittedOpacityV1::new(input.value())
         .map_err(|_| ProgramCompileError::InternalInvariant)?;
     let mut color = VertexColorV1::new(vertex_tag::OPACITY);
-    color.push_u64(admitted.bits())?;
-    if input.observed {
-        color.push_u8(1)?;
+    match &input.source {
+        crate::program_session::OpacitySourceV1::Fixed => color.push_u64(admitted.bits())?,
+        crate::program_session::OpacitySourceV1::Observed => {
+            color.push_u64(admitted.bits())?;
+            color.push_u8(1)?;
+        }
+        crate::program_session::OpacitySourceV1::Selected(alternatives) => {
+            color.push_u8(2)?;
+            let mut hash = crate::sha256::Hasher::new();
+            hash.update(&admitted.bits().to_be_bytes());
+            for rank in 0..alternatives.len() {
+                hash.update(&alternatives.at(rank).bits().to_be_bytes());
+            }
+            color.push_bytes(hash.finalize().as_bytes())?;
+        }
     }
     Ok(color)
 }
@@ -1213,12 +1219,13 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
-    build_identity_graph(program, None).map(|built| built.graph)
+    build_identity_graph(program, None, false).map(|built| built.graph)
 }
 
 fn build_identity_graph<Evaluation>(
     program: &Program<Evaluation>,
     preferences: Option<&[ComputedTargetIdentityPreferenceV1]>,
+    joint_opacities: bool,
 ) -> Result<ProgramIdentityGraphV1, ProgramCompileError>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -1305,7 +1312,9 @@ where
         };
         let target_vertex = graph.add_member(target_color)?;
         targets.insert(target.id(), target_vertex)?;
-        if preferences.is_some() && matches!(target.intent(), TargetIntentV1::Computed(_)) {
+        if (preferences.is_some() || joint_opacities)
+            && matches!(target.intent(), TargetIntentV1::Computed(_))
+        {
             computed_targets.insert(target.id(), target_vertex)?;
         }
         if let TargetIntentV1::Finite(domain) = target.intent() {
@@ -1319,7 +1328,7 @@ where
         families.insert(family.id(), graph.add_member(family_color(family)?)?)?;
     }
     for opacity in &program.opacities {
-        opacities.insert(opacity.id(), graph.add_member(opacity_color(*opacity)?)?)?;
+        opacities.insert(opacity.id(), graph.add_member(opacity_color(opacity)?)?)?;
     }
     for paint in &program.paints {
         let (id, tag) = match paint {
@@ -1397,8 +1406,11 @@ where
         let target_vertex = targets.get(target.id())?;
         if let TargetIntentV1::Computed(value) = target.intent() {
             if let Some(intent) = value.color_intent() {
-                if let Some(crate::color_intent::ToneSourceV1::Input(port)) =
-                    intent.tone.as_ref().map(|tone| tone.source())
+                if let Some(crate::color_intent::ToneSourceV1::Input(port)) = intent
+                    .tone
+                    .as_ref()
+                    .and_then(|tone| tone.curve())
+                    .map(|curve| curve.source())
                 {
                     graph.add_edge(
                         target_vertex,
@@ -1547,6 +1559,15 @@ where
             EdgeRoleV1::OccurrenceBackdropSurface,
         )?;
     }
+    for &(placed, authored) in &program.projected_origins {
+        if placed != authored {
+            graph.add_edge(
+                occurrences.get(placed)?,
+                occurrences.get(authored)?,
+                EdgeRoleV1::ProjectedEmissionOrigin,
+            )?;
+        }
+    }
     for root in &program.presentation_roots {
         graph.add_edge(
             presentation_roots.get(root.id())?,
@@ -1580,8 +1601,21 @@ where
             .iter()
             .any(|item| item.preference == CanonicalPreferenceV1::JointReferencePeers)
     });
+    let coincidence = |graph: &mut GraphBuilderV1, id, vertex| -> Result<(), ProgramCompileError> {
+        if !program.projected_origins.is_empty() {
+            if let Some(&(_, slot)) = program
+                .placed_coincidences
+                .iter()
+                .find(|(constraint, _)| *constraint == id)
+            {
+                let port = program.observation_group.surface_input_ports[slot];
+                graph.add_edge(vertex, ports.get(port)?, EdgeRoleV1::CoincidentSample)?;
+            }
+        }
+        Ok(())
+    };
     let mut hard = Vec::new();
-    if peers {
+    if peers || joint_opacities {
         hard.try_reserve_exact(program.constraints.hard.len())
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
     }
@@ -1592,18 +1626,20 @@ where
             vertex_tag::CONSTRAINT_HARD,
             constraint.body(),
         )?;
-        if peers {
+        coincidence(&mut graph, constraint.id(), vertex)?;
+        if peers || joint_opacities {
             hard.push((constraint.id(), vertex));
         }
     }
     ordering::sort_by_key(&mut hard, |entry| entry.0);
     for constraint in &program.constraints.report_only {
-        add_constraint_graph_binding(
+        let vertex = add_constraint_graph_binding(
             &mut graph,
             &constraint_context,
             vertex_tag::CONSTRAINT_REPORT_ONLY,
             constraint.body(),
         )?;
+        coincidence(&mut graph, constraint.id(), vertex)?;
     }
     for output in &program.outputs {
         let vertex = graph.add_member(VertexColorV1::new(vertex_tag::OUTPUT))?;
@@ -1649,6 +1685,11 @@ where
         hard,
         graph: graph.finish()?,
         computed_targets: computed_targets.values,
+        opacities: if joint_opacities {
+            opacities.values
+        } else {
+            Vec::new()
+        },
         inputs: ports.values,
     })
 }
@@ -1678,11 +1719,6 @@ where
     ordering::sort(&mut edge_roles);
     edge_roles.dedup();
     Ok((vertex_tags, edge_roles))
-}
-
-#[cfg(test)]
-pub(crate) const fn edge_role_count_for_test() -> usize {
-    EDGE_ROLES_V1.len()
 }
 
 #[cfg(test)]
@@ -1783,6 +1819,7 @@ where
 pub(crate) fn compile_owner_identity_and_layout<Evaluation>(
     program: &Program<Evaluation>,
     preferences: &[ComputedTargetIdentityPreferenceV1],
+    joint_opacities: bool,
 ) -> Result<CompiledProgramIdentityV1, ProgramCompileError>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -1792,14 +1829,25 @@ where
         .assignment
         .as_ref()
         .is_some_and(ComputedSelectionPolicyV1::authored_composition);
-    if !authored_composition {
+    if !authored_composition && !joint_opacities {
         return Ok(CompiledProgramIdentityV1 {
             content: compile_owner_identity(program)?,
             execution: None,
-            peer_order: None,
+            selection_topology: None,
         });
     }
-    let built = build_identity_graph(program, Some(preferences))?;
+    let built = build_identity_graph(
+        program,
+        authored_composition.then_some(preferences),
+        joint_opacities,
+    )?;
+    if !authored_composition {
+        return Ok(CompiledProgramIdentityV1 {
+            content: ProgramOwnerIdentityV1::Computed(computed_graph_identity(&built.graph)?),
+            execution: None,
+            selection_topology: Some(built),
+        });
+    }
     let form = crate::colored_graph::canonical_form(&built.graph, AUTHORED_COMPOSITION_DOMAIN_V1)
         .map_err(canonical_graph_error)?;
     let content = ProgramOwnerIdentityV1::Computed(computed_assignment::ComputedIdentityV1(
@@ -1808,11 +1856,11 @@ where
     // Retain only the leaf binding while projecting typed keys. The potentially
     // much larger serialization is no longer needed after its content digest.
     drop(form.preimage);
-    let (execution, peer_order) = built.into_execution_layout(&form.order)?;
+    let (execution, selection_topology) = built.into_execution_layout(&form.order)?;
     Ok(CompiledProgramIdentityV1 {
         content,
         execution: Some(execution),
-        peer_order,
+        selection_topology,
     })
 }
 
@@ -1823,8 +1871,13 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
-    let graph = build_graph(program)?;
-    let canonical = canonical_preimage(&graph)?;
+    computed_graph_identity(&build_graph(program)?)
+}
+
+fn computed_graph_identity(
+    graph: &CanonicalGraphV1,
+) -> Result<computed_assignment::ComputedIdentityV1, ProgramCompileError> {
+    let canonical = canonical_preimage(graph)?;
     // Semantic identity связывает объявленную политику и граф. Предел работы
     // принадлежит отдельному execution profile; старый V9 preimage не изменён.
     let domain = b"labcolors.computed-program.v3.anytime.direct-oklab-f64.lex-rgb.full-recheck\0";
@@ -1971,7 +2024,7 @@ mod tests {
         let reversed = layout_program([10, 20], [70, 80], true, true);
         let renamed = layout_program([91, 7], [99, 3], true, true);
         let compile = |program: &Program<Wcag22Srgb8V1>| {
-            compile_owner_identity_and_layout(program, &layout_preferences(program, false))
+            compile_owner_identity_and_layout(program, &layout_preferences(program, false), false)
                 .expect("fixture has a complete preference binding")
         };
         let baseline = compile(&baseline);
@@ -2026,7 +2079,7 @@ mod tests {
     fn ordered_and_legacy_reference_identities_keep_their_declared_preference() {
         let ordered = layout_program([10, 20], [70, 80], false, false);
         let reordered = layout_program([10, 20], [70, 80], true, false);
-        let compiled = compile_owner_identity_and_layout(&ordered, &[])
+        let compiled = compile_owner_identity_and_layout(&ordered, &[], false)
             .expect("fixture has a complete preference binding");
         assert!(compiled.execution.is_none());
         assert_eq!(
@@ -2040,7 +2093,7 @@ mod tests {
         let legacy = layout_program([10, 20], [70, 80], false, true);
         let reordered_legacy = layout_program([10, 20], [70, 80], true, true);
         let identity = |program: &Program<Wcag22Srgb8V1>| {
-            compile_owner_identity_and_layout(program, &layout_preferences(program, true))
+            compile_owner_identity_and_layout(program, &layout_preferences(program, true), false)
                 .expect("fixture has a complete preference binding")
                 .content
         };
@@ -2048,7 +2101,7 @@ mod tests {
         assert_ne!(compiled.content, identity(&legacy));
         assert_ne!(
             identity(&legacy),
-            compile_owner_identity_and_layout(&legacy, &layout_preferences(&legacy, false))
+            compile_owner_identity_and_layout(&legacy, &layout_preferences(&legacy, false), false)
                 .expect("fixture has a complete preference binding")
                 .content,
         );
@@ -2075,7 +2128,7 @@ mod tests {
             wrong_policy,
         ] {
             assert_eq!(
-                compile_owner_identity_and_layout(&program, &invalid).err(),
+                compile_owner_identity_and_layout(&program, &invalid, false).err(),
                 Some(ProgramCompileError::InternalInvariant),
             );
         }
@@ -2095,7 +2148,7 @@ mod tests {
         program.assignment = Some(ComputedSelectionPolicyV1::AuthoredComposition {
             legacy_reference_order: vec![],
         });
-        let authored = compile_owner_identity_and_layout(&program, &[])
+        let authored = compile_owner_identity_and_layout(&program, &[], false)
             .expect("fixture has a complete preference binding");
         let layout = authored
             .execution

@@ -45,8 +45,51 @@ pub fn declare_color_opacity(
     {
         return Err(LabColorsError::new("color_invalid_definition", op));
     }
-    let port = draft.opacity_names.len();
-    draft.opacity_names.push(name);
+    let port = draft.next_material;
+    draft.next_material += 1;
+    draft.opacity_names.insert(port, name);
+    Ok(Arc::new(ColorOpacity {
+        identity: system.identity.clone(),
+        port,
+        reference,
+    }))
+}
+
+/// Область подбора доли краски из исходного окружения.
+#[derive(uniffi::Enum)]
+pub enum ColorOpacityDomain {
+    Values {
+        preferred: f64,
+        alternatives: Vec<f64>,
+    },
+    Unorm8 {
+        from_byte: u8,
+        through_byte: u8,
+    },
+}
+
+#[uniffi::export]
+pub fn select_color_opacity(
+    system: Arc<ColorSystem>,
+    domain: ColorOpacityDomain,
+) -> Result<Arc<ColorOpacity>> {
+    let op = "opacity";
+    let choice = match domain {
+        ColorOpacityDomain::Values {
+            preferred,
+            alternatives,
+        } => core::AuthoredOpacityChoice::values(preferred, alternatives),
+        ColorOpacityDomain::Unorm8 {
+            from_byte,
+            through_byte,
+        } => core::AuthoredOpacityChoice::unorm8(from_byte, through_byte),
+    }
+    .map_err(|_| LabColorsError::new("color_invalid_definition", op))?;
+    let reference = choice.preferred();
+    let mut draft = system.edit(op)?;
+    let port = draft.next_material;
+    draft.next_material += 1;
+    draft.options.selected_opacities.insert(port, choice);
     Ok(Arc::new(ColorOpacity {
         identity: system.identity.clone(),
         port,
@@ -62,7 +105,27 @@ pub fn apply_color_with_opacity(
     contrast: Option<Wcag22Criterion>,
     tone: Option<ColorToneCurve>,
 ) -> Result<Arc<ColorUse>> {
-    role.apply(surface, MaterialOpacity::Port(&opacity), contrast, tone)
+    role.apply(
+        surface,
+        MaterialOpacity::Port(&opacity),
+        contrast,
+        tone.into(),
+    )
+}
+
+#[uniffi::export(default(contrast = None))]
+pub fn apply_reference_tone_with_opacity(
+    role: Arc<ColorRole>,
+    surface: Arc<ColorSurface>,
+    opacity: Arc<ColorOpacity>,
+    contrast: Option<Wcag22Criterion>,
+) -> Result<Arc<ColorUse>> {
+    role.apply(
+        surface,
+        MaterialOpacity::Port(&opacity),
+        contrast,
+        ApplicationTone::Reference,
+    )
 }
 
 #[uniffi::export(default(contrast = None))]
@@ -88,7 +151,12 @@ pub fn resolve_color_opacities(
     surfaces: HashMap<String, ProgramRgb8>,
     opacities: HashMap<String, f64>,
 ) -> Result<Arc<ColorFrame>> {
-    program.resolve_context(&surfaces, None, Some(&opacities), "resolve")
+    program.resolve_context(
+        &surfaces,
+        ColorObservation::Points(ColorResolutionPriority::Quality),
+        Some(&opacities),
+        "resolve",
+    )
 }
 
 #[uniffi::export]
@@ -98,7 +166,13 @@ pub fn resolve_color_opacities_with(
     opacities: HashMap<String, f64>,
     host: Box<dyn ColorUpdateHost>,
 ) -> Result<ColorUpdate> {
-    program.resolve_context_with(&surfaces, None, Some(&opacities), host, "resolveWith")
+    program.resolve_context_with(
+        &surfaces,
+        ColorObservation::Points(ColorResolutionPriority::Quality),
+        Some(&opacities),
+        host,
+        "resolveWith",
+    )
 }
 
 #[uniffi::export(default(surfaces = None))]
@@ -110,7 +184,7 @@ pub fn resolve_pixel_opacities(
 ) -> Result<Arc<ColorFrame>> {
     program.resolve_context(
         &surfaces.unwrap_or_default(),
-        Some(pixels::PixelContext::Whole(&planes)),
+        ColorObservation::Pixels(pixels::PixelContext::Whole(&planes)),
         Some(&opacities),
         "resolvePixels",
     )
@@ -126,7 +200,7 @@ pub fn resolve_pixel_opacities_with(
 ) -> Result<ColorUpdate> {
     program.resolve_context_with(
         &surfaces.unwrap_or_default(),
-        Some(pixels::PixelContext::Whole(&planes)),
+        ColorObservation::Pixels(pixels::PixelContext::Whole(&planes)),
         Some(&opacities),
         host,
         "resolvePixelsWith",
@@ -141,7 +215,7 @@ pub fn resolve_scene_opacities(
 ) -> Result<Arc<ColorFrame>> {
     program.resolve_context(
         &scene.surfaces,
-        Some(pixels::PixelContext::Scene(&scene)),
+        ColorObservation::Pixels(pixels::PixelContext::Scene(&scene)),
         Some(&opacities),
         "resolveScene",
     )
@@ -156,7 +230,7 @@ pub fn resolve_scene_opacities_with(
 ) -> Result<ColorUpdate> {
     program.resolve_context_with(
         &scene.surfaces,
-        Some(pixels::PixelContext::Scene(&scene)),
+        ColorObservation::Pixels(pixels::PixelContext::Scene(&scene)),
         Some(&opacities),
         host,
         "resolveSceneWith",

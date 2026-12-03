@@ -5,6 +5,121 @@ import init, { colors, compileProgramWire, evaluateWcag22, pixelGrid } from "../
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
 
+test("one selected Separator material adapts to its second backdrop and returns to the authored paint", async () => {
+  for (const domain of [
+    {fromByte: 38, throughByte: 255},
+    {preferred: 38 / 255, alternatives: [42 / 255, 57 / 255]},
+  ]) {
+    const c = colors({reference: {page: "#ffffff", card: "#808080"}});
+    const page = c.surface("page"), card = c.surface("card");
+    const material = c.opacity(domain);
+    const mark = c.role("mark", "#000000", {domain: "neutral", maxChange: 0}).on(page, {opacity: material});
+    const repeat = c.reapply(mark, card);
+    const background = c.fixed("clear", "#000000").on(card, {opacity: 0});
+    c.separate(repeat, background);
+    const program = await c.compile({mark, repeat});
+    try {
+      assert.deepEqual(program.inputs, ["page", "card"]);
+      for (const [card, channel, alpha] of [["#808080", 0, 38], ["#000000", 22, 42], ["#111111", 87, 57], ["#808080", 0, 38]]) {
+        const frame = program.resolve({page: "#ffffff", card});
+        assert.equal(frame.state, "ready");
+        assert.deepEqual(frame.values.mark, frame.values.repeat);
+        assert.deepEqual(frame.values.mark.rgb, [channel, channel, channel]);
+        assert.equal(frame.values.mark.opacity, alpha / 255);
+      }
+    } finally { program.dispose(); }
+  }
+});
+
+test("two opacity domains distinguish a unique layered paint from interchangeable assignments", async () => {
+  for (const reverse of [false, true]) {
+    const c = colors(), paper = c.surface(reverse ? "canvas" : "paper");
+    const context = reverse ? {canvas: "#ffffff"} : {paper: "#ffffff"};
+    const ink = c.fixed(reverse ? "pigment" : "ink", "#000000");
+    const ports = [0, 1].map(() => c.opacity({preferred: 0.5, alternatives: [1]}));
+    if (reverse) ports.reverse();
+    const bottom = ink.on(paper, {opacity: ports[0]});
+    const top = ink.on(bottom, {opacity: ports[1], contrast: "wcag22-text"});
+    const ordered = await c.compile(reverse ? {top, bottom} : {bottom, top});
+    try {
+      const frame = ordered.resolve(context);
+      assert.equal(frame.state, "ready");
+      assert.deepEqual([frame.values.bottom.opacity, frame.values.top.opacity], [0.5, 1]);
+    } finally { ordered.dispose(); }
+
+    const parallel = ink.on(paper, {opacity: ports[1]});
+    c.separate(reverse ? parallel : bottom, reverse ? bottom : parallel, [0.05, 2]);
+    for (const outputs of [reverse ? {parallel, bottom} : {bottom, parallel}, {only: bottom}, {only: parallel}]) {
+      const symmetric = await c.compile(outputs);
+      try {
+        const frame = symmetric.resolve(context);
+        assert.equal(frame.state, "unresolved");
+        assert.equal(frame.reason, "ambiguous-preference");
+        assert.deepEqual(frame.diagnostics, [{kind: "ambiguous-preference"}]);
+        assert.equal("values" in frame, false);
+      } finally { symmetric.dispose(); }
+    }
+  }
+});
+
+test("exhausted material choices report incomparable preferred tuples across distinct roles", async () => {
+  const domains = [[0.12, 0.4, 0.85, 1], [0.15, 0.5, 0.91], [0.09, 0.6, 0.8, 1]];
+  const context = {backdrop: "#ffffff"};
+  async function compile(ranks) {
+    const c = colors(), base = c.surface("backdrop");
+    const alpha = domains.map(([preferred, ...alternatives], i) => ranks
+      ? domains[i][ranks[i]] : c.opacity({preferred, alternatives}));
+    const cyan = c.fixed("cyan", "#004158").on(base, {opacity: alpha[0]});
+    const rose = c.fixed("rose", "#591052").on(base, {opacity: alpha[1]});
+    const yellow = c.fixed("yellow", "#ffd940").on(cyan, {opacity: alpha[2]});
+    c.separate(cyan, rose, [0.07, 0.40]);
+    c.separate(rose, yellow, [0.13, 0.53]);
+    return c.compile({cyan, rose, yellow});
+  }
+  const feasible = [];
+  for (const i of domains[0].keys()) for (const j of domains[1].keys()) for (const k of domains[2].keys()) {
+    const ranks = [i, j, k], fixed = await compile(ranks);
+    try {
+      if (fixed.resolve(context).state === "ready") feasible.push(ranks);
+    } finally { fixed.dispose(); }
+  }
+  const preferred = feasible.filter(ranks => !feasible.some(peer => peer !== ranks && peer.every((n, i) => n <= ranks[i])));
+  assert.deepEqual(preferred, [[0, 1, 0], [1, 0, 3]]);
+  const program = await compile();
+  try {
+    program.resolve(context, {priority: "first-frame"});
+    const quality = program.resolve(context);
+    assert.equal(quality.state, "unresolved");
+    assert.equal(quality.reason, "ambiguous-preference");
+    assert.deepEqual(quality.diagnostics, [{kind: "ambiguous-preference"}]);
+    assert.equal("values" in quality, false);
+  } finally { program.dispose(); }
+});
+
+test("an explicit material override retains the shared source and exact authored fractions", async () => {
+  const c = colors(), page = c.surface("page");
+  const alternatives = [0.90123, 1];
+  const selected = c.opacity({preferred: 0.1, alternatives});
+  alternatives[0] = 0.2;
+  const mark = c.fixed("ink", "#000000").on(page, {opacity: selected, contrast: "wcag22-text"});
+  const echo = c.reapply(mark, page);
+  const local = c.reapply(mark, page, {opacity: c.opacity("localAlpha", 0.4)});
+  const p = await c.compile({mark, echo, local});
+  try {
+    const frame = p.resolve({page: "#ffffff", localAlpha: 0.25});
+    assert.equal(frame.state, "ready");
+    assert.deepEqual(frame.values.echo, frame.values.mark);
+    assert.equal(frame.values.mark.opacity, 0.90123);
+    assert.deepEqual(frame.values.local.rgb, frame.values.mark.rgb);
+    assert.equal(frame.values.local.opacity, 0.25);
+    assert.deepEqual(frame.opacities, {localAlpha: 0.25});
+  } finally { p.dispose(); }
+  for (const domain of [{preferred: 0, alternatives: []}, {preferred: 0.5, alternatives: [0.5]},
+    {preferred: 1, alternatives: [0, -0]}, {fromByte: 3.5, throughByte: 4}, {fromByte: 4, throughByte: 4}]) {
+    assert.throws(() => c.opacity(domain), {code: "color_invalid_definition"});
+  }
+});
+
 test("observed opacity preserves the authored composition and updates all uses with their local material", async () => {
   const c = colors({reference: {page: "#ffffff"}}), page = c.surface("page");
   const secondary = c.opacity("secondary", 0.6), elevation = c.opacity("elevation", 0);

@@ -5,6 +5,153 @@ use std::sync::{Arc, Mutex};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn first_frame_refusal_keeps_outputs_and_host_bound_to_the_right_observation() -> TestResult {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let c = colors(None);
+    let map = c.clone().surface("map".into())?;
+    let ink = c.clone().role("ink".into(), gray(102), false)?.on(
+        map,
+        1.0,
+        Some(Wcag22Criterion::Sc143TextDefault),
+        None,
+    )?;
+    let program = c.compile(vec![ink.clone()])?;
+    let context = |gray_value| HashMap::from([("map".into(), gray(gray_value))]);
+    let old = resolve_point_colors(
+        program.clone(),
+        context(255),
+        ColorResolutionPriority::FirstFrame,
+        None,
+    )?;
+    assert_eq!(old.paint(ink.clone())?.unwrap().rgb, gray(102));
+    let installations = Arc::new(AtomicUsize::new(0));
+    let update = resolve_point_colors_with(
+        program.clone(),
+        context(102),
+        ColorResolutionPriority::FirstFrame,
+        Box::new(Install(installations.clone())),
+        None,
+    )?;
+    assert!(!update.accepted);
+    assert_eq!(installations.load(Ordering::SeqCst), 0);
+    assert_eq!(update.frame.state(), "incomplete");
+    assert!(stopped_after_initial_proposals(update.frame.snapshot()));
+    assert!(update.frame.paint(ink.clone())?.is_none());
+    let refined = program.resolve(context(102))?;
+    assert_eq!(refined.state(), "ready");
+    assert!(!stopped_after_initial_proposals(refined.snapshot()));
+    assert_ne!(refined.paint(ink.clone())?.unwrap().rgb, gray(102));
+    assert_eq!(old.paint(ink)?.unwrap().rgb, gray(102));
+    Ok(())
+}
+
+#[test]
+fn role_character_applies_on_each_surface_without_a_text_requirement() -> TestResult {
+    let anchor = ProgramRgb8 {
+        red: 66,
+        green: 99,
+        blue: 164,
+    };
+    for reference in [
+        None,
+        Some(HashMap::from([
+            ("sheet".into(), gray(255)),
+            ("card".into(), gray(240)),
+        ])),
+    ] {
+        let c = colors(reference);
+        let range = |minimum, maximum| Some(ColorRange { minimum, maximum });
+        let options = ColorRoleOptions {
+            max_hue_deviation: Some(16.0),
+            chroma: range(0.04, 0.07),
+            lightness: range(0.48, 0.62),
+            max_change: Some(0.25),
+            prefer: Some(ColorRolePreference::HueAndChroma),
+            ..Default::default()
+        };
+        for invalid in [
+            ColorRoleOptions {
+                lightness: range(0.8, 0.2),
+                ..options
+            },
+            ColorRoleOptions {
+                max_change: Some(f64::NAN),
+                ..options
+            },
+            ColorRoleOptions {
+                neutral: true,
+                ..options
+            },
+        ] {
+            assert!(
+                c.clone()
+                    .role_with_options("ink".into(), anchor, invalid)
+                    .is_err()
+            );
+        }
+        let ink = c.clone().role_with_options("ink".into(), anchor, options)?;
+        let sheet = ink.on(c.clone().surface("sheet".into())?, 1.0, None, None)?;
+        let card = ink.on(c.clone().surface("card".into())?, 1.0, None, None)?;
+        let p = c.compile(vec![sheet.clone(), card.clone()])?;
+        for (a, b) in [(239, 48), (48, 239)] {
+            let f = p.resolve(HashMap::from([
+                ("sheet".into(), gray(a)),
+                ("card".into(), gray(b)),
+            ]))?;
+            assert_eq!(f.state(), "ready");
+            for handle in [&sheet, &card] {
+                let paint = f.paint(handle.clone())?.ok_or("missing ink")?.rgb;
+                assert_ne!(paint, anchor);
+                assert!(paint.blue > paint.green && paint.green > paint.red);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reference_tone_preserves_the_visible_translucent_sample() -> TestResult {
+    let c = colors(Some(HashMap::from([("paper".into(), gray(255))])));
+    let root = c.clone().surface("paper".into())?;
+    let role = c.clone().role("ink".into(), gray(100), true)?;
+    let fixed = c.clone().fixed("fixed".into(), gray(100))?;
+    assert!(fixed.on_reference_tone(root.clone(), 0.5, None).is_err());
+    let application = role.on_reference_tone(root.clone(), 0.5, None)?;
+    let alpha = declare_color_opacity(c.clone(), "alpha".into(), 0.5)?;
+    let managed = apply_reference_tone_with_opacity(role, root, alpha, None)?;
+    let program = c.compile(vec![application.clone(), managed.clone()])?;
+    for background in [255, 128, 255] {
+        let frame = resolve_color_opacities(
+            program.clone(),
+            HashMap::from([("paper".into(), gray(background))]),
+            HashMap::from([("alpha".into(), 0.5)]),
+        )?;
+        assert_eq!(frame.state(), "ready");
+        let first = frame
+            .paint(application.clone())?
+            .ok_or("missing constant opacity")?;
+        let second = frame
+            .paint(managed.clone())?
+            .ok_or("missing opacity input")?;
+        assert_eq!(first, second);
+        let visible = (u16::from(first.rgb.red) + u16::from(background)).div_ceil(2);
+        assert!(visible.abs_diff(178) <= 2, "{background}: {visible}");
+        if background == 255 {
+            assert_eq!(first.rgb, gray(100));
+        }
+    }
+    let orphan = colors(None);
+    assert!(
+        orphan
+            .clone()
+            .role("ink".into(), gray(100), true)?
+            .on_reference_tone(orphan.surface("unobserved".into())?, 0.5, None)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn visible_lightness_order_tracks_adjacent_pairs_on_separate_surfaces() -> TestResult {
     for allow_ties in [false, true] {
         let c = colors(None);

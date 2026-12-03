@@ -285,6 +285,7 @@ private fun verifyRasterReference() {
 /** The same external consumer checks run against installed Android and JVM packages. */
 private fun verifyLocalColorApplications() {
     verifyManagedMaterialOpacities()
+    verifySelectedMaterial()
     verifyHalfOpaqueRolePreference()
     verifyExplicitToneRoleReport()
     verifyUnavailableColorApplication()
@@ -320,6 +321,25 @@ private fun verifyLocalColorApplications() {
                     check(light.paint(body) == firstBody)
                 }
             }
+        }
+    }
+}
+
+private fun verifyChangedAnchors() {
+    fun gray(code: UByte) = ProgramRgb8(code, code, code)
+    colors().use { c ->
+        val page = c.surface("page")
+        val dark = c.fixed("dark", gray(32u)).on(page)
+        val light = c.fixed("light", gray(120u)).on(page)
+        c.orderByLightness(listOf(dark, light))
+        val context = mapOf("page" to gray(255u))
+        c.compile(listOf(dark, light)).use { p ->
+            p.resolve(context, anchors = mapOf("dark" to gray(70u))).use { check(it.paint(dark)?.rgb == gray(70u)) }
+            val refused = p.resolveWith(context, anchors = mapOf("dark" to gray(120u)), host = object : ColorUpdateHost {
+                override fun accept(frame: ColorFrame): Boolean = error("conflict reached the host")
+            })
+            refused.frame.use { check(!refused.accepted && it.state() == "unsatisfied") }
+            p.resolve(context).use { check(it.paint(dark)?.rgb == gray(70u)) }
         }
     }
 }
@@ -393,6 +413,37 @@ private fun verifyReferencePairSeparation(wire: ByteArray) {
     }
 }
 
+private fun verifyReferenceTone() {
+    fun gray(code: UByte) = ProgramRgb8(code, code, code)
+    colors(mapOf("paper" to gray(255u))).use { c ->
+        val paper = c.surface("paper")
+        val ink = c.role("ink", gray(100u), neutral = true)
+        val constant = ink.on(paper, opacity = 0.5, tone = ColorTone.REFERENCE)
+        val managed = ink.on(paper, opacity = c.opacity("alpha", 0.5), tone = ColorTone.REFERENCE)
+        c.compile(listOf(constant, managed)).use { program ->
+            program.resolve(mapOf("paper" to gray(128u)), mapOf("alpha" to 0.5)).use { frame ->
+                val first = requireNotNull(frame.paint(constant))
+                check(frame.paint(managed) == first)
+                check(kotlin.math.abs((first.rgb.red.toInt() + 129) / 2 - 178) <= 2)
+            }
+        }
+    }
+}
+
+private fun verifyRoleLightnessBounds() {
+    fun gray(code: UByte) = ProgramRgb8(code, code, code)
+    colors().use { c ->
+        val ink = c.role("ink", gray(250u), ColorRoleOptions(
+            neutral = true, lightness = ColorRange(0.416, 0.417)))
+        val uses = listOf("page", "card").map { ink.on(c.surface(it)) }
+        c.compile(uses).use { program ->
+            program.resolve(mapOf("page" to gray(240u), "card" to gray(48u))).use { frame ->
+                check(uses.all { frame.paint(it)?.rgb == gray(76u) })
+            }
+        }
+    }
+}
+
 private fun verifyExplicitToneRoleReport() {
     val white = ProgramRgb8(255u, 255u, 255u)
     val dark = ProgramRgb8(36u, 37u, 36u)
@@ -432,6 +483,119 @@ private fun verifyHalfOpaqueRolePreference() {
                     check(frame.state() == "ready")
                     val paint = requireNotNull(frame.paint(film))
                     check(paint.opacity == 0.5 && paint.rgb == expected)
+                }
+            }
+        }
+    }
+}
+
+private fun verifySelectedMaterial() {
+    fun gray(code: UByte) = ProgramRgb8(code, code, code)
+    val reference = mapOf("page" to gray(255u), "card" to gray(128u))
+    colors(reference).use { c ->
+        val page = c.surface("page")
+        val card = c.surface("card")
+        val material = c.opacity(fromByte = 38u, throughByte = 255u)
+        val ink = c.role("ink", gray(0u), ColorRoleOptions(neutral = true, maxChange = 0.0))
+        val mark = ink.on(page, material)
+        val repeat = c.reapply(mark, card)
+        val backing = c.fixed("clear", gray(0u)).on(card, opacity = 0.0)
+        c.separate(repeat, backing)
+        c.compile(listOf(mark, repeat)).use { program ->
+            for ((bg, rgb, alpha) in listOf(Triple(128, 0, 38), Triple(0, 22, 42), Triple(17, 87, 57), Triple(128, 0, 38))) {
+                program.resolve(reference + ("card" to gray(bg.toUByte()))).use { frame ->
+                    val paint = requireNotNull(frame.paint(mark))
+                    check(frame.paint(repeat) == paint && paint.opacity == alpha / 255.0 && paint.rgb == gray(rgb.toUByte()))
+                }
+            }
+        }
+        val solid = c.fixed("black", gray(0u))
+        val label = solid.on(page, c.opacity(0.1, listOf(0.90123, 1.0)), contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        val local = c.reapply(label, page, opacity = 0.25)
+        c.compile(listOf(label, local)).use { program ->
+            program.resolve(mapOf("page" to gray(255u))).use { frame ->
+                check(frame.paint(label)?.opacity == 0.90123 && frame.paint(local)?.opacity == 0.25)
+            }
+        }
+    }
+}
+
+private fun verifyJointOpacityChoices() {
+    fun gray(code: UByte) = ProgramRgb8(code, code, code)
+    colors().use { c ->
+        val paper = c.surface("paper")
+        val white = mapOf("paper" to gray(255u))
+        val ink = c.fixed("ink", gray(0u))
+        val first = c.opacity(0.5, listOf(1.0))
+        val second = c.opacity(0.5, listOf(1.0))
+        val bottom = ink.on(paper, first)
+        val top = ink.on(bottom.surface(), second, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        c.compile(listOf(bottom, top)).use { program ->
+            program.resolve(white).use { frame ->
+                check(frame.state() == "ready" && frame.reason() == null)
+                check(frame.paint(bottom)?.opacity == 0.5 && frame.paint(top)?.opacity == 1.0)
+            }
+        }
+
+        val parallel = ink.on(paper, second)
+        c.separate(bottom, parallel, minimum = 0.05, maximum = 2.0)
+        for (outputs in listOf(listOf(bottom, parallel), listOf(bottom), listOf(parallel))) {
+            c.compile(outputs).use { program ->
+                program.resolve(white).use { frame ->
+                    check(frame.state() == "incomplete" && frame.reason() == "ambiguous-preference")
+                    frame.snapshot().use { check(it.reason() == frame.reason()) }
+                    check(frame.paint(outputs.first()) == null && frame.violations().isEmpty())
+                }
+            }
+        }
+        val text = c.role("text", gray(102u)).on(paper, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        c.compile(listOf(text)).use { program ->
+            program.resolve(white, priority = ColorResolutionPriority.FIRST_FRAME).close()
+            val context = mapOf("paper" to gray(102u))
+            program.resolve(context, priority = ColorResolutionPriority.FIRST_FRAME).use { stopped ->
+                check(stopped.reason() == "limit" && stopped.paint(text) == null)
+            }
+            program.resolve(context).use { check(it.state() == "ready") }
+        }
+    }
+}
+
+private fun verifyDistinctMaterialRanks() {
+    colors().use { c ->
+        val base = c.surface("backdrop")
+        val cyan = c.fixed("cyan", ProgramRgb8(0u, 65u, 88u)).on(base, c.opacity(0.12, listOf(0.4, 0.85, 1.0)))
+        val rose = c.fixed("rose", ProgramRgb8(89u, 16u, 82u)).on(base, c.opacity(0.15, listOf(0.5, 0.91)))
+        val yellow = c.fixed("yellow", ProgramRgb8(255u, 217u, 64u)).on(cyan.surface(), c.opacity(0.09, listOf(0.6, 0.8, 1.0)))
+        c.separate(cyan, rose, minimum = 0.07, maximum = 0.4)
+        c.separate(rose, yellow, minimum = 0.13, maximum = 0.53)
+        c.compile(listOf(cyan, rose, yellow)).use { program ->
+            val context = mapOf("backdrop" to ProgramRgb8(255u, 255u, 255u))
+            program.resolve(context, priority = ColorResolutionPriority.FIRST_FRAME).close()
+            program.resolve(context).use { quality ->
+                check(quality.reason() == "ambiguous-preference" && quality.paint(yellow) == null)
+            }
+        }
+    }
+}
+
+private fun verifyFirstFrameRefinement() {
+    fun rgb(red: Int, green: Int, blue: Int) = ProgramRgb8(red.toUByte(), green.toUByte(), blue.toUByte())
+    val anchor = rgb(128, 0, 38)
+    colors(reference = mapOf("map" to rgb(255, 255, 255))).use { c ->
+        val ink = c.role("ink", anchor).on(c.surface("map"), c.opacity("alpha", 0.7), tone = ColorTone.REFERENCE)
+        val context = mapOf("map" to rgb(112, 112, 112))
+        val alpha = mapOf("alpha" to 0.7)
+        c.compile(listOf(ink)).use { program ->
+            program.resolve(context, alpha, priority = ColorResolutionPriority.FIRST_FRAME).use { early ->
+                check(early.state() == "ready")
+                program.resolve(context, alpha).use { refined ->
+                    val initial = requireNotNull(early.paint(ink))
+                    check(initial.rgb == anchor && initial.opacity == 0.7)
+                    val paint = requireNotNull(refined.paint(ink))
+                    check(paint.rgb == rgb(183, 66, 100))
+                    program.resolve(context, alpha, priority = ColorResolutionPriority.FIRST_FRAME).use { displayed ->
+                        check(displayed.paint(ink) == paint)
+                    }
                 }
             }
         }
@@ -570,6 +734,19 @@ private fun verifyUnavailableColorApplication() {
 }
 
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    verifyJointOpacityChoices()
+    verifyDistinctMaterialRanks()
+    verifyFirstFrameRefinement()
+    verifyReferenceTone()
+    verifyRoleLightnessBounds()
+    for ((prefer, name) in listOf(null to "referenceVisibleTone",
+        ProgramWireColorPreferenceV3.HUE_AND_CHROMA to "referenceVisibleToneHueChroma")) {
+        val builder = graph(ProgramWireBuilderV3().colorTarget(21u, rgb(68, 68, 68),
+            ProgramWireColorOptionsV3(referenceAppearance = 61u), tone = ColorTone.REFERENCE, prefer = prefer), contrast = false)
+        val wire = builder.composeReference(listOf(21u), listOf(ProgramWireReferenceInputV3(31u, rgb(255, 255, 255)))).finish()
+        bytesEqual(requireNotNull(fixtures[name]).wireBytes(), wire)
+        compileProgramWire(wire, 1u).close()
+    }
     val character = graph(ProgramWireBuilderV3().colorTarget(21u, rgb(13, 61, 56),
         ProgramWireColorOptionsV3(referenceAppearance = 61u), ProgramWireColorPreferenceV3.HUE_AND_CHROMA))
         .composeReference(listOf(21u), listOf(ProgramWireReferenceInputV3(31u, rgb(255, 255, 255)))).finish()
@@ -581,6 +758,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
         }
     }
     verifyLocalColorApplications()
+    verifyChangedAnchors()
     verifyVisibleLightnessOrder()
     verifyReferencePairSeparation(requireNotNull(fixtures["mixedPairSeparations"]).wireBytes())
     verifyRasterReference()
@@ -651,6 +829,10 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     val materialBuilder = ProgramWireBuilderV3()
     check(runCatching { materialBuilder.composeReference(composeTargets, composeReference, listOf(3u, 3u)) }
         .exceptionOrNull() is ProgramWireException.InvalidDeclaration)
+    val selected = mapOf(9u to ProgramWireOpacityAlternativesV3.ThroughByte(42u),
+        4u to ProgramWireOpacityAlternativesV3.Values(listOf(0.90123, 0.5)))
+    bytesEqual(requireNotNull(fixtures["composeOpacityChoices"]).wireBytes(), ProgramWireBuilderV3().compose(
+        composeTargets, ProgramWireComposeOptionsV3(composeReference), materials, selected).finish())
     val materialPeers = materialBuilder.composeReference(composeTargets, composeReference, materials).finish()
     check(materialPeers[26].toInt() == 23)
     materialPeers[26] = 22
@@ -701,6 +883,8 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     rejects { builder.colorTarget(2u, rgb(1, 2)) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(), backdropTone = inverseTone) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), contextualOptions(), backdropTone = inverseTone) }
+    rejects { builder.colorTarget(21u, rgb(68, 68, 68), ProgramWireColorOptionsV3(appearance = 61u),
+        tone = ColorTone.REFERENCE) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(maxChange = Double.NaN)) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(maxChange = 2.01)) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(appearance = 0u, referenceAppearance = 0u)) }

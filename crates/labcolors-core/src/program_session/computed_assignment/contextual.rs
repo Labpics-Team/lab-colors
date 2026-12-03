@@ -93,7 +93,7 @@ pub(super) fn execution_profile_identity(budget: u64) -> [u8; 32] {
 }
 
 pub(super) fn reference_peer_profile_identity(base: [u8; 32]) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.reference-peers.v10.typed-mixed-preferences.tuple-dependent-backdrops.domain-opacity-physical-polarity-ceiling.shared-certified-point-tone-and-source.sorted-operational-transport.immutable-expression-cancellation.observed-component-order.exact-marginal-refinement.joint-domain-bounds.single-assessment-per-region.substitution-equivalent-leaf-variables.measured-incumbent-recovery.independent-finite-transport-minimum\0";
+    const DOMAIN: &[u8] = b"labcolors.reference-peers.v11.authored-range-start.typed-mixed-preferences.tuple-dependent-backdrops.domain-opacity-physical-polarity-ceiling.shared-certified-point-tone-and-source.sorted-operational-transport.immutable-expression-cancellation.observed-component-order.exact-marginal-refinement.joint-domain-bounds.single-assessment-per-region.substitution-equivalent-leaf-variables.measured-incumbent-recovery.independent-finite-transport-minimum\0";
     profile_with_policy(base, DOMAIN)
 }
 
@@ -105,7 +105,7 @@ pub(super) fn profile_with_policy(base: [u8; 32], policy: &[u8]) -> [u8; 32] {
 }
 
 pub(super) fn reference_execution_profile_identity(budget: u64) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.assignment-reference.v10.paired-source-tones.independent-depth-and-sibling-directions.nominal-visible-boxes.continuous-preferred-point.source-identity.immutable-visible-reference.upper-monotone-cubic.continuous-explicit-tone.conditional-prior-paints.actual-backdrop-vector.joint-capped-capacity.ordered-use-keys.shared-component-budget.final-visit-fallback.pending-points.source-tie.identity-projected-tonal256.branch-local-depth-priority-bidirectional-repair.hard-cell-preserving-plateaus.quarter-budget.canonical-case-refinement.full-capacity.terminal-exact-proposal-reserve-tonal256\0";
+    const DOMAIN: &[u8] = b"labcolors.assignment-reference.v11.authored-range-start.paired-source-tones.independent-depth-and-sibling-directions.nominal-visible-boxes.continuous-preferred-point.source-identity.immutable-visible-reference.upper-monotone-cubic.continuous-explicit-tone.conditional-prior-paints.actual-backdrop-vector.joint-capped-capacity.ordered-use-keys.shared-component-budget.final-visit-fallback.pending-points.source-tie.identity-projected-tonal256.branch-local-depth-priority-bidirectional-repair.hard-cell-preserving-plateaus.quarter-budget.canonical-case-refinement.full-capacity.terminal-exact-proposal-reserve-tonal256\0";
     execution_identity_with_budget(DOMAIN, budget)
 }
 
@@ -145,6 +145,7 @@ pub(super) struct LocalObservationV1<'a, 's> {
     component: &'a ComputedComponentV1,
     scenarios: NonEmptyScenarioSetV1<'s>,
     pub(super) shared_paints: &'s [bool],
+    pub(super) work_limit: u64,
     cases: LocalCasesV1,
 }
 
@@ -153,11 +154,39 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
         component: &'a ComputedComponentV1,
         scenarios: NonEmptyScenarioSetV1<'s>,
     ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        Self::prepare_for_materials::<E>(
+            component,
+            scenarios,
+            !component.material_inputs.is_empty(),
+        )
+    }
+
+    pub(super) fn prepare_for_materials<E: ProgramConstraintEvaluatorSetV1>(
+        component: &'a ComputedComponentV1,
+        scenarios: NonEmptyScenarioSetV1<'s>,
+        reads_coordinate: bool,
+    ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        let cases = if !reads_coordinate
+            && scenarios
+                .observation()
+                .materials()
+                .and_then(|m| m.byte_ports())
+                .is_some()
+        {
+            LocalCasesV1 {
+                order: vec![0],
+                representatives: buffer(scenarios.len().get(), 0)
+                    .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
+            }
+        } else {
+            local_cases::<E>(&component.inputs, scenarios)?
+        };
         Ok(Self {
             component,
             scenarios,
             shared_paints: &[],
-            cases: local_cases::<E>(&component.inputs, scenarios)?,
+            work_limit: u64::MAX,
+            cases,
         })
     }
 
@@ -165,9 +194,20 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
         &self,
     ) -> Result<Vec<ColorSignal>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let inputs = &self.component.inputs;
-        let count = self
-            .cases
-            .order
+        // A material field binds one set of physical RGB inputs across its
+        // 256 states. The separate material support retains their variation.
+        let order = if self
+            .scenarios
+            .observation()
+            .materials()
+            .and_then(|m| m.byte_ports())
+            .is_some()
+        {
+            &self.cases.order[0..1]
+        } else {
+            self.cases.order.as_slice()
+        };
+        let count = order
             .len()
             .checked_mul(inputs.len())
             .ok_or(ProgramSessionEvaluationError::ResourceExhausted)?;
@@ -175,7 +215,7 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
         support
             .try_reserve_exact(count)
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-        for &case in &self.cases.order {
+        for &case in order {
             let values = self
                 .scenarios
                 .physical_values(case)
@@ -258,6 +298,11 @@ fn compare_local_rows(
         .iter()
         .map(|&input| left[input])
         .cmp(inputs.iter().map(|&input| right[input]))
+        .then_with(|| {
+            left.material
+                .map(|row| row.byte)
+                .cmp(&right.material.map(|row| row.byte))
+        })
 }
 
 fn case_order_for_inputs<E: ProgramConstraintEvaluatorSetV1>(
@@ -347,6 +392,29 @@ impl LocalCasesV1 {
 pub(super) use reference_search::refresh_reports;
 
 impl<'a> ContextV1<'a> {
+    /// Предлагает один совместный старт для красок, чья авторская область
+    /// относится к физическому источнику. Прозрачное применение с областью
+    /// на видимом результате требует учёта фона в обычном поиске.
+    fn propose_sources_in_authored_ranges(&self, values: &mut [Srgb8]) -> bool {
+        let mut changed = false;
+        for (index, (value, target)) in values.iter_mut().zip(self.targets.iter()).enumerate() {
+            if !self.represents_target(index)
+                || !(target.opaque || target.declaration.reference_appearance)
+            {
+                continue;
+            }
+            if let Some(source) = target
+                .effective_intent()
+                .and_then(|intent| intent.identity.source_in_authored_range())
+                .filter(|&source| self.domains[index].contains(source))
+            {
+                *value = source;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn new<E: ProgramConstraintEvaluatorSetV1>(
         selection: &'a ComputedSelectionV1,
         component: Option<&'a ComputedComponentV1>,
@@ -380,6 +448,7 @@ impl<'a> ContextV1<'a> {
             scenarios,
             mut cases,
             shared_paints,
+            ..
         } = observation;
         if let Some(order) = order {
             if cases.order.len() > 1 && order.inputs.as_slice() != component.inputs.as_ref() {
@@ -838,7 +907,7 @@ fn observe_intents<E: ProgramConstraintEvaluatorSetV1>(
         let inputs = scenarios
             .physical_values(case)
             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-        let evaluation = paints.evaluate_surface_inputs_canonical(|i| inputs[i].srgb8());
+        let evaluation = paints.evaluate_physical_case(inputs);
         collector
             .observe(case, &evaluation)
             .map_err(map_physical_case_error)?;
@@ -1080,7 +1149,7 @@ fn physical_context<E: ProgramConstraintEvaluatorSetV1>(
         runtime.workspace,
     )
     .map_err(map_program_execution_binding_error)?;
-    let evaluation = paints.evaluate_surface_inputs_canonical(|i| inputs[i].srgb8());
+    let evaluation = paints.evaluate_physical_case(inputs);
     let point = evaluation
         .occurrence_at(slot)
         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
@@ -1199,7 +1268,7 @@ impl BoundsV1 {
                     runtime.workspace,
                 )
                 .map_err(map_program_execution_binding_error)?;
-                let evaluation = paints.evaluate_surface_inputs_canonical(|i| inputs[i].srgb8());
+                let evaluation = paints.evaluate_physical_case(inputs);
                 self.evaluations += 1;
                 #[cfg(test)]
                 case_refinement_tests::bound_case();
@@ -1309,6 +1378,8 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
     arena: &mut ProgramEvaluationArenaV1<E>,
     allow_conditional: bool,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let budget = selection.budget.min(observation.work_limit);
+    let allow_conditional = allow_conditional && observation.component.choices.is_empty();
     let component = observation.component;
     let scenarios = observation.scenarios;
     let targets = ComputedTargetsV1::new(selection, Some(component));
@@ -1328,7 +1399,7 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
         examined: 0,
         open_regions: 0,
     };
-    if selection.budget == 0 {
+    if budget == 0 {
         return Ok(SearchResultV1 {
             reference_selections: None,
             evidence,
@@ -1384,7 +1455,7 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
 
     // Контекстные опоры строятся внутри Core. Изменение parent учитывается
     // физическим графом перед приготовлением source следующего применения.
-    if evidence.visited < selection.budget {
+    if evidence.visited < budget {
         for (index, target) in targets.iter().enumerate() {
             if target.declaration.intent.is_none() {
                 continue;
@@ -1444,7 +1515,14 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
     // parent обменивать одно нарушение на другое до приспособления child.
     // Обратный проход остаётся эвристикой поиска, а не семантикой порядка
     // графа или условием приёмки.
-    let seed_limit = (selection.budget / COORDINATE_BUDGET_DIVISOR).max(evidence.visited);
+    if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
+        return Ok(SearchResultV1 {
+            reference_selections: None,
+            evidence,
+            values: has_best.then_some(best_values),
+        });
+    }
+    let seed_limit = (budget / COORDINATE_BUDGET_DIVISOR).max(evidence.visited);
     let distinct_origins = preferred_seed
         .iter()
         .zip(targets.iter())
@@ -1644,12 +1722,11 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
     stack
         .try_reserve_exact(stack_limit)
         .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-    let reserve = refinement::reserved_work(&context, selection.budget);
+    let reserve = refinement::reserved_work(&context, budget);
     let may_polish = allow_conditional && count > 1 && conditional_evidence.is_none();
     // Reserve one whole-tuple check only once a feasible result exists. If
     // search never finds one, its entire original budget stays available.
-    let mut work_budget =
-        selection.budget - u64::from(may_polish && has_best && evidence.visited < selection.budget);
+    let mut work_budget = budget - u64::from(may_polish && has_best && evidence.visited < budget);
     let mut search_limit = work_budget - if has_best { reserve } else { 0 };
     let mut complete = true;
     if let Some(root) = region_node(
@@ -1786,8 +1863,7 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
                     == Ordering::Less)
         {
             has_best = true;
-            work_budget =
-                selection.budget - u64::from(may_polish && evidence.visited < selection.budget);
+            work_budget = budget - u64::from(may_polish && evidence.visited < budget);
             search_limit = work_budget - reserve;
             best_scores.copy_from_slice(&scores);
             best_values.copy_from_slice(&values);
@@ -1820,7 +1896,7 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
     }
     // If the first feasible point consumes the very last visit, keep it.
     // No conditional move may evade its accounted whole-tuple recheck.
-    if !complete && has_best && may_polish && evidence.visited < selection.budget {
+    if !complete && has_best && may_polish && evidence.visited < budget {
         conditional_evidence = conditional::attempt(
             selection,
             component,

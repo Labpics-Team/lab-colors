@@ -145,13 +145,31 @@ impl CompiledCoreProgramV1 {
             .graph
             .new_workspace()
             .map_err(|_| Error::ResourceExhausted)?;
+        let choices = match &epoch.target_selection {
+            CompiledTargetSelectionV1::Computed(selection) if selection.has_material_choices() => {
+                Some(selection)
+            }
+            _ => None,
+        };
         let mut observed;
-        let bindings = if let Some(values) = materials {
+        let bindings = if materials.is_some() || choices.is_some() {
             observed = epoch
                 .binding_template
                 .try_clone_v1()
                 .map_err(|_| Error::ResourceExhausted)?;
-            for (&id, &value) in epoch.material_ports.iter().zip(values.iter()) {
+            // Decreasing alpha can only make an occurrence inherit a deeper
+            // ancestor. Origins that meet at any allowed assignment still meet
+            // when every selectable opacity takes its minimum.
+            if let Some(selection) = choices {
+                selection
+                    .bind_minimum_materials(&mut observed)
+                    .map_err(|_| Error::InternalInvariant)?;
+            }
+            for (&id, &value) in epoch
+                .material_ports
+                .iter()
+                .zip(materials.into_iter().flat_map(|v| v.as_ref().iter()))
+            {
                 observed
                     .set_opacity(id, value)
                     .map_err(|_| Error::InternalInvariant)?;
@@ -260,7 +278,7 @@ impl CoreProgramDraftV1 {
             let Some(intent) = target.color_intent_mut() else {
                 continue;
             };
-            let Some(tone) = &mut intent.tone else {
+            let Some(crate::color_intent::ToneIntentV1::Curve(tone)) = &mut intent.tone else {
                 continue;
             };
             if let ToneSourceV1::Input(source) = tone.source() {
@@ -351,6 +369,23 @@ impl CoreProgramDraftV1 {
                 (id, projection.sites.get(&id).copied().unwrap_or(0))
             })
             .collect();
+        if !program.placed_coincidences.is_empty()
+            && program
+                .opacities
+                .iter()
+                .any(|input| matches!(input.source, OpacitySourceV1::Selected(_)))
+        {
+            // At identical sampled coordinates, only layers emitted by the
+            // same authored occurrence share their raster uncertainty.
+            program.projected_origins = projection
+                .appearances
+                .iter()
+                .map(|(&(authored, _), &placed)| (placed, OccurrenceId::new(authored)))
+                .collect();
+            program
+                .projected_origins
+                .sort_unstable_by_key(|entry| entry.0);
+        }
         let (occurrences, surfaces) = (projection.occurrences, projection.edges);
         program.authored_surfaces = projection.authored_surfaces;
         program.occurrences = occurrences;

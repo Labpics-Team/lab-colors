@@ -9,6 +9,11 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   const pane = accent.on(canvas, { opacity: 0.8, tone: { from: canvas,
     curve: [[0, 0.2], [[255, 0, 0], "#222222"], ["#ffffff", 0.95]] } });
   const fixed: ColorFixedRole = c.fixed("paper", "#f4eadb");
+  const selected = c.opacity({ fromByte: 38, throughByte: 255 });
+  accent.on(canvas, { opacity: selected });
+  accent.on(canvas, { opacity: c.opacity({ preferred: 0.2, alternatives: [0.3, 0.7] }) });
+  // @ts-expect-error byte and fraction domains are mutually exclusive.
+  c.opacity({ fromByte: 38, throughByte: 255, preferred: 0.2 });
   const fixedPolicy: ColorFixedUsePolicy = { opacity: 0.8, contrast: "wcag22-ui", separation: [0.02, 2] };
   const fixedUse = fixed.on(canvas, fixedPolicy);
   const secondFixed: ColorUse<ColorFixedRole> = c.reapply(fixedUse, fill, { opacity: 0.2 });
@@ -36,8 +41,19 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   pane.role.on(fill, { tone: { curve: [[0, 0.2], [1, 0.95]] } });
   const program: ColorProgram<"fill" | "label" | "pane"> = await c.compile({ fill, label, pane });
   const encoded = c.encode({ fill, label, pane });
+  const wash = fixed.on(canvas, {opacity: c.opacity("fade", 0)});
+  const edge = fixed.on(wash, {separation: [0, 2]});
+  const materialField = {kind: "unorm8", coordinate: "load", opacities: {fade: "direct"}} as const;
+  c.encode({ edge }, {encoding: "compact", materialField});
+  // @ts-expect-error a compact document includes its observed material coordinate.
+  c.encode({ fill }, {encoding: "compact"});
+  // @ts-expect-error encoding is a transport option.
+  c.compile({ fill }, {encoding: "compact", materialField});
   const outputName: "fill" | "label" | "pane" = encoded.outputs[0].name;
   void outputName;
+  program.resolve({ canvas: "#e6ddd0" }, { priority: "first-frame" });
+  // @ts-expect-error first-frame accepts point observations only.
+  program.resolve({ canvas: { kind: "affine-srgb8", from: "#000000", to: "#ffffff" } }, { priority: "first-frame" });
   const frame = program.resolve({ canvas: "#e6ddd0" });
   if (frame.state === "ready") {
     const solid: number = frame.context.canvas[0];
@@ -127,6 +143,11 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   // @ts-expect-error a CSP nonce is an explicit string, not a coerced value.
   program.attach(element, { canvas: "#283548" }, { nonce: 123 });
   view.set({ canvas: "#61766a" });
+  view.set({ canvas: "#707070" }, { priority: "first-frame" });
+  view.replace(program, { canvas: "#707070" }, { priority: "first-frame" });
+  view.refine();
+  // @ts-expect-error Early selection is defined only on point observations.
+  view.set({ canvas: { kind: "affine-srgb8", from: "#000000", to: "#ffffff" } }, { priority: "first-frame" });
   const next = await c.compile({ primary: fill });
   const previewReplacement = preview.replace(next, { canvas: "#ffffff" });
   if (previewReplacement.state === "committed" && previewReplacement.view.current?.state === "modeled") {
@@ -173,7 +194,7 @@ async function authoredHierarchy(): Promise<void> {
   const canvas = c.surface("canvas");
   const heading = c.role("heading", "#444444").on(canvas, { contrast: "wcag22-text" });
   const opacity = c.opacity("secondary", 0.9);
-  const description = c.role("description", "#666666").on(canvas, { contrast: "wcag22-text", opacity });
+  const description = c.role("description", "#666666").on(canvas, { contrast: "wcag22-text", opacity, tone: "reference" });
   c.preserveTonalHierarchy([heading, description]);
   c.separate(heading, description);
   c.separate(heading, description, [0.1, 0.5]);

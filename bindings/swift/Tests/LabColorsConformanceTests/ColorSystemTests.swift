@@ -12,6 +12,133 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testChangedAnchorsAreRetainedOnlyAfterTheWholeFrameIsAccepted() throws {
+        func gray(_ value: UInt8) -> ProgramRgb8 { ProgramRgb8(red: value, green: value, blue: value) }
+        let c = colors(), page = try c.surface(name: "page"), context = ["page": gray(255)]
+        let dark = try c.fixed(name: "dark", anchor: gray(32)).on(surface: page)
+        let light = try c.fixed(name: "light", anchor: gray(120)).on(surface: page)
+        try c.orderByLightness([dark, light])
+        let p = try c.compile(outputs: [dark, light])
+        let ready = try p.resolve(surfaces: context, anchors: ["dark": gray(70)])
+        XCTAssertEqual(try ready.paint(application: dark)?.rgb, gray(70))
+        let refused = try p.resolveWith(surfaces: context, anchors: ["dark": gray(120)], host: UnexpectedColorInstall())
+        XCTAssertFalse(refused.accepted)
+        XCTAssertEqual(refused.frame.state(), "unsatisfied")
+        XCTAssertEqual(try p.resolve(surfaces: context).paint(application: dark)?.rgb, gray(70))
+    }
+
+    func testSelectedSeparatorMaterialFollowsBothApplications() throws {
+        func gray(_ code: UInt8) -> ProgramRgb8 { ProgramRgb8(red: code, green: code, blue: code) }
+        let c = colors(reference: ["page": gray(255), "card": gray(128)])
+        let page = try c.surface(name: "page"), card = try c.surface(name: "card")
+        let ink = try c.role(name: "ink", anchor: gray(0), options: .init(neutral: true, maxChange: 0))
+        let mark = try ink.on(surface: page, opacity: c.opacity(fromByte: 38, throughByte: 255))
+        let repeated = try c.reapply(application: mark, surface: card)
+        let backing = try c.fixed(name: "clear", anchor: gray(0)).on(surface: card, opacity: 0)
+        try c.separate(left: repeated, right: backing)
+        let program = try c.compile(outputs: [mark, repeated])
+        let cases: [(UInt8, UInt8, UInt8)] = [(128, 0, 38), (0, 22, 42), (17, 87, 57), (128, 0, 38)]
+        for (bg, source, alpha) in cases {
+            let frame = try program.resolve(surfaces: ["page": gray(255), "card": gray(bg)])
+            let paint = try XCTUnwrap(frame.paint(application: mark))
+            XCTAssertEqual(try frame.paint(application: repeated), paint)
+            XCTAssertEqual(paint.rgb, gray(source))
+            XCTAssertEqual(paint.opacity, Double(alpha) / 255)
+        }
+        let solid = try c.fixed(name: "black", anchor: gray(0))
+        let label = try solid.on(surface: page, opacity: c.opacity(preferred: 0.1, alternatives: [0.90123, 1]),
+                                 contrast: .sc143TextDefault)
+        let local = try c.reapply(application: label, surface: page, opacity: 0.25)
+        let frame = try c.compile(outputs: [label, local]).resolve(surfaces: ["page": gray(255)])
+        XCTAssertEqual(try frame.paint(application: label)?.opacity, 0.90123)
+        XCTAssertEqual(try frame.paint(application: local)?.opacity, 0.25)
+    }
+
+    func testTwoOpacityDomainsDistinguishSelectionAmbiguityAndTheFirstFrameLimit() throws {
+        func gray(_ value: UInt8) -> ProgramRgb8 { ProgramRgb8(red: value, green: value, blue: value) }
+        let c = colors(), paper = try c.surface(name: "paper"), white = ["paper": gray(255)]
+        let ink = try c.fixed(name: "ink", anchor: gray(0))
+        let first = try c.opacity(preferred: 0.5, alternatives: [1])
+        let second = try c.opacity(preferred: 0.5, alternatives: [1])
+        let bottom = try ink.on(surface: paper, opacity: first)
+        let top = try ink.on(surface: bottom.surface(), opacity: second, contrast: .sc143TextDefault)
+        let layered = try c.compile(outputs: [bottom, top]).resolve(surfaces: white)
+        XCTAssertEqual(layered.state(), "ready")
+        XCTAssertNil(layered.reason())
+        XCTAssertEqual(try layered.paint(application: bottom)?.opacity, 0.5)
+        XCTAssertEqual(try layered.paint(application: top)?.opacity, 1)
+
+        let parallel = try ink.on(surface: paper, opacity: second)
+        try c.separate(left: bottom, right: parallel, minimum: 0.05, maximum: 2)
+        for outputs in [[bottom, parallel], [bottom], [parallel]] {
+            let ambiguous = try c.compile(outputs: outputs).resolve(surfaces: white)
+            XCTAssertEqual(ambiguous.state(), "incomplete")
+            XCTAssertEqual(ambiguous.reason(), "ambiguous-preference")
+            XCTAssertEqual(ambiguous.reason(), ambiguous.snapshot().reason())
+            XCTAssertNil(try ambiguous.paint(application: outputs[0]))
+            XCTAssertTrue(try ambiguous.violations().isEmpty)
+        }
+
+        let text = try c.role(name: "text", anchor: gray(102)).on(surface: paper, contrast: .sc143TextDefault)
+        let program = try c.compile(outputs: [text])
+        _ = try program.resolve(surfaces: white, priority: .firstFrame)
+        let stopped = try program.resolve(surfaces: ["paper": gray(102)], priority: .firstFrame)
+        XCTAssertEqual(stopped.reason(), "limit")
+        XCTAssertNil(try stopped.paint(application: text))
+        XCTAssertEqual(try program.resolve(surfaces: ["paper": gray(102)]).state(), "ready")
+    }
+
+    func testDistinctMaterialRolesWithIncomparableRanksHaveNoQualityPaint() throws {
+        let c = colors(), base = try c.surface(name: "backdrop")
+        let cyan = try c.fixed(name: "cyan", anchor: .init(red: 0, green: 65, blue: 88))
+            .on(surface: base, opacity: c.opacity(preferred: 0.12, alternatives: [0.4, 0.85, 1]))
+        let rose = try c.fixed(name: "rose", anchor: .init(red: 89, green: 16, blue: 82))
+            .on(surface: base, opacity: c.opacity(preferred: 0.15, alternatives: [0.5, 0.91]))
+        let yellow = try c.fixed(name: "yellow", anchor: .init(red: 255, green: 217, blue: 64))
+            .on(surface: cyan.surface(), opacity: c.opacity(preferred: 0.09, alternatives: [0.6, 0.8, 1]))
+        try c.separate(left: cyan, right: rose, minimum: 0.07, maximum: 0.4)
+        try c.separate(left: rose, right: yellow, minimum: 0.13, maximum: 0.53)
+        let program = try c.compile(outputs: [cyan, rose, yellow])
+        let context = ["backdrop": ProgramRgb8(red: 255, green: 255, blue: 255)]
+        _ = try program.resolve(surfaces: context, priority: .firstFrame)
+        let quality = try program.resolve(surfaces: context)
+        XCTAssertEqual(quality.reason(), "ambiguous-preference")
+        XCTAssertNil(try quality.paint(application: yellow))
+    }
+
+    func testFirstFrameAndRefinementShareTheProgramAndObservedOpacity() throws {
+        let anchor = ProgramRgb8(red: 128, green: 0, blue: 38)
+        let c = colors(reference: ["map": ProgramRgb8(red: 255, green: 255, blue: 255)])
+        let color = try c.role(name: "ink", anchor: anchor)
+        let use = try color.on(surface: c.surface(name: "map"), opacity: c.opacity(name: "alpha", reference: 0.7), tone: .reference)
+        let program = try c.compile(outputs: [use])
+        let context = ["map": ProgramRgb8(red: 112, green: 112, blue: 112)]
+        let alpha = ["alpha": 0.7]
+        let early = try program.resolve(surfaces: context, opacities: alpha, priority: .firstFrame)
+        XCTAssertEqual(early.state(), "ready")
+        let refined = try program.resolve(surfaces: context, opacities: alpha)
+        let saved = try XCTUnwrap(early.paint(application: use))
+        XCTAssertEqual(saved.rgb, anchor)
+        XCTAssertEqual(saved.opacity, 0.7)
+        let paint = try XCTUnwrap(refined.paint(application: use))
+        XCTAssertEqual(paint.rgb, ProgramRgb8(red: 183, green: 66, blue: 100))
+        let redisplayed = try program.resolve(surfaces: context, opacities: alpha, priority: .firstFrame)
+        XCTAssertEqual(try redisplayed.paint(application: use), paint)
+    }
+
+    func testRoleLightnessBoundsApplyToEverySurface() throws {
+        func gray(_ code: UInt8) -> ProgramRgb8 { ProgramRgb8(red: code, green: code, blue: code) }
+        let c = colors()
+        let ink = try c.role(name: "ink", anchor: gray(250), options: .init(
+            neutral: true, lightness: ColorRange(minimum: 0.416, maximum: 0.417)))
+        let uses = try ["page", "card"].map { try ink.on(surface: c.surface(name: $0)) }
+        let program = try c.compile(outputs: uses)
+        let frame = try program.resolve(surfaces: ["page": gray(240), "card": gray(48)])
+        for application in uses {
+            XCTAssertEqual(try frame.paint(application: application)?.rgb, gray(76))
+        }
+    }
+
     func testLightnessOrderUsesVisibleApplicationsOnTheirOwnSurfaces() throws {
         func gray(_ code: UInt8) -> ProgramRgb8 { ProgramRgb8(red: code, green: code, blue: code) }
         for allowTies in [false, true] {
@@ -158,6 +285,20 @@ final class ColorSystemTests: XCTestCase {
         let missing = try program.resolve(surfaces: surfaces, opacities: ["secondary": 1])
         XCTAssertEqual(missing.missingInputs(), ["film"])
         XCTAssertEqual(try old.paint(application: echo)?.opacity, 0.3)
+    }
+
+    func testReferenceToneFollowsItsOwnTranslucentSample() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let gray = ProgramRgb8(red: 128, green: 128, blue: 128)
+        let c = colors(reference: ["paper": white])
+        let paper = try c.surface(name: "paper")
+        let ink = try c.role(name: "ink", anchor: .init(red: 100, green: 100, blue: 100), neutral: true)
+        let constant = try ink.on(surface: paper, opacity: 0.5, tone: .reference)
+        let managed = try ink.on(surface: paper, opacity: c.opacity(name: "alpha", reference: 0.5), tone: .reference)
+        let frame = try c.compile(outputs: [constant, managed]).resolve(surfaces: ["paper": gray], opacities: ["alpha": 0.5])
+        let first = try XCTUnwrap(frame.paint(application: constant))
+        XCTAssertEqual(first, try frame.paint(application: managed))
+        XCTAssertLessThanOrEqual(abs((Int(first.rgb.red) + 129) / 2 - 178), 2)
     }
 
     func testExplicitToneReportsTheRolePreferenceAndObservedColors() throws {

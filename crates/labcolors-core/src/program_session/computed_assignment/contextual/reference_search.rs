@@ -295,6 +295,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         order: Option<&'a identity::ObservedComponentOrder>,
         prepared: Option<&'p mut PreparedPointSelectionV1<'program, 'scratch, E>>,
     ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        let budget = selection.budget.min(observation.work_limit);
         let component = observation.component;
         let scenarios = observation.scenarios;
         let context = ContextV1::for_observation::<E>(selection, observation, order)?;
@@ -339,7 +340,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 examined: 0,
                 open_regions: 0,
             },
-            budget: selection.budget,
+            budget,
             appearance: buffer(cells, AppearancePointV1::default()).map_err(allocation)?,
             legacy_scores: buffer(count, 0.0).map_err(allocation)?,
             scratch_capacities: buffer(count, None).map_err(allocation)?,
@@ -357,7 +358,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     }
 
     fn capacity_enabled(&self, target: usize) -> bool {
-        self.models[target].is_some() && self.context.targets[target].tone_input.is_none()
+        self.models[target].is_some() && !self.context.targets[target].has_explicit_tone()
     }
 
     fn virtual_lab(
@@ -809,7 +810,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let Some(character) = target
             .character
             .as_ref()
-            .filter(|_| target.tone_input.is_none())
+            .filter(|_| !target.has_explicit_tone())
         else {
             return Ok(false);
         };
@@ -1384,7 +1385,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 })
                 .max_by_key(|(index, domain)| {
                     (
-                        self.context.targets[*index].tone_input.is_some(),
+                        self.context.targets[*index].has_explicit_tone(),
                         domain.split_depth(),
                         std::cmp::Reverse(*index),
                     )
@@ -1721,7 +1722,7 @@ fn reports(
             continue;
         };
         let model = ReferenceTransportV1::new(compiled.effective_anchor(), backdrop);
-        let capacity_enabled = compiled.tone_input.is_none();
+        let capacity_enabled = !compiled.has_explicit_tone();
         let mut cases = Vec::new();
         cases
             .try_reserve_exact(appearance.len() / count)
@@ -1900,6 +1901,22 @@ pub(in crate::program_session::computed_assignment) fn select_component<
     if let Some(peers) = &mut search.peers {
         peers.prepare(&search.context, &search.appearance);
     }
+    // This selector's next phase can enumerate a finite character domain. Stop
+    // at the authored tuple, which the quality path has also assessed and retained.
+    if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
+        if search.authored_exact() {
+            search.evidence.completion = CompletionV1::AuthoredExact;
+        }
+        return finish(
+            search,
+            component,
+            order.as_ref(),
+            runtime,
+            epoch,
+            scenarios,
+            false,
+        );
+    }
     let finite_minimum = search.exact_character_minimum(runtime, epoch, scenarios, arena)?
         || search.admit_independent_minimum(runtime, epoch, scenarios, &working, arena)?;
     let mut current_scores = cloned(&search.legacy_scores).map_err(allocation)?;
@@ -1909,6 +1926,14 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let mut seed_values = cloned(&authored).map_err(allocation)?;
         let mut source_tones = buffer(count, Vec::new()).map_err(allocation)?;
         let mut proposal = cloned(&working).map_err(allocation)?;
+        if search.best.is_none()
+            && search.evidence.visited < seed_limit
+            && search
+                .context
+                .propose_sources_in_authored_ranges(&mut proposal)
+        {
+            search.assess_tuple(runtime, epoch, scenarios, &mut proposal, arena)?;
+        }
         if search.best.is_none() && count >= 2 {
             let targets = search.context.targets;
             let proposals = search
@@ -1980,7 +2005,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                 let desired = if let Some(curve) = compiled.backdrop_curve() {
                     curve.preferred_color(compiled.effective_anchor(), backdrop)
                 } else if let Some(model) =
-                    search.models[target].filter(|_| compiled.tone_input.is_none())
+                    search.models[target].filter(|_| !compiled.has_explicit_tone())
                 {
                     let side = model.reference_polarity();
                     let mut aim = model.target_for(backdrop, side);
@@ -2344,6 +2369,28 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             }
         }
     }
+    finish(
+        search,
+        component,
+        order.as_ref(),
+        runtime,
+        epoch,
+        scenarios,
+        finite_minimum,
+    )
+}
+
+fn finish<E: ProgramConstraintEvaluatorSetV1>(
+    mut search: ReferenceRuntimeV1<'_, '_, '_, '_, E>,
+    component: &ComputedComponentV1,
+    order: Option<&identity::ObservedComponentOrder>,
+    runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+    epoch: &ProgramEpochV1<E>,
+    scenarios: NonEmptyScenarioSetV1<'_>,
+    finite_minimum: bool,
+) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
+    let count = search.context.targets.len();
     search.evidence.numerical_order_unresolved = !finite_minimum
         && search.evidence.completion != CompletionV1::AuthoredExact
         && search.peers.as_ref().is_some_and(PeerProfiles::unresolved);
@@ -2365,7 +2412,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         // Snapshot storage and history use the compiled component order.
         // Project both the full tuple and the subset of reference reports from
         // the same mapping, before filtering out non-reference targets.
-        let local_order = if let Some(order) = order.as_ref() {
+        let local_order = if let Some(order) = order {
             let mut local_order = buffer(count, 0).map_err(allocation)?;
             for (local, ordinal) in order.targets.iter().enumerate() {
                 let dst = component

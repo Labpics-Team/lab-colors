@@ -310,6 +310,7 @@ impl ProgramReferenceSelectionV1 {
 
 /// Исторический owned-отчёт одного Ready-снимка, а не capability публикации.
 /// Клиент связывает constraint ID со своей декларацией той же content identity.
+/// У документа LCMF адрес охватывает граф и привязки материальной координаты.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramAssessmentReportV1 {
     content_identity: [u8; 32],
@@ -639,7 +640,7 @@ mod tests {
         }
         draft.push_output(program::OutputSlotIdV1::new(12), material);
         draft.set_assignment(Vec::new());
-        super::super::compile_draft(Ok(draft))
+        super::super::compile_draft(draft)
             .map_err(|error| format!("compile: {error:?}"))?
             .instantiate(1)
             .map_err(|error| format!("instantiate: {error:?}"))

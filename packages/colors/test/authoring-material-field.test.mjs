@@ -1,0 +1,397 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import init, { colors, compileProgramWire, isProgramError } from "../index.js";
+import {compileColorProgram} from "../pkg/labcolors.js";
+
+await init({module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url))});
+const field = {kind: "unorm8", coordinate: "load", opacities: {outgoing: "complement", incoming: "direct"}};
+const matte = "#121212";
+const inkPolicy = {contrast: "wcag22-text"};
+const strokePolicy = {separation: [0.09, 2]};
+
+function card(fixed = false, strokeAnchor = "#8dbbce") {
+  const c = colors();
+  const surface = c.surface("matte");
+  const outgoing = c.opacity("outgoing", 1);
+  const incoming = c.opacity("incoming", 0);
+  const placeholder = c.fixed("placeholder", "#f1f5f9").on(surface, {opacity: outgoing});
+  const photo = c.fixed("photo", "#fff7ed").on(placeholder, {opacity: incoming});
+  const ink = c.role("caption", "#686868", {domain: "neutral"}).on(photo, inkPolicy);
+  const strokeRole = fixed ? c.fixed("outline", strokeAnchor) : c.role("outline", strokeAnchor,
+    {prefer: "hue-and-chroma", identity: {maxHueDeviation: 6, chroma: [0.045, 0.07]}});
+  return {c, photo, ink, stroke: strokeRole.on(photo, strokePolicy)};
+}
+function check(code) { return (e) => e.code === code; }
+
+test("a raster trial rejects a second value for the same port before the next readback", () => {
+  const c = colors();
+  const mask = c.fixed("mask", "#778899").on(c.surface("bg"),
+    {opacity: c.opacity({preferred: 1, alternatives: [0.5]})});
+  const runtime = compileColorProgram(c.encode({mask}).bytes, 1);
+  const reference = runtime.captureRasterReference(1, 1, Uint8Array.of(255, 255, 255, 255));
+  const trial = reference.start(1, 1, Uint8Array.of(0, 0, 0, 255), false);
+  try {
+    assert.equal(trial.action(), "try-opacity");
+    const [selected] = trial.opacityTrial();
+    assert.deepEqual([...trial.opacityTrial(Float64Array.of(900, 0.75))], [selected, 1, 900, 0.75]);
+    for (const invalid of [[selected, 0.5], [900, 0.5, 900, 0.5], [900], [900, NaN]]) {
+      assert.throws(() => trial.opacityTrial(Float64Array.from(invalid)),
+        e => isProgramError(e) && e.operation === "opacityTrial" && e.code === "program_update");
+    }
+    assert.deepEqual([...trial.opacityTrial()], [selected, 1]);
+  } finally {
+    trial.free();
+    reference.free();
+    runtime.free();
+  }
+});
+
+test("one pigment for each of the caption and stroke across all complementary UNORM8 states", async () => {
+  const {c, photo, ink, stroke} = card();
+  const options = {materialField: field};
+  const program = await c.compile({ink, stroke}, options);
+  const point = await c.compile({ink, stroke});
+  try {
+    assert.deepEqual(program.inputs, ["matte"]);
+    const frame = program.resolve({matte});
+    assert.equal(frame.state, "ready");
+    assert.deepEqual(frame.values.ink.rgb, [74, 74, 74]);
+    assert.deepEqual(frame.values.stroke.rgb, [121, 166, 185]);
+    assert.deepEqual(frame.materialField, {...field, stateCount: 256});
+    assert.equal(frame.opacities, undefined);
+    assert.deepEqual(frame.context, {matte: [18, 18, 18]});
+    assert.equal(frame.cleanliness.reason, "no-declared-profile");
+    assert.deepEqual(point.resolve({matte, outgoing: 1, incoming: 0}).values.stroke.rgb, [141, 187, 206]);
+    assert.deepEqual(point.resolve({matte, outgoing: 0, incoming: 1}).values.stroke.rgb, [141, 187, 206]);
+    assert.throws(() => program.resolve({matte, outgoing: 0.5}), check("color_invalid_context"));
+    assert.throws(() => program.resolve({matte: {kind: "affine-srgb8", from: matte, to: "#ffffff"}}), check("color_unsupported_context"));
+    assert.throws(() => program.captureRaster(() => {}), check("color_unsupported_context"));
+    assert.throws(() => c.encode({photo}, options), check("color_unsupported_context"));
+  } finally {
+    point.dispose();
+    program.dispose();
+  }
+});
+
+test("a fixed stroke fails at an actual physical byte and the ordinary point program reproduces it", async () => {
+  const {c, stroke} = card(true);
+  const options = {materialField: field};
+  const encoded = c.encode({stroke}, options);
+  const program = await c.compile({stroke}, options);
+  const point = await c.compile({stroke});
+  try {
+    const frame = program.resolve({matte});
+    assert.equal(frame.state, "conflict");
+    const violation = frame.diagnostics.find(d => d.requirement === "separation");
+    assert.equal(violation.use, stroke);
+    assert.deepEqual(violation.outputs, ["stroke"]);
+    const {byte, coordinate} = violation.materialWitness;
+    assert.equal(coordinate, "load");
+    assert.ok(byte >= 45 && byte <= 198);
+    assert.ok(encoded.materialConstraintBytes.some(([,k]) => k === byte));
+    const failures = [];
+    for (let k = 0; k <= 255; k++) {
+      if (point.resolve({matte, outgoing: (255-k)/255, incoming: k/255}).state === "conflict") failures.push(k);
+    }
+    assert.deepEqual(failures, Array.from({length:154}, (_,i)=>i+45));
+    assert.ok(failures.includes(byte));
+  } finally {
+    point.dispose();
+    program.dispose();
+  }
+});
+
+test("an anchor update keeps the compact material coordinate and rolls back a rejected pigment", async () => {
+  const {c, stroke} = card(true);
+  const freshCard = card(true, "#082038");
+  const options = {materialField: field};
+  const program = await c.compile({stroke}, options);
+  const fresh = await freshCard.c.compile({stroke: freshCard.stroke}, options);
+  const runtime = compileColorProgram(c.encode({stroke}, {...options, encoding: "compact"}).bytes, 1);
+  try {
+    assert.throws(() => runtime.withAnchors(Uint32Array.of(16), new Uint8Array()),
+      e => isProgramError(e) && e.operation === "withAnchors" && e.code === "program_update");
+    const original = program.resolve({matte});
+    assert.equal(original.state, "conflict");
+    const accepted = program.resolve({matte}, {anchors: {outline: "#082038"}});
+    assert.equal(accepted.state, "ready");
+    assert.deepEqual(accepted.values.stroke, fresh.resolve({matte}).values.stroke);
+    assert.deepEqual(accepted.materialField, {...field, stateCount: 256});
+    const rejected = program.resolve({matte}, {anchors: {outline: "#8dbbce"}});
+    assert.equal(rejected.state, "conflict");
+    const witness = rejected.diagnostics.find(d => d.requirement === "separation").materialWitness;
+    assert.equal(witness.coordinate, "load");
+    assert.ok(witness.byte >= 45 && witness.byte <= 198);
+    assert.deepEqual(program.resolve({matte}).values.stroke.rgb, [8, 32, 56]);
+  } finally {
+    program.dispose();
+    fresh.dispose();
+    runtime.free();
+  }
+});
+
+// Independent encoded source-over on integer numerators and Ottosson's Oklab matrices.
+function visibleChannel(source, alpha, background) {
+  return Math.floor((2 * (source * alpha + background * (255 - alpha)) + 255) / 510);
+}
+function imageAt(k) {
+  return [255, 247, 237].map((channel, i) =>
+    visibleChannel(channel, k, visibleChannel([241, 245, 249][i], 255-k, 18)));
+}
+function oklab(rgb) {
+  const [r, g, b] = rgb.map(byte => byte / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const l = Math.cbrt(0.4122214708*r + 0.5363325363*g + 0.0514459929*b);
+  const m = Math.cbrt(0.2119034982*r + 0.6806995451*g + 0.1073969566*b);
+  const s = Math.cbrt(0.0883024619*r + 0.2817188376*g + 0.6299787005*b);
+  return [0.2104542553*l + 0.7936177850*m - 0.0040720468*s,
+    1.9779984951*l - 2.4285922050*m + 0.4505937099*s,
+    0.0259040371*l + 0.7827717662*m - 0.8086757660*s];
+}
+function distance(left, right) {
+  return Math.hypot(...left.map((a,i) => a-right[i]));
+}
+
+test("the blue image outline preserves hue and chroma with no caption or WCAG criterion", async () => {
+  const {c, stroke} = card();
+  const program = await c.compile({stroke}, {materialField: field});
+  const point = await c.compile({stroke});
+  try {
+    const frame = program.resolve({matte});
+    assert.deepEqual(Object.keys(frame.values), ["stroke"]);
+    const pigment = frame.values.stroke.rgb;
+    assert.deepEqual(pigment, [121,166,185]);
+    const original = oklab([141,187,206]), chosen = oklab(pigment);
+    const differenceInHue = Math.abs(Math.atan2(original[2],original[1])-Math.atan2(chosen[2],chosen[1])) * 180/Math.PI;
+    assert.ok(differenceInHue < 0.70);
+    assert.ok(Math.abs(Math.hypot(...original.slice(1))-Math.hypot(...chosen.slice(1))) < 0.00002);
+    const distances = Array.from({length:256}, (_,k) => distance(chosen,oklab(imageAt(k))));
+    const prior = Array.from({length:256}, (_,k) => distance(original,oklab(imageAt(k))));
+    assert.ok(Math.abs(Math.min(...distances)-0.117337045) < 1e-8);
+    assert.equal(prior.filter(value => value < 0.09).length, 109);
+    assert.ok(prior[0] > 0.09 && prior[255] > 0.09);
+    const fixed = colors();
+    const lower = fixed.fixed("placeholder","#f1f5f9").on(fixed.surface("matte"), {opacity:fixed.opacity("a",1)});
+    const upper = fixed.fixed("photo","#fff7ed").on(lower, {opacity:fixed.opacity("b",0)});
+    const check = await fixed.compile({stroke:fixed.fixed("outline",pigment).on(upper,strokePolicy)});
+    try {
+      for (let k=0; k<=255; k++) assert.equal(check.resolve({matte,a:(255-k)/255,b:k/255}).state,"ready");
+    } finally { check.dispose(); }
+    assert.deepEqual(point.resolve({matte,outgoing:0,incoming:1}).values.stroke.rgb,[141,187,206]);
+  } finally {
+    point.dispose();
+    program.dispose();
+  }
+});
+
+test("a varying adaptive visible target cannot inherit the objective of a single state", () => {
+  const c = colors();
+  const a = c.opacity("a", 0);
+  const b = c.surface("b");
+  const layer = c.role("layer", "#3388cc").on(b, {opacity: a});
+  const text = c.fixed("ink", "#000000").on(layer, inkPolicy);
+  const options = {materialField: {kind: "unorm8", coordinate: "s", opacities: {a:"direct"}}};
+  assert.throws(() => c.encode({text},options),check("color_unsupported_context"));
+});
+
+test("runtime rows fit a graph whose portable occurrences exceed the V3 section limit", async () => {
+  const {c, photo, stroke} = card();
+  const entries = {stroke};
+  for (let i = 1; i < 17; i++) entries["mark" + i] = c.reapply(stroke, photo, strokePolicy);
+  const options = {materialField: field};
+  assert.throws(() => c.encode(entries, options), {code: "PROGRAM_WIRE_TOO_MANY_ENTRIES"});
+  const document = c.encode(entries, {...options, encoding: "compact"});
+  assert.equal(document.outputs.length, 17);
+  assert.throws(() => compileColorProgram(c.encode(entries).bytes, 1, Uint32Array.of(13, 1)),
+    error => isProgramError(error) && error.code === "program_unsupported_material_field");
+  assert.equal(document.materialConstraintBytes, undefined);
+  assert.equal(document.opacities, undefined);
+  assert.deepEqual(document.bytes.slice(0, 4), Uint8Array.of(76, 67, 77, 70));
+  assert.deepEqual(document.bytes.slice(28), c.encode(entries).bytes);
+  for (const [offset, value, code] of [[4, 2, "program_material_field_version"],
+    [16, 3, "program_material_field_bindings"], [12, 0xffffffff, "program_material_field_port"]]) {
+    const bytes = document.bytes.slice();
+    new DataView(bytes.buffer).setUint32(offset, value, true);
+    assert.throws(() => compileProgramWire(bytes, 1), error =>
+      isProgramError(error) && error.operation === "compileProgramWire" && error.code === code);
+  }
+  const runtime = compileProgramWire(document.bytes, 1);
+  try {
+    assert.throws(() => runtime.updateDeclaredField(1n, Uint8Array.of(18,52,86), 0,
+      Uint8Array.of(0,0,0), Uint8Array.of(255,255,255)), error =>
+      isProgramError(error) && error.operation === "updateDeclaredField" && error.code === "program_unsupported_material_field");
+    const snapshot = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(18,18,18), 1);
+    try {
+      assert.equal(snapshot.state, "ready");
+      assert.equal(snapshot.outputCount(), 17);
+      for (let index = 0; index < 17; index++) assert.deepEqual([...snapshot.outputRgb(index)], [121, 166, 185]);
+    } finally { snapshot.free(); }
+  } finally { runtime.free(); }
+  const program = await c.compile(entries, options);
+  try {
+    assert.deepEqual(program.inputs, ["matte"]);
+    const frame = program.resolve({matte});
+    assert.equal(frame.state, "ready");
+    assert.equal(Object.keys(frame.values).length, 17);
+    assert.deepEqual(frame.values.mark16.rgb, [121, 166, 185]);
+  } finally { program.dispose(); }
+});
+
+test("compact bytes carry ordered bindings while the caller supplies the independent scalar by port", () => {
+  const c = colors(), s = c.surface("s");
+  const pigment = c.fixed("pigment", "#345678");
+  const a = pigment.on(s, {opacity: c.opacity("a", 1)});
+  const layer = pigment.on(a, {opacity: c.opacity("progress", 0.75)});
+  const b = pigment.on(layer, {opacity: c.opacity("b", 0)});
+  const outputs = {ink: c.fixed("ink", "#000000").on(b)};
+  const materialField = {kind: "unorm8", coordinate: "progress", opacities: {b: "direct", a: "complement"}};
+  const ordinary = c.encode(outputs);
+  const compact = c.encode(outputs, {materialField, encoding: "compact"});
+  assert.deepEqual(compact.inputs, ordinary.inputs);
+  assert.deepEqual(compact.outputs, ordinary.outputs);
+  const [first, scalar, last] = ordinary.opacities;
+  assert.deepEqual(compact.opacities, [scalar]);
+  const view = new DataView(compact.bytes.buffer);
+  const columns = Array.from({length: 6}, (_, n) => view.getUint32(4 + 4 * n, true));
+  assert.deepEqual(columns, [1, 2, first.port, 2, last.port, 1]);
+  assert.deepEqual(compact.bytes.slice(28), ordinary.bytes);
+  assert.throws(() => c.encode(outputs, {encoding: "compact"}), {code: "color_invalid_definition"});
+});
+
+test("an authored reference with a fixed transition opens as a compact material document", async () => {
+  const c = colors({reference: {matte: "#101010"}});
+  const base = c.fixed("base", "#e0e0e0").on(c.surface("matte"), {opacity: c.opacity("a", 0)});
+  const stroke = c.fixed("stroke", "#778899").on(base, {separation: [0, 2]});
+  const options = {materialField: {kind: "unorm8", coordinate: "k", opacities: {a: "direct"}}};
+  const program = await c.compile({stroke}, options);
+  const encoded = c.encode({stroke}, {...options, encoding: "compact"});
+  const runtime = compileProgramWire(encoded.bytes, 1);
+  try {
+    const frame = program.resolve({matte: "#101010"});
+    assert.equal(frame.state, "ready");
+    assert.deepEqual(frame.values.stroke.rgb, [119, 136, 153]);
+    assert.equal(frame.materialField.stateCount, 256);
+    const snapshot = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(16, 16, 16), 1);
+    try { assert.deepEqual([...snapshot.outputRgb(0)], frame.values.stroke.rgb); }
+    finally { snapshot.free(); }
+  } finally { program.dispose(); runtime.free(); }
+});
+
+test("opaque paint shields reference tone while its own backdrop requirement sees every byte", async () => {
+  const c = colors({reference: {s: "#ffffff"}}), s = c.surface("s");
+  const wash = c.fixed("wash", "#222222").on(s, {opacity: c.opacity("drive", 0)});
+  const coverRole = c.fixed("cover", "#eeeeee"), cover = coverRole.on(wash);
+  const ink = c.role("ink", "#333333", {domain: "neutral"}).on(cover, {tone: "reference", contrast: "wcag22-text"});
+  const guarded = c.reapply(cover, wash, {separation: [0.08, 2]});
+  const options = {materialField: {kind: "unorm8", coordinate: "phase", opacities: {drive: "direct"}}};
+  const outputs = {cover, ink};
+  const point = await c.compile(outputs), both = await c.compile(outputs, options);
+  const requireGap = await c.compile({ink, guarded}, options), pointGap = await c.compile({ink, guarded});
+  const rgb = Uint8Array.of(255, 255, 255), scenario = Uint32Array.of(1);
+  const open = encoding => compileProgramWire(c.encode(outputs, {...options, encoding}).bytes, 1);
+  const compact = open("compact"), expanded = open(undefined);
+  try {
+    const expected = both.resolve({s: "#ffffff"});
+    assert.equal(expected.state, "ready");
+    for (let k = 0; k < 256; k++) {
+      assert.deepEqual(point.resolve({s: "#ffffff", drive: k / 255}).values, expected.values);
+    }
+    for (const runtime of [compact, expanded]) {
+      const snap = runtime.updateObserved(1n, scenario, rgb, 1);
+      try {
+        assert.equal(snap.state, "ready");
+        assert.deepEqual([...snap.outputRgb(0)], expected.values.cover.rgb);
+        assert.deepEqual([...snap.outputRgb(1)], expected.values.ink.rgb);
+      } finally { snap.free(); }
+    }
+    const refusal = requireGap.resolve({s: "#ffffff"});
+    assert.equal(refusal.state, "conflict");
+    const byte = refusal.diagnostics.find(d => d.use === guarded).materialWitness.byte;
+    assert.equal(pointGap.resolve({s: "#ffffff", drive: byte / 255}).state, "conflict");
+    assert.equal(pointGap.resolve({s: "#ffffff", drive: 1}).state, "ready");
+  } finally {
+    compact.free(); expanded.free(); point.dispose(); both.dispose(); requireGap.dispose(); pointGap.dispose();
+  }
+});
+
+test("an opaque reapplication keeps the shared adaptive pigment and the reference of its child", async () => {
+  const c = colors({reference: {s: "#ffffff"}}), s = c.surface("s");
+  const wash = c.fixed("wash", "#222222").on(s, {opacity: c.opacity("drive", 0)});
+  const pigment = c.role("cover", "#eeeeee", {domain: "neutral", maxChange: 0}).on(s, {tone: "reference"});
+  const cover = c.reapply(pigment, wash, {separation: [0, 2]});
+  const ink = c.role("ink", "#222222", {domain: "neutral"}).on(cover, {tone: "reference", contrast: "wcag22-text"});
+  c.separate(pigment, ink);
+  const outputs = {pigment, cover, ink};
+  const options = {materialField: {kind: "unorm8", coordinate: "phase", opacities: {drive: "direct"}}};
+  const field = await c.compile(outputs, options), point = await c.compile(outputs);
+  const document = c.encode(outputs, {...options, encoding: "compact"});
+  const compact = compileProgramWire(document.bytes, 1);
+  try {
+    const original = compact.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(255, 255, 255), 1);
+    try { assert.equal(original.state, "ready"); }
+    finally { original.free(); }
+    const resolved = field.resolve({s: "#ffffff"}, {anchors: {cover: "#dddddd"}});
+    assert.equal(resolved.state, "ready");
+    assert.deepEqual(resolved.values.pigment, resolved.values.cover);
+    assert.deepEqual(resolved.values.cover.rgb, [221, 221, 221]);
+    for (let k = 0; k < 256; k++) {
+      const ordinary = point.resolve({s: "#ffffff", drive: k / 255}, {anchors: {cover: "#dddddd"}});
+      assert.deepEqual(ordinary.values, resolved.values);
+    }
+  } finally { compact.free(); field.dispose(); point.dispose(); }
+});
+
+test("a raw coordinate cannot reuse a reference derived on one changing material state", () => {
+  const c = colors({reference: {s: "#ffffff"}}), s = c.surface("s");
+  const wash = c.fixed("wash", "#222222").on(s, {opacity: c.opacity("drive", 0)});
+  const cover = c.fixed("cover", "#eeeeee").on(wash);
+  const options = {materialField: {kind: "unorm8", coordinate: "phase", opacities: {drive: "direct"}}};
+  const header = c.encode({cover}, {...options, encoding: "compact"}).bytes.slice(0, 20);
+  c.separate(wash, cover);
+  assert.throws(() => c.encode({cover}, options), check("color_unsupported_context"));
+  const raw = c.encode({cover}).bytes, document = new Uint8Array(header.length + raw.length);
+  document.set(header);
+  document.set(raw, header.length);
+  assert.throws(() => compileProgramWire(document, 1), check("program_unsupported_material_field"));
+});
+
+test("explicit compact encoding refuses material choices and a varying pigment exposure before export", () => {
+  const c = colors(), s = c.surface("s"), drive = c.opacity("drive", 0);
+  const wash = c.fixed("wash", "#eeeeee").on(s, {opacity: drive});
+  const dot = c.fixed("dot", "#333333").on(wash, {opacity: c.opacity({preferred: 1, alternatives: [0.5]})});
+  const translucent = c.role("ink", "#222222", {domain: "neutral"}).on(s, {opacity: 0.5});
+  const repeat = c.reapply(translucent, s, {opacity: drive});
+  const below = c.fixed("label", "#eeeeee").on(repeat);
+  const options = {materialField: {kind: "unorm8", coordinate: "phase", opacities: {drive: "direct"}}};
+  for (const outputs of [{dot}, {below}]) {
+    assert.throws(() => c.encode(outputs, {...options, encoding: "compact"}), check("color_unsupported_context"));
+    const runtime = compileProgramWire(c.encode(outputs, options).bytes, 1);
+    runtime.free();
+  }
+});
+
+test("portable material occurrences remap every backdrop, reused pigment, relation and exported alias", async () => {
+  const c = colors({reference: {s: "#aaaaaa"}});
+  const s = c.surface("s");
+  const first = c.fixed("first", "#ffffff").on(s);
+  const second = c.reapply(first, s);
+  const t = c.fixed("t", "#000000").on(second);
+  const wash = c.reapply(second, s, {opacity: c.opacity("k", 0)});
+  const ink = c.reapply(t, wash);
+  c.separate(second, ink, [0.1, 2]);
+  c.separate(second, wash, [0, 2]);
+  const outputs = {second, t, ink, alias: ink};
+  const options = {materialField: {kind: "unorm8", coordinate: "phase", opacities: {k: "direct"}}};
+  const artifact = c.encode(outputs, options);
+  assert.equal(artifact.materialConstraintBytes.length, 256);
+  assert.equal(artifact.outputs[2].slot, artifact.outputs[3].slot);
+  const p = await c.compile(outputs, options);
+  try {
+    const frame = p.resolve({s: "#bbbbbb"});
+    assert.equal(frame.state, "ready");
+    assert.deepEqual(frame.values.second.rgb, [255, 255, 255]);
+    assert.deepEqual(frame.values.t.rgb, [0, 0, 0]);
+    assert.deepEqual(frame.values.ink, frame.values.t);
+    assert.equal(frame.values.alias, frame.values.ink);
+  } finally { p.dispose(); }
+});

@@ -1261,10 +1261,10 @@ fn local_scenarios(relevant: u32, foreign: u32) -> Program<Wcag22Srgb8V1> {
     let TargetIntentV1::Computed(value) = &mut target.intent else {
         unreachable!()
     };
-    value.intent.as_mut().expect("color intent").tone = Some(
+    value.intent.as_mut().expect("color intent").tone = Some(ToneIntentV1::Curve(
         ToneCurveV1::new(relevant, vec![[0.0, 0.22], [0.5, 0.58], [1.0, 0.97]])
             .expect("valid tone curve"),
-    );
+    ));
     let mut declaration = program(
         target,
         Wcag22CriterionV1::Sc1411UiComponentOrState,
