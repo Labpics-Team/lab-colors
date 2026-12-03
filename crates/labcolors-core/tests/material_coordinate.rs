@@ -31,9 +31,12 @@ fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_
     let doc = document(ADAPTIVE, &[(7, 2), (13, 1)]);
     let owner = compile_program_wire(&doc)?;
     assert!(!owner.supports_byte_material_field(&[7, 13]));
-    assert_eq!(check_program_wire(&doc).unwrap(), owner.content_identity());
+    assert_eq!(
+        check_program_wire(&doc).expect("check the complete material document"),
+        owner.content_identity()
+    );
     assert_ne!(
-        check_program_wire(ADAPTIVE).unwrap(),
+        check_program_wire(ADAPTIVE).expect("check the unbound graph"),
         owner.content_identity()
     );
     assert_ne!(
@@ -44,13 +47,24 @@ fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_
     let rgb = [18; 3];
     let current = session.update_observed_view(1, matte(&rgb))?;
     assert_eq!(current.outputs()[0].source().bytes(), [121, 166, 185]);
-    assert_eq!(current.assessment_report().unwrap().cells().len(), 256);
+    assert_eq!(
+        current
+            .assessment_report()
+            .expect("ready field carries its assessments")
+            .cells()
+            .len(),
+        256
+    );
     let update = session.prepare_observed_view(2, matte(&[32, 32, 34]))?;
     assert_eq!(
         update.snapshot().outputs()[0].source().bytes(),
         [124, 170, 189]
     );
-    assert!(!update.commit_with(|_| Ok::<_, ()>(false)).unwrap());
+    assert!(
+        !update
+            .commit_with(|_| Ok::<_, ()>(false))
+            .expect("host returned rejection")
+    );
     assert!(matches!(
         session.prepare_observed_view_with_opacities(2, matte(&rgb), &[(7, 1.0), (13, 0.0)]),
         Err(Error::Update)
@@ -65,7 +79,7 @@ fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_
         labcolors_core::Srgb8::new(rgb),
         labcolors_core::Srgb8::new([100; 3]),
     )
-    .unwrap();
+    .expect("one input surface and one varying slot");
     assert!(matches!(
         session.prepare_declared_field(2, field),
         Err(Error::UnsupportedMaterialField)
@@ -164,11 +178,18 @@ fn changed_anchors_keep_the_complete_material_document() -> Result<(), Error> {
         assert_eq!(first.state(), State::Unsatisfied);
         let mut changed = original
             .with_anchors(&[(stroke, Srgb8::new([8; 3]))])?
-            .unwrap();
+            .expect("the stroke anchor changed");
         let ready = changed.update_observed_view(1, matte(&background))?;
         assert_eq!(ready.state(), State::Ready);
         assert_eq!(ready.outputs()[0].source().bytes(), [8; 3]);
-        assert_eq!(ready.assessment_report().unwrap().cells().len(), 256);
+        assert_eq!(
+            ready
+                .assessment_report()
+                .expect("the accepted material has row assessments")
+                .cells()
+                .len(),
+            256
+        );
         assert!(
             changed
                 .with_anchors(&[(stroke, Srgb8::new([8; 3]))])?
@@ -176,7 +197,7 @@ fn changed_anchors_keep_the_complete_material_document() -> Result<(), Error> {
         );
         let mut rejected = changed
             .with_anchors(&[(stroke, Srgb8::new([141, 187, 206]))])?
-            .unwrap();
+            .expect("the stroke anchor changed again");
         assert_eq!(
             rejected
                 .update_observed_view(1, matte(&background))?

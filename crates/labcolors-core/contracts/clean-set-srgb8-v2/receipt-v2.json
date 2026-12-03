@@ -153,11 +153,11 @@
       "sha256": "088d7e51745fbbc52100aa198be14ca5877fac0545d0bc4f3e67100af15c6b94"
     },
     {
-      "bytes": 56956,
+      "bytes": 56955,
       "license": "MIT",
       "path": "crates/labcolors-core/src/observation.rs",
       "role": "observation_runtime_source",
-      "sha256": "591e6934a0e05767d4514ad6e783fbd88bbf0f7e437703ad36c6d0007391c9e4"
+      "sha256": "3cd8c8f8a1fd132b6021687136eb268f799e154a217c62b86df717740600af5e"
     },
     {
       "bytes": 14666,
@@ -398,11 +398,11 @@
       "sha256": "443bc807a38e22b232bb686db1cc04399342d078982840dd155a12cf13fac415"
     },
     {
-      "bytes": 99887,
+      "bytes": 99899,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program/wire.rs",
       "role": "program_wire_decoder_source",
-      "sha256": "fc48a3e2b39514768e322a8a47b467e34eb1f4b434041cadf83ac5f2daf5dd5b"
+      "sha256": "9dd17a86e1d63da37960c582b2f211d510eb7b767ccdcef1562ed7602a282537"
     },
     {
       "bytes": 119867,

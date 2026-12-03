@@ -25,7 +25,9 @@ fn literal(values: &[f64]) -> OpacityAlternativesV1 {
         values
             .iter()
             .copied()
-            .map(|alpha| AdmittedOpacityV1::new(alpha).unwrap())
+            .map(|alpha| {
+                AdmittedOpacityV1::new(alpha).expect("test opacity is inside the unit interval")
+            })
             .collect(),
     )
 }
@@ -33,19 +35,24 @@ fn literal(values: &[f64]) -> OpacityAlternativesV1 {
 #[test]
 fn declared_order_selects_and_restores_one_complete_material() {
     // Both alternatives pass on white. The designer prefers the higher alpha.
-    let owner = compile_assignment(material_program(literal(&[1.0, 0.9])), 300).unwrap();
+    let owner = compile_assignment(material_program(literal(&[1.0, 0.9])), 300)
+        .expect("compile the declared alternatives");
     assert!(owner.material_ports().is_empty());
-    let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
+    let mut session = owner
+        .instantiate(ObservationStreamId::new(8))
+        .expect("start the material session");
     for (i, (bg, expected)) in [(255, 1.0), (0, 0.0), (255, 1.0)].into_iter().enumerate() {
         session
             .prepare_update(update(i as u64 + 1, bg))
-            .unwrap()
+            .expect("observe the backdrop")
             .commit();
         let current = session.state().current_verified();
         if bg == 0 {
             assert!(current.is_none());
         } else {
-            let value = current.unwrap().computed_for_test();
+            let value = current
+                .expect("white admits a verified paint")
+                .computed_for_test();
             assert_eq!(
                 value.arena.storage.outputs[0].paint.opacity().value(),
                 expected
@@ -63,11 +70,11 @@ fn equivalent_finite_material_orders_have_one_identity() {
         through: 126,
     };
     let reference = compile_assignment(material_program(steps), 300)
-        .unwrap()
+        .expect("compile the stepped byte domain")
         .content_identity();
     let explicit = |values: &[f64]| {
         compile_assignment(material_program(literal(values)), 300)
-            .unwrap()
+            .expect("compile the literal opacity domain")
             .content_identity()
     };
     assert_eq!(reference, explicit(&[127.0 / 255.0, 126.0 / 255.0]));
@@ -88,13 +95,18 @@ fn two_opacity_multipliers_can_both_change_for_one_rgb() {
         opacity: OpacityInputId::new(20),
     });
     p.occurrences[0].subject = PaintId::new(21);
-    let owner = compile_assignment(p, 300).unwrap();
-    let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
-    session.prepare_update(update(1, 255)).unwrap().commit();
+    let owner = compile_assignment(p, 300).expect("compile the two multiplier graph");
+    let mut session = owner
+        .instantiate(ObservationStreamId::new(8))
+        .expect("start the two multiplier session");
+    session
+        .prepare_update(update(1, 255))
+        .expect("observe the white backdrop")
+        .commit();
     let current = session
         .state()
         .current_verified()
-        .unwrap()
+        .expect("the composed multipliers admit a paint")
         .computed_for_test();
     assert_eq!(
         current.arena.storage.outputs[0].paint.opacity().value(),
@@ -111,13 +123,18 @@ fn fixed_rgb_materials_are_still_adjustable_and_budgeted() {
         ColorSignal::from_srgb8(Srgb8::new([0; 3])),
     ));
     p.targets[0] = Target::fixed(TargetId::new(10), SourceId::new(20));
-    let owner = compile_assignment(p, 300).unwrap();
-    let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
-    session.prepare_update(update(1, 255)).unwrap().commit();
+    let owner = compile_assignment(p, 300).expect("compile the fixed RGB graph");
+    let mut session = owner
+        .instantiate(ObservationStreamId::new(8))
+        .expect("start the fixed paint session");
+    session
+        .prepare_update(update(1, 255))
+        .expect("observe the white backdrop")
+        .commit();
     let current = session
         .state()
         .current_verified()
-        .unwrap()
+        .expect("the adjustable opacity admits a paint")
         .computed_for_test();
     assert!(current.values.is_empty());
     assert_eq!(
@@ -162,8 +179,10 @@ fn one_material_port_connects_independent_rgb_conditions() {
         ));
     p.outputs
         .push(OutputBinding::new(OutputSlotId::new(27), PaintId::new(24)));
-    let owner = compile_assignment(p, 300).unwrap();
-    let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
+    let owner = compile_assignment(p, 300).expect("compile the shared port");
+    let mut session = owner
+        .instantiate(ObservationStreamId::new(8))
+        .expect("start the shared port session");
     for (i, (card, expected)) in [(255, 0.7), (128, 1.0), (255, 0.7), (128, 1.0)]
         .into_iter()
         .enumerate()
@@ -178,11 +197,14 @@ fn one_material_port_connects_independent_rgb_conditions() {
                 port,
                 ColorSignal::from_srgb8(Srgb8::new([card; 3])),
             ));
-        session.prepare_update(obs).unwrap().commit();
+        session
+            .prepare_update(obs)
+            .expect("observe both surfaces")
+            .commit();
         let current = session
             .state()
             .current_verified()
-            .unwrap()
+            .expect("both constraints admit the shared alpha")
             .computed_for_test();
         assert_eq!(current.components.len(), 1);
         for output in &current.arena.storage.outputs {
@@ -247,12 +269,15 @@ fn two_paints(flipped: bool) -> Program<Wcag22Srgb8V1> {
 #[test]
 fn unique_mixed_opacities_survive_relabeling_and_history() {
     for flipped in [false, true] {
-        let owner = compile_assignment(two_paints(flipped), 4).unwrap();
-        let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
+        let owner =
+            compile_assignment(two_paints(flipped), 4).expect("compile the two material choices");
+        let mut session = owner
+            .instantiate(ObservationStreamId::new(8))
+            .expect("start the mixed material session");
         for (i, bg) in [255, 0, 255].into_iter().enumerate() {
             session
                 .prepare_update(update(i as u64 + 1, bg))
-                .unwrap()
+                .expect("observe the next backdrop")
                 .commit();
             if bg == 0 {
                 assert!(matches!(
@@ -263,7 +288,7 @@ fn unique_mixed_opacities_survive_relabeling_and_history() {
                 let current = session
                     .state()
                     .current_verified()
-                    .unwrap()
+                    .expect("white admits the mixed tuple")
                     .computed_for_test();
                 assert_eq!(
                     current.arena.storage.outputs[0].paint.opacity().value(),
@@ -277,9 +302,15 @@ fn unique_mixed_opacities_survive_relabeling_and_history() {
                 assert!(current.search.visited <= 4);
             }
         }
-        let limited = compile_assignment(two_paints(flipped), 1).unwrap();
-        let mut session = limited.instantiate(ObservationStreamId::new(8)).unwrap();
-        session.prepare_update(update(1, 255)).unwrap().commit();
+        let limited =
+            compile_assignment(two_paints(flipped), 1).expect("compile the one-visit budget");
+        let mut session = limited
+            .instantiate(ObservationStreamId::new(8))
+            .expect("start the limited session");
+        session
+            .prepare_update(update(1, 255))
+            .expect("assess the limited search")
+            .commit();
         assert!(matches!(
             session.state(),
             crate::session::SessionState::Incomplete { .. }
@@ -293,8 +324,9 @@ fn separated_paints(flipped: bool) -> Program<Wcag22Srgb8V1> {
     p.surfaces.retain(|s| matches!(s, Surface::Input { .. }));
     p.constraints.hard = vec![ConstraintInvocation::pair_separation(
         ConstraintId::new(6),
-        DirectedRelationV1::try_new(OccurrenceId::new(5), vec![OccurrenceId::new(43)]).unwrap(),
-        VisibleSeparationBoundsV1::new(0.05, 2.0).unwrap(),
+        DirectedRelationV1::try_new(OccurrenceId::new(5), vec![OccurrenceId::new(43)])
+            .expect("two distinct occurrence IDs"),
+        VisibleSeparationBoundsV1::new(0.05, 2.0).expect("ordered separation bounds"),
     )];
     p
 }
@@ -333,9 +365,14 @@ fn two_indistinguishable_paints_report_an_ambiguous_preference_after_exhaustion(
             }
             _ => {}
         }
-        let owner = compile_assignment(p, 4).unwrap();
-        let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
-        session.prepare_update(update(1, 255)).unwrap().commit();
+        let owner = compile_assignment(p, 4).expect("compile the selected output projection");
+        let mut session = owner
+            .instantiate(ObservationStreamId::new(8))
+            .expect("start the projected session");
+        session
+            .prepare_update(update(1, 255))
+            .expect("observe the white backdrop")
+            .commit();
         let crate::session::SessionState::Incomplete { cause, .. } = session.state() else {
             panic!("ambiguous material");
         };
@@ -395,9 +432,14 @@ fn a_proved_impossible_component_decides_the_scene_after_an_ambiguity_or_work_li
                     OccurrenceId::new(93),
                     Wcag22CriterionV1::Sc143TextDefault,
                 ));
-            let owner = compile_assignment(p, 4).unwrap();
-            let mut session = owner.instantiate(ObservationStreamId::new(8)).unwrap();
-            session.prepare_update(update(1, 255)).unwrap().commit();
+            let owner = compile_assignment(p, 4).expect("compile the two independent components");
+            let mut session = owner
+                .instantiate(ObservationStreamId::new(8))
+                .expect("start the component session");
+            session
+                .prepare_update(update(1, 255))
+                .expect("observe both components")
+                .commit();
             let crate::session::SessionState::Failed {
                 cause: ProgramViolationOutcomeV1::Computed(cause),
                 ..
@@ -419,7 +461,7 @@ fn a_proved_impossible_component_decides_the_scene_after_an_ambiguity_or_work_li
             assert!(
                 diagnostics
                     .witness()
-                    .unwrap()
+                    .expect("the impossible component reports a witness")
                     .violations()
                     .iter()
                     .any(|v| matches!(

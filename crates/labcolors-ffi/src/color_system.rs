@@ -842,7 +842,7 @@ impl ColorProgram {
         let ready = proposed.snapshot().state() == core::ProgramSnapshotStateV1::Ready;
         let (out, accepted) = complete(proposed, missing)?;
         if accepted {
-            if ready && let Some(next) = replacement {
+            if let Some(next) = replacement.filter(|_| ready) {
                 *current = next;
             }
             *accepted_revision = revision;

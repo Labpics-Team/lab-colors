@@ -257,7 +257,6 @@ pub(crate) struct ObservationUpdateInput {
 /// The trait is crate-private. Callers provide one
 /// value per compiled schema ordinal; no port IDs, transport words, or
 /// intermediate keyed binding collections enter Core admission.
-
 pub(crate) trait SchemaOrderedScenarioSourceV1 {
     fn materials(&self) -> Option<&ObservedOpacitiesV1> {
         None

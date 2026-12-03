@@ -96,11 +96,15 @@ mod tests {
         bytes.extend(payload);
         let mut reader = WireReader::new(&bytes);
         reader.enter(WireSectionV1::JointSelection);
-        Ok(read(&mut reader, observed)?.pop().unwrap().1.unwrap())
+        read(&mut reader, observed)?
+            .pop()
+            .and_then(|(_, alternatives)| alternatives)
+            .ok_or_else(|| reader.declaration_error(0))
     }
 
     #[test]
-    fn placed_equality_uses_the_emitter_of_the_chosen_material_at_the_same_coordinate() {
+    fn placed_equality_uses_the_emitter_of_the_chosen_material_at_the_same_coordinate()
+    -> Result<(), crate::program_wire::ProgramRuntimeErrorV1> {
         use crate::program_wire::{
             ProgramPixelGridV1, ProgramPixelInputV1, ProgramSnapshotStateV1, compile_color_program,
         };
@@ -136,22 +140,18 @@ mod tests {
         push_f64_bits(&mut selection, 0.0);
         let bytes = builder
             .finish_with_selection(PROGRAM_WIRE_VERSION_V3, 1, &selection)
-            .unwrap();
-        let mut session = compile_color_program(&bytes)
-            .unwrap()
-            .instantiate(1)
-            .unwrap();
-        let grid = Arc::new(ProgramPixelGridV1::new(0, 0, 2, 1).unwrap());
-        let first = grid.points(&[0, 0]).unwrap();
+            .expect("encode the two overlapping occurrences");
+        let mut session = compile_color_program(&bytes)?.instantiate(1)?;
+        let grid = Arc::new(ProgramPixelGridV1::new(0, 0, 2, 1)?);
+        let first = grid.points(&[0, 0])?;
         let axis = first.correspondence();
-        let parent = first.on_axis(&axis).unwrap();
-        let coincident = grid.points(&[0, 0]).unwrap().on_axis(&axis).unwrap();
-        let separate = grid.points(&[1, 0]).unwrap().on_axis(&axis).unwrap();
+        let parent = first.on_axis(&axis)?;
+        let coincident = grid.points(&[0, 0])?.on_axis(&axis)?;
+        let separate = grid.points(&[1, 0])?.on_axis(&axis)?;
         let inputs = [ProgramPixelInputV1::solid(gray)];
         for (revision, child) in [(1, &coincident), (2, &separate), (3, &coincident)] {
             let frame = session
-                .prepare_placed_pixels(revision, &grid, &inputs, &[(10, &parent), (12, child)])
-                .unwrap()
+                .prepare_placed_pixels(revision, &grid, &inputs, &[(10, &parent), (12, child)])?
                 .commit();
             if revision == 2 {
                 assert_eq!(frame.state(), ProgramSnapshotStateV1::Unsatisfied);
@@ -160,6 +160,7 @@ mod tests {
                 assert_eq!(frame.outputs()[0].opacity(), 0.0);
             }
         }
+        Ok(())
     }
 
     #[test]
@@ -182,7 +183,8 @@ mod tests {
     }
 
     #[test]
-    fn literal_materials_preserve_values_and_reject_empty_or_repeated_preferences() {
+    fn literal_materials_preserve_values_and_reject_empty_or_repeated_preferences()
+    -> Result<(), ProgramWireErrorV1> {
         let values = |values: &[f64]| {
             let mut bytes = Vec::from((values.len() as u32).to_le_bytes());
             for alpha in values {
@@ -193,9 +195,12 @@ mod tests {
         for invalid in [&[][..], &[0.0, -0.0], &[1.1], &[f64::NAN]] {
             assert!(values(invalid).is_err());
         }
-        assert!(values(&[0.25]).unwrap().admit(0.25).is_none());
-        let admitted = values(&[0.5001, 0.5]).unwrap().admit(0.2).unwrap();
+        assert!(values(&[0.25])?.admit(0.25).is_none());
+        let admitted = values(&[0.5001, 0.5])?
+            .admit(0.2)
+            .expect("two distinct alternatives to 0.2");
         assert_eq!(admitted.at(0).value(), 0.5001);
         assert_eq!(admitted.at(1).value(), 0.5);
+        Ok(())
     }
 }

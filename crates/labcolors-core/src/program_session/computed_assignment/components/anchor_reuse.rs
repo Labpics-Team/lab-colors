@@ -142,7 +142,7 @@ mod anchor_update_tests {
     use crate::program_wire::*;
     use crate::wcag22::Wcag22CriterionV1;
 
-    fn definition(n: usize, first: Srgb8) -> EncodedColorGraph {
+    fn definition(n: usize, first: Srgb8) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
         let white = Srgb8::new([255; 3]);
         let mut graph = AuthoredColorGraph::default();
         let mut options = AuthoredColorOptions::default();
@@ -175,42 +175,42 @@ mod anchor_update_tests {
                 tone: None,
             });
         }
-        graph.encode_with_options(&outputs, true, &options).unwrap()
+        graph.encode_with_options(&outputs, true, &options)
     }
 
     #[test]
-    fn changing_one_independent_anchor_only_searches_its_component() {
+    fn changing_one_independent_anchor_only_searches_its_component()
+    -> Result<(), ProgramRuntimeErrorV1> {
         for n in [2, 16, 64] {
             let next = Srgb8::new([89, 91, 111]);
-            let original = definition(n, Srgb8::new([56, 91, 111]));
+            let original = definition(n, Srgb8::new([56, 91, 111]))?;
             let changed = original
                 .anchor_targets
                 .iter()
                 .find(|(role, _)| *role == 0)
-                .unwrap()
+                .expect("role zero has an exported target")
                 .1;
             let create = |graph: EncodedColorGraph| {
-                compile_color_program_owned(graph.composition.bytes)
-                    .unwrap()
-                    .instantiate(1)
-                    .unwrap()
+                compile_color_program_owned(graph.composition.bytes)?.instantiate(1)
             };
             let white = vec![255; n * 3];
             let observe = |session: &mut ProgramSessionV1| {
-                session
-                    .update_observed_view(
-                        1,
-                        ProgramObservationV1::from_rgb8(&[1], &white, n).unwrap(),
-                    )
-                    .unwrap()
+                let backgrounds = ProgramObservationV1::from_rgb8(&[1], &white, n)
+                    .expect("one white RGB triplet for every input");
+                session.update_observed_view(1, backgrounds)
             };
-            let fresh = observe(&mut create(definition(n, next)));
-            let mut session = create(original);
-            assert_eq!(observe(&mut session).state(), ProgramSnapshotStateV1::Ready);
+            let fresh = observe(&mut create(definition(n, next)?)?)?;
+            let mut session = create(original)?;
+            assert_eq!(
+                observe(&mut session)?.state(),
+                ProgramSnapshotStateV1::Ready
+            );
             COMPONENT_SEARCHES.set(0);
             COMPONENT_HITS.set(0);
-            let mut changed_session = session.with_anchors(&[(changed, next)]).unwrap().unwrap();
-            let actual = observe(&mut changed_session);
+            let mut changed_session = session
+                .with_anchors(&[(changed, next)])?
+                .expect("role zero changed");
+            let actual = observe(&mut changed_session)?;
             assert_eq!(actual.outputs(), fresh.outputs());
             assert_eq!(actual.assessment_report(), fresh.assessment_report());
             assert_eq!(actual.optimality(), fresh.optimality());
@@ -220,5 +220,6 @@ mod anchor_update_tests {
                 "{n} independent components"
             );
         }
+        Ok(())
     }
 }

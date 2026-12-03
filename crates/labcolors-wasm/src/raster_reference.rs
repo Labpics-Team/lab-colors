@@ -80,11 +80,11 @@ impl RasterChoice {
             .map(|(port, value)| [f64::from(port), value])
             .collect();
         if let Some(observed) = observed {
-            let (pairs, tail) = observed.as_chunks::<2>();
-            if !tail.is_empty() {
+            let pairs = observed.chunks_exact(2);
+            if !pairs.remainder().is_empty() {
                 return Vec::new();
             }
-            ports.extend_from_slice(pairs);
+            ports.extend(pairs.map(|pair| [pair[0], pair[1]]));
             ports.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
         }
         ports.into_flattened()

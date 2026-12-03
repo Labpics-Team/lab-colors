@@ -9,7 +9,8 @@ fn permute(values: &mut [usize]) -> bool {
         values.reverse();
         return false;
     };
-    let next = values.iter().rposition(|&r| values[pivot] < r).unwrap();
+    // The suffix is descending and its first rank is larger than the pivot.
+    let next = pivot + values[pivot + 1..].partition_point(|&rank| rank > values[pivot]);
     values.swap(pivot, next);
     values[pivot + 1..].reverse();
     true
@@ -142,7 +143,7 @@ impl Product<'_> {
         let mut start = 0;
         let mut cut = 0;
         for &end in self.ends {
-            let max = chosen[start..end].iter().copied().max().unwrap();
+            let max = chosen[start..end].iter().copied().max()?;
             if self.ranks[start] < max {
                 return None;
             }
@@ -350,7 +351,7 @@ mod tests {
                             ))
                         },
                     )
-                    .unwrap();
+                    .expect("evaluate this finite feasible set");
                     assert!(result.evidence.visited <= budget);
                     if let Some(ranks) = winner.as_deref() {
                         assert!(feasible.iter().any(|r| r == ranks));
@@ -402,8 +403,8 @@ mod tests {
                 &mut result,
                 |ranks, _| Ok::<_, ProgramSessionEvaluationError<()>>(point(ranks == feasible)),
             )
-            .unwrap()
-            .unwrap();
+            .expect("evaluate the first alternatives")
+            .expect("one of the first alternatives is feasible");
             assert_eq!(&*ranks, feasible);
             assert!(result.evidence.visited <= 3);
         }
@@ -433,15 +434,15 @@ mod tests {
                 ProgramResolutionGoalV1::Quality,
                 &mut result,
                 |ranks, _| {
-                    let current: [usize; 3] = ranks.try_into().unwrap();
+                    let current: [usize; 3] = ranks.try_into().expect("one rank per declared port");
                     assert!(seen.insert(current));
-                    let next = *current.iter().max().unwrap();
+                    let next = *current.iter().max().expect("three declared ranks");
                     assert!(radius <= next);
                     radius = next;
                     Ok::<_, ProgramSessionEvaluationError<()>>(point(false))
                 },
             )
-            .unwrap();
+            .expect("visit the complete rank product");
             assert!(winner.is_none());
             let oracle = (0..5)
                 .flat_map(|a| (0..3).flat_map(move |b| (0..3).map(move |c| [a, b, c])))
@@ -475,7 +476,7 @@ mod tests {
             &mut result,
             |_, _| Ok::<_, ProgramSessionEvaluationError<()>>(point(false)),
         )
-        .unwrap();
+        .expect("evaluate the linear initial proposals");
         assert!(winner.is_none());
         assert_eq!(result.evidence.visited, 43);
         assert_eq!(result.evidence.completion, CompletionV1::BudgetExhausted);

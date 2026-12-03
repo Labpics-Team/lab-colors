@@ -639,7 +639,7 @@ mod tests {
         }
         draft.push_output(program::OutputSlotIdV1::new(12), material);
         draft.set_assignment(Vec::new());
-        super::super::compile_draft(Ok(draft))
+        super::super::compile_draft(draft)
             .map_err(|error| format!("compile: {error:?}"))?
             .instantiate(1)
             .map_err(|error| format!("instantiate: {error:?}"))

@@ -335,10 +335,10 @@ fn decode_body(
         match reader.read_u8()? {
             1 => {
                 let source = reader.read_u32()?;
-                if let Some(layout) = anchors.as_deref_mut()
-                    && let Some(&offset) = layout.sources.get(&source)
-                {
-                    layout.targets.insert(id, offset);
+                if let Some(layout) = anchors.as_deref_mut() {
+                    if let Some(&offset) = layout.sources.get(&source) {
+                        layout.targets.insert(id, offset);
+                    }
                 }
                 draft.push_fixed_target(TargetIdV1::new(id), SourceIdV1::new(source));
             }
