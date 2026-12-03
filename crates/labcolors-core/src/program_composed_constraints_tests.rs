@@ -1,12 +1,6 @@
-//! Исполняемый exit-гейт V5: слои V5a–V5d составляются в одной Program.
-//!
-//! Гейт строит один составной Program через production-путь SelectionRelease
-//! (без тестового шва) и требует, чтобы каждый слой оставил своё точное
-//! свидетельство: доверенный family artifact (V5a), расщепление semantic
-//! release и artifact receipt (V5b), визуальные/intrinsic отношения и
-//! единственный авторский порядок над hard-допустимым множеством (V5c),
-//! категориальные и distinction-адаптеры с положительными сертификатами (V5d).
-//! Пропуск любой оси — release, context, scenario или identity — валит гейт.
+//! Совместное действие ограничений Program через публичный SelectionRelease.
+//! Проверки связывают выбор допустимого состояния, сертификаты отношений и
+//! идентичность результата с семантикой выпуска и заданным окружением.
 
 use crate::family::FamilyDefinitionDigestV2;
 use crate::family_artifact::{
@@ -303,7 +297,7 @@ fn run_gate(family: GateFamilyV1, axis: GateAxisV1) -> GateRunV1 {
 }
 
 #[test]
-fn v5_exit_gate_composes_every_layer_in_one_verified_program() {
+fn composed_constraints_filter_candidates_before_applying_authored_order() {
     let run = run_gate(gate_family(None), GateAxisV1::Complete);
     // V5c: жёсткие законы пересекают допустимое множество, затем единственный
     // авторский порядок выбирает состояние. Первое по порядку состояние
@@ -350,7 +344,7 @@ fn v5_exit_gate_composes_every_layer_in_one_verified_program() {
 }
 
 #[test]
-fn v5_exit_gate_fails_when_any_axis_is_omitted() {
+fn omitting_a_constraint_changes_identity_and_removes_its_evidence() {
     // Анти-вакуум гейта: состав без любой оси либо теряет обязательную клетку,
     // либо меняет адрес содержимого. Гейт не может пройти «случайно».
     let complete_identity = gate_draft(&gate_family(None), GateAxisV1::Complete)
@@ -439,7 +433,7 @@ fn v5_exit_gate_fails_when_any_axis_is_omitted() {
 }
 
 #[test]
-fn v5_exit_gate_binds_semantics_to_the_release_not_the_transport_bytes() {
+fn selection_release_identity_is_independent_of_family_artifact_encoding() {
     // V5a/V5b: два lossless-кодека одного семантического release обязаны дать
     // одинаковый вердикт гейта и одинаковый content identity, при этом их
     // artifact receipts различаются — семантика отделена от транспорта.
