@@ -332,6 +332,32 @@ fn separated_paints(flipped: bool) -> Program<Wcag22Srgb8V1> {
 }
 
 #[test]
+fn projected_origin_and_coincident_sample_have_distinct_identity_edges() {
+    let mut graph = separated_paints(false);
+    let roles = |graph: &_| {
+        crate::program_session::program_identity_graph_schema_for_test(graph)
+            .expect("admitted two-paint graph")
+            .1
+    };
+    let ordinary = roles(&graph);
+    graph
+        .projected_origins
+        .push((OccurrenceId::new(43), OccurrenceId::new(5)));
+    let projected = roles(&graph);
+    graph.placed_coincidences.push((ConstraintId::new(6), 0));
+    let coincident = roles(&graph);
+    let additions = |previous: &[u8], current: &[u8]| {
+        current
+            .iter()
+            .copied()
+            .filter(|tag| !previous.contains(tag))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(additions(&ordinary, &projected), [42]);
+    assert_eq!(additions(&projected, &coincident), [43]);
+}
+
+#[test]
 fn two_indistinguishable_paints_report_an_ambiguous_preference_after_exhaustion() {
     for (flipped, projection) in [false, true]
         .into_iter()

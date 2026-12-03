@@ -259,20 +259,9 @@ mod vertex_tag {
     pub(super) const TONAL_HIERARCHY_ENDPOINT: u8 = 32;
 }
 
-macro_rules! declare_edge_roles_v1 {
-    ($($name:ident = $value:literal),+ $(,)?) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-        #[repr(u8)]
-        enum EdgeRoleV1 {
-            $($name = $value),+
-        }
-
-        #[cfg(test)]
-        const EDGE_ROLES_V1: &[EdgeRoleV1] = &[$(EdgeRoleV1::$name),+];
-    };
-}
-
-declare_edge_roles_v1! {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+enum EdgeRoleV1 {
     ProgramMember = 1,
     TargetSource = 2,
     TargetCandidate = 3,
@@ -1730,11 +1719,6 @@ where
     ordering::sort(&mut edge_roles);
     edge_roles.dedup();
     Ok((vertex_tags, edge_roles))
-}
-
-#[cfg(test)]
-pub(crate) const fn edge_role_count_for_test() -> usize {
-    EDGE_ROLES_V1.len()
 }
 
 #[cfg(test)]

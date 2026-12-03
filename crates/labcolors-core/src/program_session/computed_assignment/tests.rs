@@ -1332,7 +1332,10 @@ fn full_rgb_product_budget_limits_search_instead_of_admission() {
             panic!("бюджета недостаточно для полного доказательства");
         };
         assert_eq!(cause.search.completion, CompletionV1::BudgetExhausted);
-        assert_eq!(cause.search.visited, budget);
+        // The three independent RGB targets each use their finite local budget.
+        // Every visit belongs to the single diagnostics report for the scene.
+        assert_eq!(cause.diagnostics().search_budget(), 3 * budget);
+        assert_eq!(cause.search.visited, cause.diagnostics().search_budget());
         assert!(session.state().current_verified().is_none());
     }
 }

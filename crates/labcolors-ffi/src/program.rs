@@ -343,6 +343,37 @@ fn instantiate_runtime(
 
 #[uniffi::export]
 impl ProgramRuntime {
+    /// Fork the complete authored document when a target's RGB actually changes.
+    pub fn with_anchors(
+        &self,
+        targets: Vec<u32>,
+        colors: Vec<u8>,
+    ) -> Result<Option<Arc<ProgramRuntime>>, LabColorsError> {
+        let operation = "withAnchors";
+        let next = enter(&self.inner, operation, "program_busy")?
+            .with_anchor_bytes(&targets, &colors)
+            .map_err(|error| runtime_error(error, operation))?;
+        Ok(next.map(|session| {
+            Arc::new(Self {
+                inner: Mutex::new(session),
+            })
+        }))
+    }
+
+    /// Capture the renderer's pixels together with this graph's selectable material domains.
+    pub fn capture_raster(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<Option<Arc<crate::RasterReference>>, LabColorsError> {
+        let domains =
+            enter(&self.inner, "captureRasterReference", "program_busy")?.raster_opacities();
+        Ok(crate::RasterReference::capture(
+            width, height, rgba, domains,
+        ))
+    }
+
     /// Prepare a model result using the same atomic acceptance protocol as points.
     pub fn update_declared_field_with(
         &self,

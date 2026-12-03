@@ -1115,10 +1115,7 @@ fn complete_program_schema_v9_digest_is_cross_platform_golden() {
     let schema = crate::program_session::program_identity_graph_schema_for_test(&declaration)
         .expect("complete legacy fixture has a valid identity graph");
     assert_eq!(schema.0, (1_u8..=29).collect::<Vec<_>>());
-    let edge_role_count = crate::program_session::program_identity_edge_role_count_for_test();
-    // Contextual targets and ordered relation members extend tags without changing legacy V9 bytes.
-    assert_eq!(edge_role_count, 41);
-    assert_eq!(schema.1.len(), 37);
+    // Later projection and correlation edges do not alter the published V9 fixture.
     assert_eq!(schema.1, (1_u8..=37).collect::<Vec<_>>());
 
     let identity_for_release = |release| {

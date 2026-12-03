@@ -1459,19 +1459,8 @@ impl ProgramRuntime {
         colors: &[u8],
     ) -> Result<Option<ProgramRuntime>, JsValue> {
         let op = ProgramOperation::CompileProgramWire;
-        if targets.len().checked_mul(3) != Some(colors.len()) {
-            return Err(to_program_js_error(
-                core_wire::ProgramRuntimeErrorV1::Update,
-                op,
-            ));
-        }
-        let changes = targets
-            .iter()
-            .zip(colors.chunks_exact(3))
-            .map(|(&target, rgb)| (target, labcolors_core::Srgb8::new([rgb[0], rgb[1], rgb[2]])))
-            .collect::<Vec<_>>();
         self.inner
-            .with_anchors(&changes)
+            .with_anchor_bytes(targets, colors)
             .map(|next| next.map(|inner| Self { inner }))
             .map_err(|error| to_program_js_error(error, op))
     }

@@ -2223,6 +2223,28 @@ impl SchemaOrderedScenarioSourceV1 for MaterialScenario<'_> {
 }
 
 impl ProgramSessionV1 {
+    /// Accept one RGB triplet per authored target from a packed SDK call.
+    pub fn with_anchor_bytes(
+        &self,
+        targets: &[u32],
+        colors: &[u8],
+    ) -> Result<Option<ProgramSessionV1>, ProgramRuntimeErrorV1> {
+        if targets.len().checked_mul(3) != Some(colors.len()) {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        let mut changes = Vec::new();
+        changes
+            .try_reserve_exact(targets.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        changes.extend(
+            targets
+                .iter()
+                .zip(colors.chunks_exact(3))
+                .map(|(&target, rgb)| (target, crate::Srgb8::new([rgb[0], rgb[1], rgb[2]]))),
+        );
+        self.with_anchors(&changes)
+    }
+
     /// Creates an independent program with the same graph and material coordinate. Anchors
     /// are addressed by authored target ID, including fixed targets sharing a source.
     /// Reference appearances and derived requirements belong to the new definition.

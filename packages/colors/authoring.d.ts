@@ -311,7 +311,7 @@ export interface ColorCompileOptions {
   readonly materialField?: ColorMaterialField;
 }
 
-/** Без encoding байтовое поле разворачивается в совместимую декларацию V3. */
+/** Без encoding поле разворачивается в V3. Загрузчику нужна поддержка остальных возможностей исходного графа. */
 export type ColorEncodeOptions = (ColorCompileOptions & {readonly encoding?: undefined}) |
   {readonly encoding: "compact"; readonly materialField: ColorMaterialField};
 

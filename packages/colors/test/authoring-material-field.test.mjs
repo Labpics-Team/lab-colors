@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import init, { colors, compileProgramWire, isProgramError } from "../index.js";
+import {compileColorProgram} from "../pkg/labcolors.js";
 
 await init({module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url))});
 const field = {kind: "unorm8", coordinate: "load", opacities: {outgoing: "complement", incoming: "direct"}};
@@ -174,6 +175,8 @@ test("runtime rows fit a graph whose portable occurrences exceed the V3 section 
   assert.throws(() => c.encode(entries, options), {code: "PROGRAM_WIRE_TOO_MANY_ENTRIES"});
   const document = c.encode(entries, {...options, encoding: "compact"});
   assert.equal(document.outputs.length, 17);
+  assert.throws(() => compileColorProgram(c.encode(entries).bytes, 1, Uint32Array.of(13, 1)),
+    error => isProgramError(error) && error.code === "program_unsupported_material_field");
   assert.equal(document.materialConstraintBytes, undefined);
   assert.equal(document.opacities, undefined);
   assert.deepEqual(document.bytes.slice(0, 4), Uint8Array.of(76, 67, 77, 70));
