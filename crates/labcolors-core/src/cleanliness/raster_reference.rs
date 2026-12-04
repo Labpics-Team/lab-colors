@@ -54,6 +54,24 @@ impl OpaqueRasterReference {
             .all(|pixel| pixel[3] == 255)
             .then_some(false)
     }
+
+    /// Compare an ordinary readback to this retained field. A partial readback
+    /// leaves the reference available for fully rendered alternatives.
+    #[must_use]
+    pub fn start_selection(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        has_paints: bool,
+        opacities: RasterOpacityDomains,
+    ) -> RasterSelection {
+        RasterSelection::against_reference(
+            self.same_field(width, height, rgba),
+            has_paints,
+            opacities,
+        )
+    }
 }
 
 /// Inverts source-over on this specific opaque backdrop at this opacity in encoded sRGB8.
@@ -211,7 +229,7 @@ const MAX_RASTER_OPACITY_TRIALS: usize = 32;
 #[derive(Debug)]
 pub struct RasterSelection {
     action: RasterAction,
-    ordinary_differs: bool,
+    ordinary: Option<bool>,
     failure: RasterTrial,
     opacities: RasterOpacityDomains,
     tuple: usize,
@@ -232,21 +250,33 @@ impl RasterSelection {
         has_paints: bool,
         opacities: RasterOpacityDomains,
     ) -> Self {
-        let tuple_count = if ordinary == Some(false) {
-            opacities.tuple_count()
-        } else {
+        // Without a retained reference, a missing comparison cannot start a trial.
+        if ordinary.is_none() {
+            return Self::against_reference(None, false, RasterOpacityDomains::default());
+        }
+        Self::against_reference(ordinary, has_paints, opacities)
+    }
+
+    fn against_reference(
+        ordinary: Option<bool>,
+        has_paints: bool,
+        opacities: RasterOpacityDomains,
+    ) -> Self {
+        let tuple_count = if ordinary == Some(true) {
             0
+        } else {
+            opacities.tuple_count()
         };
         let action = match ordinary {
             Some(true) => RasterAction::Preserved,
+            _ if has_paints => RasterAction::TryInverse,
+            _ if tuple_count > 0 => RasterAction::TryOpacity,
             None => RasterAction::IncomparableBitmap,
-            Some(false) if has_paints => RasterAction::TryInverse,
-            Some(false) if tuple_count > 0 => RasterAction::TryOpacity,
             Some(false) => RasterAction::NoReferencePaints,
         };
         Self {
             action,
-            ordinary_differs: ordinary == Some(false),
+            ordinary,
             failure: RasterTrial::NotReady,
             opacities,
             tuple: 0,
@@ -292,7 +322,7 @@ impl RasterSelection {
                 RasterFieldRelation::Unavailable
             }
             RasterAction::Preserved | RasterAction::Restored => RasterFieldRelation::NotDirtier,
-            _ if self.ordinary_differs => RasterFieldRelation::Incomparable,
+            _ if self.ordinary == Some(false) => RasterFieldRelation::Incomparable,
             _ => RasterFieldRelation::Unavailable,
         }
     }
@@ -325,6 +355,7 @@ impl RasterSelection {
                 self.failure = self.failure.combine(RasterTrial::ProposalLimit);
             }
             self.action = match self.failure {
+                _ if self.ordinary.is_none() => RasterAction::IncomparableBitmap,
                 RasterTrial::DifferentField => RasterAction::DifferentBitmap,
                 RasterTrial::Incomparable => RasterAction::IncomparableBitmap,
                 RasterTrial::SearchLimit => RasterAction::SearchLimit,
@@ -454,9 +485,7 @@ pub fn select_material_rasters<Frame: Eq, E>(
     };
     // A partial ordinary readback cannot certify that input. An independently
     // ready alternative may still restore the complete reference.
-    let mut selection =
-        RasterSelection::with_opacities(Some(ordinary == Some(true)), has_paints, opacities);
-    selection.ordinary_differs = ordinary == Some(false);
+    let mut selection = RasterSelection::against_reference(ordinary, has_paints, opacities);
     let mut selected = 0;
     if ordinary != Some(true) {
         for prepared in proposals {
@@ -469,9 +498,6 @@ pub fn select_material_rasters<Frame: Eq, E>(
                 break;
             }
         }
-    }
-    if ordinary.is_none() && selection.action() != RasterAction::Restored {
-        selection.action = RasterAction::IncomparableBitmap;
     }
     Ok((selection, renders.swap_remove(selected).0))
 }

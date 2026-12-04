@@ -46,9 +46,15 @@ export async function compileColorSystem(entries, options) {
       }
       return instantiate();
     } });
-  function constrained(proposal, definition = lowering) {
-    const graph = lowerColorSystem(entries, definition, proposal);
-    return {graph, runtime: open(graph.wire, 1)};
+  function rasterSession() {
+    const anchors = acceptedAnchors(headless);
+    const definition = anchors ? {...lowering, anchors} : lowering;
+    const constrained = proposal => {
+      const graph = lowerColorSystem(entries, definition, proposal);
+      return {graph, runtime: open(graph.wire, 1)};
+    };
+    const current = anchors ? constrained() : {graph, runtime: source.createRuntime()};
+    return {...current, constrained};
   }
   const program = Object.freeze({
     inputs: graph.inputNames,
@@ -79,11 +85,11 @@ export async function compileColorSystem(entries, options) {
     captureRaster(draw) {
       ensureLive();
       if (graph.materialField) authoringError("raster.reference", "one bitmap cannot represent a material coordinate", "color_unsupported_context");
-      const ordinary = source.createRuntime();
+      const session = rasterSession();
       try {
-        return captureRasterReference(draw, options.reference, graph, ordinary, constrained);
+        return captureRasterReference(draw, options.reference, session.graph, session.runtime, session.constrained);
       } catch (error) {
-        ordinary.free();
+        session.runtime.free();
         throw error;
       }
     },
@@ -92,15 +98,11 @@ export async function compileColorSystem(entries, options) {
       if (!graph.materialField) authoringError("raster.material", "expected a material coordinate", "color_unsupported_context");
       if (busy) authoringError("raster.material", "program is already updating", "color_busy");
       busy = true;
-      let runtime;
+      let session;
       try {
-        const anchors = acceptedAnchors(headless);
-        const definition = anchors ? {...lowering, anchors} : lowering;
-        const current = anchors ? constrained(undefined, definition) : {graph, runtime: source.createRuntime()};
-        runtime = current.runtime;
-        return compareMaterialRaster(values, renderers, options.reference, current.graph, runtime,
-          proposal => constrained(proposal, definition));
-      } finally { runtime?.free(); busy = false; }
+        session = rasterSession();
+        return compareMaterialRaster(values, renderers, options.reference, session.graph, session.runtime, session.constrained);
+      } finally { session?.runtime.free(); busy = false; }
     },
     attach(element, values, options) {
       ensureLive();

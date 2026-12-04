@@ -138,8 +138,9 @@ impl RasterReference {
         rgba: Vec<u8>,
         has_paints: bool,
     ) -> Arc<RasterChoice> {
-        let same = self.bitmap.same_field(width, height, &rgba);
-        let selection = RasterSelection::with_opacities(same, has_paints, self.opacities.clone());
+        let selection =
+            self.bitmap
+                .start_selection(width, height, &rgba, has_paints, self.opacities.clone());
         Arc::new(RasterChoice {
             reference: self,
             selection: Mutex::new(selection),

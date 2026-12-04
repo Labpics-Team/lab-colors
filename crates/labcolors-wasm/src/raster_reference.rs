@@ -120,10 +120,16 @@ impl RasterReference {
         rgba: &[u8],
         has_paints: bool,
     ) -> RasterChoice {
-        let same = extent(width, height).and_then(|(w, h)| self.bitmap.same_field(w, h, rgba));
+        let selection = match extent(width, height) {
+            Some((w, h)) => {
+                self.bitmap
+                    .start_selection(w, h, rgba, has_paints, self.opacities.clone())
+            }
+            None => RasterSelection::start(None, has_paints),
+        };
         RasterChoice {
             reference: Rc::clone(&self.bitmap),
-            selection: RasterSelection::with_opacities(same, has_paints, self.opacities.clone()),
+            selection,
         }
     }
 }

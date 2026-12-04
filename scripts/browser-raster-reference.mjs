@@ -1,5 +1,39 @@
 /** Exercises the consumer's actual Canvas 2D compositor and the published authoring API. */
 export async function verifyRasterRestoration(api) {
+  async function verifyCapturedMaterial() {
+    const base = [132, 132, 132], surfaces = {base};
+    const c = api.colors({reference: surfaces});
+    const coat = c.fixed("coat", base).on(c.surface("base"), {opacity: c.opacity({preferred: 0.5, alternatives: [1]})});
+    const program = await c.compile({coat});
+    const ctx = new OffscreenCanvas(3, 1).getContext("2d", {willReadFrequently: true});
+    const draw = frame => {
+      ctx.fillStyle = `rgb(${frame.context.base.join(" ")})`;
+      ctx.fillRect(0, 0, 3, 1);
+      if (frame.context.base[0] !== base[0]) ctx.clearRect(1, 0, 1, 1);
+      ctx.fillStyle = frame.values.coat.css;
+      ctx.fillRect(0, 0, 3, 1);
+      return ctx.getImageData(0, 0, 3, 1);
+    };
+    let original, updated;
+    try {
+      original = program.captureRaster(draw);
+      const restored = original.resolve({base: [22, 52, 40]}, {sameViewingContext: true});
+      if (restored.fieldRelation !== "not-dirtier" || restored.relation !== "restored" ||
+          restored.frame.values.coat.opacity !== 1 ||
+          !restored.image.data.every((value, i) => value === (i % 4 === 3 ? 255 : 132))) {
+        throw Error("an allowed opaque coat must recover the whole captured backing");
+      }
+      program.resolve(surfaces, {anchors: {coat: "#ff0000"}});
+      updated = program.captureRaster(draw);
+      for (const [reference, expected] of [[original, "132,132,132"], [updated, "255,0,0"]]) {
+        const result = reference.resolve(surfaces, {sameViewingContext: true});
+        if (result.relation !== "preserved" || result.frame.values.coat.rgb.join() !== expected) {
+          throw Error("a captured raster must keep the accepted paints from its own capture");
+        }
+      }
+    } finally {updated?.dispose(); original?.dispose(); program.dispose();}
+  }
+  await verifyCapturedMaterial();
   async function verifyMaterialCoordinate() {
     const initial = [158, 172, 196], update = {base: [70, 66, 91]};
     const c = api.colors({reference: {base: initial}}), base = c.surface("base");
