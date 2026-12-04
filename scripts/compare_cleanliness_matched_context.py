@@ -51,7 +51,7 @@ def read_shape_singles(document):
     return rows
 
 
-def read_area_pairs(document):
+def read_area_pairs(document, groups=GROUPS):
     rows = {}
     group = None
     for page in document[80:82]:
@@ -59,7 +59,7 @@ def read_area_pairs(document):
             fields = line.split()
             if fields[-1:] == ["Observers"]:
                 group = fields[-2]
-            if group not in GROUPS or fields[:2] != ["Rectangle", "Pair"]:
+            if group not in groups or fields[:2] != ["Rectangle", "Pair"]:
                 continue
             a, b, ratio = fields[2:5]
             if (a, b) == ("G2060", "R1080"):
@@ -68,7 +68,7 @@ def read_area_pairs(document):
             if key in rows or len(fields) != 15:
                 raise ValueError(f"Unexpected area row: {line}")
             rows[key] = int(Decimal(fields[8])*10_000)
-    if len(rows) != 42:
+    if len(rows) != 21 * len(groups):
         raise ValueError("Incomplete area table")
     return rows
 
