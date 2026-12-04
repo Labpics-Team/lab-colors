@@ -102,7 +102,7 @@ def compare(assignments, panel, profiles, axis_width, lightness, details):
             possible[a, b].add((assignment[a], assignment[b]))
     if not count:
         raise ValueError("No assignment is consistent with all ten rows")
-    scores = {name: Counter() for name in ("corresponding", "disjoint", "lightness_on_corresponding")}
+    scores = {name: Counter() for name in ("corresponding", "disjoint", "lightness_all", "lightness_on_corresponding")}
     rows = []
     for (a, b), alternatives in possible.items():
         pairs = [(panel[i], panel[j]) for i, j in alternatives]
@@ -115,8 +115,8 @@ def compare(assignments, panel, profiles, axis_width, lightness, details):
         for rule, gaps, margin in (("corresponding", common, axis_width), ("disjoint", entire, 0)):
             by_rule[rule] = int(min(gaps) > margin) - int(max(gaps) < -margin)
         light_gap = sum(lightness[c] for c in a) - sum(lightness[c] for c in b)
-        by_rule["lightness_on_corresponding"] = (
-            (int(light_gap > 0) - int(light_gap < 0)) if by_rule["corresponding"] else 0)
+        by_rule["lightness_all"] = int(light_gap > 0) - int(light_gap < 0)
+        by_rule["lightness_on_corresponding"] = by_rule["lightness_all"] if by_rule["corresponding"] else 0
         deltas = [profiles[a][g] - profiles[b][g] for g in PROFILES]
         for rule, prediction in by_rule.items():
             oriented = [prediction * d for d in deltas]
