@@ -349,9 +349,9 @@ impl RasterTrial {
 }
 
 /// Result of preparing a proposal under the original graph's hard conditions.
-pub enum RasterPreparation {
-    /// Key for the ready renderer input. Equal keys denote one immutable set of inputs.
-    Ready(usize),
+pub enum RasterPreparation<Frame> {
+    /// The immutable input to draw and, if selected, to display.
+    Ready(Frame),
     /// The constrained program did not produce a ready assignment.
     NotReady,
     /// The program search stopped at its budget.
@@ -365,18 +365,18 @@ pub enum RasterPreparation {
 /// The ordinary field is checked to completion even after its first difference:
 /// missing coverage at a later byte makes that field unavailable.
 /// `draw` writes registered RGBA8/sRGB pixels and returns their extent.
-/// Its key is `None` for the author's field and `Some(0)` for the ordinary field.
-/// The selected index refers to the order of proposals supplied to `prepare`.
-pub fn select_material_rasters<E>(
+/// `None` requests the author's field. The return value is the actual input used
+/// by the renderer for the selected field. Equality of frames must cover every
+/// input to that renderer except the common material byte.
+pub fn select_material_rasters<Frame: Eq, E>(
     opacities: RasterOpacityDomains,
     has_paints: bool,
-    mut prepare: impl FnMut(&RasterSelection, usize) -> Result<RasterPreparation, E>,
-    mut draw: impl FnMut(Option<usize>, u8, &mut Vec<u8>) -> Result<Option<(u32, u32)>, E>,
-) -> Result<(RasterSelection, usize), E> {
+    ordinary_frame: Frame,
+    mut prepare: impl FnMut(&RasterSelection, usize) -> Result<RasterPreparation<Frame>, E>,
+    mut draw: impl FnMut(Option<&Frame>, u8, &mut Vec<u8>) -> Result<Option<(u32, u32)>, E>,
+) -> Result<(RasterSelection, Frame), E> {
     let mut plan = RasterSelection::with_opacities(Some(false), has_paints, opacities.clone());
-    // Render key zero is the ordinary frame. Proposals may refer to the same
-    // immutable renderer input, so a single readback serves them all.
-    let mut renders = vec![(0, RasterTrial::SameField)];
+    let mut renders = vec![(ordinary_frame, RasterTrial::SameField)];
     let mut proposals = Vec::new();
     while matches!(
         plan.action(),
@@ -389,7 +389,7 @@ pub fn select_material_rasters<E>(
             RasterPreparation::ProposalLimit => Err(RasterTrial::ProposalLimit),
         };
         let measured = prepared.map(|key| {
-            if let Some(index) = renders.iter().position(|&(k, _)| k == key) {
+            if let Some(index) = renders.iter().position(|(frame, _)| *frame == key) {
                 return index;
             }
             renders.push((key, RasterTrial::SameField));
@@ -398,7 +398,7 @@ pub fn select_material_rasters<E>(
         proposals.push(measured);
         // Request every remaining alternative that can still win. The ordered
         // decision below uses only the observations from this comparison.
-        plan.observe(prepared.err().unwrap_or(RasterTrial::NotReady));
+        plan.observe(measured.err().unwrap_or(RasterTrial::NotReady));
     }
     let mut reference_storage = Vec::new();
     let mut scratch = Vec::new();
@@ -410,11 +410,11 @@ pub fn select_material_rasters<E>(
             renders[0].1 = RasterTrial::Incomparable;
             break;
         };
-        for (slot, report) in &mut renders {
-            if *report != RasterTrial::SameField && *slot != 0 {
+        for (index, (frame, report)) in renders.iter_mut().enumerate() {
+            if *report != RasterTrial::SameField && index != 0 {
                 continue;
             }
-            let extent = draw(Some(*slot), byte, &mut scratch)?;
+            let extent = draw(Some(frame), byte, &mut scratch)?;
             match extent.and_then(|(w, h)| original.same_field(w, h, &scratch)) {
                 None => *report = RasterTrial::Incomparable,
                 Some(false) if *report == RasterTrial::SameField => {
@@ -436,18 +436,18 @@ pub fn select_material_rasters<E>(
     let mut selection = RasterSelection::with_opacities(ordinary, has_paints, opacities);
     let mut selected = 0;
     if ordinary == Some(false) {
-        for (i, prepared) in proposals.into_iter().enumerate() {
+        for prepared in proposals {
             let report = prepared
                 .map(|index| renders[index].1)
                 .unwrap_or_else(|failure| failure);
             selection.observe(report);
             if selection.action() == RasterAction::Restored {
-                selected = i + 1;
+                selected = prepared.expect("only a rendered frame can be restored");
                 break;
             }
         }
     }
-    Ok((selection, selected))
+    Ok((selection, renders.swap_remove(selected).0))
 }
 
 #[cfg(test)]

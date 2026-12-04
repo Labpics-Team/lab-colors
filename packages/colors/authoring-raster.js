@@ -207,11 +207,12 @@ export function compareMaterialRaster(values, renderers, authoredReference, grap
   const frames = [ordinary], sessions = new Map();
   // A renderer sees the actual surface context and paints. Proposal diagnostics
   // stay in the selected result and cannot distinguish equal renderer inputs.
-  const renderInput = frame => Object.freeze({context: frame.context, values: frame.values,
-    ...(frame.opacities === undefined ? {} : {opacities: frame.opacities})});
-  const paintKey = frame => JSON.stringify(Object.values(frame.values).map(({rgb, opacity}) => [rgb, opacity]));
-  const keys = new Map([[paintKey(ordinary), 0]]);
-  const inputs = [renderInput(ordinary)], originalInput = renderInput(original);
+  // Geometry, observed surfaces and observed scalar opacities all belong to
+  // this update. Only the exported physical paints change between its trials.
+  const renderInput = (environment, values) => Object.freeze({context: environment.context, values,
+    ...(environment.opacities === undefined ? {} : {opacities: environment.opacities})});
+  const keys = new Map([[JSON.stringify(ordinary.values), 0]]);
+  const inputs = [renderInput(ordinary, ordinary.values)], originalInput = renderInput(original, original.values);
   let plans, phase;
   try {
     const prepare = (kind, ports, slot) => {
@@ -234,12 +235,12 @@ export function compareMaterialRaster(values, renderers, authoredReference, grap
           snapshot = proposal;
           if (proposal.state === "ready") {
             frames[slot] = copyColorFrame(proposal, session.graph, placed);
-            const key = paintKey(frames[slot]);
+            const key = JSON.stringify(frames[slot].values);
             status = keys.get(key);
             if (status === undefined) {
               status = slot;
               keys.set(key, slot);
-              inputs[slot] = renderInput(frames[slot]);
+              inputs[slot] = renderInput(ordinary, frames[slot].values);
             }
           } else status = proposal.reason === "limit" ? "search-limit" : "not-ready";
           return false;

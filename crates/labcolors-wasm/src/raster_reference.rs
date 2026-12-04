@@ -54,8 +54,8 @@ impl ProgramRuntime {
         draw: &js_sys::Function,
     ) -> Result<js_sys::Array, JsValue> {
         let observed = super::material_inputs(observed, super::ProgramOperation::OpacityTrial)?;
-        let read = |slot: Option<usize>, byte: u8, storage: &mut Vec<u8>| -> Result<_, JsValue> {
-            let key = slot.map_or(-1, |key| key as i32);
+        let read = |slot: Option<&usize>, byte: u8, storage: &mut Vec<u8>| -> Result<_, JsValue> {
+            let key = slot.map_or(-1, |&key| key as i32);
             let row = draw
                 .call2(&JsValue::UNDEFINED, &key.into(), &byte.into())?
                 .dyn_into::<js_sys::Array>()?;
@@ -72,6 +72,7 @@ impl ProgramRuntime {
         let (selection, index) = select_material_rasters(
             self.inner.raster_opacities(),
             has_paints,
+            0,
             |plan, slot| {
                 let action = plan.action();
                 let ports = if action == labcolors_core::program_wire::RasterAction::TryOpacity {
@@ -86,7 +87,9 @@ impl ProgramRuntime {
                     &ports,
                     &JsValue::from(slot as u32),
                 )?;
-                if let Some(key) = super::checked_u32(status.clone()) {
+                if let Some(key) =
+                    super::checked_u32(status.clone()).filter(|&key| key as usize <= slot)
+                {
                     return Ok(RasterPreparation::Ready(key as usize));
                 }
                 Ok(match status.as_string().as_deref() {
