@@ -110,6 +110,27 @@ fn unchanged_ordinary_needs_no_proposals_and_a_restarted_comparison_owns_its_ref
             assert_eq!((preparations, draws), (0, 512));
         }
     }
+    let (choice, _) = select_material_rasters(
+        Default::default(),
+        false,
+        (),
+        |_, _| unreachable!(),
+        |input, byte, pixels| {
+            pixels.clear();
+            pixels.extend_from_slice(&[
+                1,
+                2,
+                3,
+                if input.is_some() && byte == 255 {
+                    126
+                } else {
+                    255
+                },
+            ]);
+            Ok::<_, Error>(Some((1, 1)))
+        },
+    )?;
+    assert_eq!(choice.action(), RasterAction::IncomparableBitmap);
     Ok(())
 }
 const FIELD: &[(u32, Material)] = &[

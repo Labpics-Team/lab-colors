@@ -470,6 +470,9 @@ pub fn select_material_rasters<Frame: Eq, E>(
             }
         }
     }
+    if ordinary.is_none() && selection.action() != RasterAction::Restored {
+        selection.action = RasterAction::IncomparableBitmap;
+    }
     Ok((selection, renders.swap_remove(selected).0))
 }
 

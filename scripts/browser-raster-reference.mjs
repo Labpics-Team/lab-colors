@@ -50,7 +50,7 @@ export async function verifyRasterRestoration(api) {
       };
       const good = p.compareMaterialRaster(update, {reference, draw, sameViewingContext: true});
       if (good.relation !== "restored" || good.fieldRelation !== "not-dirtier" ||
-          referenceBytes.slice(-256).some((byte,index) => byte !== index) ||
+          referenceBytes.length < 256 || referenceBytes.slice(-256).some((byte,index) => byte !== index) ||
           good.frame.values.coat.opacity !== 1 || good.frame.values.repeat.opacity !== 1 ||
           good.frame.values.mark.rgb.join() !== "56,56,56") throw Error("shared material and upper pigment did not restore the field together");
       const hidden = await c.compile({repeat, mark}, {materialField});
