@@ -430,6 +430,34 @@ private fun verifyReferenceTone() {
     }
 }
 
+private fun verifySharedGradientWitness() {
+    fun gray(value: Int) = ProgramRgb8(value.toUByte(), value.toUByte(), value.toUByte())
+    fun gradient(vararg stops: Pair<Double, Int>) =
+        ColorGradient(stops.map { ProgramGradientStop(it.first, gray(it.second)) }, "x")
+    colors().use { c ->
+        val ink = c.fixed("mark", gray(0))
+        val fade = c.opacity("fade", 0.0)
+        val left = ink.on(c.surface("left"), opacity = fade)
+        val right = ink.on(c.surface("right"), opacity = 0.0)
+        c.separate(left, right, minimum = 0.001, maximum = 2.0)
+        val fields = mapOf("left" to gradient(0.0 to 66, 1.0 to 65),
+            "right" to gradient(0.0 to 65, Double.MIN_VALUE to 65, 1.0 to 66))
+        val material = ColorMaterialField("k", direct = listOf(fade))
+        c.compile(listOf(right), materialField = material).use { program ->
+            program.resolve(gradients = fields).use { frame ->
+                val violations = frame.fieldViolations(right)
+                val interior = violations.first { it.materialByte == 0.toUByte() }
+                check(interior.gradients.keys == setOf("left", "right"))
+                check(interior.gradients.values.all { it.local.nominal == gray(65) })
+                check(interior.sharedRegion == ColorGradientRegion.Between(
+                    ColorGradientEvent("left", 0u, 1u, 2u), ColorGradientEvent("right", 1u, 1u, 2u)))
+                check(violations.any { it.materialByte == 1.toUByte() &&
+                    it.sharedRegion == ColorGradientRegion.At(ColorGradientEvent("left", 0u, 0u, 1u)) })
+            }
+        }
+    }
+}
+
 private fun verifyAuthoredMaterialField() {
     fun color(r: Int, g: Int, b: Int) = ProgramRgb8(r.toUByte(), g.toUByte(), b.toUByte())
     colors().use { c ->
@@ -788,6 +816,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     verifyReferenceTone()
     verifyRoleLightnessBounds()
     verifyAuthoredMaterialField()
+    verifySharedGradientWitness()
     for ((prefer, name) in listOf(null to "referenceVisibleTone",
         ProgramWireColorPreferenceV3.HUE_AND_CHROMA to "referenceVisibleToneHueChroma")) {
         val builder = graph(ProgramWireBuilderV3().colorTarget(21u, rgb(68, 68, 68),

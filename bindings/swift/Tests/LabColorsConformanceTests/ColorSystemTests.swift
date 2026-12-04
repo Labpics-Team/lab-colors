@@ -12,6 +12,27 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testSharedGradientWitnessNamesTheExactRegion() throws {
+        func gray(_ value: UInt8) -> ProgramRgb8 { ProgramRgb8(red: value, green: value, blue: value) }
+        func gradient(_ stops: [(Double, UInt8)]) -> ColorGradient {
+            ColorGradient(stops: stops.map { ProgramGradientStop(at: $0.0, color: gray($0.1)) }, coordinate: "x")
+        }
+        let c = colors(), ink = try c.fixed(name: "mark", anchor: gray(0))
+        let fade = try c.opacity(name: "fade", reference: 0)
+        let left = try ink.on(surface: c.surface(name: "left"), opacity: fade)
+        let right = try ink.on(surface: c.surface(name: "right"), opacity: 0)
+        try c.separate(left: left, right: right, minimum: 0.001, maximum: 2)
+        let material = ColorMaterialField(coordinate: "k", direct: [fade])
+        let program = try c.compile(outputs: [right], materialField: material)
+        let fields = ["left": gradient([(0, 66), (1, 65)]),
+                      "right": gradient([(0, 65), (Double.leastNonzeroMagnitude, 65), (1, 66)])]
+        let frame = try program.resolve(gradients: fields)
+        let violation = try XCTUnwrap(frame.fieldViolations(application: right).first { $0.materialByte == 0 })
+        XCTAssertEqual(violation.sharedRegion, .between(
+            lower: .init(input: "left", segmentIndex: 0, numerator: 1, denominator: 2),
+            upper: .init(input: "right", segmentIndex: 1, numerator: 1, denominator: 2)))
+    }
+
     func testDeclaredTransitionRetainsTheAcceptedOutlineAfterAnInteriorConflict() throws {
         func rgb(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> ProgramRgb8 { ProgramRgb8(red: r, green: g, blue: b) }
         let c = colors(), outgoing = try c.opacity(name: "outgoing", reference: 1)
