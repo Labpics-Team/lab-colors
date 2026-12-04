@@ -177,3 +177,16 @@ test("a field rechecks the accepted middle ranks of two materials as one assignm
     assert.equal("values" in impossible,false);
   } finally {p.dispose();oracle.dispose();}
 });
+
+test("a feasible proposal from the authored lightness range precedes a retained pigment", async () => {
+  const c = colors(), paper = c.surface("paper");
+  const ink = c.role("ink","#fafafa",{domain:"neutral",identity:{lightness:[0.35,0.5]}}).on(paper,{contrast:"wcag22-text"});
+  const warm = await c.compile({ink}), fresh = await c.compile({ink});
+  const band = n => ({paper:{kind:"affine-srgb8",from:[n,n,n],to:[n+2,n+2,n+2]}});
+  try {
+    assert.deepEqual(warm.resolve(band(165)).values.ink.rgb,[59,59,59]);
+    const early = warm.resolve(band(245),firstFrame);
+    assert.deepEqual(early.values,fresh.resolve(band(245),firstFrame).values);
+    assert.deepEqual(early.values.ink.rgb,[99,99,99]);
+  } finally {warm.dispose();fresh.dispose();}
+});

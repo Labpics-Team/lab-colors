@@ -346,7 +346,7 @@
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment/contextual/point_search.rs",
       "role": "program_point_search_source",
-      "sha256": "d6af1a87c968ed66dbfe57242fb698176e177473974fa548784b468e381fa13c"
+      "sha256": "ffbf3c173a76679f1d4ef52bae21ef322ce8ec776fc5f2a5a95253b42564104b"
     },
     {
       "bytes": 71877,

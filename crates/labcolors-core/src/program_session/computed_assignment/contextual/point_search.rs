@@ -797,21 +797,6 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         // source domain. The authored tuple also minimizes every source distance.
         state.evidence.completion = CompletionV1::AuthoredExact;
     } else {
-        if runtime.goal == ProgramResolutionGoalV1::FirstFrame
-            && !state.incumbent.has_value()
-            && context
-                .targets
-                .propose_retained(retained, &mut state.buffers.values)
-        {
-            state.assess(runtime, epoch, scenarios, arena)?;
-            if !state.incumbent.has_value() {
-                state
-                    .buffers
-                    .values
-                    .copy_from_slice(&state.buffers.authored);
-                apply_targets::<E>(context.targets, runtime, &state.buffers.values)?;
-            }
-        }
         if runtime.goal == ProgramResolutionGoalV1::FirstFrame && state.incumbent.has_value() {
             return finish(state, runtime, epoch, scenarios, false);
         }
@@ -858,6 +843,21 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             && context.propose_sources_in_authored_ranges(&mut state.buffers.values)
         {
             state.assess(runtime, epoch, scenarios, arena)?;
+        }
+        if runtime.goal == ProgramResolutionGoalV1::FirstFrame
+            && !state.incumbent.has_value()
+            && context
+                .targets
+                .propose_retained(retained, &mut state.buffers.values)
+        {
+            state.assess(runtime, epoch, scenarios, arena)?;
+            if !state.incumbent.has_value() {
+                state
+                    .buffers
+                    .values
+                    .copy_from_slice(&state.buffers.authored);
+                apply_targets::<E>(context.targets, runtime, &state.buffers.values)?;
+            }
         }
         if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
             return finish(state, runtime, epoch, scenarios, false);
