@@ -16,6 +16,9 @@ final class RasterReferenceTests: XCTestCase {
         let result = try program.compareMaterialRaster(surfaces: ["paper": white], sameViewingContext: true) { sample, reference, byte in
             let paint = try sample.paint(application: ink)
             XCTAssertEqual(try sample.opacity(handle: phase), Double(byte) / 255)
+            let actualFilm = try sample.paint(application: base)
+            XCTAssertEqual(actualFilm.rgb, white)
+            XCTAssertEqual(actualFilm.opacity, Double(byte) / 255)
             let alpha = paint.opacity * (reference ? 1 : 0.5)
             let level = UInt8((255 * (1 - alpha)).rounded())
             return MaterialRasterImage(width: 1, height: 1, rgba: Data([level, byte, 0, 255]))
@@ -23,6 +26,8 @@ final class RasterReferenceTests: XCTestCase {
         XCTAssertEqual(result.action, "restored")
         XCTAssertEqual(result.fieldRelation, "not-dirtier")
         XCTAssertEqual(try result.frame.paint(application: ink)?.opacity, 1)
+        let sampled = try XCTUnwrap(result.rendering).sample(byte: 37)
+        XCTAssertEqual(try sampled.paint(application: base).opacity, 37.0 / 255)
     }
 
     private final class FieldRenderer: MaterialRasterRenderer, MaterialRasterProposals, @unchecked Sendable {

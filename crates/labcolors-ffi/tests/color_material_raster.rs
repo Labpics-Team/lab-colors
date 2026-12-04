@@ -112,11 +112,179 @@ impl ColorMaterialRenderer for Stopped {
     }
 }
 
+#[test]
+fn unusable_authored_reference_returns_the_ready_ordinary_frame_without_drawing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let c = colors(Some(HashMap::from([("paper".into(), gray(230))])));
+    let fade = declare_color_opacity(c.clone(), "phase".into(), 0.)?;
+    let coat = apply_color_with_opacity(
+        c.clone().fixed("coat".into(), gray(0))?,
+        c.clone().surface("paper".into())?,
+        fade.clone(),
+        None,
+        None,
+    )?;
+    let ink = c.clone().fixed("ink".into(), gray(255))?.on(
+        coat.surface(),
+        1.,
+        Some(Wcag22Criterion::Sc143TextDefault),
+        None,
+    )?;
+    let p = compile_material_colors(
+        c,
+        vec![ink.clone()],
+        ColorMaterialField {
+            coordinate: "phase".into(),
+            direct: vec![fade],
+            complement: vec![],
+        },
+    )?;
+    let r = p.compare_material_raster(
+        HashMap::from([("paper".into(), gray(0))]),
+        Box::new(Stopped),
+        None,
+        None,
+        true,
+    )?;
+    assert_eq!(
+        (r.action.as_str(), r.field_relation.as_str()),
+        ("reference-unavailable", "unavailable")
+    );
+    assert_eq!(
+        r.frame.paint(ink)?.ok_or("missing ordinary ink")?.rgb,
+        gray(255)
+    );
+    assert_eq!(
+        r.reference_frame.ok_or("no reference diagnostic")?.state(),
+        "unsatisfied"
+    );
+    assert_eq!(
+        r.rendering
+            .ok_or("missing ordinary rendering")?
+            .sample(119)
+            .paint(coat)?
+            .opacity,
+        119. / 255.
+    );
+    Ok(())
+}
+
+struct Hidden {
+    film: Arc<ColorUse>,
+    stain: Arc<ColorUse>,
+    choice: Arc<ColorOpacity>,
+}
+
+impl ColorMaterialRenderer for Hidden {
+    fn draw(
+        &self,
+        input: Arc<ColorMaterialRenderInput>,
+        reference: bool,
+        byte: u8,
+    ) -> Result<MaterialRasterImage, LabColorsError> {
+        let film = input.paint(self.film.clone())?;
+        let stain = input.paint(self.stain.clone())?;
+        assert_eq!(film.rgb, gray(32));
+        assert_eq!(film.opacity, f64::from(byte) / 255.);
+        assert_eq!(stain.opacity, input.opacity(self.choice.clone())?);
+        let paper = 255. * (1. - film.opacity) + 32. * film.opacity;
+        let coverage = if reference { 1. } else { 0.5 };
+        let shade = (paper * (1. - stain.opacity * coverage)).round() as u8;
+        Ok(MaterialRasterImage {
+            width: 1,
+            height: 1,
+            rgba: vec![shade, shade, shade, 255],
+        })
+    }
+}
+
+#[test]
+fn identical_scalar_exports_do_not_merge_distinct_hidden_layers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let surfaces = HashMap::from([("paper".to_owned(), gray(255))]);
+    let c = colors(Some(surfaces.clone()));
+    let fade = declare_color_opacity(c.clone(), "fade".into(), 0.)?;
+    let film = apply_color_with_opacity(
+        c.clone().fixed("film".into(), gray(64))?,
+        c.clone().surface("paper".into())?,
+        fade.clone(),
+        None,
+        None,
+    )?;
+    let choice = select_color_opacity(
+        c.clone(),
+        ColorOpacityDomain::Values {
+            preferred: 0.5,
+            alternatives: vec![1.],
+        },
+    )?;
+    let stain = apply_color_with_opacity(
+        c.clone().fixed("stain".into(), gray(0))?,
+        film.surface(),
+        choice.clone(),
+        None,
+        None,
+    )?;
+    let label = c
+        .clone()
+        .fixed("label".into(), gray(9))?
+        .on(stain.surface(), 1., None, None)?;
+    let p = compile_material_colors(
+        c,
+        vec![label.clone()],
+        ColorMaterialField {
+            coordinate: "phase".into(),
+            direct: vec![fade],
+            complement: vec![],
+        },
+    )?;
+    p.resolve_anchors(
+        surfaces.clone(),
+        HashMap::from([("film".into(), gray(32))]),
+        None,
+        None,
+    )?;
+    let r = p.compare_material_raster(
+        surfaces,
+        Box::new(Hidden {
+            film: film.clone(),
+            stain: stain.clone(),
+            choice: choice.clone(),
+        }),
+        None,
+        None,
+        true,
+    )?;
+    assert_eq!(
+        (r.action.as_str(), r.field_relation.as_str()),
+        ("restored", "not-dirtier")
+    );
+    assert_eq!(
+        r.frame.paint(label)?.ok_or("missing ordinary export")?.rgb,
+        gray(9)
+    );
+    drop(p);
+    let sample = r.rendering.ok_or("missing restored rendering")?.sample(37);
+    assert_eq!(
+        sample.paint(film)?,
+        ColorPaint {
+            rgb: gray(32),
+            opacity: 37. / 255.
+        }
+    );
+    assert_eq!(sample.paint(stain)?.opacity, 1.);
+    assert_eq!(sample.opacity(choice)?, 1.);
+    Ok(())
+}
+
 struct Panel {
     mark: Arc<ColorUse>,
     coat: Arc<ColorUse>,
     incoming: Arc<ColorOpacity>,
     outgoing: Arc<ColorOpacity>,
+    before: Arc<ColorUse>,
+    after: Arc<ColorUse>,
+    choice: Arc<ColorOpacity>,
 }
 
 fn rgb([red, green, blue]: [u8; 3]) -> ProgramRgb8 {
@@ -134,6 +302,10 @@ impl ColorMaterialRenderer for Panel {
         let mark = input.paint(self.mark.clone())?;
         let incoming = input.opacity(self.incoming.clone())?;
         let outgoing = input.opacity(self.outgoing.clone())?;
+        let before = input.paint(self.before.clone())?;
+        let after = input.paint(self.after.clone())?;
+        assert_eq!((before.opacity, after.opacity), (outgoing, incoming));
+        assert_eq!(input.opacity(self.choice.clone())?, coat.opacity);
         let pixels = match input.surface("base".into()) {
             Some(base) => [base; 2],
             None => {
@@ -155,9 +327,9 @@ impl ColorMaterialRenderer for Panel {
         for (i, base) in pixels.into_iter().enumerate() {
             let under = over(base, coat.rgb, coat.opacity);
             let photo = over(
-                over(under, rgb([241, 245, 249]), outgoing),
-                rgb([170, 162, 235]),
-                incoming,
+                over(under, before.rgb, before.opacity),
+                after.rgb,
+                after.opacity,
             );
             let pixel = if i == 1 && byte != 0 && byte != 255 {
                 over(photo, mark.rgb, mark.opacity)
@@ -190,7 +362,7 @@ fn shared_physical_coat_and_dependent_pigment_restore_together()
     let coat = apply_color_with_opacity(
         c.clone().fixed("coat".into(), initial)?,
         base.clone(),
-        choose,
+        choose.clone(),
         None,
         None,
     )?;
@@ -220,7 +392,7 @@ fn shared_physical_coat_and_dependent_pigment_restore_together()
     )?;
     let mark = reapply_color(c.clone(), marker, after.surface(), None, None)?;
     c.order_by_lightness(vec![mark.clone(), after.clone()], false)?;
-    c.separate(mark.clone(), after, 0.12, 2.0)?;
+    c.separate(mark.clone(), after.clone(), 0.12, 2.0)?;
     let p = compile_material_colors(
         c,
         vec![repeat.clone(), mark.clone()],
@@ -260,6 +432,9 @@ fn shared_physical_coat_and_dependent_pigment_restore_together()
             coat: repeat.clone(),
             incoming: incoming.clone(),
             outgoing: outgoing.clone(),
+            choice: choose.clone(),
+            before: before.clone(),
+            after: after.clone(),
         };
         let result =
             p.compare_material_raster(surfaces, Box::new(renderer), gradients, None, true)?;

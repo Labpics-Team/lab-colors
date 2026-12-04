@@ -5,60 +5,65 @@ use crate::MaterialRasterImage;
 
 const OP: &str = "compareMaterialRaster";
 
-struct RenderEnvironment {
+pub(super) struct RenderEnvironment {
     surfaces: HashMap<String, ProgramRgb8>,
     gradients: HashMap<String, ColorGradient>,
     opacities: HashMap<String, f64>,
 }
 
-struct MaterialPorts {
-    coordinate: HashMap<usize, core::ProgramByteOpacityV1>,
-    scalar: HashMap<usize, String>,
-}
-
-pub(super) struct MaterialReference {
-    environment: Arc<RenderEnvironment>,
-    ports: Arc<MaterialPorts>,
-}
-
-impl MaterialReference {
-    pub(super) fn new(
+impl RenderEnvironment {
+    pub(super) fn reference(
         surfaces: HashMap<String, ProgramRgb8>,
         opacities: HashMap<String, f64>,
-        coordinate: HashMap<usize, core::ProgramByteOpacityV1>,
-        scalar: HashMap<usize, String>,
-    ) -> Self {
-        Self {
-            environment: Arc::new(RenderEnvironment {
-                surfaces,
-                opacities,
-                gradients: HashMap::new(),
-            }),
-            ports: Arc::new(MaterialPorts { coordinate, scalar }),
-        }
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            surfaces,
+            opacities,
+            gradients: HashMap::new(),
+        })
     }
 }
 
 /// The renderer can read only its physical inputs. Trial diagnostics cannot change a draw.
-struct RenderFrame {
+#[derive(uniffi::Object)]
+pub struct ColorMaterialRendering {
     frame: Arc<ColorFrame>,
     environment: Arc<RenderEnvironment>,
-    ports: Arc<MaterialPorts>,
+    paints: Option<core::ProgramRasterPaints>,
 }
 
 #[derive(uniffi::Object)]
 pub struct ColorMaterialRenderInput {
-    render: Arc<RenderFrame>,
+    render: Arc<ColorMaterialRendering>,
     byte: u8,
+}
+
+#[uniffi::export]
+impl ColorMaterialRendering {
+    /// Sample the selected immutable composition again when presenting a transition.
+    pub fn sample(self: Arc<Self>, byte: u8) -> Arc<ColorMaterialRenderInput> {
+        Arc::new(ColorMaterialRenderInput { render: self, byte })
+    }
 }
 
 #[uniffi::export]
 impl ColorMaterialRenderInput {
     pub fn paint(&self, application: Arc<ColorUse>) -> Result<ColorPaint> {
-        self.render
+        let occurrence = self
+            .render
             .frame
-            .paint(application)?
-            .ok_or_else(|| LabColorsError::new("program_internal_invariant", OP))
+            .applications
+            .occurrence(&application, OP)?;
+        let (rgb, opacity) = self
+            .render
+            .paints
+            .as_ref()
+            .and_then(|p| p.paint(occurrence, self.byte))
+            .ok_or_else(|| LabColorsError::new("program_internal_invariant", OP))?;
+        Ok(ColorPaint {
+            rgb: rgb.into(),
+            opacity,
+        })
     }
 
     pub fn surface(&self, name: String) -> Option<ProgramRgb8> {
@@ -73,26 +78,27 @@ impl ColorMaterialRenderInput {
         if !Arc::ptr_eq(&self.render.frame.applications.identity, &handle.identity) {
             return Err(LabColorsError::new("color_foreign_reference", OP));
         }
-        if let Some(&direction) = self.render.ports.coordinate.get(&handle.port) {
-            return Ok(direction.opacity(self.byte));
-        }
-        self.render
-            .ports
-            .scalar
+        let id = self
+            .render
+            .frame
+            .applications
+            .opacity_ports
             .get(&handle.port)
-            .and_then(|name| self.render.environment.opacities.get(name))
-            .copied()
-            .ok_or_else(|| LabColorsError::new("color_invalid_context", OP))
+            .ok_or_else(|| LabColorsError::new("color_invalid_context", OP))?;
+        self.render
+            .paints
+            .as_ref()
+            .and_then(|p| p.opacity(*id, self.byte))
+            .ok_or_else(|| LabColorsError::new("program_internal_invariant", OP))
     }
 }
 
-impl PartialEq for RenderFrame {
+impl PartialEq for ColorMaterialRendering {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.environment, &other.environment)
-            && self.frame.snapshot.inner.outputs() == other.frame.snapshot.inner.outputs()
+        Arc::ptr_eq(&self.environment, &other.environment) && self.paints == other.paints
     }
 }
-impl Eq for RenderFrame {}
+impl Eq for ColorMaterialRendering {}
 
 #[uniffi::export(callback_interface)]
 pub trait ColorMaterialRenderer: Send + Sync {
@@ -109,15 +115,19 @@ pub struct ColorMaterialRasterResult {
     pub action: String,
     pub field_relation: String,
     pub frame: Arc<ColorFrame>,
+    /// The authored reference proposal when its hard conditions or search prevent comparison.
+    pub reference_frame: Option<Arc<ColorFrame>>,
+    /// Full physical composition for rendering any registered byte. Present for every ready frame.
+    pub rendering: Option<Arc<ColorMaterialRendering>>,
 }
 
 impl ColorProgram {
     fn render_frame(
         &self,
         session: &mut (core::ProgramSessionV1, u64),
-        environment: &RenderEnvironment,
+        environment: &Arc<RenderEnvironment>,
         trial_ports: Option<&[(u32, f64)]>,
-    ) -> Result<Arc<ColorFrame>> {
+    ) -> Result<Arc<ColorMaterialRendering>> {
         self.with_session_proposal(
             session,
             &environment.surfaces,
@@ -130,7 +140,17 @@ impl ColorProgram {
             trial_ports,
             OP,
             |prepared, missing| {
-                prepared.commit_with_result(|snapshot| Ok((self.frame(snapshot, missing), false)))
+                let paints = prepared.raster_paints().map_err(|e| runtime_error(e, OP))?;
+                prepared.commit_with_result(|snapshot| {
+                    Ok((
+                        Arc::new(ColorMaterialRendering {
+                            frame: self.frame(snapshot, missing),
+                            environment: environment.clone(),
+                            paints,
+                        }),
+                        false,
+                    ))
+                })
             },
         )
     }
@@ -158,16 +178,24 @@ impl ColorProgram {
             opacities: opacities.unwrap_or_default(),
         });
         let mut session = enter(&self.session, OP, "color_busy")?;
-        let reference = self.render_frame(&mut session, &source.environment, None)?;
-        if reference.snapshot.inner.state() != core::ProgramSnapshotStateV1::Ready {
-            return Err(LabColorsError::new("color_invalid_context", OP));
-        }
         let ordinary = self.render_frame(&mut session, &current, None)?;
-        if ordinary.snapshot.inner.state() != core::ProgramSnapshotStateV1::Ready {
+        if ordinary.paints.is_none() {
             return Ok(ColorMaterialRasterResult {
                 action: "unavailable".into(),
                 field_relation: "unavailable".into(),
-                frame: ordinary,
+                frame: ordinary.frame.clone(),
+                reference_frame: None,
+                rendering: None,
+            });
+        }
+        let reference = self.render_frame(&mut session, source, None)?;
+        if reference.paints.is_none() {
+            return Ok(ColorMaterialRasterResult {
+                action: "reference-unavailable".into(),
+                field_relation: "unavailable".into(),
+                frame: ordinary.frame.clone(),
+                reference_frame: Some(reference.frame.clone()),
+                rendering: Some(ordinary),
             });
         }
         let domains = session.0.raster_opacities();
@@ -177,20 +205,13 @@ impl ColorProgram {
             .map_err(|e| runtime_error(e, OP))?;
         let revision = session.1;
         drop(session);
-        let input = |frame, environment| {
-            Arc::new(RenderFrame {
-                frame,
-                environment,
-                ports: source.ports.clone(),
-            })
-        };
-        let original = input(reference.clone(), source.environment.clone());
         let observed = self
             .opacity_inputs
             .iter()
             .map(|(name, id)| (*id, current.opacities[name]))
             .collect::<Vec<_>>();
         let has_paints = reference
+            .frame
             .snapshot
             .inner
             .assessment_report()
@@ -201,7 +222,7 @@ impl ColorProgram {
         let (decision, chosen) = core::select_material_rasters(
             domains,
             has_paints,
-            input(ordinary.clone(), current.clone()),
+            ordinary.clone(),
             |choice, _| {
                 let action = choice.action();
                 let mut local;
@@ -216,8 +237,8 @@ impl ColorProgram {
                         programs = Some(
                             definition
                                 .raster_proposals(
-                                    &reference.snapshot.inner,
-                                    &ordinary.snapshot.inner,
+                                    &reference.frame.snapshot.inner,
+                                    &ordinary.frame.snapshot.inner,
                                     &observed,
                                 )
                                 .map_err(core_error)?,
@@ -248,21 +269,16 @@ impl ColorProgram {
                     &current,
                     ports.as_deref(),
                 )?;
-                Ok(match frame.snapshot.inner.state() {
-                    core::ProgramSnapshotStateV1::Ready => {
-                        RasterPreparation::Ready(input(frame, current.clone()))
-                    }
-                    _ if frame.snapshot.inner.reason() == Some("limit") => {
+                Ok(match frame.frame.snapshot.inner.state() {
+                    core::ProgramSnapshotStateV1::Ready => RasterPreparation::Ready(frame),
+                    _ if frame.frame.snapshot.inner.reason() == Some("limit") => {
                         RasterPreparation::SearchLimit
                     }
                     _ => RasterPreparation::NotReady,
                 })
             },
             |selected, byte, storage| {
-                let sample = Arc::new(ColorMaterialRenderInput {
-                    render: selected.unwrap_or(&original).clone(),
-                    byte,
-                });
+                let sample = selected.unwrap_or(&reference).clone().sample(byte);
                 let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     renderer.draw(sample, selected.is_none(), byte)
                 }))
@@ -283,6 +299,8 @@ impl ColorProgram {
                 .as_str()
                 .into(),
             frame: chosen.frame.clone(),
+            reference_frame: None,
+            rendering: Some(chosen),
         })
     }
 }

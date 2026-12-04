@@ -472,9 +472,7 @@ impl ColorSystem {
             .transpose()?
             .unwrap_or_default();
         let mut bindings = Vec::with_capacity(directions.len());
-        let coordinate_ports = directions.clone();
         let mut reference_opacities = HashMap::new();
-        let mut scalar_ports = HashMap::new();
         let mut opacity_inputs = Vec::new();
         for &(port, id) in &encoded.opacity_ports {
             if let Some(direction) = directions.remove(&port) {
@@ -484,7 +482,6 @@ impl ColorSystem {
                 opacity_inputs.push((name.clone(), id));
                 if material_field.is_some() && self.reference.is_some() {
                     reference_opacities.insert(name.clone(), *alpha);
-                    scalar_ports.insert(port, name.clone());
                 }
             }
         }
@@ -496,14 +493,12 @@ impl ColorSystem {
             .as_ref()
             .filter(|_| material_field.is_some())
             .map(|source| {
-                raster::MaterialReference::new(
+                raster::RenderEnvironment::reference(
                     inputs
                         .iter()
                         .map(|name| (name.clone(), source[name]))
                         .collect(),
                     reference_opacities,
-                    coordinate_ports,
-                    scalar_ports,
                 )
             });
         let applications = CompiledApplications::new(
@@ -644,7 +639,7 @@ impl ColorUse {
 #[derive(uniffi::Object)]
 pub struct ColorProgram {
     session: Mutex<(core::ProgramSessionV1, u64)>,
-    raster: Option<raster::MaterialReference>,
+    raster: Option<Arc<raster::RenderEnvironment>>,
     opacity_inputs: Vec<(String, u32)>,
     applications: Arc<CompiledApplications>,
 }
