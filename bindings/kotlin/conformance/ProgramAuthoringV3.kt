@@ -252,6 +252,43 @@ private fun verifyDeclaredField(wire: ByteArray) {
 }
 
 private fun verifyRasterReference() {
+    // The trial graph observes the opacity supplied by Core. Every drawn key
+    // is backed by a ready graph snapshot from the actual environment.
+    fun makeRuntime(observed: Boolean): ProgramRuntime {
+        val builder = ProgramWireBuilderV3().apply {
+            source(1u, rgb(0, 0, 0)); fixedTarget(2u, 1u)
+            opacityInput(3u, 0.5); solidPaint(4u, 2u); opacityPaint(5u, 4u, 3u)
+            surfaceInputPort(6u); inputSurface(8u, 6u); pointOccurrence(10u, 5u, 8u); output(13u, 5u)
+            if (observed) compose(emptyList(), opacities = listOf(3u))
+            else compose(emptyList(), selectedOpacities = mapOf(3u to ProgramWireOpacityAlternativesV3.Values(listOf(1.0))))
+        }
+        return compileProgramWire(builder.finish(), 1uL)
+    }
+    makeRuntime(false).use { program -> makeRuntime(true).use { trials ->
+        val white = rgb(255, 255, 255)
+        val paints = mutableMapOf(0u to program.updateObserved(1uL, listOf(1u), white, 1u).use { it.outputOpacity(0u) })
+        val proposals = object : MaterialRasterProposals {
+            override fun prepare(action: String, opacities: Map<UInt, Double>, slot: UInt): MaterialRasterPreparation {
+                check(action == "try-opacity")
+                return trials.updateObservedWithOpacities(slot.toULong(), listOf(1u), white, 1u, opacities).use {
+                    check(it.state() == "ready")
+                    paints[slot] = it.outputOpacity(0u)
+                    MaterialRasterPreparation.Ready(slot)
+                }
+            }
+        }
+        val phases = mutableListOf<UByte>()
+        val renderer = object : MaterialRasterRenderer {
+            override fun draw(input: UInt?, byte: UByte): MaterialRasterImage {
+                if (input == null) phases.add(byte)
+                val channel = if (input != null && byte == 37.toUByte()) (255 * (1 - paints.getValue(input))).toInt() else 0
+                return MaterialRasterImage(1u, 1u, rgb(channel, byte.toInt(), 0, 255))
+            }
+        }
+        val result = program.compareMaterialRasters(false, true, emptyMap(), proposals, renderer)
+        check(result.action == "restored" && result.fieldRelation == "not-dirtier" && paints.getValue(result.input) == 1.0)
+        check(phases == (0..255).map { it.toUByte() })
+    } }
     val original = rgb(120, 120, 120, 255, 30, 31, 32, 255)
     val changed = original.copyOf().apply { this[4] = 29 }
     check(captureRasterReference(2u, 1u, changed.copyOf(4)) == null)
