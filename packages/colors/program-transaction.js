@@ -23,9 +23,9 @@ export function withRuntimeOperation(runtime, operation, run) {
 }
 
 export function borrowForAcceptance(accept) {
-  return snapshot => {
+  return function (snapshot) {
     borrowed.add(snapshot);
-    try { return accept(snapshot); }
+    try { return Reflect.apply(accept, undefined, arguments); }
     finally { borrowed.delete(snapshot); }
   };
 }

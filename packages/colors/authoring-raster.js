@@ -1,7 +1,7 @@
-import { rasterPaintProposal } from "./pkg/labcolors.js";
+import { rasterPaintProposal, registerRasterPaintRows } from "./pkg/labcolors.js";
 import { ProgramWireError, PROGRAM_WIRE_TOO_MANY_ENTRIES } from "./program-wire/encoding.js";
 import { authoringError } from "./authoring.js";
-import { copyColorFrame, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
+import { copyColorFrame, cssColor, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
 
 function readBitmap(image) {
   const prototype = globalThis.ImageData?.prototype;
@@ -64,7 +64,7 @@ function samePaints(left, right) {
   return true;
 }
 
-function authoredFrame(authoredReference, graph, runtime) {
+function authoredContext(authoredReference, graph) {
   if (authoredReference === undefined) {
     authoringError("raster.reference", "the program requires an authored reference", "color_invalid_definition");
   }
@@ -72,11 +72,7 @@ function authoredFrame(authoredReference, graph, runtime) {
     ...graph.inputs.map(({ name }) => [name, authoredReference.get(name)]),
     ...graph.materials.map(({ name, reference }) => [name, reference]),
   ]);
-  const original = resolveColorContext(runtime, graph, parseColorContext(graph, inputs), 1n);
-  if (original.state !== "ready") {
-    authoringError("raster.reference", "the authored reference has no ready composition", "color_invalid_context");
-  }
-  return original;
+  return parseColorContext(graph, inputs);
 }
 
 function paintExpectations(graph, original) {
@@ -90,7 +86,10 @@ function paintExpectations(graph, original) {
 export function captureRasterReference(draw, authoredReference, graph, runtime, constrained) {
   if (typeof draw !== "function") authoringError("raster.draw", "expected a renderer");
   let revision = 1n;
-  const original = authoredFrame(authoredReference, graph, runtime);
+  const original = resolveColorContext(runtime, graph, authoredContext(authoredReference, graph), 1n);
+  if (original.state !== "ready") {
+    authoringError("raster.reference", "the authored reference has no ready composition", "color_invalid_context");
+  }
   const expectations = paintExpectations(graph, original);
   const reference = readBitmap(draw(original));
   const field = runtime.captureRasterReference(reference.width, reference.height, reference.data);
@@ -191,33 +190,92 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
   });
 }
 
+// A compact declaration uses one occurrence at every phase. Expanded V3 can give the
+// same authored use a separate occurrence at each byte. Both register in authored order.
+function registerRasterPaints(graph, runtime) {
+  const phaseNames = new Map();
+  for (const node of graph.materialPhaseUses.keys()) phaseNames.set(node.handle, node.policy.opacity.id);
+  const uses = new Map(), phases = new Map(), rows = [];
+  for (const [id, node] of graph.occurrences) {
+    let use = uses.get(node.handle);
+    if (!use) {
+      const phased = node.materialByte !== undefined || phaseNames.has(node.handle);
+      use = {offset: rows.length, phased};
+      uses.set(node.handle, use);
+      const name = phaseNames.get(node.handle);
+      if (name !== undefined) phases.set(name, use.offset);
+      for (let byte = 0; byte < (phased ? 256 : 1); byte++) rows.push(id, byte);
+    }
+    if (node.materialByte !== undefined) rows[use.offset + 2 * node.materialByte] = id;
+  }
+  registerRasterPaintRows(runtime, new Uint32Array(rows));
+  return {uses, phases};
+}
+
+function rasterRendering({uses, phases}, rows, values, {context, opacities}) {
+  return Object.freeze({context, values, ...(opacities === undefined ? {} : {opacities}),
+    sample(byte) {
+      if (!Number.isInteger(byte) || byte < 0 || byte > 255) {
+        authoringError("raster.sample", "expected a material byte from 0 through 255", "color_invalid_context");
+      }
+      const opacities = Object.fromEntries([...phases].map(([name, offset]) => [name, rows[offset + 2 * byte + 1]]));
+      return Object.freeze({byte, opacities: Object.freeze(opacities), paint(handle) {
+        const use = uses.get(handle);
+        if (!use) authoringError("raster.paint", "expected a reachable use of this program", "color_foreign_reference");
+        const offset = use.offset + (use.phased ? 2 * byte : 0);
+        const packed = rows[offset], opacity = rows[offset + 1];
+        const rgb = Object.freeze([packed >>> 16, (packed >>> 8) & 255, packed & 255]);
+        return Object.freeze({rgb, opacity, css: cssColor(rgb, opacity)});
+      }});
+    },
+  });
+}
+
+function rasterFrame(runtime, graph, registration, context, revision, commit, environment) {
+  let snapshot, frame, rows;
+  try {
+    const returned = updateColorSnapshot(runtime, graph, context, revision, (proposal, physical) => {
+      snapshot = proposal;
+      frame = copyColorFrame(proposal, graph, context);
+      rows = physical;
+      return commit;
+    });
+    // Unknown observations return a snapshot directly without host acceptance.
+    if (!snapshot) {
+      snapshot = returned;
+      frame = copyColorFrame(snapshot, graph, context);
+    }
+    if (frame.state !== "ready" && frame.state !== "modeled") return {frame};
+    if (!rows) authoringError("raster.paint", "Core omitted the verified physical paints", "color_core_contract");
+    return {frame, rows, rendering: rasterRendering(registration, rows, frame.values, environment ?? frame)};
+  } finally { snapshot?.free(); }
+}
+
 /** Compare the two renderer inputs now, at each common physical material byte. */
 export function compareMaterialRaster(values, renderers, authoredReference, graph, runtime, constrained) {
   const { draw, reference = draw, sameViewingContext = false } = renderers ?? {};
   if (typeof draw !== "function" || typeof reference !== "function" || typeof sameViewingContext !== "boolean") {
     authoringError("raster.material", "expected bitmap renderers and a boolean viewing context", "color_invalid_context");
   }
-  const original = authoredFrame(authoredReference, graph, runtime);
+  const registration = registerRasterPaints(graph, runtime);
+  const original = rasterFrame(runtime, graph, registration, authoredContext(authoredReference, graph), 1n, true);
   const current = parseColorContext(graph, values);
-  const ordinary = resolveColorContext(runtime, graph, current, 2n);
-  if (ordinary.state !== "ready" && ordinary.state !== "modeled") {
-    return Object.freeze({state: "unavailable", proposed: ordinary, fieldRelation: "unavailable"});
+  const ordinary = rasterFrame(runtime, graph, registration, current, 2n, true);
+  if (!ordinary.rendering) {
+    return Object.freeze({state: "unavailable", proposed: ordinary.frame, fieldRelation: "unavailable"});
   }
-  const expectations = paintExpectations(graph, original);
-  const frames = [ordinary], sessions = new Map();
-  // A renderer sees the actual surface context and paints. Proposal diagnostics
-  // stay in the selected result and cannot distinguish equal renderer inputs.
-  // Geometry, observed surfaces and observed scalar opacities all belong to
-  // this update. Only the exported physical paints change between its trials.
-  const renderInput = (environment, values) => Object.freeze({context: environment.context, values,
-    ...(environment.opacities === undefined ? {} : {opacities: environment.opacities})});
-  const keys = new Map([[JSON.stringify(ordinary.values), 0]]);
-  const inputs = [renderInput(ordinary, ordinary.values)], originalInput = renderInput(original, original.values);
-  let plans, phase;
+  const ready = {state: "ready", scope: "renderer-material-coordinate"};
+  if (!original.rendering) {
+    return Object.freeze({...ready, frame: ordinary.frame, rendering: ordinary.rendering,
+      relation: "unavailable", reason: "reference-unavailable", fieldRelation: "unavailable", referenceFrame: original.frame});
+  }
+  const expectations = paintExpectations(graph, original.frame);
+  const choices = new Map([[0, ordinary]]), sessions = new Map();
+  let plans;
   try {
     const prepare = (kind, ports, slot) => {
       const physical = kind === "try-opacity";
-      const paints = physical ? new Map() : (plans ??= paintProposals(expectations, ordinary))[kind];
+      const paints = physical ? new Map() : (plans ??= paintProposals(expectations, ordinary.frame))[kind];
       if (!physical && !paints.size) return "not-ready";
       let session = sessions.get(kind);
       if (!session) {
@@ -227,39 +285,29 @@ export function compareMaterialRaster(values, renderers, authoredReference, grap
           throw error;
         }
         sessions.set(kind, session);
+        session.registration = registerRasterPaints(session.graph, session.runtime);
       }
       const placed = physical ? {...current, opacities: ports} : rebindColorContext(session.graph, current);
-      let snapshot, status;
-      try {
-        updateColorSnapshot(session.runtime, session.graph, placed, 2n, proposal => {
-          snapshot = proposal;
-          if (proposal.state === "ready") {
-            frames[slot] = copyColorFrame(proposal, session.graph, placed);
-            const key = JSON.stringify(frames[slot].values);
-            status = keys.get(key);
-            if (status === undefined) {
-              status = slot;
-              keys.set(key, slot);
-              inputs[slot] = renderInput(ordinary, frames[slot].values);
-            }
-          } else status = proposal.reason === "limit" ? "search-limit" : "not-ready";
-          return false;
-        });
-        return status;
-      } finally { snapshot?.free(); }
+      const trial = rasterFrame(session.runtime, session.graph, session.registration, placed, 2n, false, ordinary.rendering);
+      if (!trial.rendering) return trial.frame.reason === "search-limit" ? "search-limit" : "not-ready";
+      // Geometry and external observations are common. These rows cover every reachable
+      // physical paint in the same authored order, including layers without scalar exports.
+      for (const [key, prior] of choices) {
+        if (prior.rows.length === trial.rows.length && prior.rows.every((value, i) => value === trial.rows[i])) return key;
+      }
+      choices.set(slot, trial);
+      return slot;
     };
     const render = (slot, byte) => {
-      if (phase?.byte !== byte) {
-        const opacities = Object.fromEntries(Object.entries(graph.materialField.opacities).map(([name, direction]) =>
-          [name, (direction === "direct" ? byte : 255 - byte) / 255]));
-        phase = Object.freeze({byte, opacities: Object.freeze(opacities)});
-      }
-      const {width, height, data} = readBitmap(slot < 0 ? reference(originalInput, phase) : draw(inputs[slot], phase));
+      const choice = slot < 0 ? original : choices.get(slot);
+      const renderer = slot < 0 ? reference : draw;
+      const {width, height, data} = readBitmap(renderer(choice.rendering, choice.rendering.sample(byte)));
       return [width, height, data];
     };
     const [action, fieldRelation, slot] = runtime.compareMaterialRasters(expectations.size !== 0,
       sameViewingContext, current.opacities, prepare, render);
-    const result = {state: "ready", scope: "renderer-material-coordinate", fieldRelation, frame: frames[slot]};
+    const {frame, rendering} = choices.get(slot);
+    const result = {...ready, fieldRelation, frame, rendering};
     return Object.freeze(action === "preserved" || action === "restored"
       ? {...result, relation: action, basis: "exact-bitmap-identity"}
       : {...result, relation: "unavailable", reason: action});

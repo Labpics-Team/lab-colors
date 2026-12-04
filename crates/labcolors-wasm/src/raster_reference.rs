@@ -29,6 +29,21 @@ pub fn capture_raster_reference(
     })
 }
 
+/// Register authored occurrence/phase pairs on a private renderer session.
+#[wasm_bindgen(js_name = registerRasterPaintRows)]
+pub fn register_raster_paint_rows(
+    runtime: &mut ProgramRuntime,
+    rows: Vec<u32>,
+) -> Result<(), JsValue> {
+    if !rows.chunks_exact(2).remainder().is_empty()
+        || rows.chunks_exact(2).any(|row| row[1] > u32::from(u8::MAX))
+    {
+        return Err(JsValue::from_str("invalid raster paint registration"));
+    }
+    runtime.raster_rows = Some(rows);
+    Ok(())
+}
+
 #[wasm_bindgen]
 impl ProgramRuntime {
     #[wasm_bindgen(js_name = captureRasterReference)]
@@ -212,4 +227,29 @@ pub fn paint_proposal(desired: &[u8], backdrop: &[u8], alpha: f64) -> Option<u32
     let [r, g, b] =
         raster_paint_proposal(desired.try_into().ok()?, backdrop.try_into().ok()?, alpha)?;
     Some(u32::from_be_bytes([0, r, g, b]))
+}
+
+/// The owned array keeps exact RGB24 and binary64 alpha after the private session is released.
+pub(super) fn paint_rows(
+    prepared: &labcolors_core::program_wire::PreparedProgramUpdateV1<'_>,
+    rows: &[u32],
+    operation: super::ProgramOperation,
+) -> Result<JsValue, JsValue> {
+    use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
+    let error = |e| super::to_program_js_error(e, operation);
+    let Some(paints) = prepared.raster_paints().map_err(error)? else {
+        return Ok(JsValue::UNDEFINED);
+    };
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(rows.len())
+        .map_err(|_| error(E::ResourceExhausted))?;
+    for row in rows.chunks_exact(2) {
+        let (rgb, alpha) = paints
+            .paint(row[0], row[1] as u8)
+            .ok_or_else(|| error(E::Update))?;
+        let [r, g, b] = rgb.bytes();
+        values.extend([f64::from(u32::from_be_bytes([0, r, g, b])), alpha]);
+    }
+    Ok(js_sys::Float64Array::from(values.as_slice()).into())
 }

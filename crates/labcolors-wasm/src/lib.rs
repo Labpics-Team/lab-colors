@@ -1209,6 +1209,7 @@ pub fn decode_certificate_envelope(bytes: &[u8]) -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 pub struct ProgramRuntime {
     inner: labcolors_core::program_wire::ProgramSessionV1,
+    raster_rows: Option<Vec<u32>>,
 }
 
 /// Owned snapshot одного Program update.
@@ -1455,13 +1456,14 @@ fn compile_runtime(
     let program = compile().map_err(error)?;
     Ok(ProgramRuntime {
         inner: program.instantiate(stream_id).map_err(error)?,
+        raster_rows: None,
     })
 }
 
 impl ProgramRuntime {
     #[allow(clippy::too_many_arguments)]
-    fn prepare_points(
-        &mut self,
+    fn prepare_points<'runtime>(
+        session: &'runtime mut core_wire::ProgramSessionV1,
         revision: JsValue,
         scenario_ids: &[u32],
         surfaces: &[u8],
@@ -1469,7 +1471,7 @@ impl ProgramRuntime {
         opacities: Option<Vec<f64>>,
         priority: Option<String>,
         operation: ProgramOperation,
-    ) -> Result<core_wire::PreparedProgramUpdateV1<'_>, JsValue> {
+    ) -> Result<core_wire::PreparedProgramUpdateV1<'runtime>, JsValue> {
         use core_wire::ProgramRuntimeErrorV1 as E;
         let error = |e| to_program_js_error(e, operation);
         let revision = u64::try_from(revision).map_err(|_| error(E::Update))?;
@@ -1478,7 +1480,7 @@ impl ProgramRuntime {
             .map_err(|_| error(E::Update))?;
         let values = material_inputs(opacities, operation)?;
         let goal = resolution_goal(priority.as_deref(), operation)?;
-        self.inner
+        session
             .prepare_observed_view_with_goal(revision, observation, &values, goal)
             .map_err(error)
     }
@@ -1496,7 +1498,12 @@ impl ProgramRuntime {
         let op = ProgramOperation::WithAnchors;
         self.inner
             .with_anchor_bytes(targets, colors)
-            .map(|next| next.map(|inner| Self { inner }))
+            .map(|next| {
+                next.map(|inner| Self {
+                    inner,
+                    raster_rows: None,
+                })
+            })
             .map_err(|error| to_program_js_error(error, op))
     }
 
@@ -1530,7 +1537,7 @@ impl ProgramRuntime {
                 resolution_goal(priority.as_deref(), operation)?,
             )
             .map_err(|error| to_program_js_error(error, operation))?;
-        accept_program_update(prepared, accept, operation)
+        accept_program_update(prepared, accept, operation, self.raster_rows.as_deref())
     }
     /// One opaque affine source over the complete normalized interval.
     /// Core derives coverage; no support samples are supplied by JavaScript.
@@ -1632,7 +1639,7 @@ impl ProgramRuntime {
                 resolution_goal(priority.as_deref(), operation)?,
             )
             .map_err(|e| to_program_js_error(e, operation))?;
-        accept_program_update(prepared, accept, operation)
+        accept_program_update(prepared, accept, operation, self.raster_rows.as_deref())
     }
 
     /// Multiple independent gradients, each with its own normalized coordinate.
@@ -1696,7 +1703,7 @@ impl ProgramRuntime {
                 resolution_goal(priority.as_deref(), op)?,
             )
             .map_err(|err| to_program_js_error(err, op))?;
-        accept_program_update(prepared, accept, op)
+        accept_program_update(prepared, accept, op, self.raster_rows.as_deref())
     }
 
     /// Evaluate all declared gradient inputs with the coordinate grouping of this observation.
@@ -1776,7 +1783,7 @@ impl ProgramRuntime {
                 resolution_goal(priority.as_deref(), op)?,
             )
             .map_err(|err| to_program_js_error(err, op))?;
-        accept_program_update(prepared, accept, op)
+        accept_program_update(prepared, accept, op, self.raster_rows.as_deref())
     }
 
     /// Атомарный observed update. `surfaces` — row-major
@@ -1794,7 +1801,8 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
         priority: Option<String>,
     ) -> Result<ProgramSnapshot, JsValue> {
-        self.prepare_points(
+        Self::prepare_points(
+            &mut self.inner,
             revision,
             scenario_ids,
             surfaces,
@@ -1828,7 +1836,8 @@ impl ProgramRuntime {
         priority: Option<String>,
     ) -> Result<JsValue, JsValue> {
         let operation = ProgramOperation::UpdateObservedWith;
-        let prepared = self.prepare_points(
+        let prepared = Self::prepare_points(
+            &mut self.inner,
             revision,
             scenario_ids,
             surfaces,
@@ -1837,7 +1846,7 @@ impl ProgramRuntime {
             priority,
             operation,
         )?;
-        accept_program_update(prepared, accept, operation)
+        accept_program_update(prepared, accept, operation, self.raster_rows.as_deref())
     }
 
     #[wasm_bindgen(js_name = updateUnknown)]
@@ -1980,23 +1989,29 @@ fn accept_program_update(
     prepared: labcolors_core::program_wire::PreparedProgramUpdateV1<'_>,
     accept: &js_sys::Function,
     operation: ProgramOperation,
+    raster_rows: Option<&[u32]>,
 ) -> Result<JsValue, JsValue> {
+    let rows = raster_rows
+        .map(|ids| raster_reference::paint_rows(&prepared, ids, operation))
+        .transpose()?;
     let mut snapshot = JsValue::UNDEFINED;
     let accepted = prepared.commit_with(|inner| -> Result<bool, JsValue> {
         // Allocate the JS wrapper before host acceptance. After true, only the
         // already prepared Core transition is published, without recomputation.
         snapshot = ProgramSnapshot { inner }.into();
-        accept
-            .call1(&JsValue::UNDEFINED, &snapshot)?
-            .as_bool()
-            .ok_or_else(|| {
-                program_error(
-                    "Program acceptance callback must return a boolean",
-                    "program_host_protocol",
-                    operation.key(),
-                )
-                .into()
-            })
+        match &rows {
+            Some(rows) => accept.call2(&JsValue::UNDEFINED, &snapshot, rows),
+            None => accept.call1(&JsValue::UNDEFINED, &snapshot),
+        }?
+        .as_bool()
+        .ok_or_else(|| {
+            program_error(
+                "Program acceptance callback must return a boolean",
+                "program_host_protocol",
+                operation.key(),
+            )
+            .into()
+        })
     })?;
     Ok(if accepted {
         snapshot

@@ -1199,19 +1199,35 @@ CSS-подключениям хранить или отрисовывать эт
 вида `unorm8`, вызов
 `program.compareMaterialRaster(surfaces, { draw, reference, sameViewingContext })`
 сравнивает эталонное и новое окружение при каждом из 256 байтов материала.
-Передайте обычный рендерер полного изображения. Параметр `phase.opacities`
-содержит синхронные значения прозрачности по именам из декларации.
+Передайте рендерер полного изображения. У `phase.paint(use)` доступны
+выбранный RGB, локальная непрозрачность и CSS-цвет каждого достижимого применения,
+включая скрытую заливку и её повтор. `phase.opacities` содержит синхронные
+значения по именам из декларации.
 
 ```js
+function paintCard(ctx, frame, phase) {
+  paintBackdrop(ctx, frame.context);
+  ctx.fillStyle = phase.paint(coat).css;
+  ctx.fillRect(0, 0, 240, 96);
+  ctx.fillStyle = phase.paint(title).css;
+  ctx.fillText("Заголовок", 12, 24);
+}
 function draw(frame, phase) {
-  renderCard(buffer, frame.context, frame.values, phase.opacities);
+  paintCard(buffer, frame, phase);
   return buffer.getImageData(0, 0, buffer.canvas.width, buffer.canvas.height);
 }
 const result = program.compareMaterialRaster(surfaces, {draw, sameViewingContext: true});
-if (result.state === "ready" && result.fieldRelation === "not-dirtier") {
-  player.setPaints(result.frame.values);
+if (result.state === "ready") {
+  paintCard(screen, result.rendering, result.rendering.sample(player.materialByte));
 }
 ```
+
+`result.rendering.sample(byte)` принимает целое от 0 до 255 и возвращает тот
+же интерфейс фазы, что получает `draw`. Выбранные краски доступны после
+дальнейших правок опор и `program.dispose()`. Если объявленный эталон
+получил конфликт или незавершённый подбор, пригодный обычный кадр сохраняет
+свои `frame` и `rendering`. Причина `reason` равна `"reference-unavailable"`,
+а `referenceFrame` содержит исходное состояние и диагностику.
 
 Core сначала проверяет обычный кадр. При полном совпадении это 256 пар
 изображений и ни одного запроса другой краски. После первого расхождения или
@@ -1236,8 +1252,7 @@ Core сначала проверяет обычный кадр. При полн�
 переданных окружений и красок.
 В `frame.opacities` доступны внешние наблюдаемые значения. Выбранная физическая
 доля входит в `frame.values[name].opacity` каждого экспортированного применения
-этого материала. Если исходное применение скрыто, для рисования можно
-экспортировать его повторное применение с тем же материалом.
+этого материала. Скрытое применение можно передать в `phase.paint(use)`.
 Если отличаются внешние изображения или расположение, передайте отдельную
 функцию `reference`, которая рисует эталон из его собственных источников.
 Зафиксируйте входы сцены и используйте `phase` для регистрации вместо чтения
@@ -1261,7 +1276,7 @@ Core сначала проверяет обычный кадр. При полн�
 
 ```js
 screen.drawImage(shell, 0, 0); // Один зафиксированный непрозрачный фон.
-screen.putImageData(draw(result.frame, currentPhase), cardX, cardY);
+screen.putImageData(draw(result.rendering, result.rendering.sample(currentByte)), cardX, cardY);
 ```
 
 За пределами прямоугольника пиксели поступают только из общего `shell`.
