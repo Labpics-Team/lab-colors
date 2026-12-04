@@ -86,6 +86,8 @@ jobs:
     needs: native
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      consumer_sha256: ${{ steps.assemble.outputs.consumer_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -94,13 +96,20 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            bindings/kotlin/ci/gradle_distribution.py
+            bindings/kotlin/desktop/**/*.gradle.kts
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: desktop-native-*-${{ github.sha }}
           path: ${{ runner.temp }}/desktop-parts
           merge-multiple: true
-      - name: assemble all platforms from the same revision
-        run: python3 bindings/kotlin/desktop/ci/package.py "$RUNNER_TEMP/desktop-parts" "$RUNNER_TEMP/desktop-distribution"
+      - name: assemble the SDK and resolve it from an external Gradle application
+        id: assemble
+        run: |
+          python3 bindings/kotlin/desktop/ci/package.py "$RUNNER_TEMP/desktop-parts" "$RUNNER_TEMP/desktop-distribution" --consumer "$RUNNER_TEMP/desktop-consumer"
+          echo "consumer_sha256=$(sha256sum "$RUNNER_TEMP/desktop-consumer/desktop-consumer.zip" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: desktop-sdk-${{ github.sha }}
@@ -108,6 +117,13 @@ jobs:
             ${{ runner.temp }}/desktop-distribution/LabColors.desktop.zip
             ${{ runner.temp }}/desktop-distribution/desktop-release-manifest.json
             ${{ runner.temp }}/desktop-distribution/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 3
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-consumer-${{ github.sha }}
+          path: ${{ runner.temp }}/desktop-consumer/desktop-consumer.zip
           if-no-files-found: error
           retention-days: 3
 
@@ -152,10 +168,12 @@ jobs:
           java-version: '17'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: desktop-sdk-${{ github.sha }}
-          path: ${{ runner.temp }}/desktop-distribution
+          name: desktop-consumer-${{ github.sha }}
+          path: ${{ runner.temp }}/desktop-consumer
       - name: run exact published bytes with automatic JNA loading
         shell: bash
+        env:
+          CONSUMER_SHA256: ${{ needs.package.outputs.consumer_sha256 }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then git config --global --add safe.directory "$GITHUB_WORKSPACE"; fi
-          python3 bindings/kotlin/desktop/ci/test_consumer.py "$RUNNER_TEMP/desktop-distribution" "$RUNNER_TEMP/desktop-consumer"
+          python3 bindings/kotlin/desktop/ci/test_consumer.py --run-installed "$RUNNER_TEMP/desktop-consumer/desktop-consumer.zip" "$CONSUMER_SHA256" "$PLATFORM"
