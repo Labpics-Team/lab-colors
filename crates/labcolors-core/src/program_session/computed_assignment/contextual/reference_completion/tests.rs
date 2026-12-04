@@ -71,6 +71,7 @@ impl<'program, E: ProgramConstraintEvaluatorSetV1> StandalonePreparedV1<'program
     ) -> Result<ReferenceCompletionResultV1<'program, E>, Error<E>> {
         let mut prepared = prepare(self.epoch, &self.observation, &mut self.scratch)?;
         let mut runtime = ProgramEvaluationRuntimeV1 {
+            goal: ProgramResolutionGoalV1::Quality,
             bindings: &mut self.bindings,
             workspace: &mut self.workspace,
             presentation_cache: &mut self.cache,
@@ -170,6 +171,7 @@ pub(in crate::program_session) fn incoming_test_hook<E: ProgramConstraintEvaluat
             .guard(incoming.arena_slot())
             .expect("incoming update leases its own evaluation arena");
         let mut runtime = ProgramEvaluationRuntimeV1 {
+            goal: ProgramResolutionGoalV1::Quality,
             bindings: &mut plan.bindings,
             workspace: &mut plan.workspace,
             presentation_cache: &mut plan.presentation_cache,
@@ -269,7 +271,9 @@ fn explicit_filter_and_strict_realization_are_one_revision_bound_program_operati
         .intent
         .as_mut()
         .ok_or("missing declared color intent")?
-        .tone = Some(ToneCurveV1::new(2, vec![[0.0, 0.6], [1.0, 0.6]]).map_err(fixture_error)?);
+        .tone = Some(ToneIntentV1::Curve(
+        ToneCurveV1::new(2, vec![[0.0, 0.6], [1.0, 0.6]]).map_err(fixture_error)?,
+    ));
     let (owner, mut session) = fixture_session(p, 8)?;
     session.commit(update(3, 255)).map_err(fixture_error)?;
     let mut prepared = owner
@@ -668,7 +672,9 @@ fn declared_tone_is_derived_from_each_actual_context() -> Result<(), String> {
         .intent
         .as_mut()
         .ok_or("missing declared color intent")?
-        .tone = Some(ToneCurveV1::new(2, vec![[0.0, 0.8], [1.0, 0.2]]).map_err(fixture_error)?);
+        .tone = Some(ToneIntentV1::Curve(
+        ToneCurveV1::new(2, vec![[0.0, 0.8], [1.0, 0.2]]).map_err(fixture_error)?,
+    ));
     let (owner, mut session) = fixture_session(p, 1)?;
     let mut input = update(1, 255);
     let ObservationPayloadInput::Scenarios(set) = &mut input.payload else {
@@ -1284,7 +1290,7 @@ fn incoming_transaction_uses_new_observation_reuses_scratch_and_keeps_old_result
         .intent
         .as_mut()
         .ok_or("missing declared color intent")?
-        .tone = Some(curve.clone());
+        .tone = Some(ToneIntentV1::Curve(curve.clone()));
     let (_owner, mut session) = fixture_session(p, 27)?;
     session.commit(update(1, 255)).map_err(fixture_error)?;
     assert!(session.plan().reference_completion.storage.is_none());
@@ -1490,7 +1496,9 @@ fn same_full_distance_rounding_cell_cannot_authorize_worsening() -> Result<(), S
         )
         .map_err(fixture_error)?,
         appearance: Some(OccurrenceId::new(5)),
-        tone: Some(ToneCurveV1::new(2, vec![[0.0, 0.9], [1.0, 0.9]]).map_err(fixture_error)?),
+        tone: Some(ToneIntentV1::Curve(
+            ToneCurveV1::new(2, vec![[0.0, 0.9], [1.0, 0.9]]).map_err(fixture_error)?,
+        )),
     });
     target.reference_appearance = true;
     p.targets[0] = Target::new(TargetId::new(10), TargetIntentV1::Computed(target));
@@ -1688,10 +1696,12 @@ fn authored_material_minimum(
         identity: ColorIdentityDomainV1::new(anchor, false, IdentityOptionsV1::default())
             .map_err(fixture_error)?,
         appearance: Some(OccurrenceId::new(5)),
-        tone: tone.map(|value| {
-            ToneCurveV1::new(2, vec![[0.0, value], [1.0, value]])
-                .expect("constant fixture tone is in the unit range")
-        }),
+        tone: tone
+            .map(|value| {
+                ToneCurveV1::new(2, vec![[0.0, value], [1.0, value]])
+                    .expect("constant fixture tone is in the unit range")
+            })
+            .map(ToneIntentV1::Curve),
     });
     p.targets[0] = Target::new(TargetId::new(10), TargetIntentV1::Computed(target));
     let (owner, mut session) = fixture_session(p, 1)?;
@@ -1876,7 +1886,9 @@ fn better_worst_case_cannot_hide_worsening_another_declared_case() -> Result<(),
         )
         .map_err(fixture_error)?,
         appearance: Some(OccurrenceId::new(5)),
-        tone: Some(ToneCurveV1::new(2, vec![[0.0, 0.8], [1.0, 0.2]]).map_err(fixture_error)?),
+        tone: Some(ToneIntentV1::Curve(
+            ToneCurveV1::new(2, vec![[0.0, 0.8], [1.0, 0.2]]).map_err(fixture_error)?,
+        )),
     });
     p.targets[0] = Target::new(TargetId::new(10), TargetIntentV1::Computed(target));
     let (owner, mut session) = fixture_session(p, 1)?;

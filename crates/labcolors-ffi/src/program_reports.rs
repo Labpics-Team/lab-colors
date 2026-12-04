@@ -83,6 +83,17 @@ fn local_witness(witness: core::ProgramFieldWitnessV1) -> ProgramFieldWitness {
     }
 }
 
+pub(crate) fn gradient_witness(
+    witness: core::ProgramFieldWitnessV1,
+    operation: &str,
+) -> Result<ProgramGradientWitness, LabColorsError> {
+    Ok(ProgramGradientWitness {
+        segment_index: u32::try_from(witness.segment_index())
+            .map_err(|_| LabColorsError::new("program_internal", operation))?,
+        local: local_witness(witness),
+    })
+}
+
 pub(crate) fn gradient_assessment(
     field: &core::ProgramFieldAssessmentV1,
 ) -> Result<ProgramGradientAssessment, LabColorsError> {
@@ -95,10 +106,7 @@ pub(crate) fn gradient_assessment(
     }));
     let mut witnesses = storage(field.witnesses().len(), operation)?;
     for &witness in field.witnesses() {
-        witnesses.push(ProgramGradientWitness {
-            segment_index: u32::try_from(witness.segment_index()).map_err(internal)?,
-            local: local_witness(witness),
-        });
+        witnesses.push(gradient_witness(witness, operation)?);
     }
     Ok(ProgramGradientAssessment {
         input_index: u32::try_from(field.input_index()).map_err(internal)?,

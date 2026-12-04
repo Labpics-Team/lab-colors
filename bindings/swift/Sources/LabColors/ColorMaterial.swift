@@ -1,4 +1,9 @@
 public extension ColorSystem {
+    /// Подбирает одну физическую краску на все 256 состояний объявленной координаты.
+    func compile(outputs: [ColorUse], materialField: ColorMaterialField) throws -> ColorProgram {
+        try compileMaterialColors(system: self, outputs: outputs, materialField: materialField)
+    }
+
     /// Наносит выбранные RGB на локальную подложку. Явная opacity заменяет прежнюю.
     func reapply(application: ColorUse, surface: ColorSurface, opacity: Double? = nil,
                  contrast: Wcag22Criterion? = nil) throws -> ColorUse {
@@ -12,6 +17,15 @@ public extension ColorSystem {
         try declareColorOpacity(system: self, name: name, reference: reference)
     }
 
+    /// Core выбирает общую долю этой краски вместе с её RGB.
+    func opacity(preferred: Double, alternatives: [Double]) throws -> ColorOpacity {
+        try selectColorOpacity(system: self, domain: .values(preferred: preferred, alternatives: alternatives))
+    }
+
+    func opacity(fromByte: UInt8, throughByte: UInt8) throws -> ColorOpacity {
+        try selectColorOpacity(system: self, domain: .unorm8(fromByte: fromByte, throughByte: throughByte))
+    }
+
     func reapply(application: ColorUse, surface: ColorSurface, opacity: ColorOpacity,
                  contrast: Wcag22Criterion? = nil) throws -> ColorUse {
         try reapplyColorWithOpacity(system: self, application: application, surface: surface,
@@ -20,6 +34,18 @@ public extension ColorSystem {
 }
 
 public extension ColorRole {
+    func on(surface: ColorSurface, opacity: Double = 1, contrast: Wcag22Criterion? = nil,
+            tone: ColorTone) throws -> ColorUse {
+        switch tone { case .reference: return try onReferenceTone(surface: surface, opacity: opacity, contrast: contrast) }
+    }
+
+    func on(surface: ColorSurface, opacity: ColorOpacity, contrast: Wcag22Criterion? = nil,
+            tone: ColorTone) throws -> ColorUse {
+        switch tone {
+        case .reference: return try applyReferenceToneWithOpacity(role: self, surface: surface, opacity: opacity, contrast: contrast)
+        }
+    }
+
     func on(surface: ColorSurface, opacity: ColorOpacity, contrast: Wcag22Criterion? = nil,
             tone: ColorToneCurve? = nil) throws -> ColorUse {
         try applyColorWithOpacity(role: self, surface: surface, opacity: opacity, contrast: contrast, tone: tone)
@@ -27,6 +53,27 @@ public extension ColorRole {
 }
 
 public extension ColorProgram {
+    func resolve(surfaces: [String: ProgramRgb8], anchors: [String: ProgramRgb8],
+                 opacities: [String: Double]? = nil, priority: ColorResolutionPriority = .quality) throws -> ColorFrame {
+        try resolveAnchors(surfaces: surfaces, anchors: anchors, priority: priority, opacities: opacities)
+    }
+
+    func resolveWith(surfaces: [String: ProgramRgb8], anchors: [String: ProgramRgb8],
+                     opacities: [String: Double]? = nil, priority: ColorResolutionPriority = .quality,
+                     host: ColorUpdateHost) throws -> ColorUpdate {
+        try resolveAnchorsWith(surfaces: surfaces, anchors: anchors, host: host, priority: priority, opacities: opacities)
+    }
+
+    func resolve(surfaces: [String: ProgramRgb8], opacities: [String: Double]? = nil,
+                 priority: ColorResolutionPriority) throws -> ColorFrame {
+        try resolvePointColors(program: self, surfaces: surfaces, priority: priority, opacities: opacities)
+    }
+
+    func resolveWith(surfaces: [String: ProgramRgb8], opacities: [String: Double]? = nil,
+                     priority: ColorResolutionPriority, host: ColorUpdateHost) throws -> ColorUpdate {
+        try resolvePointColorsWith(program: self, surfaces: surfaces, priority: priority, host: host, opacities: opacities)
+    }
+
     func resolve(surfaces: [String: ProgramRgb8], opacities: [String: Double]) throws -> ColorFrame {
         try resolveColorOpacities(program: self, surfaces: surfaces, opacities: opacities)
     }

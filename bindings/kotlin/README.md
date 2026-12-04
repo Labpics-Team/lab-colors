@@ -4,6 +4,8 @@ Kotlin вызывает общий Rust Core через UniFFI. В `colors()` в
 цветовые опоры и их применения на поверхностях. Core подбирает краски при
 изменении контекста.
 
+Для раннего кадра на однотонных поверхностях вызовите `program.resolve(map, priority = ColorResolutionPriority.FIRST_FRAME)`. Приложение может передать карту текущих `opacities` тому же вызову. Состояние `ready` означает, что весь кадр прошёл проверку. Если стартовых предложений недостаточно, состояние будет `incomplete` и `paint` не выдаст цвет. Обычный `resolve` на тех же входах и той же программе продолжает подбор качества, заново проверяя стартовые предложения.
+
 ## Подключение
 
 Распакуйте `LabColors.android.zip` проверенной ревизии. Добавьте вложенный
@@ -88,6 +90,43 @@ val tint = ink.on(page, opacity = 0.5)
 При смене фона Core старается сохранить оттенок и насыщенность исходной краски.
 У полупрозрачного `tint` её видимый цвет определяется наложением. Обязательные
 условия применения и явная локальная кривая `tone` сохраняют приоритет.
+
+Можно задать обязательные границы всей роли, например
+`c.role("ink", anchor, ColorRoleOptions(chroma = ColorRange(0.04, 0.07)))`.
+`maxHueDeviation` задаёт угол в градусах, `chroma` — цветность Oklch,
+`lightness` — светлоту Oklab, `maxChange` — расстояние Oklab от опоры.
+Обе границы каждого диапазона включены. [Характер роли в композиции](../../docs/explanation/color-system.md#характер-и-свойства-применения).
+
+В системе с `reference` вызов `ink.on(page, opacity = 0.5, tone = ColorTone.REFERENCE)`
+выбирает краску по исходному видимому цвету этого нанесения. Core учитывает
+исходную прозрачность и подложку. При смене фона он стремится сохранить
+исходные координаты Oklab после наложения. Для именованного входа непрозрачности
+применяется та же форма вызова.
+
+### Одна обводка на весь переход прозрачностей
+
+Материалы получают общий байт: при `k=0` видна заглушка, при `k=255` — фотография. Обводка должна отличаться от видимого изображения на всём переходе.
+
+```kotlin
+val outgoing = c.opacity("outgoing", 1.0)
+val incoming = c.opacity("incoming", 0.0)
+val placeholder = c.fixed("placeholder", placeholderRgb).on(matte, opacity = outgoing)
+val photo = c.fixed("photo", imageRgb).on(placeholder.surface(), opacity = incoming)
+val stroke = c.role("outline", outlineRgb).on(photo.surface())
+c.separate(stroke, photo, minimum = 0.09, maximum = 2.0)
+val field = ColorMaterialField("load", direct = listOf(incoming), complement = listOf(outgoing))
+c.compile(listOf(stroke), materialField = field).use { program ->
+    val matteGradient = ColorGradient(listOf(ProgramGradientStop(0.0, fromRgb),
+                                             ProgramGradientStop(1.0, toRgb)), coordinate = "position")
+    program.resolve(gradients = mapOf("matte" to matteGradient), anchors = mapOf("outline" to nextOutline)).use { frame ->
+        frame.paint(stroke)?.let { drawOutline(it.rgb) }
+    }
+}
+```
+
+Один пигмент подходит для всех положений градиента и 256 пар непрозрачностей. Остальные однотонные входы и скалярные прозрачности передаются в том же вызове через `surfaces` и `opacities`. У пригодного градиентного кадра состояние `modeled`, результат растеризации неизвестен. При отказе `frame.fieldViolations(stroke)` возвращает нарушенное отношение. Для проверки, зависящей от градиента, `gradients["matte"]` содержит позицию и номинальный цвет. Для проверки, зависящей от перехода, `materialByte` сообщает его байт. Пространственная координата и байт материала независимы, совпадающие имена отклоняются. [Композиция и область применимости](../../docs/reference/javascript-program.md#физическая-координата-двух-материалов).
+
+Когда несколько градиентов одной оси имеют разные остановки, `sharedRegion` задаёт общее положение нарушения. `At` указывает точку, `Between` — открытый интервал. У каждой границы есть имя входа, номер исходного сегмента и точная дробь внутри него. Локальные позиции в `gradients` по отдельности воспроизводят номинальные цвета каждого входа. Для одновременного воспроизведения используйте `sharedRegion`: внутри узкого интервала может не существовать представимого `Double`.
 
 ### Сравнить две текстуры в одном кадре
 

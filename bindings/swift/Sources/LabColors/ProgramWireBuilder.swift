@@ -1,5 +1,8 @@
 import Foundation
 
+/// Светлота видимого нанесения берётся из исходной композиции.
+public enum ColorTone { case reference }
+
 /// Ошибки авторинга не меняют ранее принятую декларацию. Семантику графа проверяет Core.
 public enum ProgramWireError: Error, Equatable {
     case invalidDeclaration(String)
@@ -326,6 +329,12 @@ public struct ProgramWireAssignmentOptionsV3 {
     public init(reference: [ProgramWireReferenceInputV3]? = nil) { self.reference = reference }
 }
 
+/// Предпочтительная доля задана соответствующим opacityInput.
+public enum ProgramWireOpacityAlternativesV3 {
+    case values([Double])
+    case throughByte(UInt8)
+}
+
 public struct ProgramWireComposeOptionsV3 {
     /// nil omits the reference; an empty array explicitly declares a reference without input ports.
     public let reference: [ProgramWireReferenceInputV3]?
@@ -372,10 +381,15 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
         try appendColorTarget(id, anchor: anchor, options: options, backdropTone: backdropTone)
     }
 
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               tone: ColorTone, prefer: ProgramWireColorPreferenceV3? = nil) throws -> Self {
+        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil, prefer: prefer, toneMode: tone)
+    }
+
     private func appendColorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
                                    backdropTone: [[Double]]?,
                                    coordinates: [(ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3)]? = nil,
-                                   from: UInt32? = nil, prefer: ProgramWireColorPreferenceV3? = nil) throws -> Self {
+                                   from: UInt32? = nil, prefer: ProgramWireColorPreferenceV3? = nil, toneMode: ColorTone? = nil) throws -> Self {
         try append(1) { b in
             b.u32(id); b.u8(4); try b.rgb(anchor)
             b.u8(options.domain == .neutral ? 1 : 0)
@@ -397,6 +411,13 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             let appearanceTag: UInt8 = options.referenceAppearance != nil ? 2 : options.appearance != nil ? 1 : 0
             b.u8(appearanceTag + (prefer == .hueAndChroma ? 2 : 0))
             if let appearance { b.u32(appearance) }
+            if case .reference? = toneMode {
+                guard options.referenceAppearance != nil, options.tone == nil else {
+                    throw ProgramWireError.invalidDeclaration("reference tone requires a reference appearance and a single tone source")
+                }
+                b.u8(5)
+                return
+            }
             if let coordinates {
                 guard options.tone == nil, from != nil || appearance != nil else {
                     throw ProgramWireError.invalidDeclaration("declare one tone source and an appearance for backdrop tone")
@@ -564,16 +585,26 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
         try selectionV3(targets, reference: reference, tag: 6, opacities: opacities)
     }
 
+    @discardableResult public func compose(_ targets: [UInt32], options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3(),
+        opacities: [UInt32] = [], selectedOpacities: [UInt32: ProgramWireOpacityAlternativesV3]) throws -> Self {
+        try selectionV3(targets, reference: options.reference, tag: 5, opacities: opacities, selected: selectedOpacities)
+    }
+
+    @discardableResult public func composeReference(_ targets: [UInt32], reference: [ProgramWireReferenceInputV3],
+        opacities: [UInt32] = [], selectedOpacities: [UInt32: ProgramWireOpacityAlternativesV3]) throws -> Self {
+        try selectionV3(targets, reference: reference, tag: 6, opacities: opacities, selected: selectedOpacities)
+    }
+
     private func selectionV3(_ targets: [UInt32], reference: [ProgramWireReferenceInputV3]?,
-        tag: UInt8, opacities: [UInt32] = []) throws -> Self {
-        guard targets.count <= maximumEntries, opacities.count <= maximumEntries else { throw ProgramWireError.tooManyEntries }
+        tag: UInt8, opacities: [UInt32] = [], selected: [UInt32: ProgramWireOpacityAlternativesV3] = [:]) throws -> Self {
+        guard targets.count <= maximumEntries, opacities.count <= maximumEntries, selected.count <= maximumEntries else { throw ProgramWireError.tooManyEntries }
         let materials = opacities.sorted()
         guard !zip(materials, materials.dropFirst()).contains(where: { $0.0 == $0.1 }) else {
             throw ProgramWireError.invalidDeclaration("duplicate material port")
         }
         try selection { b in
             let selectionTag = reference == nil ? tag : tag + 1
-            b.u8(materials.isEmpty ? selectionTag : selectionTag | 0x10)
+            b.u8(selectionTag | (materials.isEmpty ? 0 : 0x10) | (selected.isEmpty ? 0 : 0x20))
             b.u8(0); b.u32(UInt32(targets.count))
             for target in targets { b.u32(target) }
             if let reference = reference {
@@ -590,6 +621,28 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             if !materials.isEmpty {
                 b.u32(UInt32(materials.count))
                 for port in materials { b.u32(port) }
+            }
+            if !selected.isEmpty {
+                guard Set(materials).isDisjoint(with: selected.keys) else {
+                    throw ProgramWireError.invalidDeclaration("duplicate material port")
+                }
+                var remaining = maximumEntries
+                b.u32(UInt32(selected.count))
+                for (port, domain) in selected.sorted(by: { $0.key < $1.key }) {
+                    b.u32(port)
+                    switch domain {
+                    case let .throughByte(byte):
+                        b.u8(2); b.u8(byte)
+                    case let .values(values):
+                        guard !values.isEmpty, values.count <= remaining else { throw ProgramWireError.tooManyEntries }
+                        remaining -= values.count
+                        guard Set(values).count == values.count, values.allSatisfy({ (0...1).contains($0) }) else {
+                            throw ProgramWireError.invalidDeclaration("invalid opacity alternatives")
+                        }
+                        b.u8(1); b.u32(UInt32(values.count))
+                        for value in values { b.f64(value == 0 ? 0 : value) }
+                    }
+                }
             }
         }
         return self

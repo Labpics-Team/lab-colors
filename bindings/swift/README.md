@@ -5,6 +5,32 @@ JavaScript. Пакет включает общий движок, сгенери�
 builder канонических Program-байтов. [Справочник API](../../docs/contracts/swift-binding.md)
 описывает операции и жизненный цикл.
 
+Компактный документ LCMF v1 принимает `try compileProgramWire(bytes: data, streamId: 1)`.
+Направления портов находятся в документе. При изменении поверхности обычный
+`updateObserved` проверяет всю байтную координату. [Подготовка документа и входные данные](../../docs/reference/javascript-program.md#физическая-координата-двух-материалов).
+
+Для раннего кадра на однотонных поверхностях вызовите `program.resolve(surfaces: map, priority: .firstFrame)`. Приложение может передать карту текущих `opacities` тому же вызову. Состояние `ready` означает, что весь кадр прошёл проверку. Если стартовых предложений недостаточно, состояние будет `incomplete` и `paint` не выдаст цвет. Обычный `resolve` на тех же входах и той же программе продолжает подбор качества, заново проверяя стартовые предложения.
+
+## Одна обводка на весь переход прозрачностей
+
+```swift
+let outgoing = try c.opacity(name: "outgoing", reference: 1)
+let incoming = try c.opacity(name: "incoming", reference: 0)
+let first = try c.fixed(name: "placeholder", anchor: placeholderRGB).on(surface: matte, opacity: outgoing)
+let photo = try c.fixed(name: "photo", anchor: imageRGB).on(surface: first.surface(), opacity: incoming)
+let stroke = try c.role(name: "outline", anchor: outlineRGB).on(surface: photo.surface())
+try c.separate(left: stroke, right: photo, minimum: 0.09, maximum: 2)
+let load = ColorMaterialField(coordinate: "load", direct: [incoming], complement: [outgoing])
+let program = try c.compile(outputs: [stroke], materialField: load)
+let gradient = ColorGradient(stops: [.init(at: 0, color: fromRGB), .init(at: 1, color: toRGB)], coordinate: "position")
+let frame = try program.resolve(gradients: ["matte": gradient], anchors: ["outline": nextOutline])
+if let paint = try frame.paint(application: stroke) { drawOutline(paint.rgb) }
+```
+
+Один пигмент обводки удовлетворяет условиям на всём градиенте для 256 пар непрозрачностей `k/255` и `(255−k)/255`. Состояние `modeled` относится к номинальному градиенту, точность растеризации неизвестна. При отказе `try frame.fieldViolations(application: stroke)` возвращает причину и координаты, от которых зависит нарушенное условие. У градиента `gradients["matte"]` указывает сегмент и локальную позицию, у перехода `materialByte` — байт прозрачности. Однотонные входы и скалярные прозрачности можно передать тем же вызовом через `surfaces` и `opacities`. Пространство и байтовый переход должны иметь разные имена. [Композиция и область применимости](../../docs/reference/javascript-program.md#физическая-координата-двух-материалов).
+
+Когда несколько градиентов одной оси имеют разные остановки, `sharedRegion` задаёт общее положение нарушения. `.at` указывает точку, `.between` — открытый интервал. У каждой границы есть имя входа, номер исходного сегмента и точная дробь внутри него. Локальные позиции в `gradients` по отдельности воспроизводят номинальные цвета каждого входа. Для одновременного воспроизведения используйте `sharedRegion`: внутри узкого интервала может не существовать представимого `Double`.
+
 ## Проверить изменение
 
 Версии Rust, Swift, Xcode и образ Linux-потребителя задаёт

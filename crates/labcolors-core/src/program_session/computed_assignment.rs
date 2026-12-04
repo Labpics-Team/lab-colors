@@ -4,7 +4,7 @@
 use super::*;
 use crate::appearance::SourceOverCertificateV1;
 use crate::color_intent::character::HueChromaReferenceV1;
-use crate::color_intent::{ColorIdentityDomainV1, ToneCurveV1, ToneSourceV1};
+use crate::color_intent::{ColorIdentityDomainV1, ToneCurveV1, ToneIntentV1, ToneSourceV1};
 use crate::composition::AdmittedOpacityV1;
 use crate::program_wire::{ProgramSelectionComponentV1, ProgramSelectionModeV1};
 use std::cmp::Ordering;
@@ -190,7 +190,7 @@ pub(crate) struct ComputedTargetV1 {
 pub(crate) struct ColorUseIntentV1 {
     pub(crate) identity: ColorIdentityDomainV1,
     pub(crate) appearance: Option<OccurrenceId>,
-    pub(crate) tone: Option<ToneCurveV1>,
+    pub(crate) tone: Option<ToneIntentV1>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,7 +236,7 @@ impl ComputedTargetV1 {
                     tone: intent
                         .tone
                         .as_ref()
-                        .map(ToneCurveV1::try_clone_v1)
+                        .map(ToneIntentV1::try_clone_v1)
                         .transpose()
                         .map_err(|_| ProgramCompileError::ResourceExhausted)?,
                 })
@@ -321,7 +321,8 @@ impl ComputedTargetV1 {
             .intent
             .as_ref()
             .ok_or(ProgramCompileError::InternalInvariant)?;
-        let stops = intent.tone.as_ref().map_or(0, |tone| tone.stops().len());
+        let curve = intent.tone.as_ref().and_then(ToneIntentV1::curve);
+        let stops = curve.map_or(0, |tone| tone.stops().len());
         let size = 27_usize
             .checked_add(46 + 1 + 4)
             .and_then(|n| stops.checked_mul(16).and_then(|s| n.checked_add(s)))
@@ -341,12 +342,19 @@ impl ComputedTargetV1 {
         if self.reference_appearance {
             bytes.push(u8::from(intent.identity.force_neutral()));
         }
+        // An admitted curve has at least two stops. One is reserved for the
+        // reference tone so existing program identities stay byte-for-byte stable.
+        let tone_length = if matches!(intent.tone, Some(ToneIntentV1::Reference)) {
+            1
+        } else {
+            stops
+        };
         bytes.extend_from_slice(
-            &u32::try_from(stops)
+            &u32::try_from(tone_length)
                 .map_err(|_| ProgramCompileError::ResourceExhausted)?
                 .to_le_bytes(),
         );
-        if let Some(tone) = &intent.tone {
+        if let Some(tone) = curve {
             for stop in tone.stops() {
                 for component in stop {
                     bytes.extend_from_slice(&component.to_bits().to_le_bytes());
@@ -453,6 +461,7 @@ struct CompiledComputedTargetV1 {
     shared_paint: SharedPaintExposureV1,
     appearance: Option<CompiledOccurrenceSlotV1>,
     appearance_inputs: Box<[usize]>,
+    appearance_materials: Box<[usize]>,
     tone_input: Option<ToneSourceV1<usize>>,
     opaque: bool,
 }
@@ -472,14 +481,14 @@ struct PaintExposureComparisonV1 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExposureOpacityV1 {
     Fixed(AdmittedOpacityV1),
-    Bound(CompiledPaintSlotV1),
+    Bound(CompiledPaintSlotV1, OccurrenceId),
 }
 
 impl ExposureOpacityV1 {
     fn read(self, paints: &PreparedAppearancePaints<'_, '_, '_>) -> Option<AdmittedOpacityV1> {
         match self {
             Self::Fixed(value) => Some(value),
-            Self::Bound(slot) => paints.paint_opacity(slot),
+            Self::Bound(slot, _) => paints.paint_opacity(slot),
         }
     }
 }
@@ -558,6 +567,10 @@ struct EffectiveColorIntentV1<'a> {
 }
 
 impl CompiledComputedTargetV1 {
+    fn has_fixed_source_preference(&self) -> bool {
+        self.opaque && !self.declaration.reference_appearance && !self.has_explicit_tone()
+    }
+
     fn observes_backdrop(&self) -> bool {
         self.declaration.reference_appearance || self.backdrop_curve().is_some()
     }
@@ -572,13 +585,20 @@ impl CompiledComputedTargetV1 {
         }
     }
 
+    fn has_explicit_tone(&self) -> bool {
+        self.declaration
+            .intent
+            .as_ref()
+            .is_some_and(|intent| intent.tone.is_some())
+    }
+
     fn preferred_intent(&self) -> CompiledPreferredIntentV1<'_> {
         let tone = self
             .declaration
             .intent
             .as_ref()
-            .and_then(|intent| intent.tone.as_ref().zip(self.tone_input));
-        if self.declaration.reference_appearance && tone.is_none() {
+            .and_then(|intent| intent.tone.as_ref()?.curve().zip(self.tone_input));
+        if self.declaration.reference_appearance && !self.has_explicit_tone() {
             CompiledPreferredIntentV1::ImplicitReference
         } else {
             CompiledPreferredIntentV1::Point {
@@ -597,7 +617,7 @@ impl CompiledComputedTargetV1 {
         Some(EffectiveColorIntentV1 {
             identity: authored.identity,
             appearance: authored.appearance,
-            tone: authored.tone.as_ref(),
+            tone: authored.tone.as_ref().and_then(ToneIntentV1::curve),
         })
     }
     fn effective_anchor(&self) -> Srgb8 {
@@ -682,15 +702,89 @@ impl CompiledComputedTargetV1 {
 }
 
 impl ComputedSelectionV1 {
+    pub(super) fn bind_minimum_materials(
+        &self,
+        bindings: &mut AdmittedAppearanceBindings,
+    ) -> Result<(), BindingError> {
+        for &index in &self.material_components {
+            for input in self.components[index].choices.iter() {
+                let OpacitySourceV1::Selected(alternatives) = &input.source else {
+                    unreachable!("compiled material")
+                };
+                let minimum = (0..=alternatives.len())
+                    .map(|rank| input.choice_at(rank))
+                    .min_by_key(|alpha| alpha.bits())
+                    .expect("nonempty authored domain");
+                bindings.set_opacity(input.id, minimum)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn raster_opacities(&self) -> crate::program_wire::RasterOpacityDomains {
+        crate::program_wire::RasterOpacityDomains::new(
+            self.material_components
+                .iter()
+                .flat_map(|&index| self.components[index].choices.iter().cloned())
+                .collect(),
+        )
+    }
+
+    pub(super) fn supports_material_coordinate(
+        &self,
+        varies: &impl Fn(OpacityInputId) -> bool,
+    ) -> bool {
+        !self.has_material_choices() && !self.single_state_materials.iter().copied().any(varies)
+    }
+
+    pub(super) fn independent_material_surfaces(
+        &self,
+        spatial: impl Fn(usize) -> bool,
+        byte: impl Fn(usize) -> bool,
+    ) -> bool {
+        let separate = |inputs: &[usize], materials: &[usize]| {
+            !inputs.iter().copied().any(&spatial) || !materials.iter().copied().any(&byte)
+        };
+        self.components
+            .iter()
+            .all(|c| separate(&c.inputs, &c.material_inputs))
+            && self
+                .factors
+                .iter()
+                .chain(&*self.report_only_factors)
+                .all(|f| separate(&f.inputs, &f.material_inputs))
+    }
+
+    pub(super) fn largest_component(&self) -> usize {
+        self.components
+            .iter()
+            .map(|c| c.targets.len())
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(super) fn has_material_choices(&self) -> bool {
+        !self.material_components.is_empty()
+    }
+
+    pub(super) fn bind_preferred_materials(
+        &self,
+        bindings: &mut AdmittedAppearanceBindings,
+    ) -> Result<(), BindingError> {
+        for &index in &self.material_components {
+            self.components[index].bind_choice(bindings, &[])?;
+        }
+        Ok(())
+    }
     /// Constraint factors retain compiled constraint order in both phases.
     /// Objectives occupy the tail of the hard-factor array.
-    pub(super) fn constraint_inputs(&self, constraint: usize) -> Option<&[usize]> {
+    pub(super) fn constraint_inputs(&self, constraint: usize) -> Option<(&[usize], &[usize])> {
         let count = self.factors.len().checked_sub(self.targets.len())?;
         for factors in [&self.factors[..count], self.report_only_factors.as_ref()] {
             if let Ok(index) =
                 factors.binary_search_by_key(&Some(constraint), |factor| factor.constraint())
             {
-                return Some(&factors[index].inputs);
+                return Some((&factors[index].inputs, &factors[index].material_inputs));
             }
         }
         None
@@ -769,10 +863,9 @@ impl ComputedSelectionV1 {
                     .targets
                     .sort_unstable_by_key(|&target| target_ranks[target]);
             }
-            let &first = group
-                .targets
-                .first()
-                .ok_or(ProgramCompileError::InternalInvariant)?;
+            let Some(&first) = group.targets.first() else {
+                continue;
+            };
             old_to_new[first] = group
                 .targets
                 .iter()
@@ -782,7 +875,7 @@ impl ComputedSelectionV1 {
         }
         partition
             .groups
-            .sort_unstable_by_key(|group| old_to_new[group.targets[0]]);
+            .sort_by_key(|group| group.targets.first().map_or(usize::MAX, |&i| old_to_new[i]));
         for (next, index) in partition
             .groups
             .iter_mut()
@@ -931,13 +1024,17 @@ pub(super) struct ComputedSelectionV1 {
     components: Box<[ComputedComponentV1]>,
     factors: Box<[ComputedFactorV1]>,
     report_only_factors: Box<[ComputedFactorV1]>,
+    material_components: Box<[usize]>,
     material_layers: Box<[components::MaterialLayerV1]>,
+    /// A varying port cannot define one constant reference requirement or preference.
+    single_state_materials: Box<[OpacityInputId]>,
     fixed_constraints: Box<[usize]>,
     budget: u64,
     total_budget: u64,
     execution_profile: [u8; 32],
     selection_components: Arc<[ProgramSelectionComponentV1]>,
     point_anchors: Option<Arc<contextual::reference_completion::CompiledPointAnchorsV1>>,
+    prior_components: std::collections::HashMap<usize, components::ComponentReuseEntryV1>,
 }
 
 impl ComputedSelectionV1 {
@@ -996,6 +1093,8 @@ impl ComputedSelectionV1 {
 /// Ascending indices into the compiled target schedule: authored preference
 /// for ordered selection, canonical execution order for Point composition.
 struct ComputedComponentV1 {
+    choices: Arc<[OpacityInput]>,
+    choice_classes: Box<[usize]>,
     targets: Box<[usize]>,
     constraints: Box<[usize]>,
     inputs: Box<[usize]>,
@@ -1025,6 +1124,26 @@ struct PointEquivalenceV1 {
 }
 
 impl ComputedComponentV1 {
+    fn bind_choice(
+        &self,
+        bindings: &mut AdmittedAppearanceBindings,
+        ranks: &[usize],
+    ) -> Result<(), BindingError> {
+        debug_assert!(ranks.is_empty() || ranks.len() == self.choices.len());
+        for (i, input) in self.choices.iter().enumerate() {
+            let rank = if ranks.is_empty() { 0 } else { ranks[i] };
+            bindings.set_opacity(input.id, input.choice_at(rank))?;
+        }
+        Ok(())
+    }
+
+    fn matches_choice(&self, bindings: &AdmittedAppearanceBindings, ranks: &[usize]) -> bool {
+        (ranks.is_empty() || ranks.len() == self.choices.len())
+            && self.choices.iter().enumerate().all(|(i, input)| {
+                let rank = if ranks.is_empty() { 0 } else { ranks[i] };
+                bindings.opacity_bits(input.id) == Some(input.choice_at(rank).bits())
+            })
+    }
     fn point_representative(&self, local: usize) -> usize {
         self.point_equivalence
             .as_ref()
@@ -1054,6 +1173,7 @@ impl ComputedComponentV1 {
 
 /// The same compiled cone supports both initial and conditional independence.
 struct ComputedFactorV1 {
+    material_inputs: Box<[usize]>,
     targets: Box<[usize]>,
     inputs: Box<[usize]>,
     kind: ComputedFactorKindV1,
@@ -1215,6 +1335,7 @@ pub(super) fn compile_selection(
             independent_backdrop: false,
             shared_paint: SharedPaintExposureV1::Observed(Vec::new()),
             appearance_inputs: Box::new([]),
+            appearance_materials: Box::new([]),
             source_anchor_lab,
             character,
             anchor_lab: source_anchor_lab,
@@ -1231,7 +1352,7 @@ pub(super) fn compile_selection(
             tone_input: declaration
                 .intent
                 .as_ref()
-                .and_then(|v| v.tone.as_ref())
+                .and_then(|v| v.tone.as_ref()?.curve())
                 .map(|tone| match tone.source() {
                     ToneSourceV1::Input(port) => graph
                         .surface_input_index(SurfaceInputPortId::new(port))
@@ -1286,7 +1407,9 @@ pub(super) fn compile_selection(
         components: Box::new([]),
         factors: Box::new([]),
         report_only_factors: Box::new([]),
+        material_components: Box::new([]),
         material_layers: Box::new([]),
+        single_state_materials: Box::new([]),
         fixed_constraints: Box::new([]),
         budget,
         total_budget: budget,
@@ -1299,6 +1422,7 @@ pub(super) fn compile_selection(
         },
         selection_components: Arc::from([]),
         point_anchors: None,
+        prior_components: Default::default(),
     })
 }
 
@@ -1313,6 +1437,7 @@ fn squared_distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CompletionV1 {
+    AmbiguousPreference,
     AuthoredExact,
     Complete,
     BudgetExhausted,
@@ -1748,7 +1873,7 @@ impl RegionPruningV1<'_> {
                         runtime.workspace,
                     )
                     .map_err(map_program_execution_binding_error)?;
-                let evaluation = paints.evaluate_surface_inputs_canonical(|i| observed[i].srgb8());
+                let evaluation = paints.evaluate_physical_case(observed);
                 self.endpoint_evaluations += 1;
                 for (index, constraint) in self.constraints.iter().enumerate() {
                     let point = constraint
@@ -1793,6 +1918,7 @@ fn select_component<Evaluation>(
     runtime: &mut ProgramEvaluationRuntimeV1<'_>,
     epoch: &ProgramEpochV1<Evaluation>,
     scenario_set: NonEmptyScenarioSetV1<'_>,
+    budget: u64,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<Evaluation>>>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -1812,7 +1938,7 @@ where
         examined: 0,
         open_regions: 0,
     };
-    if selection.budget == 0 {
+    if budget == 0 {
         return Ok(SearchResultV1 {
             reference_selections: None,
             evidence,
@@ -1852,6 +1978,13 @@ where
             });
         }
     }
+    if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
+        return Ok(SearchResultV1 {
+            reference_selections: None,
+            evidence,
+            values: None,
+        });
+    }
     let mut best_values = buffer(count, Srgb8::new([0; 3])).map_err(allocate)?;
     let mut scores = buffer(count, 0.0).map_err(allocate)?;
     let mut best_scores = buffer(count, 0.0).map_err(allocate)?;
@@ -1879,7 +2012,7 @@ where
     let Some(root) = region_node(
         0,
         targets[0].declaration.domain,
-        selection.budget,
+        budget,
         targets[0].anchor_lab,
         &mut evidence,
     ) else {
@@ -1915,26 +2048,17 @@ where
             }
             if volume > 64 {
                 let (left, right) = node.domain.split();
-                let Some(left) = region_node(
-                    depth,
-                    left,
-                    selection.budget,
-                    target.anchor_lab,
-                    &mut evidence,
-                ) else {
+                let Some(left) = region_node(depth, left, budget, target.anchor_lab, &mut evidence)
+                else {
                     return Ok(SearchResultV1 {
                         reference_selections: None,
                         evidence,
                         values: has_best.then_some(best_values),
                     });
                 };
-                let Some(right) = region_node(
-                    depth,
-                    right,
-                    selection.budget,
-                    target.anchor_lab,
-                    &mut evidence,
-                ) else {
+                let Some(right) =
+                    region_node(depth, right, budget, target.anchor_lab, &mut evidence)
+                else {
                     return Ok(SearchResultV1 {
                         reference_selections: None,
                         evidence,
@@ -1958,7 +2082,7 @@ where
             stack.push(node);
             continue;
         }
-        if evidence.visited == selection.budget {
+        if evidence.visited == budget {
             return Ok(SearchResultV1 {
                 reference_selections: None,
                 evidence,
@@ -1994,7 +2118,7 @@ where
             let Some(next) = region_node(
                 depth + 1,
                 targets[depth + 1].declaration.domain,
-                selection.budget,
+                budget,
                 targets[depth + 1].anchor_lab,
                 &mut evidence,
             ) else {
@@ -2108,10 +2232,15 @@ pub(crate) enum ComputedOptimalityV1 {
 
 pub(super) fn prepare_point_anchors<E: ProgramConstraintEvaluatorSetV1>(
     epoch: &mut ProgramEpochV1<E>,
+    previous: Option<(&ProgramEpochV1<E>, Option<&ComputedVerifiedV1<E>>)>,
 ) -> Result<(), ProgramCompileError> {
+    let (points, prior_components) = match previous {
+        Some((old, verified)) => components::unchanged_anchors(old, epoch, verified)?,
+        None => Default::default(),
+    };
     let needed = matches!(&epoch.target_selection, CompiledTargetSelectionV1::Computed(selection) if selection.components.iter().any(|component| matches!(component.mode, ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1)));
     if needed {
-        let anchors = contextual::reference_completion::CompiledPointAnchorsV1::new(epoch)
+        let anchors = contextual::reference_completion::CompiledPointAnchorsV1::new(epoch, &points)
             .map_err(|error| match error {
                 contextual::reference_completion::ReferenceCompletionErrorV1::ResourceExhausted => {
                     ProgramCompileError::ResourceExhausted
@@ -2121,6 +2250,9 @@ pub(super) fn prepare_point_anchors<E: ProgramConstraintEvaluatorSetV1>(
         if let CompiledTargetSelectionV1::Computed(selection) = &mut epoch.target_selection {
             selection.point_anchors = Some(Arc::new(anchors));
         }
+    }
+    if let CompiledTargetSelectionV1::Computed(selection) = &mut epoch.target_selection {
+        selection.prior_components = prior_components;
     }
     Ok(())
 }
@@ -2210,12 +2342,28 @@ where
     else {
         return Err(ProgramSessionEvaluationError::InternalInvariant);
     };
+    // First-frame results may be valid at the same inputs before the normal search
+    // has run. The quality profile can serve either request at the same inputs.
+    let profile = match plan.goal {
+        ProgramResolutionGoalV1::Quality => selection.execution_profile,
+        ProgramResolutionGoalV1::FirstFrame => {
+            let mut hash = crate::sha256::Hasher::new();
+            hash.update(b"labcolors.composition.initial-proposals.v1");
+            hash.update(&selection.execution_profile);
+            *hash.finalize().as_bytes()
+        }
+    };
+    let supports_goal = |previous: &ComputedVerifiedV1<Evaluation>| {
+        previous.execution_profile == profile
+            || plan.goal == ProgramResolutionGoalV1::FirstFrame
+                && previous.execution_profile == selection.execution_profile
+    };
     epoch
         .bind_materials(&mut plan.bindings, &observation)
         .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
     if let Some(accepted) = previous.filter(|accepted| {
         accepted.identity == identity
-            && accepted.execution_profile == selection.execution_profile
+            && supports_goal(accepted)
             && accepted
                 .observation
                 .shares_observation_backing(&observation)
@@ -2223,7 +2371,7 @@ where
         return Ok(SessionDecision::Verified(
             ProgramVerifiedOutcomeV1::Computed(ComputedVerifiedV1 {
                 identity,
-                execution_profile: selection.execution_profile,
+                execution_profile: accepted.execution_profile,
                 observation,
                 proof: accepted.proof.clone(),
             }),
@@ -2234,6 +2382,7 @@ where
         .guard(observation.arena_slot())
         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
     let mut runtime = ProgramEvaluationRuntimeV1 {
+        goal: plan.goal,
         bindings: &mut plan.bindings,
         workspace: &mut plan.workspace,
         presentation_cache: &mut plan.presentation_cache,
@@ -2244,7 +2393,7 @@ where
     let counts = prepare_program_evaluation_arena(epoch, scenarios, arena.storage_mut())?;
     let reusable = previous.filter(|previous| {
         previous.identity == identity
-            && previous.execution_profile == selection.execution_profile
+            && supports_goal(previous)
             && previous.values.len() == selection.targets.len()
             && previous.components.len() == selection.components.len()
             && previous
@@ -2269,6 +2418,7 @@ where
                     <[usize]>::is_empty,
                 )
     });
+    let accepted_profile = unchanged.map_or(profile, |previous| previous.execution_profile);
     let (selected, components) = if let Some(previous) = unchanged {
         // Only this stronger equality preserves global report case indexes.
         // All paths still restore the committed tuple and certify it below.
@@ -2302,6 +2452,14 @@ where
     arena.storage_mut().clear();
     match selected.values {
         Some(values) => {
+            for (component, solved) in selection.components.iter().zip(components.iter()) {
+                component
+                    .bind_choice(
+                        runtime.bindings,
+                        solved.ranks.as_deref().unwrap_or_default(),
+                    )
+                    .map_err(map_program_execution_binding_error)?;
+            }
             apply::<Evaluation>(selection, &mut runtime, &values)?;
             if selection
                 .targets
@@ -2323,6 +2481,11 @@ where
             let previous_rows = reusable
                 .filter(|accepted| {
                     accepted.values.as_ref() == values.as_slice()
+                        && accepted
+                            .components
+                            .iter()
+                            .zip(components.iter())
+                            .all(|(a, b)| a.ranks == b.ranks)
                         && observation
                             .added_pixel_cases_since(&accepted.observation)
                             .is_some()
@@ -2357,6 +2520,16 @@ where
             // же compiled slots, которые потребляла реальная композиция.
             if selected_identity != identity
                 || selection
+                    .components
+                    .iter()
+                    .zip(components.iter())
+                    .any(|(component, solved)| {
+                        !component.matches_choice(
+                            runtime.bindings,
+                            solved.ranks.as_deref().unwrap_or_default(),
+                        )
+                    })
+                || selection
                     .targets
                     .iter()
                     .zip(values.iter())
@@ -2370,7 +2543,7 @@ where
             Ok(SessionDecision::Verified(
                 ProgramVerifiedOutcomeV1::Computed(ComputedVerifiedV1 {
                     identity,
-                    execution_profile: selection.execution_profile,
+                    execution_profile: accepted_profile,
                     observation,
                     proof: crate::shared::Shared::new(ComputedProofV1 {
                         pixel_report: std::sync::OnceLock::new(),
@@ -2385,6 +2558,9 @@ where
             ))
         }
         None => {
+            selection
+                .bind_preferred_materials(runtime.bindings)
+                .map_err(map_program_execution_binding_error)?;
             let diagnostics = witness::capture(
                 selection,
                 &mut runtime,
@@ -2396,7 +2572,7 @@ where
             let evidence = ComputedStoppedV1 {
                 diagnostics,
                 identity,
-                execution_profile: selection.execution_profile,
+                execution_profile: profile,
                 observation,
                 search: selected.evidence,
             };
@@ -2431,6 +2607,9 @@ mod color_tests;
 
 #[cfg(test)]
 mod color_context_oracle;
+
+#[cfg(test)]
+mod material_choice_tests;
 
 #[cfg(test)]
 mod reuse_tests;

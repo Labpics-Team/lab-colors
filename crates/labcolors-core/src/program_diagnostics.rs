@@ -29,6 +29,10 @@ pub(crate) enum ProgramCaseOriginV1 {
     Observed,
     Fixed,
     Field(ProgramFieldCaseV1),
+    Byte {
+        phase: u8,
+        field: Option<ProgramFieldCaseV1>,
+    },
     OtherMarginal,
 }
 
@@ -36,6 +40,7 @@ impl ProgramCaseOriginV1 {
     pub(crate) const fn field_case(self) -> Option<ProgramFieldCaseV1> {
         match self {
             Self::Field(case) => Some(case),
+            Self::Byte { field, .. } => field,
             _ => None,
         }
     }
@@ -133,6 +138,7 @@ impl ProgramAttemptTargetV1 {
 /// исчерпаны или ещё не исследованы согласно отдельному lifecycle результата.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProgramAttemptWitnessV1 {
+    pub(crate) material_phases: Vec<Option<u8>>,
     pub(crate) case_scenario_ids: Vec<Vec<u32>>,
     pub(crate) targets: Vec<ProgramAttemptTargetV1>,
     pub(crate) violations: Vec<ProgramDiagnosticV1>,
@@ -148,6 +154,11 @@ impl ProgramAttemptWitnessV1 {
             .binary_search_by_key(&constraint_id, |entry| entry.0)
             .ok()?;
         Some(self.pair_separations[index].1)
+    }
+
+    /// Phase of this violation only when its compiled factor reads a bound opacity port.
+    pub fn material_phase(&self, violation: usize) -> Option<u8> {
+        self.material_phases.get(violation).copied().flatten()
     }
 
     /// Каждый внутренний массив — исходные scenario IDs одного canonical case.
@@ -173,6 +184,8 @@ impl ProgramAttemptWitnessV1 {
 pub struct ProgramDiagnosticsV1 {
     pub(crate) search_visited: u64,
     pub(crate) search_budget: u64,
+    pub(crate) initial_proposals_only: bool,
+    pub(crate) ambiguous_preference: bool,
     pub(crate) witness: Option<ProgramAttemptWitnessV1>,
 }
 
@@ -184,6 +197,10 @@ impl ProgramDiagnosticsV1 {
     #[must_use]
     pub const fn search_budget(&self) -> u64 {
         self.search_budget
+    }
+    #[must_use]
+    pub const fn stopped_after_initial_proposals(&self) -> bool {
+        self.initial_proposals_only
     }
     #[must_use]
     pub const fn witness(&self) -> Option<&ProgramAttemptWitnessV1> {
@@ -205,6 +222,7 @@ impl ProgramDiagnosticsV1 {
                 }
                 Ok(ProgramAttemptWitnessV1 {
                     case_scenario_ids,
+                    material_phases: copy_slice(&source.material_phases)?,
                     targets: copy_slice(&source.targets)?,
                     violations: copy_slice(&source.violations)?,
                     pair_separations: copy_slice(&source.pair_separations)?,
@@ -214,6 +232,8 @@ impl ProgramDiagnosticsV1 {
         Ok(Self {
             search_visited: self.search_visited,
             search_budget: self.search_budget,
+            initial_proposals_only: self.initial_proposals_only,
+            ambiguous_preference: self.ambiguous_preference,
             witness,
         })
     }

@@ -1,5 +1,9 @@
 package pics.lab.colors
 
+/** Одна физическая краска на все 256 состояний объявленной координаты. */
+fun ColorSystem.compile(outputs: List<ColorUse>, materialField: ColorMaterialField): ColorProgram =
+    compileMaterialColors(this, outputs, materialField)
+
 /** Наносит выбранные RGB на локальную подложку. Явная opacity заменяет прежнюю. */
 fun ColorSystem.reapply(application: ColorUse, surface: ColorSurface, opacity: Double? = null,
                         contrast: Wcag22Criterion? = null): ColorUse =
@@ -9,6 +13,13 @@ fun ColorSystem.reapply(application: ColorUse, surface: ColorSurface, opacity: D
 fun ColorSystem.opacity(name: String, reference: Double): ColorOpacity =
     declareColorOpacity(this, name, reference)
 
+/** Core выбирает общую долю этой краски вместе с её RGB. */
+fun ColorSystem.opacity(preferred: Double, alternatives: List<Double>): ColorOpacity =
+    selectColorOpacity(this, ColorOpacityDomain.Values(preferred, alternatives))
+
+fun ColorSystem.opacity(fromByte: UByte, throughByte: UByte): ColorOpacity =
+    selectColorOpacity(this, ColorOpacityDomain.Unorm8(fromByte, throughByte))
+
 fun ColorSystem.reapply(application: ColorUse, surface: ColorSurface, opacity: ColorOpacity,
                         contrast: Wcag22Criterion? = null): ColorUse =
     reapplyColorWithOpacity(this, application, surface, opacity, contrast)
@@ -16,6 +27,34 @@ fun ColorSystem.reapply(application: ColorUse, surface: ColorSurface, opacity: C
 fun ColorRole.on(surface: ColorSurface, opacity: ColorOpacity, contrast: Wcag22Criterion? = null,
                  tone: ColorToneCurve? = null): ColorUse =
     applyColorWithOpacity(this, surface, opacity, contrast, tone)
+
+fun ColorRole.on(surface: ColorSurface, opacity: Double = 1.0, contrast: Wcag22Criterion? = null,
+                 tone: ColorTone): ColorUse = when (tone) {
+    ColorTone.REFERENCE -> onReferenceTone(surface, opacity, contrast)
+}
+
+fun ColorRole.on(surface: ColorSurface, opacity: ColorOpacity, contrast: Wcag22Criterion? = null,
+                 tone: ColorTone): ColorUse = when (tone) {
+    ColorTone.REFERENCE -> applyReferenceToneWithOpacity(this, surface, opacity, contrast)
+}
+
+fun ColorProgram.resolve(surfaces: Map<String, ProgramRgb8>, anchors: Map<String, ProgramRgb8>,
+                         opacities: Map<String, Double>? = null,
+                         priority: ColorResolutionPriority = ColorResolutionPriority.QUALITY): ColorFrame =
+    resolveAnchors(surfaces, anchors, priority, opacities)
+
+fun ColorProgram.resolveWith(surfaces: Map<String, ProgramRgb8>, anchors: Map<String, ProgramRgb8>,
+                             opacities: Map<String, Double>? = null,
+                             priority: ColorResolutionPriority = ColorResolutionPriority.QUALITY, host: ColorUpdateHost): ColorUpdate =
+    resolveAnchorsWith(surfaces, anchors, host, priority, opacities)
+
+fun ColorProgram.resolve(surfaces: Map<String, ProgramRgb8>, opacities: Map<String, Double>? = null,
+                         priority: ColorResolutionPriority): ColorFrame =
+    resolvePointColors(this, surfaces, priority, opacities)
+
+fun ColorProgram.resolveWith(surfaces: Map<String, ProgramRgb8>, opacities: Map<String, Double>? = null,
+                             priority: ColorResolutionPriority, host: ColorUpdateHost): ColorUpdate =
+    resolvePointColorsWith(this, surfaces, priority, host, opacities)
 
 fun ColorProgram.resolve(surfaces: Map<String, ProgramRgb8>, opacities: Map<String, Double>): ColorFrame =
     resolveColorOpacities(this, surfaces, opacities)

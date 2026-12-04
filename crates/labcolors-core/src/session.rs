@@ -644,6 +644,7 @@ impl<Plan: SessionPlanV1> Session<Plan> {
             &mut self.deferred_retirement,
             owner,
             prepared,
+            Plan::begin_update,
         )
     }
 
@@ -670,6 +671,16 @@ impl<Plan: SessionPlanV1> Session<Plan> {
         source: &Source,
         order_scratch: &mut Vec<usize>,
     ) -> SessionPrepareResult<'_, Plan> {
+        self.prepare_schema_ordered_for(revision, source, order_scratch, Plan::begin_update)
+    }
+
+    pub(crate) fn prepare_schema_ordered_for<Source: SchemaOrderedScenarioSourceV1 + ?Sized>(
+        &mut self,
+        revision: Revision,
+        source: &Source,
+        order_scratch: &mut Vec<usize>,
+        begin_update: impl FnOnce(&mut Plan),
+    ) -> SessionPrepareResult<'_, Plan> {
         self.drain_deferred_retirement();
         let owner = self
             .plan
@@ -693,6 +704,7 @@ impl<Plan: SessionPlanV1> Session<Plan> {
             &mut self.deferred_retirement,
             owner,
             prepared,
+            begin_update,
         )
     }
 
@@ -726,6 +738,7 @@ impl<Plan: SessionPlanV1> Session<Plan> {
             &mut self.deferred_retirement,
             owner,
             prepared,
+            Plan::begin_update,
         )
     }
 }
@@ -736,8 +749,9 @@ fn prepare_session_transition<'session, Plan: SessionPlanV1>(
     deferred_retirement: &'session mut Option<DeferredSessionRetirement<Plan>>,
     owner: Plan::OwnerLease,
     prepared: PreparedObservationUpdateV1<'session, SessionObservationHeadV1>,
+    begin_update: impl FnOnce(&mut Plan),
 ) -> SessionPrepareResult<'session, Plan> {
-    plan.begin_update();
+    begin_update(plan);
     let (raw_head, pending) = match prepared {
         PreparedObservationUpdateV1::Idempotent(prepared) => {
             (prepared.into_owner(), PendingSessionTransition::Idempotent)

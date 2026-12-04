@@ -1,7 +1,7 @@
 //! Совмещённые пиксельные наблюдения и их координаты в нативных SDK.
 use super::{
-    ColorFrame, ColorProgram, ColorUpdate, ColorUpdateHost, ColorUse, ColorViolation,
-    CompiledApplications, Result,
+    ColorFrame, ColorObservation, ColorProgram, ColorUpdate, ColorUpdateHost, ColorUse,
+    ColorViolation, CompiledApplications, Result,
 };
 use crate::{LabColorsError, ProgramRgb8};
 use labcolors_core::program_wire as core;
@@ -269,14 +269,10 @@ impl ColorFrame {
         &self,
         application: Option<Arc<ColorUse>>,
     ) -> Result<Vec<ColorPlacedViolation>> {
-        let issues = self.applications.violations(
+        self.applications.violations(
             self.snapshot.inner.diagnostics(),
             application.as_deref(),
-            |index, issue| (index, issue),
-        )?;
-        issues
-            .into_iter()
-            .map(|(index, violation)| {
+            |index, violation| {
                 let mut pixels = Vec::new();
                 for participant in &violation.participants {
                     let id = self
@@ -290,8 +286,8 @@ impl ColorFrame {
                     }
                 }
                 Ok(ColorPlacedViolation { violation, pixels })
-            })
-            .collect()
+            },
+        )
     }
     pub fn observed_pixel_region(&self) -> Option<ColorObservedPixelRegion> {
         self.snapshot.observed_pixel_region()
@@ -305,13 +301,15 @@ impl ColorFrame {
         self.applications.violations(
             self.snapshot.inner.diagnostics(),
             application.as_deref(),
-            |index, violation| ColorPixelViolation {
-                violation,
-                pixel: self
-                    .snapshot
-                    .inner
-                    .observed_pixel_witness(index)
-                    .map(Into::into),
+            |index, violation| {
+                Ok(ColorPixelViolation {
+                    violation,
+                    pixel: self
+                        .snapshot
+                        .inner
+                        .observed_pixel_witness(index)
+                        .map(Into::into),
+                })
             },
         )
     }
@@ -355,7 +353,7 @@ impl ColorProgram {
     ) -> Result<Arc<ColorFrame>> {
         self.resolve_context(
             &surfaces.unwrap_or_default(),
-            Some(PixelContext::Whole(&planes)),
+            ColorObservation::Pixels(PixelContext::Whole(&planes)),
             None,
             "resolvePixels",
         )
@@ -370,7 +368,7 @@ impl ColorProgram {
     ) -> Result<ColorUpdate> {
         self.resolve_context_with(
             &surfaces.unwrap_or_default(),
-            Some(PixelContext::Whole(&planes)),
+            ColorObservation::Pixels(PixelContext::Whole(&planes)),
             None,
             host,
             "resolvePixelsWith",
@@ -380,7 +378,7 @@ impl ColorProgram {
     pub fn resolve_scene(&self, scene: Arc<ColorPixelScene>) -> Result<Arc<ColorFrame>> {
         self.resolve_context(
             &scene.surfaces,
-            Some(PixelContext::Scene(&scene)),
+            ColorObservation::Pixels(PixelContext::Scene(&scene)),
             None,
             "resolveScene",
         )
@@ -393,7 +391,7 @@ impl ColorProgram {
     ) -> Result<ColorUpdate> {
         self.resolve_context_with(
             &scene.surfaces,
-            Some(PixelContext::Scene(&scene)),
+            ColorObservation::Pixels(PixelContext::Scene(&scene)),
             None,
             host,
             "resolveSceneWith",

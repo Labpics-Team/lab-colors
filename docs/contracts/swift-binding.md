@@ -5,6 +5,12 @@
 решателя. [Подключение и пример](../../bindings/swift/DISTRIBUTION.md),
 [сборка и проверки](../../bindings/swift/README.md) описаны отдельно.
 
+В обычном API границы характера задаются один раз для всей роли.
+Например, `try c.role(name: "ink", anchor: anchor, options: .init(chroma: .init(minimum: 0.04, maximum: 0.07)))`
+ограничивает цветность Oklch. Поля `maxHueDeviation`, `lightness` и `maxChange`
+задают допустимый угол в градусах, интервал светлоты и наибольшее расстояние
+Oklab от опоры. [Характер роли и материал](../explanation/color-system.md#характер-и-свойства-применения).
+
 ## Программа и наблюдения
 
 `ProgramWireBuilderV1` поддерживает источники, фиксированные и конечные цели,
@@ -33,10 +39,17 @@
 
 `ProgramWireColorOptionsV3(referenceAppearance: occurrenceId)` объявляет
 исходный вид применения. Его нельзя совмещать с `appearance`.
+
 `assignment(_:options:)` принимает `ProgramWireAssignmentOptionsV3(reference:)`:
 массив `ProgramWireReferenceInputV3(port:rgb:)` задаёт опорные входные поверхности
 без повторяющихся port. `nil` оставляет reference неуказанным, `[]` явно задаёт
 reference без входных поверхностей.
+
+В системе с исходной композицией `ink.on(surface: paper, opacity: 0.5, tone: .reference)`
+задаёт предпочтение исходного видимого цвета этого нанесения. Core берёт
+координаты Oklab после наложения на исходную подложку. Можно передать именованный
+вход `ColorOpacity`. В wire builder вызов `colorTarget(_:anchor:options:tone:prefer:)`
+с `tone: .reference` требует `referenceAppearance`.
 
 `preserveTonalHierarchy(_:occurrences:)` принимает минимум два различных
 occurrence. Общий Core выводит и сохраняет отношения их исходного тонального

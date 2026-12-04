@@ -1,6 +1,8 @@
 //! Selection against a complete opaque sRGB8 bitmap in one renderer's scope.
 
 use crate::composition::source_over_channel_srgb8;
+use crate::program_session::{OpacityInput, OpacitySourceV1};
+use std::sync::Arc;
 
 /// Complete authored field captured by a renderer in row-major RGBA8/sRGB.
 #[derive(Debug)]
@@ -112,6 +114,8 @@ pub enum RasterAction {
     TryInverse,
     /// Ask V3 for colors reproducing the reference visible uses.
     TryVisible,
+    /// Render the next declared physical opacity tuple in the actual environment.
+    TryOpacity,
     /// Keep the ordinary frame, whose rendered field matches the reference.
     Preserved,
     /// Select the last ready trial, whose rendered field matches the reference.
@@ -137,6 +141,7 @@ impl RasterAction {
         match self {
             Self::TryInverse => "try-inverse",
             Self::TryVisible => "try-visible",
+            Self::TryOpacity => "try-opacity",
             Self::Preserved => "preserved",
             Self::Restored => "restored",
             Self::IncomparableBitmap => "incomparable-bitmap",
@@ -172,29 +177,102 @@ impl RasterFieldRelation {
     }
 }
 
+/// Admitted physical choices from the original compiled program, in port order.
+#[derive(Clone, Debug, Default)]
+pub struct RasterOpacityDomains(Arc<[OpacityInput]>);
+
+impl RasterOpacityDomains {
+    pub(crate) fn new(mut inputs: Vec<OpacityInput>) -> Self {
+        inputs.sort_unstable_by_key(OpacityInput::id);
+        Self(inputs.into())
+    }
+
+    fn count(input: &OpacityInput) -> usize {
+        let OpacitySourceV1::Selected(alternatives) = &input.source else {
+            unreachable!("compiled selectable material");
+        };
+        alternatives.len() + 1
+    }
+
+    fn tuple_count(&self) -> usize {
+        if self.0.is_empty() {
+            return 0;
+        }
+        self.0
+            .iter()
+            .fold(1usize, |n, input| n.saturating_mul(Self::count(input)))
+    }
+}
+
+// Each ready trial can request a full renderer readback.
+const MAX_RASTER_OPACITY_TRIALS: usize = 32;
+
 /// Finite selection protocol for one ready ordinary frame and its reference.
 #[derive(Debug)]
 pub struct RasterSelection {
     action: RasterAction,
     ordinary_differs: bool,
-    inverse_trial: RasterTrial,
+    failure: RasterTrial,
+    opacities: RasterOpacityDomains,
+    tuple: usize,
+    tuple_count: usize,
 }
 
 impl RasterSelection {
     /// Starts from the complete ordinary readback, before any alternative is proposed.
     #[must_use]
     pub fn start(ordinary: Option<bool>, has_paints: bool) -> Self {
+        Self::with_opacities(ordinary, has_paints, RasterOpacityDomains::default())
+    }
+
+    /// RGB and physical opacity can vary independently under the original declaration.
+    #[must_use]
+    pub fn with_opacities(
+        ordinary: Option<bool>,
+        has_paints: bool,
+        opacities: RasterOpacityDomains,
+    ) -> Self {
+        let tuple_count = if ordinary == Some(false) {
+            opacities.tuple_count()
+        } else {
+            0
+        };
         let action = match ordinary {
             Some(true) => RasterAction::Preserved,
             None => RasterAction::IncomparableBitmap,
             Some(false) if has_paints => RasterAction::TryInverse,
+            Some(false) if tuple_count > 0 => RasterAction::TryOpacity,
             Some(false) => RasterAction::NoReferencePaints,
         };
         Self {
             action,
             ordinary_differs: ordinary == Some(false),
-            inverse_trial: RasterTrial::NotReady,
+            failure: RasterTrial::NotReady,
+            opacities,
+            tuple: 0,
+            tuple_count,
         }
+    }
+
+    /// Port/value pairs in the current tuple. Each shared port occurs exactly once.
+    #[must_use]
+    pub fn opacity_trial(&self) -> Vec<(u32, f64)> {
+        self.opacity_trial_ports().collect()
+    }
+
+    pub(crate) fn opacity_trial_ports(&self) -> impl ExactSizeIterator<Item = (u32, f64)> + '_ {
+        let inputs = if self.action == RasterAction::TryOpacity {
+            self.opacities.0.as_ref()
+        } else {
+            &[]
+        };
+        let mut index = self.tuple;
+        inputs.iter().map(move |input| {
+            let count = RasterOpacityDomains::count(input);
+            let rank = index % count;
+            index /= count;
+            (input.id().value(), input.choice_at(rank).value())
+        })
     }
 
     /// Current instruction for the renderer adapter.
@@ -203,15 +281,16 @@ impl RasterSelection {
         self.action
     }
 
-    /// Assesses only the selected field. The renderer supplies the viewing-context
-    /// premise independently of pixel dimensions and any limits encountered by trials.
+    /// Assesses only the selected field, conditional on its viewing context.
     #[must_use]
     pub fn field_relation(&self, same_viewing_context: bool) -> RasterFieldRelation {
         if !same_viewing_context {
             return RasterFieldRelation::Unavailable;
         }
         match self.action {
-            RasterAction::TryInverse | RasterAction::TryVisible => RasterFieldRelation::Unavailable,
+            RasterAction::TryInverse | RasterAction::TryVisible | RasterAction::TryOpacity => {
+                RasterFieldRelation::Unavailable
+            }
             RasterAction::Preserved | RasterAction::Restored => RasterFieldRelation::NotDirtier,
             _ if self.ordinary_differs => RasterFieldRelation::Incomparable,
             _ => RasterFieldRelation::Unavailable,
@@ -220,38 +299,92 @@ impl RasterSelection {
 
     /// Records one requested trial. A terminal decision cannot be changed.
     pub fn observe(&mut self, trial: RasterTrial) {
-        use RasterAction::{TryInverse, TryVisible};
-        self.action = match (self.action, trial) {
-            (TryInverse | TryVisible, RasterTrial::SameField) => RasterAction::Restored,
-            (TryInverse, _) => {
-                self.inverse_trial = trial;
-                TryVisible
+        use RasterAction::{TryInverse, TryOpacity, TryVisible};
+        if !matches!(self.action, TryInverse | TryVisible | TryOpacity) {
+            return;
+        }
+        if trial == RasterTrial::SameField {
+            self.action = RasterAction::Restored;
+            return;
+        }
+        self.failure = self.failure.combine(trial);
+        if self.action == TryOpacity {
+            // Every physical tuple uses the same graph, with different actual inputs.
+            if trial == RasterTrial::ProposalLimit {
+                self.tuple = self.tuple_count;
+            } else {
+                self.tuple += 1;
             }
-            (TryVisible, _) => match (self.inverse_trial, trial) {
-                // Preserve the outstanding search or comparison limitation when another
-                // trial happened to draw a different field or produced no ready frame.
-                (RasterTrial::SearchLimit, _) | (_, RasterTrial::SearchLimit) => {
-                    RasterAction::SearchLimit
-                }
-                (RasterTrial::ProposalLimit, _) | (_, RasterTrial::ProposalLimit) => {
-                    RasterAction::ProposalLimit
-                }
-                (RasterTrial::Incomparable, _) | (_, RasterTrial::Incomparable) => {
-                    RasterAction::IncomparableBitmap
-                }
-                (RasterTrial::DifferentField, _) | (_, RasterTrial::DifferentField) => {
-                    RasterAction::DifferentBitmap
-                }
+        }
+        if self.action == TryInverse {
+            self.action = TryVisible;
+        } else if self.tuple < self.tuple_count && self.tuple < MAX_RASTER_OPACITY_TRIALS {
+            self.action = TryOpacity;
+        } else {
+            if self.tuple < self.tuple_count {
+                self.failure = self.failure.combine(RasterTrial::ProposalLimit);
+            }
+            self.action = match self.failure {
+                RasterTrial::DifferentField => RasterAction::DifferentBitmap,
+                RasterTrial::Incomparable => RasterAction::IncomparableBitmap,
+                RasterTrial::SearchLimit => RasterAction::SearchLimit,
+                RasterTrial::ProposalLimit => RasterAction::ProposalLimit,
                 _ => RasterAction::NoReadyProposal,
-            },
-            (terminal, _) => terminal,
-        };
+            };
+        }
+    }
+}
+
+impl RasterTrial {
+    fn combine(self, other: Self) -> Self {
+        use RasterTrial::*;
+        match (self, other) {
+            (SearchLimit, _) | (_, SearchLimit) => SearchLimit,
+            (ProposalLimit, _) | (_, ProposalLimit) => ProposalLimit,
+            (Incomparable, _) | (_, Incomparable) => Incomparable,
+            (DifferentField, _) | (_, DifferentField) => DifferentField,
+            _ => NotReady,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_trials_keep_independent_ports_and_report_an_unfinished_domain() {
+        use crate::appearance::OpacityInputId;
+        use crate::program_session::OpacityAlternativesV1::Unorm8;
+        let input = |port, from, through| {
+            OpacityInput::selected(
+                OpacityInputId::new(port),
+                f64::from(from) / 255.0,
+                Unorm8 { from, through },
+            )
+        };
+        let domains = RasterOpacityDomains::new(vec![input(8, 5, 4), input(3, 0, 1)]);
+        let mut choice = RasterSelection::with_opacities(Some(false), false, domains);
+        for (a, b) in [(0., 5.), (1., 5.), (0., 4.), (1., 4.)] {
+            assert_eq!(choice.action(), RasterAction::TryOpacity);
+            assert_eq!(choice.opacity_trial(), vec![(3, a / 255.), (8, b / 255.)]);
+            choice.observe(RasterTrial::DifferentField);
+        }
+        assert_eq!(choice.action(), RasterAction::DifferentBitmap);
+        let domains = RasterOpacityDomains::new(vec![input(5, 255, 0)]);
+        let mut limited = RasterSelection::with_opacities(Some(false), true, domains);
+        limited.observe(RasterTrial::NotReady);
+        limited.observe(RasterTrial::NotReady);
+        for _ in 0..MAX_RASTER_OPACITY_TRIALS {
+            assert_eq!(limited.action(), RasterAction::TryOpacity);
+            limited.observe(RasterTrial::DifferentField);
+        }
+        assert_eq!(limited.action(), RasterAction::ProposalLimit);
+        assert_eq!(
+            limited.field_relation(true),
+            RasterFieldRelation::Incomparable
+        );
+    }
 
     #[test]
     fn comparison_keeps_geometry_opaque_pixels_and_the_immutable_reference()

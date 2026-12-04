@@ -87,12 +87,29 @@ test("mixed tone coordinates match both independent source encodings", () => {
   }
 });
 
+test("reference tone requires a reference appearance and uses the native wire on both character policies", () => {
+  for (const [prefer, expected] of [[undefined, fixture.referenceVisibleTone], ["hue-and-chroma", fixture.referenceVisibleToneHueChroma]]) {
+    const wire = graph(new ProgramWireBuilderV3().colorTarget(21, [68, 68, 68],
+      { referenceAppearance: 61, tone: "reference", prefer }), false).composeReference([21], [[31, [255, 255, 255]]]);
+    assert.equal(hex(wire), expected);
+  }
+  const empty = new ProgramWireBuilderV3();
+  const before = empty.finish();
+  for (const appearance of [undefined, 61]) {
+    assert.throws(() => empty.colorTarget(21, [68, 68, 68], { appearance, tone: "reference" }), /requires a reference appearance/);
+  }
+  assert.deepEqual(empty.finish(), before);
+});
+
 test("composition uses distinct tags with the unchanged assignment field grammar", () => {
   const targets = [0x01020304, 0xffffffff, 0];
   const reference = [[0x10203040, [1, 128, 255]], [0xffffffff, [254, 129, 0]]];
   const materials = [0xffffffff, 3];
   const builder = new ProgramWireBuilderV3();
   assert.throws(() => builder.composeReference(targets, reference, [3, 3]), /duplicate material port/);
+  const selectedOpacities = [[9, {throughByte: 42}], [4, {alternatives: [0.90123, 0.5]}]];
+  assert.equal(hex(new ProgramWireBuilderV3().compose(targets, {reference, opacities: materials, selectedOpacities})),
+    fixture.composeOpacityChoices);
   const withMaterials = builder.composeReference(targets, reference, materials).finish();
   assert.equal(withMaterials[26], 23);
   withMaterials[26] = 22;

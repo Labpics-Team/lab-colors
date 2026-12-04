@@ -62,7 +62,7 @@ export function rebindColorContext(graph, context) {
   return {...context, opacities, scene};
 }
 
-export function parseColorContext(graph, values) {
+export function parseColorContext(graph, values, priority, operation) {
   if (values === null || typeof values !== "object") authoringError("context", "expected an input map", "color_invalid_context");
   const placed = pixelScene(values);
   let keys;
@@ -125,8 +125,14 @@ export function parseColorContext(graph, values) {
     rgb.set(Array.isArray(copied) ? copied : copied.from ?? copied.stops[0].color, index * 3);
     colors.push(Object.freeze({ name, value: copied, css: cssContextValue(copied) }));
   }
+  if (graph.materialField && (scene || pixels.length || fields.some(({descriptor}) => descriptor.coordinate === graph.materialField.coordinate))) {
+    authoringError("context", "the byte material coordinate requires an independent declared gradient or point surfaces", "color_unsupported_context");
+  }
   if ((scene || pixels.length) && fields.length) {
     authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
+  }
+  if (priority === "first-frame" && !unknown.length && (scene || pixels.length || fields.length)) {
+    authoringError(operation + ".options.priority", "first-frame requires point observations", "color_unsupported_context");
   }
   return { rgb, opacities, materialValues: materialValues && Object.freeze(Object.fromEntries(materialValues)),
     colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
@@ -346,7 +352,7 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
     return [name, value];
   });
   return Object.freeze({ state: field === undefined ? "ready" : "modeled", revision: snapshot.revision,
-    optimality, cleanliness, reference, selection, ...fieldScope(field, "complete"), ...observedPixelScope(snapshot, context),
+    optimality, cleanliness, reference, selection, ...(graph.materialField ? {materialField: graph.materialField} : {}), ...fieldScope(field, "complete"), ...observedPixelScope(snapshot, context),
     ...(field === undefined ? {} : {
       contextCss: Object.freeze(Object.fromEntries(context.colors.filter(input => input.css !== undefined).map(({ name, css }) => [name, css]))),
     }),
@@ -356,16 +362,16 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
 
 const scenario = new Uint32Array([1]);
 
-export function updateColorSnapshot(runtime, graph, context, revision, accept) {
+export function updateColorSnapshot(runtime, graph, context, revision, accept, priority) {
   if (context.unknown.length > 0) return runtime.updateUnknown(revision, 1);
   if (context.scene || context.pixels.length) return updateObservedPixels(runtime, revision, context, accept);
   if (context.fields.length) return updateColorField(runtime, revision, context, accept);
-  return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length, context.opacities)
-    : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept, context.opacities);
+  return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length, context.opacities, priority)
+    : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept, context.opacities, priority);
 }
 
-export function resolveColorContext(runtime, graph, context, revision) {
-  const snapshot = updateColorSnapshot(runtime, graph, context, revision);
+export function resolveColorContext(runtime, graph, context, revision, priority) {
+  const snapshot = updateColorSnapshot(runtime, graph, context, revision, undefined, priority);
   try { return copyColorFrame(snapshot, graph, context); }
   finally { snapshot.free(); }
 }
@@ -382,21 +388,28 @@ export function copyColorFrame(snapshot, graph, context) {
     ]) });
   const field = copyFieldAssessment(snapshot, context);
   const pixelScope = observedPixelScope(snapshot, context);
-  const diagnostics = copyDiagnostics(snapshot, graph, field, pixelScope.region, context.scene);
-  if (snapshot.state === "incomplete") return Object.freeze({ state: "unresolved", reason: "search-limit", revision, diagnostics,
-    ...declaredContext(context), ...fieldScope(field, "incomplete"), ...pixelScope });
+  const coreReason = snapshot.state === "incomplete" ? snapshot.reason : undefined;
+  const reason = coreReason === "limit" ? "search-limit" : coreReason;
+  if (snapshot.state === "incomplete" && reason !== "ambiguous-preference" && reason !== "search-limit") {
+    authoringError("resolution.reason", "Core omitted a supported incomplete reason", "color_core_contract");
+  }
+  const diagnostics = copyDiagnostics(snapshot, graph, field, pixelScope.region, context.scene, reason);
+  if (snapshot.state === "incomplete") return Object.freeze({ state: "unresolved", reason, revision, diagnostics,
+    ...(graph.materialField ? {materialField: graph.materialField} : {}), ...declaredContext(context), ...fieldScope(field, "incomplete"), ...pixelScope });
   if (snapshot.state === "unsatisfied" || snapshot.state === "failed") {
     return Object.freeze({ state: "conflict", revision, diagnostics,
-      ...declaredContext(context), ...fieldScope(field, "violated"), ...pixelScope });
+      ...(graph.materialField ? {materialField: graph.materialField} : {}), ...declaredContext(context), ...fieldScope(field, "violated"), ...pixelScope });
   }
   authoringError("resolution.state", "Core returned an unknown lifecycle state", "color_core_contract");
 }
 
-function copyDiagnostics(snapshot, graph, field, pixelRegion, scene) {
+function copyDiagnostics(snapshot, graph, field, pixelRegion, scene, reason) {
   const report = snapshot.diagnostics();
   const items = [];
-  if (snapshot.state === "incomplete" && report !== null) {
-    items.push(Object.freeze({ kind: "search-limit", visited: report.searchVisited, budget: report.searchBudget }));
+  if (reason === "ambiguous-preference") items.push(Object.freeze({kind: reason}));
+  if (reason === "search-limit" && report !== null) {
+    items.push(Object.freeze({ kind: reason, visited: report.searchVisited, budget: report.searchBudget,
+      ...(report.stoppedAfter === undefined ? {} : { stoppedAfter: report.stoppedAfter }) }));
   }
   for (const [index, violation] of (report?.witness?.violations ?? []).entries()) {
     let coordinates = {};
@@ -431,6 +444,8 @@ function copyDiagnostics(snapshot, graph, field, pixelRegion, scene) {
     }
     const constraint = violation.kind === "hard-constraint" || violation.kind === "tonal-hierarchy"
       ? graph.constraints.get(violation.constraintId) : undefined;
+    const materialByte = violation.materialByte ?? constraint?.materialByte;
+    if (materialByte !== undefined) coordinates.materialWitness = Object.freeze({coordinate: graph.materialField.coordinate, byte: materialByte});
     if (scene && violation.caseIndex !== undefined) {
       let nodes;
       if (violation.kind === "tonal-hierarchy") nodes = [graph.occurrences.get(violation.strongerOccurrenceId), graph.occurrences.get(violation.weakerOccurrenceId)];
