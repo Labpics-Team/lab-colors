@@ -2176,6 +2176,14 @@ pub(crate) enum EvidenceBoundsErrorV1 {
 }
 
 impl OwnerV1 {
+    pub(crate) fn raster_paints(
+        &self,
+        verified: VerifiedOutputV1<'_>,
+    ) -> Result<crate::program_wire::ProgramRasterPaints, crate::program_wire::ProgramRuntimeErrorV1>
+    {
+        self.compiled.raster_paints(verified.inner)
+    }
+
     pub(crate) fn raster_opacities(&self) -> crate::program_wire::RasterOpacityDomains {
         self.compiled.raster_opacities()
     }

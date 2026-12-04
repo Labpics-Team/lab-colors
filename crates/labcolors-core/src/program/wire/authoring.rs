@@ -215,6 +215,7 @@ impl AuthoredColorGraph {
         let mut managed_alpha = HashMap::<usize, (u32, f64)>::new();
         let mut opacity_ports = Vec::new();
         let mut selected_opacities = Vec::new();
+        let mut selected_opacity_ports = Vec::new();
         for (node, declaration) in self
             .nodes
             .iter()
@@ -307,6 +308,7 @@ impl AuthoredColorGraph {
                                 options.and_then(|o| o.selected_opacities.get(&port))
                             {
                                 selected_opacities.push((alpha, choice));
+                                selected_opacity_ports.push((port, alpha));
                                 return (alpha, choice.preferred());
                             }
                             opacity_ports.push((port, alpha));
@@ -497,6 +499,7 @@ impl AuthoredColorGraph {
             occurrences,
             anchor_targets,
             opacity_ports,
+            selected_opacity_ports,
         })
     }
 }
