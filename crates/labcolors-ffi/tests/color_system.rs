@@ -5,6 +5,161 @@ use std::sync::{Arc, Mutex};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn independent_requirements_only_report_the_coordinate_they_read() -> TestResult {
+    let c = colors(None);
+    let fade = declare_color_opacity(c.clone(), "fade".into(), 0.0)?;
+    let film = apply_color_with_opacity(
+        c.clone().fixed("film".into(), gray(0))?,
+        c.clone().surface("ground".into())?,
+        fade.clone(),
+        None,
+        None,
+    )?;
+    let ink = c.clone().fixed("ink".into(), gray(255))?;
+    let criterion = Some(Wcag22Criterion::Sc143TextDefault);
+    let on_space = ink.on(c.clone().surface("spatial".into())?, 1.0, criterion, None)?;
+    let on_film = ink.on(film.surface(), 1.0, criterion, None)?;
+    let program = compile_material_colors(
+        c,
+        vec![on_space.clone(), on_film.clone()],
+        ColorMaterialField {
+            coordinate: "load".into(),
+            direct: vec![fade],
+            complement: vec![],
+        },
+    )?;
+    let fields = HashMap::from([(
+        "spatial".into(),
+        ColorGradient {
+            coordinate: None,
+            stops: vec![
+                ProgramGradientStop {
+                    at: 0.0,
+                    color: gray(240),
+                },
+                ProgramGradientStop {
+                    at: 1.0,
+                    color: gray(255),
+                },
+            ],
+        },
+    )]);
+    let frame = resolve_color_gradients(
+        program,
+        HashMap::from([("ground".into(), gray(255))]),
+        fields,
+        HashMap::new(),
+        None,
+    )?;
+    let spatial = frame.field_violations(Some(on_space))?;
+    assert!(!spatial.is_empty());
+    assert!(
+        spatial
+            .iter()
+            .all(|w| w.gradients.contains_key("spatial") && w.material_byte.is_none())
+    );
+    let material = frame.field_violations(Some(on_film))?;
+    assert!(!material.is_empty());
+    assert!(
+        material
+            .iter()
+            .all(|w| w.gradients.is_empty() && w.material_byte.is_some())
+    );
+    Ok(())
+}
+
+#[test]
+fn byte_material_authoring_validates_opaque_handles_and_keeps_other_inputs_scalar() -> TestResult {
+    let c = colors(None);
+    let alpha = |name: &str| declare_color_opacity(c.clone(), name.into(), 0.5);
+    let drive = alpha("load")?;
+    let scalar = alpha("tint")?;
+    let spare = alpha("unused")?;
+    let base = c.clone().surface("page".into())?;
+    let paint = c.clone().fixed("film".into(), gray(240))?;
+    let one = apply_color_with_opacity(paint.clone(), base, drive.clone(), None, None)?;
+    let two = apply_color_with_opacity(paint, one.surface(), scalar, None, None)?;
+    let stroke = c
+        .clone()
+        .fixed("stroke".into(), gray(20))?
+        .on(two.surface(), 1.0, None, None)?;
+    c.separate(stroke.clone(), two, 0.09, 2.0)?;
+    let with = |direct, complement| {
+        compile_material_colors(
+            c.clone(),
+            vec![stroke.clone()],
+            ColorMaterialField {
+                coordinate: "progress".into(),
+                direct,
+                complement,
+            },
+        )
+    };
+    let foreign = declare_color_opacity(colors(None), "load".into(), 0.5)?;
+    assert!(matches!(with(vec![foreign], vec![]),
+        Err(LabColorsError::Refused { code, .. }) if code == "color_foreign_reference"));
+    for (direct, complement) in [
+        (vec![], vec![]),
+        (vec![spare], vec![]),
+        (vec![drive.clone()], vec![drive.clone()]),
+    ] {
+        assert!(matches!(with(direct, complement),
+            Err(LabColorsError::Refused { code, .. }) if code == "color_invalid_definition"));
+    }
+    let program = with(vec![drive], vec![])?;
+    let page = HashMap::from([("page".into(), gray(240))]);
+    assert_eq!(program.resolve(page.clone())?.missing_inputs(), ["tint"]);
+    let gradient = |name: &str, end| {
+        HashMap::from([(
+            name.to_owned(),
+            ColorGradient {
+                coordinate: Some("space".into()),
+                stops: vec![
+                    ProgramGradientStop {
+                        at: 0.0,
+                        color: gray(230),
+                    },
+                    ProgramGradientStop {
+                        at: end,
+                        color: gray(240),
+                    },
+                ],
+            },
+        )])
+    };
+    let observe = |surfaces, gradients| {
+        resolve_color_gradients(program.clone(), surfaces, gradients, HashMap::new(), None)
+    };
+    assert_eq!(
+        observe(HashMap::new(), gradient("page", 1.0))?.missing_inputs(),
+        ["tint"]
+    );
+    for (colors, fields) in [
+        (page.clone(), gradient("page", 1.0)),
+        (HashMap::new(), gradient("unknown", 1.0)),
+        (HashMap::new(), gradient("page", 0.5)),
+    ] {
+        assert!(matches!(observe(colors, fields),
+            Err(LabColorsError::Refused { code, .. }) if code == "color_invalid_context"));
+    }
+    let ready = resolve_color_opacities(
+        program.clone(),
+        page.clone(),
+        HashMap::from([("tint".into(), 0.3)]),
+    )?;
+    assert_eq!(ready.material_coordinate().as_deref(), Some("progress"));
+    assert!(ready.paint(stroke.clone())?.is_some());
+    assert_eq!(
+        ready.snapshot().assessment_report()?.unwrap().cells.len(),
+        256
+    );
+    let twice = HashMap::from([("tint".into(), 0.3), ("load".into(), 0.3)]);
+    assert!(matches!(resolve_color_opacities(program, page, twice),
+        Err(LabColorsError::Refused { code, .. }) if code == "color_invalid_context"));
+    Ok(())
+}
+
+#[test]
 fn first_frame_refusal_keeps_outputs_and_host_bound_to_the_right_observation() -> TestResult {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let c = colors(None);

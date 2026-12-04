@@ -84,7 +84,7 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
 }
 
 /** Older runtimes consume the same shared pigments through row-specific occurrences. */
-export function expandMaterialField(nodes, relations, entries, {direct, varying, changingRelations}) {
+export function expandMaterialField(nodes, relations, entries, {direct, varying, visible, changingRelations}) {
   const occurrenceCount = nodes.reduce((total, node) => total + Number(node.kind === "use"), 0) + 255 * varying.size;
   if (occurrenceCount > MAX_SECTION_ENTRIES_V1 || relations.length + 255 * changingRelations.size > MAX_SECTION_ENTRIES_V1) {
     throw new ProgramWireError(PROGRAM_WIRE_TOO_MANY_ENTRIES, "material states exceed the V3 section capacity");
@@ -102,7 +102,7 @@ export function expandMaterialField(nodes, relations, entries, {direct, varying,
       const instance = node.kind === "input" ? node : {...node,
         against: current.get(node.against),
         source: first.get(node) ?? current.get(node.source),
-        ...(changes ? {materialByte: byte} : {}),
+        ...(changes ? {materialByte: byte, visibleMaterialByte: visible.has(node) ? byte : undefined} : {}),
         policy: direction === undefined ? node.policy : {...node.policy, opacity: (direction === "direct" ? byte : 255 - byte) / 255}};
       if (changes && byte === 0) first.set(node, instance);
       current.set(node, instance);

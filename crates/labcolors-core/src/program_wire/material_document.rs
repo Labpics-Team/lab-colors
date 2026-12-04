@@ -9,6 +9,40 @@ use crate::shared::Shared;
 use ProgramRuntimeErrorV1 as Error;
 
 pub(super) const MAGIC: &[u8; 4] = b"LCMF";
+const VERSION: u32 = 1;
+const DIRECT: u32 = 1;
+const COMPLEMENT: u32 = 2;
+
+/// Opens a native-authored graph with the same portable document as the other SDKs.
+/// The regular decoder validates port membership, order and the supported graph.
+pub fn compile_color_program_with_byte_material(
+    graph: &[u8],
+    bindings: &[(u32, ProgramByteOpacityV1)],
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    if bindings.is_empty() || bindings.len() > MAX_SECTION_ENTRIES_V1 as usize {
+        return Err(Error::MaterialFieldBindings);
+    }
+    let mut document = Vec::new();
+    let bytes = (12 + 8 * bindings.len())
+        .checked_add(graph.len())
+        .ok_or(Error::ResourceExhausted)?;
+    document
+        .try_reserve_exact(bytes)
+        .map_err(|_| Error::ResourceExhausted)?;
+    document.extend_from_slice(MAGIC);
+    document.extend_from_slice(&VERSION.to_le_bytes());
+    document.extend_from_slice(&(bindings.len() as u32).to_le_bytes());
+    for &(port, direction) in bindings {
+        document.extend_from_slice(&port.to_le_bytes());
+        let tag: u32 = match direction {
+            ProgramByteOpacityV1::Direct => DIRECT,
+            ProgramByteOpacityV1::Complement => COMPLEMENT,
+        };
+        document.extend_from_slice(&tag.to_le_bytes());
+    }
+    document.extend_from_slice(graph);
+    super::compile_color_program_owned(document)
+}
 
 pub(super) struct BoundField {
     ports: Shared<[(OpacityInputId, ProgramByteOpacityV1)]>,
@@ -57,7 +91,7 @@ pub(super) fn compile(
     let header = bytes
         .get(..12)
         .ok_or_else(|| Refusal::at(Error::Wire, "header", 0))?;
-    if header[4..8] != 1u32.to_le_bytes() {
+    if header[4..8] != VERSION.to_le_bytes() {
         return Err(Refusal::at(
             Error::MaterialFieldVersion,
             "material-field-version",
@@ -102,8 +136,8 @@ pub(super) fn compile(
             return Err(invalid_binding(offset));
         }
         let direction = match u32::from_le_bytes(entry[4..].try_into().expect("complete binding")) {
-            1 => ProgramByteOpacityV1::Direct,
-            2 => ProgramByteOpacityV1::Complement,
+            DIRECT => ProgramByteOpacityV1::Direct,
+            COMPLEMENT => ProgramByteOpacityV1::Complement,
             _ => return Err(invalid_binding(offset + 4)),
         };
         let index = schema
@@ -128,12 +162,18 @@ pub(super) fn compile(
 }
 
 impl BoundField {
-    /// Every unbound port needs exactly one scalar. No caller can override a
-    /// direction embedded in the program or resolve only its initial state.
+    pub(super) fn varies(&self, port: OpacityInputId) -> bool {
+        self.ports
+            .binary_search_by_key(&port, |entry| entry.0)
+            .is_ok()
+    }
+    /// Each remaining port needs one observed scalar. The compiler decides
+    /// whether spatial and material marginals suffice for all factors.
     pub(super) fn observe(
         &self,
         schema: &[OpacityInputId],
         scalars: &[(u32, f64)],
+        separate_surfaces: bool,
     ) -> Result<ObservedOpacitiesV1, Error> {
         if scalars.len() != schema.len() - self.ports.len() {
             return Err(Error::Update);
@@ -157,6 +197,7 @@ impl BoundField {
             initial.push(value);
         }
         Ok(ObservedOpacitiesV1::Coordinate {
+            separate_surfaces,
             initial: initial.into(),
             ports: self.ports.clone(),
         })

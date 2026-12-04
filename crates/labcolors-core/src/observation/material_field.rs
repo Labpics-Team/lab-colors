@@ -26,6 +26,7 @@ impl ProgramByteOpacityV1 {
 pub(crate) enum ObservedOpacitiesV1 {
     Constant(Shared<[AdmittedOpacityV1]>),
     Coordinate {
+        separate_surfaces: bool,
         initial: Shared<[AdmittedOpacityV1]>,
         ports: Shared<[(OpacityInputId, ProgramByteOpacityV1)]>,
     },
@@ -53,7 +54,47 @@ impl AsRef<[AdmittedOpacityV1]> for ObservedOpacitiesV1 {
     }
 }
 
+/// Spatial support is contiguous at byte zero. When no factor or joint
+/// objective reads both axes, the 255 remaining bytes use their first spatial
+/// representative; otherwise each byte receives the complete spatial support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OpacityByteCases {
+    pub(crate) spatial: std::num::NonZeroUsize,
+    pub(crate) separate: bool,
+}
+impl OpacityByteCases {
+    pub(crate) fn len(self) -> Option<usize> {
+        if self.separate {
+            self.spatial.get().checked_add(255)
+        } else {
+            self.spatial.get().checked_mul(256)
+        }
+    }
+    pub(crate) fn coordinates(self, row: usize) -> Option<(usize, u8)> {
+        if self.separate {
+            if row < self.spatial.get() {
+                Some((row, 0))
+            } else {
+                Some((0, u8::try_from(row - self.spatial.get() + 1).ok()?))
+            }
+        } else {
+            Some((row % self.spatial, u8::try_from(row / self.spatial).ok()?))
+        }
+    }
+}
 impl ObservedOpacitiesV1 {
+    pub(crate) fn cases(&self, spatial: usize) -> Option<OpacityByteCases> {
+        match self {
+            Self::Coordinate {
+                separate_surfaces, ..
+            } => Some(OpacityByteCases {
+                spatial: std::num::NonZeroUsize::new(spatial)?,
+                separate: *separate_surfaces,
+            }),
+            Self::Constant(_) => None,
+        }
+    }
+
     pub(crate) fn byte_ports(&self) -> Option<&[(OpacityInputId, ProgramByteOpacityV1)]> {
         match self {
             Self::Constant(_) => None,

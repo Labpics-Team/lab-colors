@@ -261,6 +261,10 @@ pub(crate) fn decode_program_wire_v1(bytes: &[u8]) -> Result<DraftV1, ProgramWir
     decode_program_wire_version(bytes, Some(PROGRAM_WIRE_VERSION_V1), None)
 }
 
+pub(crate) fn decode_program_wire_v3(bytes: &[u8]) -> Result<DraftV1, ProgramWireErrorV1> {
+    decode_program_wire_version(bytes, Some(PROGRAM_WIRE_VERSION_V3), None)
+}
+
 /// Decode a supported envelope into the same admitted Program draft.
 pub(crate) fn decode_program_wire(bytes: &[u8]) -> Result<DraftV1, ProgramWireErrorV1> {
     decode_program_wire_version(bytes, None, None)

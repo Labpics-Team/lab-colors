@@ -1,4 +1,9 @@
 public extension ColorSystem {
+    /// Подбирает одну физическую краску на все 256 состояний объявленной координаты.
+    func compile(outputs: [ColorUse], materialField: ColorMaterialField) throws -> ColorProgram {
+        try compileMaterialColors(system: self, outputs: outputs, materialField: materialField)
+    }
+
     /// Наносит выбранные RGB на локальную подложку. Явная opacity заменяет прежнюю.
     func reapply(application: ColorUse, surface: ColorSurface, opacity: Double? = nil,
                  contrast: Wcag22Criterion? = nil) throws -> ColorUse {

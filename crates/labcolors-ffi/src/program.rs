@@ -328,6 +328,19 @@ pub fn compile_color_program(
     )
 }
 
+/// Opens V3 with an already expanded material coordinate and the corresponding field-table budget.
+#[uniffi::export]
+pub fn compile_expanded_material_program(
+    bytes: Vec<u8>,
+    stream_id: u32,
+) -> Result<Arc<ProgramRuntime>, LabColorsError> {
+    instantiate_runtime(
+        core::compile_expanded_material_program(bytes),
+        stream_id,
+        "compileExpandedMaterialProgram",
+    )
+}
+
 fn instantiate_runtime(
     owner: Result<core::CompiledProgramV1, core::ProgramRuntimeErrorV1>,
     stream_id: u32,
@@ -759,9 +772,16 @@ impl ProgramRuntime {
     ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
         let operation = "updateGradientFields";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
-        crate::program_gradients::with_coordinate_gradients(&surfaces, fields, operation, |field| {
-            prepare_field(&mut inner, revision, field, opacities, operation).map(commit_snapshot)
-        })
+        crate::program_gradients::with_coordinate_gradients(
+            &surfaces,
+            fields,
+            operation,
+            "program_update",
+            |field| {
+                prepare_field(&mut inner, revision, field, opacities, operation)
+                    .map(commit_snapshot)
+            },
+        )
     }
 
     /// The host accepts the complete shared-coordinate proposal before publication.
@@ -791,10 +811,16 @@ impl ProgramRuntime {
     ) -> Result<bool, LabColorsError> {
         let operation = "updateGradientFieldsWith";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
-        crate::program_gradients::with_coordinate_gradients(&surfaces, fields, operation, |field| {
-            let prepared = prepare_field(&mut inner, revision, field, opacities, operation)?;
-            commit_with_host(prepared, accept, operation)
-        })
+        crate::program_gradients::with_coordinate_gradients(
+            &surfaces,
+            fields,
+            operation,
+            "program_update",
+            |field| {
+                let prepared = prepare_field(&mut inner, revision, field, opacities, operation)?;
+                commit_with_host(prepared, accept, operation)
+            },
+        )
     }
 
     pub fn update_observed(
@@ -1097,6 +1123,11 @@ impl ProgramSnapshot {
         self.inner
             .observed_pixel_witness(violation as usize)
             .map(Into::into)
+    }
+
+    /// Physical UNORM8 position of a row in a material-field snapshot.
+    pub fn material_byte_at(&self, case_index: u32) -> Option<u8> {
+        self.inner.material_byte_at(case_index as usize)
     }
 
     /// Per-input assessments in schema order.

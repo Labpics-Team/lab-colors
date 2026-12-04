@@ -1428,7 +1428,7 @@ where
     }
 
     pub fn compile(self) -> Result<CompiledProgram<Evaluation>, ProgramCompileError> {
-        self.compile_with_prior(None)
+        self.compile_with_prior(None, false)
     }
 
     fn compile_with_prior(
@@ -1437,6 +1437,7 @@ where
             &ProgramEpochV1<Evaluation>,
             Option<&ComputedVerifiedV1<Evaluation>>,
         )>,
+        expanded_material_rows: bool,
     ) -> Result<CompiledProgram<Evaluation>, ProgramCompileError> {
         computed_assignment::assign_preference(
             &mut self.targets,
@@ -1444,7 +1445,7 @@ where
                 .as_ref()
                 .map(ComputedSelectionPolicyV1::legacy_order),
         )?;
-        let mut epoch = prepare_program(self)?;
+        let mut epoch = prepare_program(self, expanded_material_rows)?;
         computed_assignment::prepare_point_anchors(&mut epoch, previous)?;
         Ok(CompiledProgram {
             owner_generation: Shared::new(epoch),
@@ -1760,8 +1761,15 @@ impl CoreProgramDraftV1 {
             }
             _ => None,
         };
+        let previous = &previous.owner_generation;
         self.program
-            .compile_with_prior(Some((&previous.owner_generation, verified)))
+            .compile_with_prior(Some((previous, verified)), previous.expanded_material_rows)
+    }
+
+    pub(crate) fn compile_expanded_material_rows(
+        self,
+    ) -> Result<CompiledCoreProgramV1, ProgramCompileError> {
+        self.program.compile_with_prior(None, true)
     }
 
     pub(crate) fn compile(self) -> Result<CompiledCoreProgramV1, ProgramCompileError> {
@@ -2459,6 +2467,9 @@ where
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
     content_identity: ProgramOwnerIdentityV1,
+    // The authoring compiler expanded a byte coordinate into ordinary V3 occurrences.
+    // The request keeps the field-table budget even though observations now carry only x.
+    expanded_material_rows: bool,
     evaluator: Evaluation,
     families: Box<[FamilyDeclarationV2]>,
     required_family_releases: Box<[crate::family::SemanticFamilyReleaseIdV2]>,
@@ -2617,6 +2628,16 @@ where
                 .outputs
                 .iter()
                 .all(|output| !epoch.graph.paint_reads_opacity(output.paint, &varies))
+    }
+
+    pub(crate) fn independent_material_surfaces(
+        &self,
+        spatial: impl Fn(usize) -> bool,
+        byte: impl Fn(OpacityInputId) -> bool,
+    ) -> bool {
+        let epoch = &self.owner_generation;
+        matches!(&epoch.target_selection, CompiledTargetSelectionV1::Computed(selection)
+            if selection.independent_material_surfaces(spatial, |slot| byte(epoch.material_ports[slot])))
     }
 
     pub(crate) fn accepts_field_coordinates(
@@ -4667,6 +4688,58 @@ where
     let counts = checked_program_epoch_evaluation_cardinality(epoch, scenario_set.len().get())
         .ok_or(ProgramSessionEvaluationError::ResourceExhausted)?;
 
+    // The full report retains one cell per physical case and constraint.
+    // Bound its product and the objective tables before reserving any of them.
+    // Scalar fields and point observations keep their original budgets.
+    if scenario_set.observation().declared_field().is_some()
+        && (epoch.expanded_material_rows || scenario_set.observation().material_cases().is_some())
+    {
+        // One budget for the large, directly sized tables on native and WASM.
+        // Keep two full grayscale axes with a unary report within a mobile
+        // working set, and preserve room for the installed frame on rejection.
+        const MAX_FIELD_TABLE_BYTES: usize = 64 * 1024 * 1024;
+        let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection else {
+            return Err(ProgramSessionEvaluationError::InternalInvariant);
+        };
+        let rows = scenario_set.len().get();
+        let targets_per_component = selection.largest_component();
+        let tables = [
+            (
+                rows,
+                size_of::<Vec<u32>>()
+                    + size_of::<crate::program_wire::ProgramScenarioProvenanceV1>()
+                    + 2 * size_of::<usize>(),
+            ),
+            (
+                rows.saturating_mul(targets_per_component),
+                size_of::<[f64; 3]>() + size_of::<Srgb8>(),
+            ),
+            (
+                counts.selected,
+                size_of::<ProgramConstraintCellV1<Evaluation>>()
+                    + size_of::<crate::program_wire::ProgramAssessmentCellV1>(),
+            ),
+            (
+                counts.selected_relation_members,
+                size_of::<ProgramRelationMemberEvidenceV1>(),
+            ),
+            (
+                counts.selected_point_records,
+                size_of::<ProgramPointCausalRecordV1>(),
+            ),
+            (
+                counts.selected_replay_steps,
+                size_of::<PointOccurrenceAbsenceStepV1>(),
+            ),
+        ];
+        let bytes = tables.into_iter().fold(0usize, |sum, (len, item)| {
+            sum.saturating_add(len.saturating_mul(item))
+        });
+        if bytes > MAX_FIELD_TABLE_BYTES {
+            return Err(ProgramSessionEvaluationError::ResourceExhausted);
+        }
+    }
+
     // Search и exhaustive conflict взаимоисключают друг друга в одном update.
     // Покомпонентный максимум резервируется до evaluator work: старые два
     // владельца буферов исчезают без ослабления fail-before-work.
@@ -5465,6 +5538,7 @@ where
                 .constraint_phases
                 .contains(ProgramEvaluationPhaseV1::ReportOnly)
             && observation.shares_schema_backing_with(schema)
+            && observation.materials() == scenario_set.observation().materials()
             && (observation.physical_case_count() == case_count
                 || scenario_set
                     .observation()
@@ -6124,16 +6198,22 @@ where
             }
             if let ProgramConstraintEvidenceCaptureV1::Report { cells, .. } = &mut evidence {
                 let result = result.ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-                let case_origin = if let Some(field) = observation.declared_field() {
+                let case_origin = if observation.declared_field().is_some()
+                    || observation.material_cases().is_some()
+                {
                     let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection
                     else {
                         return Err(ProgramSessionEvaluationError::InternalInvariant);
                     };
-                    let inputs = selection
+                    let (inputs, materials) = selection
                         .constraint_inputs(index)
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-                    field
-                        .case_origin(inputs, case_index)
+                    observation
+                        .case_origin(
+                            inputs,
+                            observation.reads_byte(materials, &epoch.material_ports),
+                            case_index,
+                        )
                         .map_err(|()| ProgramSessionEvaluationError::InternalInvariant)?
                 } else {
                     crate::program_diagnostics::ProgramCaseOriginV1::Observed
@@ -6242,6 +6322,7 @@ where
 
 fn prepare_program<Evaluation>(
     mut program: Program<Evaluation>,
+    expanded_material_rows: bool,
 ) -> Result<ProgramEpochV1<Evaluation>, ProgramCompileError>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -6445,6 +6526,7 @@ where
     let families = program.families.into_boxed_slice();
     Ok(ProgramEpochV1 {
         content_identity,
+        expanded_material_rows,
         evaluator: program.evaluator,
         families,
         required_family_releases,

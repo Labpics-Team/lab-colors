@@ -6,11 +6,13 @@ use crate::program::{enter, runtime_error};
 use crate::{LabColorsError, ProgramRgb8, ProgramSnapshot, Wcag22Criterion};
 use labcolors_core::{Srgb8, program_wire as core};
 mod diagnostics;
+mod gradients;
 mod opacity;
 mod pixels;
 mod role;
 use diagnostics::CompiledApplications;
 pub use diagnostics::{ColorRequirement, ColorViolation, ColorViolationUse};
+pub use gradients::*;
 pub use opacity::*;
 pub use pixels::{
     ColorDevicePixel, ColorObservedPixelRegion, ColorPixelArea, ColorPixelAxis, ColorPixelGrid,
@@ -424,6 +426,16 @@ impl ColorSystem {
     }
 
     pub fn compile(&self, outputs: Vec<Arc<ColorUse>>) -> Result<Arc<ColorProgram>> {
+        self.compile_outputs(outputs, None)
+    }
+}
+
+impl ColorSystem {
+    fn compile_outputs(
+        &self,
+        outputs: Vec<Arc<ColorUse>>,
+        material_field: Option<ColorMaterialField>,
+    ) -> Result<Arc<ColorProgram>> {
         let op = "compileColors";
         let nodes = outputs
             .iter()
@@ -452,24 +464,42 @@ impl ColorSystem {
             inputs.push(name.clone());
         }
         let bytes = std::mem::take(&mut encoded.composition.bytes);
-        let opacity_inputs = encoded
-            .opacity_ports
-            .iter()
-            .map(|&(port, id)| (draft.opacity_names[&port].clone(), id))
-            .collect();
-        let applications = Arc::new(CompiledApplications::new(
+        let mut directions = material_field
+            .as_ref()
+            .map(|field| field.directions(self, op))
+            .transpose()?
+            .unwrap_or_default();
+        let mut bindings = Vec::with_capacity(directions.len());
+        let mut opacity_inputs = Vec::new();
+        for &(port, id) in &encoded.opacity_ports {
+            if let Some(direction) = directions.remove(&port) {
+                bindings.push((id, direction));
+            } else {
+                opacity_inputs.push((draft.opacity_names[&port].clone(), id));
+            }
+        }
+        if !directions.is_empty() {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+        let applications = CompiledApplications::new(
             self.identity.clone(),
             &draft.graph,
             encoded,
-        )?);
+            material_field.map(|field| field.coordinate),
+            inputs,
+        )?;
         drop(draft);
-        let owner = core::compile_color_program_owned(bytes).map_err(|e| runtime_error(e, op))?;
+        let owner = if bindings.is_empty() {
+            core::compile_color_program_owned(bytes)
+        } else {
+            core::compile_color_program_with_byte_material(&bytes, &bindings)
+        }
+        .map_err(|e| runtime_error(e, op))?;
         let session = owner.instantiate(1).map_err(|e| runtime_error(e, op))?;
         Ok(Arc::new(ColorProgram {
             session: Mutex::new((session, 0)),
-            inputs,
             opacity_inputs,
-            applications,
+            applications: Arc::new(applications),
         }))
     }
 }
@@ -588,7 +618,6 @@ impl ColorUse {
 #[derive(uniffi::Object)]
 pub struct ColorProgram {
     session: Mutex<(core::ProgramSessionV1, u64)>,
-    inputs: Vec<String>,
     opacity_inputs: Vec<(String, u32)>,
     applications: Arc<CompiledApplications>,
 }
@@ -615,11 +644,21 @@ pub struct ColorUpdate {
 
 #[uniffi::export]
 impl ColorFrame {
+    /// Name of the material coordinate declared by this program.
+    pub fn material_coordinate(&self) -> Option<String> {
+        self.applications.material_coordinate.clone()
+    }
     pub fn snapshot(&self) -> Arc<ProgramSnapshot> {
         self.snapshot.clone()
     }
     pub fn state(&self) -> String {
-        self.snapshot.state()
+        if self.snapshot.inner.state() == core::ProgramSnapshotStateV1::Ready
+            && !self.snapshot.inner.field_assessments().is_empty()
+        {
+            "modeled".into()
+        } else {
+            self.snapshot.state()
+        }
     }
     /// Core's reason for an incomplete frame, shared with its low-level snapshot.
     pub fn reason(&self) -> Option<String> {
@@ -633,7 +672,7 @@ impl ColorFrame {
         self.applications.violations(
             self.snapshot.inner.diagnostics(),
             application.as_deref(),
-            |_, violation| violation,
+            |_, violation| Ok(violation),
         )
     }
     pub fn paint(&self, application: Arc<ColorUse>) -> Result<Option<ColorPaint>> {
@@ -700,6 +739,10 @@ impl From<ColorResolutionPriority> for core::ProgramResolutionGoalV1 {
 enum ColorObservation<'a> {
     Points(ColorResolutionPriority),
     AnchoredPoints(ColorResolutionPriority, &'a HashMap<String, ProgramRgb8>),
+    Gradients(
+        HashMap<String, ColorGradient>,
+        &'a HashMap<String, ProgramRgb8>,
+    ),
     Pixels(pixels::PixelContext<'a>),
 }
 
@@ -759,26 +802,32 @@ impl ColorProgram {
             .ok_or_else(|| LabColorsError::new("program_resource_exhausted", op))?;
         let invalid = || LabColorsError::new("color_invalid_context", op);
         let mut missing = Vec::new();
-        let mut replacement = None;
-        let (pixels, priority) = match observation {
-            ColorObservation::Points(priority) => (None, priority),
+        let quality = ColorResolutionPriority::Quality;
+        let (pixels, priority, anchors, mut gradients) = match observation {
+            ColorObservation::Points(priority) => (None, priority, None, None),
             ColorObservation::AnchoredPoints(priority, anchors) => {
-                let mut changes = Vec::new();
-                for (name, &rgb) in anchors {
-                    let targets = self
-                        .applications
-                        .anchor_targets
-                        .get(name)
-                        .ok_or_else(invalid)?;
-                    changes.extend(targets.iter().map(|&target| (target, rgb.into())));
-                }
-                replacement = current
-                    .with_anchors(&changes)
-                    .map_err(|e| runtime_error(e, op))?;
-                (None, priority)
+                (None, priority, Some(anchors), None)
             }
-            ColorObservation::Pixels(pixels) => (Some(pixels), ColorResolutionPriority::Quality),
+            ColorObservation::Gradients(gradients, anchors) => {
+                (None, quality, Some(anchors), Some(gradients))
+            }
+            ColorObservation::Pixels(pixels) => (Some(pixels), quality, None, None),
         };
+        let mut replacement = None;
+        if let Some(anchors) = anchors.filter(|anchors| !anchors.is_empty()) {
+            let mut changes = Vec::new();
+            for (name, &rgb) in anchors {
+                let targets = self
+                    .applications
+                    .anchor_targets
+                    .get(name)
+                    .ok_or_else(invalid)?;
+                changes.extend(targets.iter().map(|&target| (target, rgb.into())));
+            }
+            replacement = current
+                .with_anchors(&changes)
+                .map_err(|e| runtime_error(e, op))?;
+        }
         let planes = pixels.map(|context| context.planes());
         let plane_count = planes.map_or(0, HashMap::len);
         let grid = pixels
@@ -788,15 +837,36 @@ impl ColorProgram {
             .and_then(|context| context.scene())
             .map(|scene| scene.occurrences(&self.applications, op))
             .transpose()?;
-        let mut rgb = Vec::with_capacity(if grid.is_none() {
-            self.inputs.len() * 3
-        } else {
-            0
-        });
-        let mut sampled = Vec::with_capacity(if grid.is_some() { self.inputs.len() } else { 0 });
-        for name in &self.inputs {
+        let inputs = &self.applications.inputs;
+        let mut rgb = Vec::with_capacity(if grid.is_none() { inputs.len() * 3 } else { 0 });
+        let mut sampled = Vec::with_capacity(if grid.is_some() { inputs.len() } else { 0 });
+        let mut fields = Vec::new();
+        for (index, name) in inputs.iter().enumerate() {
+            if let Some(gradient) = gradients.as_mut().and_then(|values| values.remove(name)) {
+                if values.contains_key(name) {
+                    return Err(invalid());
+                }
+                if gradient.coordinate.is_some()
+                    && gradient.coordinate == self.applications.material_coordinate
+                {
+                    return Err(LabColorsError::new("color_unsupported_context", op));
+                }
+                fields.push(crate::ProgramGradientField {
+                    input_index: index as u32,
+                    stops: gradient.stops,
+                    coordinate: gradient.coordinate,
+                });
+                // Core reads this input from its gradient, preserving schema order.
+                rgb.extend_from_slice(&[0; 3]);
+                continue;
+            }
             match (values.get(name), planes.and_then(|planes| planes.get(name))) {
-                (None, None) => missing.push(name.clone()),
+                (None, None) => {
+                    missing.push(name.clone());
+                    if gradients.is_some() {
+                        rgb.extend_from_slice(&[0; 3]);
+                    }
+                }
                 (Some(_), Some(_)) => return Err(invalid()),
                 (None, Some(plane)) => {
                     if !grid.is_some_and(|grid| std::ptr::eq(grid, plane.plane.grid())) {
@@ -810,7 +880,9 @@ impl ColorProgram {
                 (Some(color), None) => rgb.extend_from_slice(&[color.red, color.green, color.blue]),
             }
         }
-        if self.inputs.len() - missing.len() != values.len() + plane_count {
+        if gradients.is_some_and(|values| !values.is_empty())
+            || inputs.len() - missing.len() != values.len() + plane_count + fields.len()
+        {
             return Err(invalid());
         }
         let mut fractions = Vec::with_capacity(self.opacity_inputs.len());
@@ -825,20 +897,42 @@ impl ColorProgram {
             return Err(invalid());
         }
         let runtime = replacement.as_mut().unwrap_or(current);
-        let proposed = if !missing.is_empty() {
-            runtime.prepare_unknown(revision, 1)
-        } else if let (Some(grid), Some(placements)) = (grid, placed.as_deref()) {
-            runtime.prepare_placed_pixels_with_opacities(
-                revision, grid, &sampled, placements, &fractions,
-            )
-        } else if let Some(grid) = grid {
-            runtime.prepare_observed_pixels_with_opacities(revision, grid, &sampled, &fractions)
+        let proposed = if !fields.is_empty() {
+            crate::program_gradients::with_coordinate_gradients(
+                &rgb,
+                fields,
+                op,
+                "color_invalid_context",
+                |field| {
+                    if missing.is_empty() {
+                        runtime.prepare_declared_field_with_opacities(revision, field, &fractions)
+                    } else {
+                        runtime.prepare_unknown(revision, 1)
+                    }
+                    .map_err(|e| runtime_error(e, op))
+                },
+            )?
         } else {
-            let context = core::ProgramObservationV1::from_rgb8(&[1], &rgb, self.inputs.len())
-                .map_err(|_| invalid())?;
-            runtime.prepare_observed_view_with_goal(revision, context, &fractions, priority.into())
-        }
-        .map_err(|e| runtime_error(e, op))?;
+            (if !missing.is_empty() {
+                runtime.prepare_unknown(revision, 1)
+            } else if let (Some(grid), Some(placements)) = (grid, placed.as_deref()) {
+                runtime.prepare_placed_pixels_with_opacities(
+                    revision, grid, &sampled, placements, &fractions,
+                )
+            } else if let Some(grid) = grid {
+                runtime.prepare_observed_pixels_with_opacities(revision, grid, &sampled, &fractions)
+            } else {
+                let context = core::ProgramObservationV1::from_rgb8(&[1], &rgb, inputs.len())
+                    .map_err(|_| invalid())?;
+                runtime.prepare_observed_view_with_goal(
+                    revision,
+                    context,
+                    &fractions,
+                    priority.into(),
+                )
+            })
+            .map_err(|e| runtime_error(e, op))?
+        };
         let ready = proposed.snapshot().state() == core::ProgramSnapshotStateV1::Ready;
         let (out, accepted) = complete(proposed, missing)?;
         if accepted {

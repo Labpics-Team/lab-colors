@@ -2103,6 +2103,13 @@ impl DraftV1 {
         let compiled = self.inner.compile().map_err(map_program_compile_error)?;
         Ok(OwnerV1::from_compiled(compiled))
     }
+
+    pub(crate) fn compile_expanded_material_rows(self) -> Result<OwnerV1, CompileErrorV1> {
+        self.inner
+            .compile_expanded_material_rows()
+            .map(OwnerV1::from_compiled)
+            .map_err(map_program_compile_error)
+    }
 }
 
 impl Default for DraftV1 {
@@ -2220,6 +2227,14 @@ impl OwnerV1 {
         varies: impl Fn(crate::appearance::OpacityInputId) -> bool,
     ) -> bool {
         self.compiled.accepts_material_coordinate(varies)
+    }
+
+    pub(crate) fn independent_material_surfaces(
+        &self,
+        spatial: impl Fn(usize) -> bool,
+        byte: impl Fn(crate::appearance::OpacityInputId) -> bool,
+    ) -> bool {
+        self.compiled.independent_material_surfaces(spatial, byte)
     }
 
     pub(crate) fn accepts_field_coordinates(
@@ -3140,6 +3155,10 @@ pub(crate) struct ObservationV1<'a> {
 }
 
 impl<'a> ObservationV1<'a> {
+    pub(crate) fn material_cases(self) -> Option<crate::observation::OpacityByteCases> {
+        self.inner.material_cases()
+    }
+
     pub(crate) fn pixel_capture(
         self,
     ) -> Option<&'a crate::shared::Shared<crate::observation::pixels::PixelCapture>> {

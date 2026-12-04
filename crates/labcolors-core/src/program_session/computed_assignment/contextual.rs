@@ -146,6 +146,7 @@ pub(super) struct LocalObservationV1<'a, 's> {
     scenarios: NonEmptyScenarioSetV1<'s>,
     pub(super) shared_paints: &'s [bool],
     pub(super) work_limit: u64,
+    support_step: usize,
     cases: LocalCasesV1,
 }
 
@@ -153,11 +154,14 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
     pub(super) fn prepare<E: ProgramConstraintEvaluatorSetV1>(
         component: &'a ComputedComponentV1,
         scenarios: NonEmptyScenarioSetV1<'s>,
+        material_ports: &[OpacityInputId],
     ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         Self::prepare_for_materials::<E>(
             component,
             scenarios,
-            !component.material_inputs.is_empty(),
+            scenarios
+                .observation()
+                .reads_byte(&component.material_inputs, material_ports),
         )
     }
 
@@ -166,26 +170,23 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
         scenarios: NonEmptyScenarioSetV1<'s>,
         reads_coordinate: bool,
     ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-        let cases = if !reads_coordinate
-            && scenarios
-                .observation()
-                .materials()
-                .and_then(|m| m.byte_ports())
-                .is_some()
-        {
-            LocalCasesV1 {
-                order: vec![0],
-                representatives: buffer(scenarios.len().get(), 0)
-                    .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
+        let layout = scenarios.observation().material_cases();
+        let cases = match layout {
+            Some(layout) => {
+                material_cases::<E>(&component.inputs, scenarios, layout, reads_coordinate)?
             }
-        } else {
-            local_cases::<E>(&component.inputs, scenarios)?
+            None => local_cases::<E>(&component.inputs, scenarios)?,
         };
         Ok(Self {
             component,
             scenarios,
             shared_paints: &[],
             work_limit: u64::MAX,
+            support_step: if layout.is_some() && reads_coordinate {
+                256
+            } else {
+                1
+            },
             cases,
         })
     }
@@ -194,19 +195,9 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
         &self,
     ) -> Result<Vec<ColorSignal>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let inputs = &self.component.inputs;
-        // A material field binds one set of physical RGB inputs across its
-        // 256 states. The separate material support retains their variation.
-        let order = if self
-            .scenarios
-            .observation()
-            .materials()
-            .and_then(|m| m.byte_ports())
-            .is_some()
-        {
-            &self.cases.order[0..1]
-        } else {
-            self.cases.order.as_slice()
-        };
+        // Direction and scalar opacity are retained separately. One level
+        // contains the complete ordered spatial support of this component.
+        let order = self.cases.order.iter().step_by(self.support_step);
         let count = order
             .len()
             .checked_mul(inputs.len())
@@ -308,9 +299,9 @@ fn compare_local_rows(
 fn case_order_for_inputs<E: ProgramConstraintEvaluatorSetV1>(
     inputs: &[usize],
     scenarios: NonEmptyScenarioSetV1<'_>,
+    count: usize,
     mut record_duplicate: impl FnMut(usize, usize),
 ) -> Result<Vec<usize>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-    let count = scenarios.len().get();
     let mut cases = Vec::new();
     cases
         .try_reserve_exact(count)
@@ -349,11 +340,82 @@ fn local_cases<E: ProgramConstraintEvaluatorSetV1>(
 ) -> Result<LocalCasesV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
     let mut representatives = buffer(scenarios.len().get(), 0)
         .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-    let order = case_order_for_inputs::<E>(inputs, scenarios, |case, representative| {
-        representatives[case] = representative;
-    })?;
+    let order = case_order_for_inputs::<E>(
+        inputs,
+        scenarios,
+        scenarios.len().get(),
+        |case, representative| {
+            representatives[case] = representative;
+        },
+    )?;
     for &case in &order {
         representatives[case] = case;
+    }
+    Ok(LocalCasesV1 {
+        order,
+        representatives,
+    })
+}
+
+/// Sort spatial tuples once. Each distinct byte is relevant only for
+/// components reading this coordinate; all others search their spatial support.
+fn material_cases<E: ProgramConstraintEvaluatorSetV1>(
+    inputs: &[usize],
+    scenarios: NonEmptyScenarioSetV1<'_>,
+    layout: crate::observation::OpacityByteCases,
+    reads_byte: bool,
+) -> Result<LocalCasesV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let stride = layout.spatial.get();
+    let exhausted = |_| ProgramSessionEvaluationError::ResourceExhausted;
+    let mut representatives = buffer(scenarios.len().get(), 0).map_err(exhausted)?;
+    let spatial = case_order_for_inputs::<E>(inputs, scenarios, stride, |case, first| {
+        representatives[case] = first;
+    })?;
+    for &case in &spatial {
+        representatives[case] = case;
+    }
+    if layout.separate {
+        let first = representatives[0];
+        if reads_byte && spatial.len() != 1 {
+            return Err(ProgramSessionEvaluationError::InternalInvariant);
+        }
+        let mut order = spatial;
+        if reads_byte {
+            order
+                .try_reserve_exact(255)
+                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        }
+        for (case, rep) in representatives.iter_mut().enumerate().skip(stride) {
+            *rep = if reads_byte {
+                order.push(case);
+                case
+            } else {
+                first
+            };
+        }
+        return Ok(LocalCasesV1 {
+            order,
+            representatives,
+        });
+    }
+    for k in 1..256 {
+        let start = k * stride;
+        for x in 0..stride {
+            representatives[start + x] = representatives[x] + if reads_byte { start } else { 0 };
+        }
+    }
+    if !reads_byte {
+        return Ok(LocalCasesV1 {
+            order: spatial,
+            representatives,
+        });
+    }
+    let mut order = Vec::new();
+    order
+        .try_reserve_exact(spatial.len() * 256)
+        .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+    for x in spatial {
+        order.extend((0..256).map(|k| k * stride + x));
     }
     Ok(LocalCasesV1 {
         order,
@@ -419,11 +481,12 @@ impl<'a> ContextV1<'a> {
         selection: &'a ComputedSelectionV1,
         component: Option<&'a ComputedComponentV1>,
         scenarios: NonEmptyScenarioSetV1<'_>,
+        material_ports: &[OpacityInputId],
     ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         if let Some(component) = component {
             Self::for_observation::<E>(
                 selection,
-                LocalObservationV1::prepare::<E>(component, scenarios)?,
+                LocalObservationV1::prepare::<E>(component, scenarios, material_ports)?,
                 None,
             )
         } else {
@@ -1166,7 +1229,7 @@ pub(super) fn recheck_intents<E: ProgramConstraintEvaluatorSetV1>(
     scenarios: NonEmptyScenarioSetV1<'_>,
     values: &[Srgb8],
 ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-    let context = ContextV1::new::<E>(selection, None, scenarios)?;
+    let context = ContextV1::new::<E>(selection, None, scenarios, &epoch.material_ports)?;
     let mut scores =
         buffer(values.len(), 0.0).map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
     if context

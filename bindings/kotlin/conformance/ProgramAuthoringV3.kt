@@ -430,6 +430,82 @@ private fun verifyReferenceTone() {
     }
 }
 
+private fun verifySharedGradientWitness() {
+    fun gray(value: Int) = ProgramRgb8(value.toUByte(), value.toUByte(), value.toUByte())
+    fun gradient(vararg stops: Pair<Double, Int>) =
+        ColorGradient(stops.map { ProgramGradientStop(it.first, gray(it.second)) }, "x")
+    colors().use { c ->
+        val ink = c.fixed("mark", gray(0))
+        val fade = c.opacity("fade", 0.0)
+        val left = ink.on(c.surface("left"), opacity = fade)
+        val right = ink.on(c.surface("right"), opacity = 0.0)
+        c.separate(left, right, minimum = 0.001, maximum = 2.0)
+        val fields = mapOf("left" to gradient(0.0 to 66, 1.0 to 65),
+            "right" to gradient(0.0 to 65, Double.MIN_VALUE to 65, 1.0 to 66))
+        val material = ColorMaterialField("k", direct = listOf(fade))
+        c.compile(listOf(right), materialField = material).use { program ->
+            program.resolve(gradients = fields).use { frame ->
+                val violations = frame.fieldViolations(right)
+                val interior = violations.first { it.materialByte == 0.toUByte() }
+                check(interior.gradients.keys == setOf("left", "right"))
+                check(interior.gradients.values.all { it.local.nominal == gray(65) })
+                check(interior.sharedRegion == ColorGradientRegion.Between(
+                    ColorGradientEvent("left", 0u, 1u, 2u), ColorGradientEvent("right", 1u, 1u, 2u)))
+                check(violations.any { it.materialByte == 1.toUByte() &&
+                    it.sharedRegion == ColorGradientRegion.At(ColorGradientEvent("left", 0u, 0u, 1u)) })
+            }
+        }
+    }
+}
+
+private fun verifyAuthoredMaterialField() {
+    fun color(r: Int, g: Int, b: Int) = ProgramRgb8(r.toUByte(), g.toUByte(), b.toUByte())
+    colors().use { c ->
+        val outgoing = c.opacity("outgoing", 1.0)
+        val incoming = c.opacity("incoming", 0.0)
+        val first = c.fixed("placeholder", color(241, 245, 249)).on(c.surface("matte"), opacity = outgoing)
+        val photo = c.fixed("photo", color(255, 247, 237)).on(first.surface(), opacity = incoming)
+        val role = c.role("outline", color(141, 187, 206), ColorRoleOptions(
+            maxHueDeviation = 6.0, chroma = ColorRange(0.045, 0.07), prefer = ColorRolePreference.HUE_AND_CHROMA))
+        val outline = role.on(photo.surface())
+        c.separate(outline, photo, minimum = 0.09, maximum = 2.0)
+        val transition = ColorMaterialField("load", direct = listOf(incoming), complement = listOf(outgoing))
+        val context = mapOf("matte" to color(18, 18, 18))
+        c.compile(listOf(outline), materialField = transition).use { program ->
+            program.resolve(context).use { original ->
+                check(original.materialCoordinate() == "load")
+                check(original.paint(outline)?.rgb == color(121, 166, 185))
+                val cells = requireNotNull(original.snapshot().use { it.assessmentReport() }).cells
+                check(cells.map { it.caseIndex }.toSet() == (0uL..255uL).toSet())
+                program.resolve(context, anchors = mapOf("outline" to color(189, 155, 196))).use { changed ->
+                    check(changed.paint(outline)?.rgb == color(178, 145, 185))
+                }
+                check(original.paint(outline)?.rgb == color(121, 166, 185))
+            }
+            val spatial = ColorGradient(
+                listOf(ProgramGradientStop(0.0, color(16, 16, 16)), ProgramGradientStop(1.0, color(20, 20, 20))), "position")
+            val fields = mapOf("matte" to spatial)
+            program.resolve(gradients = fields).use { modeled ->
+                check(modeled.state() == "modeled" && modeled.paint(outline)?.rgb == color(178, 145, 185))
+                check(modeled.snapshot().use { it.gradientAssessment() }?.rendering == "unknown")
+            }
+            val refused = program.resolveWith(gradients = fields, anchors = mapOf("outline" to color(141, 187, 206)),
+                host = object : ColorUpdateHost {
+                    override fun accept(frame: ColorFrame): Boolean {
+                        check(frame.state() == "modeled" && frame.paint(outline)?.rgb == color(121, 166, 185))
+                        return false
+                    }
+                })
+            refused.frame.use { check(!refused.accepted) }
+            program.resolve(gradients = fields).use { check(it.paint(outline)?.rgb == color(178, 145, 185)) }
+            try {
+                program.resolve(gradients = mapOf("matte" to spatial.copy(coordinate = "load"))).close()
+                error("spatial and material coordinates cannot be aliased")
+            } catch (e: LabColorsException.Refused) { check(e.code == "color_unsupported_context") }
+        }
+    }
+}
+
 private fun verifyRoleLightnessBounds() {
     fun gray(code: UByte) = ProgramRgb8(code, code, code)
     colors().use { c ->
@@ -739,6 +815,8 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     verifyFirstFrameRefinement()
     verifyReferenceTone()
     verifyRoleLightnessBounds()
+    verifyAuthoredMaterialField()
+    verifySharedGradientWitness()
     for ((prefer, name) in listOf(null to "referenceVisibleTone",
         ProgramWireColorPreferenceV3.HUE_AND_CHROMA to "referenceVisibleToneHueChroma")) {
         val builder = graph(ProgramWireBuilderV3().colorTarget(21u, rgb(68, 68, 68),

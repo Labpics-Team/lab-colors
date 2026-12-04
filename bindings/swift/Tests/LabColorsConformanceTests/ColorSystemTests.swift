@@ -12,6 +12,66 @@ private final class UnexpectedColorInstall: ColorUpdateHost {
 }
 
 final class ColorSystemTests: XCTestCase {
+    func testSharedGradientWitnessNamesTheExactRegion() throws {
+        func gray(_ value: UInt8) -> ProgramRgb8 { ProgramRgb8(red: value, green: value, blue: value) }
+        func gradient(_ stops: [(Double, UInt8)]) -> ColorGradient {
+            ColorGradient(stops: stops.map { ProgramGradientStop(at: $0.0, color: gray($0.1)) }, coordinate: "x")
+        }
+        let c = colors(), ink = try c.fixed(name: "mark", anchor: gray(0))
+        let fade = try c.opacity(name: "fade", reference: 0)
+        let left = try ink.on(surface: c.surface(name: "left"), opacity: fade)
+        let right = try ink.on(surface: c.surface(name: "right"), opacity: 0)
+        try c.separate(left: left, right: right, minimum: 0.001, maximum: 2)
+        let material = ColorMaterialField(coordinate: "k", direct: [fade])
+        let program = try c.compile(outputs: [right], materialField: material)
+        let fields = ["left": gradient([(0, 66), (1, 65)]),
+                      "right": gradient([(0, 65), (Double.leastNonzeroMagnitude, 65), (1, 66)])]
+        let frame = try program.resolve(gradients: fields)
+        let violation = try XCTUnwrap(frame.fieldViolations(application: right).first { $0.materialByte == 0 })
+        XCTAssertEqual(violation.sharedRegion, .between(
+            lower: .init(input: "left", segmentIndex: 0, numerator: 1, denominator: 2),
+            upper: .init(input: "right", segmentIndex: 1, numerator: 1, denominator: 2)))
+    }
+
+    func testDeclaredTransitionRetainsTheAcceptedOutlineAfterAnInteriorConflict() throws {
+        func rgb(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> ProgramRgb8 { ProgramRgb8(red: r, green: g, blue: b) }
+        let c = colors(), outgoing = try c.opacity(name: "outgoing", reference: 1)
+        let incoming = try c.opacity(name: "incoming", reference: 0)
+        let first = try c.fixed(name: "placeholder", anchor: rgb(241, 245, 249))
+            .on(surface: c.surface(name: "matte"), opacity: outgoing)
+        let photo = try c.fixed(name: "photo", anchor: rgb(255, 247, 237)).on(surface: first.surface(), opacity: incoming)
+        let outline = try c.fixed(name: "outline", anchor: rgb(8, 32, 56)).on(surface: photo.surface())
+        try c.separate(left: outline, right: photo, minimum: 0.09, maximum: 2)
+        let transition = ColorMaterialField(coordinate: "load", direct: [incoming], complement: [outgoing])
+        let program = try c.compile(outputs: [outline], materialField: transition)
+        let context = ["matte": rgb(18, 18, 18)]
+        let original = try program.resolve(surfaces: context)
+        XCTAssertEqual(original.materialCoordinate(), "load")
+        XCTAssertEqual(try original.paint(application: outline)?.rgb, rgb(8, 32, 56))
+        let update = try program.resolveWith(surfaces: context, anchors: ["outline": rgb(141, 187, 206)],
+                                             host: UnexpectedColorInstall())
+        XCTAssertFalse(update.accepted)
+        XCTAssertEqual(update.frame.state(), "unsatisfied")
+        let violation = try XCTUnwrap(update.frame.violations(application: outline).first)
+        XCTAssertEqual(violation.requirement, .pairSeparation)
+        guard case let .hardConstraint(_, byte, _, _) = violation.detail else { return XCTFail("expected a material byte") }
+        XCTAssertTrue((45...198).contains(byte))
+        XCTAssertEqual(try program.resolve(surfaces: context).paint(application: outline)?.rgb, rgb(8, 32, 56))
+        let gradient = ColorGradient(stops: [ProgramGradientStop(at: 0, color: rgb(16, 16, 16)),
+                                             ProgramGradientStop(at: 1, color: rgb(20, 20, 20))], coordinate: "position")
+        let fields = ["matte": gradient]
+        let initial = try program.resolve(gradients: fields)
+        XCTAssertEqual(initial.state(), "modeled")
+        XCTAssertEqual(try initial.snapshot().gradientAssessment()?.rendering, "unknown")
+        let failure = try program.resolveWith(gradients: fields, anchors: ["outline": rgb(141, 187, 206)],
+                                              host: UnexpectedColorInstall())
+        XCTAssertFalse(failure.accepted)
+        let locations = try failure.frame.fieldViolations(application: outline)
+        XCTAssertEqual(locations.count, 773)
+        XCTAssertTrue(locations.contains { $0.materialByte == 80 && $0.gradients["matte"]?.local.nominal == rgb(18,18,18) })
+        XCTAssertEqual(try program.resolve(gradients: fields).paint(application: outline)?.rgb, rgb(8, 32, 56))
+    }
+
     func testChangedAnchorsAreRetainedOnlyAfterTheWholeFrameIsAccepted() throws {
         func gray(_ value: UInt8) -> ProgramRgb8 { ProgramRgb8(red: value, green: value, blue: value) }
         let c = colors(), page = try c.surface(name: "page"), context = ["page": gray(255)]

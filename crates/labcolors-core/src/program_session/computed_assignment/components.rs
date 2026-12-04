@@ -434,22 +434,25 @@ fn join(parents: &mut [usize], members: &[usize]) {
     }
 }
 
+fn copy_indices(source: &[usize]) -> Result<Box<[usize]>, ProgramCompileError> {
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(source.len())
+        .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+    result.extend_from_slice(source);
+    Ok(result.into_boxed_slice())
+}
+
 fn copy_factor(
     targets: &[usize],
     inputs: &[usize],
+    material_inputs: &[usize],
     kind: ComputedFactorKindV1,
 ) -> Result<ComputedFactorV1, ProgramCompileError> {
-    let copy = |source: &[usize]| -> Result<Box<[usize]>, ProgramCompileError> {
-        let mut result = Vec::new();
-        result
-            .try_reserve_exact(source.len())
-            .map_err(|_| ProgramCompileError::ResourceExhausted)?;
-        result.extend_from_slice(source);
-        Ok(result.into_boxed_slice())
-    };
     Ok(ComputedFactorV1 {
-        targets: copy(targets)?,
-        inputs: copy(inputs)?,
+        material_inputs: copy_indices(material_inputs)?,
+        targets: copy_indices(targets)?,
+        inputs: copy_indices(inputs)?,
         kind,
     })
 }
@@ -663,6 +666,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
             report_only_factors.push(copy_factor(
                 &members,
                 &visible.inputs,
+                &visible.materials,
                 ComputedFactorKindV1::Constraint(ordinal),
             )?);
             continue;
@@ -670,6 +674,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         factors.push(copy_factor(
             &members,
             &visible.inputs,
+            &visible.materials,
             ComputedFactorKindV1::Constraint(ordinal),
         )?);
         members.extend(visible.choices.iter().map(|i| count + *i));
@@ -687,12 +692,8 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         visible.clear_inputs();
         if let Some(appearance) = appearance {
             visible.visible(index, appearance, &mut |target| marked.mark(target))?;
-            let mut inputs = Vec::new();
-            inputs
-                .try_reserve_exact(visible.inputs.len())
-                .map_err(|_| ProgramCompileError::ResourceExhausted)?;
-            inputs.extend_from_slice(&visible.inputs);
-            target.appearance_inputs = inputs.into_boxed_slice();
+            target.appearance_inputs = copy_indices(&visible.inputs)?;
+            target.appearance_materials = copy_indices(&visible.materials)?;
             let observes_backdrop = target.observes_backdrop();
             if observes_backdrop || !target.opaque {
                 let mut independent = true;
@@ -715,6 +716,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         factors.push(copy_factor(
             &members,
             &visible.inputs,
+            &[], // Adaptive objectives and shared exposures are covered by their full component.
             ComputedFactorKindV1::Objective(ordinal),
         )?);
         // Exposure on another use can change the pigment objective.
@@ -2243,8 +2245,11 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                             epoch,
                             &mut paints.exposed,
                         )?;
-                        let mut local =
-                            contextual::LocalObservationV1::prepare::<E>(component, scenarios)?;
+                        let mut local = contextual::LocalObservationV1::prepare::<E>(
+                            component,
+                            scenarios,
+                            &epoch.material_ports,
+                        )?;
                         local.shared_paints = &paints.exposed;
                         search_colors(
                             selection,

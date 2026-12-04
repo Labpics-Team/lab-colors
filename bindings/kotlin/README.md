@@ -103,6 +103,31 @@ val tint = ink.on(page, opacity = 0.5)
 исходные координаты Oklab после наложения. Для именованного входа непрозрачности
 применяется та же форма вызова.
 
+### Одна обводка на весь переход прозрачностей
+
+Материалы получают общий байт: при `k=0` видна заглушка, при `k=255` — фотография. Обводка должна отличаться от видимого изображения на всём переходе.
+
+```kotlin
+val outgoing = c.opacity("outgoing", 1.0)
+val incoming = c.opacity("incoming", 0.0)
+val placeholder = c.fixed("placeholder", placeholderRgb).on(matte, opacity = outgoing)
+val photo = c.fixed("photo", imageRgb).on(placeholder.surface(), opacity = incoming)
+val stroke = c.role("outline", outlineRgb).on(photo.surface())
+c.separate(stroke, photo, minimum = 0.09, maximum = 2.0)
+val field = ColorMaterialField("load", direct = listOf(incoming), complement = listOf(outgoing))
+c.compile(listOf(stroke), materialField = field).use { program ->
+    val matteGradient = ColorGradient(listOf(ProgramGradientStop(0.0, fromRgb),
+                                             ProgramGradientStop(1.0, toRgb)), coordinate = "position")
+    program.resolve(gradients = mapOf("matte" to matteGradient), anchors = mapOf("outline" to nextOutline)).use { frame ->
+        frame.paint(stroke)?.let { drawOutline(it.rgb) }
+    }
+}
+```
+
+Один пигмент подходит для всех положений градиента и 256 пар непрозрачностей. Остальные однотонные входы и скалярные прозрачности передаются в том же вызове через `surfaces` и `opacities`. У пригодного градиентного кадра состояние `modeled`, результат растеризации неизвестен. При отказе `frame.fieldViolations(stroke)` возвращает нарушенное отношение. Для проверки, зависящей от градиента, `gradients["matte"]` содержит позицию и номинальный цвет. Для проверки, зависящей от перехода, `materialByte` сообщает его байт. Пространственная координата и байт материала независимы, совпадающие имена отклоняются. [Композиция и область применимости](../../docs/reference/javascript-program.md#физическая-координата-двух-материалов).
+
+Когда несколько градиентов одной оси имеют разные остановки, `sharedRegion` задаёт общее положение нарушения. `At` указывает точку, `Between` — открытый интервал. У каждой границы есть имя входа, номер исходного сегмента и точная дробь внутри него. Локальные позиции в `gradients` по отдельности воспроизводят номинальные цвета каждого входа. Для одновременного воспроизведения используйте `sharedRegion`: внутри узкого интервала может не существовать представимого `Double`.
+
 ### Сравнить две текстуры в одном кадре
 
 Снимите обе видимые подложки в одной системе координат устройства, с одинаковой

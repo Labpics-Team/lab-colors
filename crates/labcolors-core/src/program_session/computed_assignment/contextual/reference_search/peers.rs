@@ -872,8 +872,13 @@ fn traversal_ranks_the_visible_backdrop_ahead_of_the_authored_source() {
     };
     let scenarios =
         NonEmptyScenarioSetV1::from_admitted(observation).expect("observed scenario is present");
-    let context = ContextV1::new::<Wcag22Srgb8V1>(selection, Some(component), scenarios)
-        .expect("reference component admits the scenario");
+    let context = ContextV1::new::<Wcag22Srgb8V1>(
+        selection,
+        Some(component),
+        scenarios,
+        &epoch.material_ports,
+    )
+    .expect("reference component admits the scenario");
     let mut scratch = ReferenceCompletionScratchV1::empty(epoch);
     let mut prepared =
         prepare_selection(epoch, observation, &mut scratch).expect("reference selection prepares");
