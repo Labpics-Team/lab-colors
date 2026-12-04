@@ -1424,6 +1424,17 @@ mod color_program_ingress {
     }
 }
 
+/// Opens author-expanded material rows with the same spatial report budget as LCMF.
+#[wasm_bindgen(js_name = compileExpandedMaterialProgram)]
+pub fn compile_expanded_material_program(
+    bytes: Vec<u8>,
+    #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
+) -> Result<ProgramRuntime, JsValue> {
+    compile_runtime(stream_id, || {
+        core_wire::compile_expanded_material_program(bytes)
+    })
+}
+
 /// Компилирует canonical Program wire bytes и создаёт одну runtime Session.
 #[wasm_bindgen(js_name = compileProgramWire)]
 pub fn compile_program_wire(

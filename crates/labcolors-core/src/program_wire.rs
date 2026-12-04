@@ -2042,6 +2042,18 @@ pub fn compile_color_program_owned(
     Ok(compiled)
 }
 
+/// Opens portable V3 occurrences that already describe all byte material states.
+/// The spatial update sizes the actual report tables before allocating them,
+/// just as for a bound coordinate. Ordinary V3 decoding keeps its existing limits.
+pub fn compile_expanded_material_program(
+    bytes: Vec<u8>,
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let draft = crate::program::wire::decode_program_wire_v3(&bytes).map_err(runtime_wire_error)?;
+    let mut compiled = compiled_owner(draft.compile_expanded_material_rows())?;
+    compiled.scene_bytes = Some(bytes);
+    Ok(compiled)
+}
+
 /// One source input in the coordinate space of an authored site. Slot 0 is the
 /// common site of occurrences with no explicitly assigned location.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

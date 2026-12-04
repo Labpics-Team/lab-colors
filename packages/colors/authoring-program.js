@@ -1,5 +1,5 @@
 import init from "./index.js";
-import { compileColorProgram } from "./pkg/labcolors.js";
+import { compileColorProgram, compileExpandedMaterialProgram } from "./pkg/labcolors.js";
 import { authoringError, prepareAnchorRuntime, resolutionPriority } from "./authoring.js";
 import { lowerColorSystem } from "./authoring-graph.js";
 import { parseColorContext, resolveColorContext } from "./authoring-frame.js";
@@ -19,13 +19,15 @@ export async function compileColorSystem(entries, options) {
   let graph = lowerColorSystem(entries, options);
   await init();
   // Compilation validates Core once. The first independent owner consumes this session.
-  const instantiate = () => compileColorProgram(graph.wire, 1);
+  let open = compileColorProgram;
+  const instantiate = () => open(graph.wire, 1);
   let reserved, headless;
   try {
     reserved = instantiate();
   } catch (error) {
     if (!graph.materialField || error?.code !== "program_unsupported_material_field") throw error;
     graph = lowerColorSystem(entries, { ...options, portableMaterialField: true });
+    open = compileExpandedMaterialProgram;
     reserved = instantiate();
   }
   let disposed = false, busy = false, revision = 0n;

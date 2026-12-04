@@ -566,3 +566,29 @@ test("a spatial component retains its observed scalar independently of another b
     assert.deepEqual(choose(0),dark);
   } finally {p.dispose();scalar.dispose();}
 });
+
+test("an independent opacity choice preserves the spatial report budget after anchor edits", async () => {
+  const c = colors(), matte = c.surface("matte"), control = c.surface("control");
+  const fade = c.opacity("fade", 0);
+  const film = c.fixed("film", "#000000").on(matte, {opacity: fade});
+  const marks = {};
+  for (let i = 0; i < 8; i++) {
+    marks["mark" + i] = c.fixed("mark" + i, "#00ff00").on(film, {separation: [0, 2]});
+  }
+  const options = {materialField: {kind: "unorm8", coordinate: "time", opacities: {fade: "direct"}}};
+  const other = c.fixed("other", "#bbbbbb").on(control, {opacity: c.opacity({preferred: 1, alternatives: [0.5]})});
+  const compact = await c.compile(marks, options), expanded = await c.compile({...marks, other}, options);
+  const gradient = n => ({kind: "affine-srgb8", coordinate: "x", from: [0,0,0], to: [n,n,n]});
+  const small = {matte: gradient(1), control: "#888888"};
+  const wide = {matte: gradient(255), control: small.control};
+  try {
+    assert.equal(compact.resolve({matte: small.matte}).state, "modeled");
+    assert.throws(() => compact.resolve({matte: wide.matte}), check("program_resource_exhausted"));
+    const kept = expanded.resolve(small, {anchors: {other: "#aaaaaa"}});
+    assert.equal(kept.state, "modeled");
+    assert.deepEqual(kept.values.other.rgb, [170,170,170]);
+    assert.throws(() => expanded.resolve(wide), check("program_resource_exhausted"));
+    assert.throws(() => expanded.resolve(wide, {anchors: {other: "#cccccc"}}), check("program_resource_exhausted"));
+    assert.deepEqual(expanded.resolve(small).values, kept.values);
+  } finally { compact.dispose(); expanded.dispose(); }
+});

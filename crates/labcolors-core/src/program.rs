@@ -2103,6 +2103,13 @@ impl DraftV1 {
         let compiled = self.inner.compile().map_err(map_program_compile_error)?;
         Ok(OwnerV1::from_compiled(compiled))
     }
+
+    pub(crate) fn compile_expanded_material_rows(self) -> Result<OwnerV1, CompileErrorV1> {
+        self.inner
+            .compile_expanded_material_rows()
+            .map(OwnerV1::from_compiled)
+            .map_err(map_program_compile_error)
+    }
 }
 
 impl Default for DraftV1 {

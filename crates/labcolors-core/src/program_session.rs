@@ -1428,7 +1428,7 @@ where
     }
 
     pub fn compile(self) -> Result<CompiledProgram<Evaluation>, ProgramCompileError> {
-        self.compile_with_prior(None)
+        self.compile_with_prior(None, false)
     }
 
     fn compile_with_prior(
@@ -1437,6 +1437,7 @@ where
             &ProgramEpochV1<Evaluation>,
             Option<&ComputedVerifiedV1<Evaluation>>,
         )>,
+        expanded_material_rows: bool,
     ) -> Result<CompiledProgram<Evaluation>, ProgramCompileError> {
         computed_assignment::assign_preference(
             &mut self.targets,
@@ -1444,7 +1445,7 @@ where
                 .as_ref()
                 .map(ComputedSelectionPolicyV1::legacy_order),
         )?;
-        let mut epoch = prepare_program(self)?;
+        let mut epoch = prepare_program(self, expanded_material_rows)?;
         computed_assignment::prepare_point_anchors(&mut epoch, previous)?;
         Ok(CompiledProgram {
             owner_generation: Shared::new(epoch),
@@ -1760,8 +1761,15 @@ impl CoreProgramDraftV1 {
             }
             _ => None,
         };
+        let previous = &previous.owner_generation;
         self.program
-            .compile_with_prior(Some((&previous.owner_generation, verified)))
+            .compile_with_prior(Some((previous, verified)), previous.expanded_material_rows)
+    }
+
+    pub(crate) fn compile_expanded_material_rows(
+        self,
+    ) -> Result<CompiledCoreProgramV1, ProgramCompileError> {
+        self.program.compile_with_prior(None, true)
     }
 
     pub(crate) fn compile(self) -> Result<CompiledCoreProgramV1, ProgramCompileError> {
@@ -2459,6 +2467,9 @@ where
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
     content_identity: ProgramOwnerIdentityV1,
+    // The authoring compiler expanded a byte coordinate into ordinary V3 occurrences.
+    // The request keeps the field-table budget even though observations now carry only x.
+    expanded_material_rows: bool,
     evaluator: Evaluation,
     families: Box<[FamilyDeclarationV2]>,
     required_family_releases: Box<[crate::family::SemanticFamilyReleaseIdV2]>,
@@ -4681,7 +4692,7 @@ where
     // Bound its product and the objective tables before reserving any of them.
     // Scalar fields and point observations keep their original budgets.
     if scenario_set.observation().declared_field().is_some()
-        && scenario_set.observation().material_cases().is_some()
+        && (epoch.expanded_material_rows || scenario_set.observation().material_cases().is_some())
     {
         // One budget for the large, directly sized tables on native and WASM.
         // Keep two full grayscale axes with a unary report within a mobile
@@ -6311,6 +6322,7 @@ where
 
 fn prepare_program<Evaluation>(
     mut program: Program<Evaluation>,
+    expanded_material_rows: bool,
 ) -> Result<ProgramEpochV1<Evaluation>, ProgramCompileError>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -6514,6 +6526,7 @@ where
     let families = program.families.into_boxed_slice();
     Ok(ProgramEpochV1 {
         content_identity,
+        expanded_material_rows,
         evaluator: program.evaluator,
         families,
         required_family_releases,

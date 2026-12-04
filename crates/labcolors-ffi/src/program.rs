@@ -328,6 +328,19 @@ pub fn compile_color_program(
     )
 }
 
+/// Opens V3 with an already expanded material coordinate and the corresponding field-table budget.
+#[uniffi::export]
+pub fn compile_expanded_material_program(
+    bytes: Vec<u8>,
+    stream_id: u32,
+) -> Result<Arc<ProgramRuntime>, LabColorsError> {
+    instantiate_runtime(
+        core::compile_expanded_material_program(bytes),
+        stream_id,
+        "compileExpandedMaterialProgram",
+    )
+}
+
 fn instantiate_runtime(
     owner: Result<core::CompiledProgramV1, core::ProgramRuntimeErrorV1>,
     stream_id: u32,
