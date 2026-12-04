@@ -36,6 +36,7 @@ def result(chosen, deltas):
 def compare(palettes, fields, singles, ratios):
     counts = defaultdict(Counter)
     shared = Counter()
+    shared_from_given_paint = Counter()
     comparisons = []
     for before, after in combinations(palettes, 2):
         changed = [(a, b) for a, b in zip(before, after) if a != b]
@@ -65,7 +66,11 @@ def compare(palettes, fields, singles, ratios):
                 shared["independent_only"] += 1
             else:
                 shared["keep_both"] += 1
-    return {"methods": counts, "two_uses": shared, "comparisons": comparisons}
+            for move in (1, -1):
+                allowed = int(measured[s] == move) + int(measured[t] == move)
+                shared_from_given_paint[("keep_both", "independent_only", "common_change")[allowed]] += 1
+    return {"methods": counts, "two_uses": shared, "two_uses_from_given_paint": shared_from_given_paint,
+            "comparisons": comparisons}
 
 
 def main():
