@@ -615,13 +615,14 @@ fn one_authored_nested_material_restores_point_and_independent_gradient_after_an
         true,
     )?;
     assert_eq!(
-        edited
-            .frame
-            .paint(ink.clone())?
-            .ok_or("missing verified paint")?
-            .rgb,
-        gray(16)
+        (edited.action.as_str(), edited.field_relation.as_str()),
+        ("restored", "not-dirtier")
     );
+    let verified = edited
+        .frame
+        .paint(ink.clone())?
+        .ok_or("missing verified paint")?;
+    assert_eq!((verified.rgb, verified.opacity), (gray(16), 1.0));
     assert!(
         matches!(program.compare_material_raster(surfaces.clone(), Box::new(Stopped), None, None, true),
         Err(LabColorsError::Refused { code, .. }) if code == "renderer_stopped")
