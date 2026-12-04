@@ -262,7 +262,7 @@ private fun verifyRasterReference() {
             if (observed) compose(emptyList(), opacities = listOf(3u))
             else compose(emptyList(), selectedOpacities = mapOf(3u to ProgramWireOpacityAlternativesV3.Values(listOf(1.0))))
         }
-        return compileProgramWire(builder.finish(), 1uL)
+        return compileProgramWire(builder.finish(), 1u)
     }
     makeRuntime(false).use { program -> makeRuntime(true).use { trials ->
         val white = rgb(255, 255, 255)
@@ -287,7 +287,7 @@ private fun verifyRasterReference() {
         }
         val result = program.compareMaterialRasters(false, true, emptyMap(), proposals, renderer)
         check(result.action == "restored" && result.fieldRelation == "not-dirtier" && paints.getValue(result.input) == 1.0)
-        check(phases == (0..255).map { it.toUByte() })
+        check(phases == ((0..37).toList() + (0..255).toList()).map { it.toUByte() })
     } }
     val original = rgb(120, 120, 120, 255, 30, 31, 32, 255)
     val changed = original.copyOf().apply { this[4] = 29 }

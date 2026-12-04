@@ -43,13 +43,14 @@ export async function verifyRasterRestoration(api) {
       };
       if (normal.values.coat.opacity !== 0.5 || normal.values.mark.rgb[0] !== 0 ||
           differs(0) || differs(255) || !differs(37)) throw Error("material control must differ only inside its endpoints");
-      let reads = 0;
+      const referenceBytes = [];
       const reference = (frame, phase) => {
-        if (phase.byte !== reads++) throw Error("reference byte drawn more than once or out of order");
+        referenceBytes.push(phase.byte);
         return draw(frame, phase);
       };
       const good = p.compareMaterialRaster(update, {reference, draw, sameViewingContext: true});
-      if (good.relation !== "restored" || good.fieldRelation !== "not-dirtier" || reads !== 256 ||
+      if (good.relation !== "restored" || good.fieldRelation !== "not-dirtier" ||
+          referenceBytes.slice(-256).some((byte,index) => byte !== index) ||
           good.frame.values.coat.opacity !== 1 || good.frame.values.repeat.opacity !== 1 ||
           good.frame.values.mark.rgb.join() !== "56,56,56") throw Error("shared material and upper pigment did not restore the field together");
       const hidden = await c.compile({repeat, mark}, {materialField});
@@ -62,6 +63,12 @@ export async function verifyRasterRestoration(api) {
           throw Error("the exported reapplication must draw the same physical material as its hidden origin over the gradient");
         }
       } finally { hidden.dispose(); }
+      const partial = p.compareMaterialRaster(update, {reference: draw, sameViewingContext: true, draw: (frame, phase) => {
+        const image = draw(frame, phase);
+        if (frame.values.coat.opacity === 0.5 && phase.byte === 255) image.data[3] = 0;
+        return image;
+      }});
+      if (partial.relation !== "restored" || partial.frame.values.coat.opacity !== 1) throw Error("partial ordinary concealed an exact alternative");
       // The actual display is this immutable background plus one opaque patch at
       // a fixed device-pixel origin. Outside pixels cannot depend on the paints.
       const screen = new OffscreenCanvas(72, 48).getContext("2d", {willReadFrequently: true});
@@ -99,6 +106,21 @@ export async function verifyRasterRestoration(api) {
       catch (error) { if (error.message !== "renderer stopped") throw error; }
       if (p.compareMaterialRaster({base: initial}, {draw, sameViewingContext: true}).relation !== "preserved") {
         throw Error("a failed comparison changed the next transaction");
+      }
+      p.resolve({base: initial}, {anchors: {undercoat: "#a9b0c4"}});
+      p.resolve({base: initial}, {anchors: {marker: "#222222"}});
+      const rejected = p.resolve({base: null}, {anchors: {undercoat: "#ff0000"}});
+      if (rejected.state === "ready" || rejected.state === "modeled") throw Error("rejected anchor update required");
+      const accepted=p.resolve({base: initial});
+      let draws=0;
+      const anchored=p.compareMaterialRaster({base: initial}, {draw: (frame,phase) => {
+        draws++;
+        if (frame.values.coat.rgb.join() !== accepted.values.coat.rgb.join() ||
+            frame.values.mark.rgb.join() !== accepted.values.mark.rgb.join()) throw Error("lost an accepted anchor");
+        return draw(frame,phase);
+      }, sameViewingContext:true});
+      if (anchored.relation !== "preserved" || draws !== 512 || anchored.frame.values.coat.rgb.join() !== "169,176,196") {
+        throw Error("ordinary comparison did not use the accepted authored revision");
       }
     } finally { p.dispose(); }
   }

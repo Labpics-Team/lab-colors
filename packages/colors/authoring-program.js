@@ -1,6 +1,6 @@
 import init from "./index.js";
 import { compileColorProgram, compileExpandedMaterialProgram } from "./pkg/labcolors.js";
-import { authoringError, prepareAnchorRuntime, resolutionPriority } from "./authoring.js";
+import { acceptedAnchors, authoringError, prepareAnchorRuntime, resolutionPriority } from "./authoring.js";
 import { lowerColorSystem } from "./authoring-graph.js";
 import { parseColorContext, resolveColorContext } from "./authoring-frame.js";
 import { attachColorView } from "./authoring-view.js";
@@ -46,8 +46,8 @@ export async function compileColorSystem(entries, options) {
       }
       return instantiate();
     } });
-  function constrained(proposal) {
-    const graph = lowerColorSystem(entries, lowering, proposal);
+  function constrained(proposal, definition = lowering) {
+    const graph = lowerColorSystem(entries, definition, proposal);
     return {graph, runtime: open(graph.wire, 1)};
   }
   const program = Object.freeze({
@@ -91,10 +91,16 @@ export async function compileColorSystem(entries, options) {
       ensureLive();
       if (!graph.materialField) authoringError("raster.material", "expected a material coordinate", "color_unsupported_context");
       if (busy) authoringError("raster.material", "program is already updating", "color_busy");
-      const runtime = source.createRuntime();
       busy = true;
-      try { return compareMaterialRaster(values, renderers, options.reference, graph, runtime, constrained); }
-      finally { runtime.free(); busy = false; }
+      let runtime;
+      try {
+        const anchors = acceptedAnchors(headless);
+        const definition = anchors ? {...lowering, anchors} : lowering;
+        const current = anchors ? constrained(undefined, definition) : {graph, runtime: source.createRuntime()};
+        runtime = current.runtime;
+        return compareMaterialRaster(values, renderers, options.reference, current.graph, runtime,
+          proposal => constrained(proposal, definition));
+      } finally { runtime?.free(); busy = false; }
     },
     attach(element, values, options) {
       ensureLive();

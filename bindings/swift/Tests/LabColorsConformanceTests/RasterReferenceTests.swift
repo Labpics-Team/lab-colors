@@ -46,7 +46,7 @@ final class RasterReferenceTests: XCTestCase {
         XCTAssertEqual(result.action, "restored")
         XCTAssertEqual(result.fieldRelation, "not-dirtier")
         XCTAssertEqual(host.opacities[result.input], 1)
-        XCTAssertEqual(host.referenceReads, Array(UInt8.min...UInt8.max))
+        XCTAssertEqual(host.referenceReads, Array(UInt8.min...37) + Array(UInt8.min...UInt8.max))
     }
     func testRestorationRequiresBothPixelsFromTheCapturedField() throws {
         let pixels = Data([20, 40, 60, 255, 1, 120, 200, 255])

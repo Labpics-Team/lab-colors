@@ -361,9 +361,8 @@ pub enum RasterPreparation<Frame> {
 }
 
 /// Compare complete opaque renderer readbacks at every registered UNORM8 byte.
-/// Reference pixels are acquired once per byte and shared by every ready trial.
-/// The ordinary field is checked to completion even after its first difference:
-/// missing coverage at a later byte makes that field unavailable.
+/// First compare just the ordinary field. After a mismatch, restart with a fresh
+/// complete reference and admit the ordinary and all other ready inputs against it.
 /// `draw` writes registered RGBA8/sRGB pixels and returns their extent.
 /// `None` requests the author's field. The return value is the actual input used
 /// by the renderer for the selected field. Equality of frames must cover every
@@ -375,8 +374,50 @@ pub fn select_material_rasters<Frame: Eq, E>(
     mut prepare: impl FnMut(&RasterSelection, usize) -> Result<RasterPreparation<Frame>, E>,
     mut draw: impl FnMut(Option<&Frame>, u8, &mut Vec<u8>) -> Result<Option<(u32, u32)>, E>,
 ) -> Result<(RasterSelection, Frame), E> {
-    let mut plan = RasterSelection::with_opacities(Some(false), has_paints, opacities.clone());
     let mut renders = vec![(ordinary_frame, RasterTrial::SameField)];
+    let mut reference_storage = Vec::new();
+    let mut scratch = Vec::new();
+    let mut inspect = |renders: &mut [(Frame, RasterTrial)], preflight: bool| -> Result<bool, E> {
+        for byte in u8::MIN..=u8::MAX {
+            let extent = draw(None, byte, &mut reference_storage)?;
+            let Some(original) = extent.and_then(|(w, h)| {
+                OpaqueRasterReference::capture(w, h, std::mem::take(&mut reference_storage)).ok()
+            }) else {
+                return Ok(false);
+            };
+            for (index, (frame, report)) in renders.iter_mut().enumerate() {
+                // One different pixel excludes an alternative. A different
+                // ordinary field also needs full coverage before it can be ordered.
+                if *report != RasterTrial::SameField
+                    && (index != 0 || *report == RasterTrial::Incomparable)
+                {
+                    continue;
+                }
+                let extent = draw(Some(frame), byte, &mut scratch)?;
+                match extent.and_then(|(w, h)| original.same_field(w, h, &scratch)) {
+                    None => *report = RasterTrial::Incomparable,
+                    Some(false) if *report == RasterTrial::SameField => {
+                        *report = RasterTrial::DifferentField
+                    }
+                    _ => {}
+                }
+            }
+            reference_storage = original.rgba;
+            if preflight && renders[0].1 != RasterTrial::SameField {
+                break;
+            }
+        }
+        Ok(true)
+    };
+    let reference_valid = inspect(&mut renders, true)?;
+    if !reference_valid || renders[0].1 == RasterTrial::SameField {
+        return Ok((
+            RasterSelection::with_opacities(reference_valid.then_some(true), has_paints, opacities),
+            renders.swap_remove(0).0,
+        ));
+    }
+    renders[0].1 = RasterTrial::SameField;
+    let mut plan = RasterSelection::with_opacities(Some(false), has_paints, opacities.clone());
     let mut proposals = Vec::new();
     while matches!(
         plan.action(),
@@ -400,42 +441,24 @@ pub fn select_material_rasters<Frame: Eq, E>(
         // decision below uses only the observations from this comparison.
         plan.observe(measured.err().unwrap_or(RasterTrial::NotReady));
     }
-    let mut reference_storage = Vec::new();
-    let mut scratch = Vec::new();
-    for byte in u8::MIN..=u8::MAX {
-        let extent = draw(None, byte, &mut reference_storage)?;
-        let Some(original) =
-            extent.and_then(|(w, h)| OpaqueRasterReference::capture(w, h, reference_storage).ok())
-        else {
-            renders[0].1 = RasterTrial::Incomparable;
-            break;
-        };
-        for (index, (frame, report)) in renders.iter_mut().enumerate() {
-            if *report != RasterTrial::SameField && index != 0 {
-                continue;
-            }
-            let extent = draw(Some(frame), byte, &mut scratch)?;
-            match extent.and_then(|(w, h)| original.same_field(w, h, &scratch)) {
-                None => *report = RasterTrial::Incomparable,
-                Some(false) if *report == RasterTrial::SameField => {
-                    *report = RasterTrial::DifferentField
-                }
-                _ => {}
-            }
-        }
-        if renders[0].1 == RasterTrial::Incomparable {
-            break;
-        }
-        reference_storage = original.rgba;
+    if !inspect(&mut renders, false)? {
+        return Ok((
+            RasterSelection::with_opacities(None, has_paints, opacities),
+            renders.swap_remove(0).0,
+        ));
     }
     let ordinary = match renders[0].1 {
         RasterTrial::SameField => Some(true),
         RasterTrial::DifferentField => Some(false),
         _ => None,
     };
-    let mut selection = RasterSelection::with_opacities(ordinary, has_paints, opacities);
+    // A partial ordinary readback cannot certify that input. An independently
+    // ready alternative may still restore the complete reference.
+    let mut selection =
+        RasterSelection::with_opacities(Some(ordinary == Some(true)), has_paints, opacities);
+    selection.ordinary_differs = ordinary == Some(false);
     let mut selected = 0;
-    if ordinary == Some(false) {
+    if ordinary != Some(true) {
         for prepared in proposals {
             let report = prepared
                 .map(|index| renders[index].1)
