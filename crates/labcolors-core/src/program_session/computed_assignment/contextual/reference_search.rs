@@ -899,6 +899,21 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             .is_some_and(|index| self.pending[index].values == values))
     }
 
+    fn try_separation_start(
+        &mut self,
+        initial: &[Srgb8],
+        limit: u64,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+        arena: &mut ProgramEvaluationArenaV1<E>,
+    ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        if self.best.is_some() {
+            return Ok(());
+        }
+        separation::start(self, initial, limit, runtime, epoch, scenarios, arena)
+    }
+
     fn assess_tuple(
         &mut self,
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
@@ -1917,11 +1932,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         {
             search.assess_tuple(runtime, epoch, scenarios, &mut working, arena)?;
         }
-        if search.best.is_none()
-            && let Some(mut proposal) = separation::propose(&search, epoch).map_err(allocation)?
-        {
-            search.assess_tuple(runtime, epoch, scenarios, &mut proposal, arena)?;
-        }
+        search.try_separation_start(&working, search.budget, runtime, epoch, scenarios, arena)?;
         return finish(
             search,
             component,
@@ -1941,11 +1952,8 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let mut seed_values = cloned(&authored).map_err(allocation)?;
         let mut source_tones = buffer(count, Vec::new()).map_err(allocation)?;
         let mut proposal = cloned(&working).map_err(allocation)?;
-        if search.best.is_none()
-            && search.evidence.visited < seed_limit
-            && let Some(mut sources) = separation::propose(&search, epoch).map_err(allocation)?
-        {
-            search.assess_tuple(runtime, epoch, scenarios, &mut sources, arena)?;
+        if search.evidence.visited < seed_limit {
+            search.try_separation_start(&working, seed_limit, runtime, epoch, scenarios, arena)?;
         }
         if search.best.is_none()
             && search.evidence.visited < seed_limit

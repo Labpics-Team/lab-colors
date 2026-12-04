@@ -69,6 +69,48 @@ test("a missing separation start leaves the full physical domain available", asy
     } finally { program.dispose(); }
   }
 });
+
+test("a separation start respects emission uncertainty for two translucent marks", async () => {
+  const c = colors({ reference: { paper: "#ffffff" } }), paper = c.surface("paper");
+  const blue = c.role("blue", "#002d9c").on(paper, { opacity: 0.5 });
+  const rose = c.role("rose", "#ee538b").on(paper, { opacity: 0.5 });
+  c.separate(blue, rose, [0, 0.28]);
+  const p = await c.compile({ blue, rose });
+  try {
+    assert.equal(p.resolve({ paper: "#ffffff" }).optimality, "exact");
+    const early = p.resolve({ paper: "#202020" }, firstFrame);
+    assert.equal(early.state, "ready");
+    assert.equal(early.optimality, "unfinished");
+    const corners = mark => {
+      assert.equal(mark.opacity, 0.5);
+      const visible = mark.rgb.map(v => Math.round((v + 32) / 2));
+      return Array.from({ length: 8 }, (_, bits) =>
+        visible.map((v, channel) => Math.min(255, Math.max(0, v + (bits & (1 << channel) ? 3 : -3)))));
+    };
+    for (const a of corners(early.values.blue)) for (const b of corners(early.values.rose)) {
+      assert.ok(oklabDistance(a, b) <= 0.28);
+    }
+  } finally { p.dispose(); }
+});
+
+test("a fixed reference peer on its own surface still participates in a separation start", async () => {
+  const c = colors({ reference: { paper: "#ffffff", rail: "#ffffff" } });
+  const ink = c.role("ink", "#36367f").on(c.surface("paper"), { separation: [0.35, 2], contrast: "wcag22-text" });
+  const fixed = c.fixed("mark", "#b469a1").on(c.surface("rail"));
+  c.separate(ink, fixed, [0.1, 2]);
+  const p = await c.compile({ ink, fixed });
+  try {
+    assert.equal(p.resolve({ paper: "#ffffff", rail: "#ffffff" }).optimality, "exact");
+    const early = p.resolve({ paper: "#202020", rail: "#ffffff" }, firstFrame);
+    assert.equal(early.state, "ready");
+    assert.equal(early.optimality, "unfinished");
+    assert.deepEqual(early.values.fixed.rgb, [180, 105, 161]);
+    assert.ok(oklabDistance(early.values.ink.rgb, [32, 32, 32]) >= 0.35);
+    assert.ok(oklabDistance(early.values.ink.rgb, early.values.fixed.rgb) >= 0.1);
+    const hex = "#" + Buffer.from(early.values.ink.rgb).toString("hex");
+    assert.equal(evaluateWcag22(hex, "#202020", "sc-1.4.3-text-default").decision, "pass");
+  } finally { p.dispose(); }
+});
 const anchors = [[128, 0, 38], [252, 78, 42], [254, 178, 76]];
 const names = ["high", "middle", "low"];
 const context = { map: "#707070" };

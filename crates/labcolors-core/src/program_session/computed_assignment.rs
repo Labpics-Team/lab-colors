@@ -778,16 +778,21 @@ impl ComputedSelectionV1 {
     }
     /// Constraint factors retain compiled constraint order in both phases.
     /// Objectives occupy the tail of the hard-factor array.
-    pub(super) fn constraint_inputs(&self, constraint: usize) -> Option<(&[usize], &[usize])> {
+    fn constraint_factor(&self, constraint: usize) -> Option<&ComputedFactorV1> {
         let count = self.factors.len().checked_sub(self.targets.len())?;
         for factors in [&self.factors[..count], self.report_only_factors.as_ref()] {
             if let Ok(index) =
                 factors.binary_search_by_key(&Some(constraint), |factor| factor.constraint())
             {
-                return Some((&factors[index].inputs, &factors[index].material_inputs));
+                return Some(&factors[index]);
             }
         }
         None
+    }
+
+    pub(super) fn constraint_inputs(&self, constraint: usize) -> Option<(&[usize], &[usize])> {
+        let factor = self.constraint_factor(constraint)?;
+        Some((&factor.inputs, &factor.material_inputs))
     }
 
     pub(super) fn identity_preferences(
