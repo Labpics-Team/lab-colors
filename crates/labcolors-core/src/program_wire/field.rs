@@ -414,6 +414,22 @@ impl ProgramSessionV1 {
         field: ProgramDeclaredFieldV1<'_>,
         opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_declared_field_with_goal(
+            revision,
+            field,
+            opacities,
+            ProgramResolutionGoalV1::Quality,
+        )
+    }
+
+    /// Resolves the entire nominal field at the requested search priority.
+    pub fn prepare_declared_field_with_goal(
+        &mut self,
+        revision: u64,
+        field: ProgramDeclaredFieldV1<'_>,
+        opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         let admitted = match &self.material_field {
             Some(binding) => {
                 let varies = |input| match field.sources {
@@ -453,7 +469,7 @@ impl ProgramSessionV1 {
         }
         let transition = self
             .owner
-            .prepare_schema_ordered_field_update(&mut self.session, revision, &field)
+            .prepare_schema_ordered_field_update(&mut self.session, revision, &field, goal)
             .map_err(map_runtime_update_error)?;
         let evidence = transition.snapshot_evidence();
         let count = evidence

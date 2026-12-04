@@ -1991,7 +1991,15 @@ fn search_colors<E: ProgramConstraintEvaluatorSetV1>(
     {
         contextual::select_component(selection, local_observation, runtime, epoch, arena)?
     } else {
-        select_component(selection, component, runtime, epoch, scenarios, budget)?
+        select_component(
+            selection,
+            component,
+            runtime,
+            epoch,
+            scenarios,
+            budget,
+            local_observation.retained,
+        )?
     };
     Ok(result)
 }
@@ -2079,6 +2087,13 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
         .materials()
         .map(AsRef::as_ref)
         .unwrap_or_default();
+    // On a changed field, earlier paints are a proposal. Only the same
+    // epoch supplies target indices, and the accepted material ranks
+    // identify the physical tuple to try at this priority.
+    let retained = previous.filter(|_| {
+        runtime.goal == ProgramResolutionGoalV1::FirstFrame
+            && observation.declared_field().is_some()
+    });
     let mut stopped = None;
     for (index, component) in selection.components.iter().enumerate() {
         let mut coordinate = Vec::new();
@@ -2124,6 +2139,11 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 materials: materials.into(),
                 coordinate: coordinate.into(),
             }
+        };
+        let retained_for = |ranks: &[usize]| {
+            retained
+                .filter(|p| p.components[index].ranks.as_deref().unwrap_or_default() == ranks)
+                .map(|p| p.values.as_ref())
         };
         let mut recorded = true;
         let mut chosen_ranks = None;
@@ -2214,6 +2234,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             }
         } else {
             local_observation.shared_paints = &paints.exposed;
+            local_observation.retained = retained_for(&[]);
             #[cfg(test)]
             COMPONENT_SEARCHES.with(|calls| calls.set(calls.get() + 1));
             let mut result = search_colors(
@@ -2251,6 +2272,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                             &epoch.material_ports,
                         )?;
                         local.shared_paints = &paints.exposed;
+                        local.retained = retained_for(ranks);
                         search_colors(
                             selection,
                             component,

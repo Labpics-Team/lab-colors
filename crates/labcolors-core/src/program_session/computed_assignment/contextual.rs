@@ -145,6 +145,7 @@ pub(super) struct LocalObservationV1<'a, 's> {
     component: &'a ComputedComponentV1,
     scenarios: NonEmptyScenarioSetV1<'s>,
     pub(super) shared_paints: &'s [bool],
+    pub(super) retained: Option<&'s [Srgb8]>,
     pub(super) work_limit: u64,
     support_step: usize,
     cases: LocalCasesV1,
@@ -181,6 +182,7 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
             component,
             scenarios,
             shared_paints: &[],
+            retained: None,
             work_limit: u64::MAX,
             support_step: if layout.is_some() && reads_coordinate {
                 256
@@ -1442,6 +1444,7 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
     allow_conditional: bool,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
     let budget = selection.budget.min(observation.work_limit);
+    let retained = observation.retained;
     let allow_conditional = allow_conditional && observation.component.choices.is_empty();
     let component = observation.component;
     let scenarios = observation.scenarios;
@@ -1579,6 +1582,25 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
     // Обратный проход остаётся эвристикой поиска, а не семантикой порядка
     // графа или условием приёмки.
     if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
+        if !has_best && evidence.visited < budget && targets.propose_retained(retained, &mut values)
+        {
+            let failures = assess(
+                &context,
+                runtime,
+                epoch,
+                scenarios,
+                &values,
+                &mut scores,
+                arena,
+            )?;
+            evidence.visited += 1;
+            evidence.points += 1;
+            evidence.examined += 1;
+            if failures == 0 {
+                has_best = true;
+                best_values.copy_from_slice(&values);
+            }
+        }
         return Ok(SearchResultV1 {
             reference_selections: None,
             evidence,

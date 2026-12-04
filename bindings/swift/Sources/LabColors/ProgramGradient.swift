@@ -12,6 +12,20 @@ public extension ColorProgram {
                      host: ColorUpdateHost) throws -> ColorUpdate {
         try resolveColorGradientsWith(program: self, surfaces: surfaces, gradients: gradients, anchors: anchors, opacities: opacities, host: host)
     }
+
+    func resolve(gradients: [String: ColorGradient], surfaces: [String: ProgramRgb8] = [:],
+                 anchors: [String: ProgramRgb8] = [:], opacities: [String: Double]? = nil,
+                 priority: ColorResolutionPriority) throws -> ColorFrame {
+        try resolveGradientColorsWithPriority(program: self, surfaces: surfaces, gradients: gradients,
+                                              anchors: anchors, opacities: opacities, priority: priority)
+    }
+
+    func resolveWith(gradients: [String: ColorGradient], surfaces: [String: ProgramRgb8] = [:],
+                     anchors: [String: ProgramRgb8] = [:], opacities: [String: Double]? = nil,
+                     priority: ColorResolutionPriority, host: ColorUpdateHost) throws -> ColorUpdate {
+        try resolveGradientColorsWithHostAndPriority(program: self, surfaces: surfaces, gradients: gradients,
+                                                     anchors: anchors, opacities: opacities, priority: priority, host: host)
+    }
 }
 
 /// One independently varying input field in an atomic multi-field update.

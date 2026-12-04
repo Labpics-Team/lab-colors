@@ -106,7 +106,7 @@ test("a changed surface with no admissible initial proposal yields no outputs, a
     assert.equal("values" in stale, false);
     assert.throws(() => program.resolve(context, { priority: "quick" }), { code: "color_invalid_definition" });
     const field = { map: { kind: "affine-srgb8", from: "#ffffff", to: "#eeeeee" } };
-    assert.throws(() => program.resolve(field, firstFrame), { code: "color_unsupported_context" });
+    assert.equal(program.resolve(field, firstFrame).state, "modeled");
     assert.equal(program.resolve(field, { priority: "quality" }).state, "modeled");
   } finally { program.dispose(); }
   const fixed = await c.compile({ ink: c.fixed("fixed ink", "#666666").on(map, { contrast: "wcag22-text" }) });
@@ -136,4 +136,22 @@ test("declining a prepared first frame leaves the revision available for a full 
       assert.notDeepEqual(Array.from(quality.outputRgb(0)), seen);
     } finally { quality.free(); }
   } finally { runtime.free(); }
+});
+
+test("a retained reference pigment reports the current gradient and its original reference", async () => {
+  const c = colors({reference:{paper:"#ffffff"}});
+  const ink = c.role("ink","#777777",{prefer:"hue-and-chroma"}).on(c.surface("paper"),{contrast:"wcag22-text"});
+  const program = await c.compile({ink});
+  const gray = n => [n,n,n];
+  const band = n => ({paper:{kind:"affine-srgb8",from:gray(n),to:gray(n+2)}});
+  try {
+    const original = program.resolve(band(238));
+    const early = program.resolve(band(239),firstFrame);
+    assert.equal(early.state,"modeled");
+    assert.deepEqual(early.values.ink.rgb,original.values.ink.rgb);
+    assert.deepEqual(early.reference[0].cases.map(row=>row.actualBackdrop[0]).sort(),[239,240,241]);
+    assert.ok(early.reference[0].cases.every(row=>row.referenceVisible[0]===119 && row.referenceBackdrop[0]===255));
+    assert.ok(early.reference[0].cases.every(row=>row.actualContrast>=4.5));
+    assert.deepEqual(original.reference[0].cases.map(row=>row.actualBackdrop[0]).sort(),[238,239,240]);
+  } finally {program.dispose();}
 });

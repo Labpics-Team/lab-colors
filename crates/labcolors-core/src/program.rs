@@ -2374,6 +2374,7 @@ impl OwnerV1 {
         session: &'session mut SessionV1,
         revision: u64,
         source: &Source,
+        goal: crate::program_wire::ProgramResolutionGoalV1,
     ) -> Result<PreparedSessionTransitionV1<'session>, UpdateErrorV1>
     where
         Source: SchemaOrderedFieldSourceV1 + ?Sized,
@@ -2383,7 +2384,9 @@ impl OwnerV1 {
         }
         let transition = session
             .session
-            .prepare_schema_ordered_field(Revision::new(revision), source)
+            .prepare_schema_ordered_field_for(Revision::new(revision), source, |plan| {
+                plan.begin_update_with_goal(goal)
+            })
             .map_err(map_session_update_error)?;
         Ok(PreparedSessionTransitionV1 { transition })
     }

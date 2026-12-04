@@ -34,7 +34,15 @@ fn select_task<E: ProgramConstraintEvaluatorSetV1>(
         let observation = LocalObservationV1::prepare::<E>(task, scenarios, &epoch.material_ports)?;
         select_component_inner(selection, observation, runtime, epoch, arena, false)
     } else {
-        super::super::select_component(selection, task, runtime, epoch, scenarios, selection.budget)
+        super::super::select_component(
+            selection,
+            task,
+            runtime,
+            epoch,
+            scenarios,
+            selection.budget,
+            None,
+        )
     }
 }
 

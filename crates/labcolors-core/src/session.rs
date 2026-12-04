@@ -711,10 +711,20 @@ impl<Plan: SessionPlanV1> Session<Plan> {
     /// A declared continuous field uses the same revision transaction and
     /// full-context evaluator as observed points. Admission retains its source
     /// descriptor and exact coordinate coverage, not fabricated observations.
+    #[cfg(test)]
     pub(crate) fn prepare_schema_ordered_field<Source: SchemaOrderedFieldSourceV1 + ?Sized>(
         &mut self,
         revision: Revision,
         source: &Source,
+    ) -> SessionPrepareResult<'_, Plan> {
+        self.prepare_schema_ordered_field_for(revision, source, Plan::begin_update)
+    }
+
+    pub(crate) fn prepare_schema_ordered_field_for<Source: SchemaOrderedFieldSourceV1 + ?Sized>(
+        &mut self,
+        revision: Revision,
+        source: &Source,
+        begin_update: impl FnOnce(&mut Plan),
     ) -> SessionPrepareResult<'_, Plan> {
         self.drain_deferred_retirement();
         let owner = self
@@ -738,7 +748,7 @@ impl<Plan: SessionPlanV1> Session<Plan> {
             &mut self.deferred_retirement,
             owner,
             prepared,
-            Plan::begin_update,
+            begin_update,
         )
     }
 }

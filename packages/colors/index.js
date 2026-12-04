@@ -260,8 +260,6 @@ for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredFie
         throw programIngressError(operation, "program_update");
       }
       if (method === "updateObserved" || method === "updateObservedWith") {
-        const priority = args[acceptIndex === undefined ? 5 : 6];
-        if (priority !== undefined && typeof priority !== "string") throw programIngressError(operation, "program_update");
         [args[1], args[2]] = copyObservedInputs(args[1], args[2], args[3], operation);
       }
       if (method === "updateDeclaredField" || method === "updateDeclaredFieldWith") {
@@ -278,6 +276,10 @@ for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredFie
       }
       const materialSlot = acceptIndex !== undefined ? acceptIndex + 1
         : buffers !== undefined ? buffers.length + 1 : method === "updateObserved" ? 4 : 5;
+      if (method !== "updateUnknown" && method !== "free" && !method.startsWith("updateObservedPixels")) {
+        const priority = args[materialSlot + 1];
+        if (priority !== undefined && typeof priority !== "string") throw programIngressError(operation, "program_update");
+      }
       if (method !== "updateUnknown" && method !== "free" && args[materialSlot] != null) {
         args[materialSlot] = copyProgramInput(args[materialSlot], positionStorage, operation, "program_update");
       }

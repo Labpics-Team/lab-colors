@@ -1890,6 +1890,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             .constraints
             .retain(|index| component.point_constraints().contains(index));
     }
+    let retained = observation.retained;
     let mut search = ReferenceRuntimeV1::new(selection, observation, order.as_ref(), prepared)?;
     let count = search.context.targets.len();
     let mut authored = buffer(count, Srgb8::new([0; 3])).map_err(allocation)?;
@@ -1906,6 +1907,13 @@ pub(in crate::program_session::computed_assignment) fn select_component<
     if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
         if search.authored_exact() {
             search.evidence.completion = CompletionV1::AuthoredExact;
+        } else if search.best.is_none()
+            && search
+                .context
+                .targets
+                .propose_retained(retained, &mut working)
+        {
+            search.assess_tuple(runtime, epoch, scenarios, &mut working, arena)?;
         }
         return finish(
             search,
