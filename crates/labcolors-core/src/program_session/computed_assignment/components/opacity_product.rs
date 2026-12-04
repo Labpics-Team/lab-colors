@@ -541,7 +541,7 @@ mod tests {
                     Ok::<_, ProgramSessionEvaluationError<()>>(point(ranks == retained || swapped))
                 },
             )
-            .unwrap();
+            .expect("recheck the accepted tuple within the product budget");
             assert_eq!(attempts.first().map(Vec::as_slice), Some(retained));
             assert_eq!(chosen.as_deref(), expect_value.then_some(retained));
             assert_eq!(result.values.is_some(), expect_value);
