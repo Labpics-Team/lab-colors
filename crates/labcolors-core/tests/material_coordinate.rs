@@ -72,7 +72,8 @@ fn native_material_renderer_compares_registered_bytes_once_per_immutable_input()
 }
 
 #[test]
-fn unchanged_ordinary_needs_no_proposals_and_a_restarted_comparison_owns_its_reference() {
+fn unchanged_ordinary_needs_no_proposals_and_a_restarted_comparison_owns_its_reference()
+-> Result<(), Error> {
     use labcolors_core::program_wire::{RasterAction, RasterPreparation, select_material_rasters};
     for first_difference in [None, Some(0u8), Some(255)] {
         let mut preparations = 0;
@@ -84,7 +85,7 @@ fn unchanged_ordinary_needs_no_proposals_and_a_restarted_comparison_owns_its_ref
             0,
             |_, slot| {
                 preparations += 1;
-                Ok::<_, ()>(RasterPreparation::Ready(slot))
+                Ok::<_, Error>(RasterPreparation::Ready(slot))
             },
             |frame, byte, pixels| {
                 draws += 1;
@@ -99,8 +100,7 @@ fn unchanged_ordinary_needs_no_proposals_and_a_restarted_comparison_owns_its_ref
                 pixels.extend_from_slice(&[u8::from(changed), 9, byte, 255]);
                 Ok(Some((1, 1)))
             },
-        )
-        .unwrap();
+        )?;
         assert_eq!((choice.action(), frame), (RasterAction::Preserved, 0));
         assert_eq!(
             reference_pass,
@@ -110,6 +110,7 @@ fn unchanged_ordinary_needs_no_proposals_and_a_restarted_comparison_owns_its_ref
             assert_eq!((preparations, draws), (0, 512));
         }
     }
+    Ok(())
 }
 const FIELD: &[(u32, Material)] = &[
     (7, Material::Byte(Byte::Complement)),
