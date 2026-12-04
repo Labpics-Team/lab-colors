@@ -1438,7 +1438,7 @@ impl CompileErrorV1 {
 /// Холодный декларативный builder канонической Program IR.
 #[must_use]
 pub(crate) struct DraftV1 {
-    inner: CoreProgramDraftV1,
+    pub(crate) inner: CoreProgramDraftV1,
 }
 
 /// Ошибка изменения Draft до компиляции.

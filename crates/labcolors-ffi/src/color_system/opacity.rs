@@ -3,8 +3,8 @@ use super::*;
 
 #[derive(uniffi::Object)]
 pub struct ColorOpacity {
-    identity: Arc<()>,
-    port: usize,
+    pub(super) identity: Arc<()>,
+    pub(super) port: usize,
     reference: f64,
 }
 
@@ -90,7 +90,7 @@ pub fn declare_color_opacity(
     }
     let port = draft.next_material;
     draft.next_material += 1;
-    draft.opacity_names.insert(port, name);
+    draft.opacity_names.insert(port, (name, reference));
     Ok(Arc::new(ColorOpacity {
         identity: system.identity.clone(),
         port,

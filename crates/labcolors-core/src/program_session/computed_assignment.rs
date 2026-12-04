@@ -734,7 +734,7 @@ impl ComputedSelectionV1 {
         &self,
         varies: &impl Fn(OpacityInputId) -> bool,
     ) -> bool {
-        !self.has_material_choices() && !self.single_state_materials.iter().copied().any(varies)
+        !self.single_state_materials.iter().copied().any(varies)
     }
 
     pub(super) fn independent_material_surfaces(

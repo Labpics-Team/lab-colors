@@ -15,6 +15,7 @@ pub use crate::constraints::{
 use crate::observation::{ScenarioId, SchemaOrderedScenarioSourceV1};
 mod authoring;
 mod material_document;
+mod raster_proposals;
 use crate::program::wire::{ProgramWireErrorV1, decode_program_wire, decode_program_wire_v1};
 pub use crate::program_diagnostics::{
     ProgramAttemptTargetV1, ProgramAttemptWitnessV1, ProgramDiagnosticSubjectV1,
@@ -27,6 +28,7 @@ pub use authoring::{
     EncodedColorComposition, EncodedColorGraph,
 };
 pub use material_document::compile_color_program_with_byte_material;
+pub use raster_proposals::{ProgramRasterDefinition, ProgramRasterProposals};
 
 /// Имя wire-секции в публичной диагностике.
 ///
@@ -2210,7 +2212,7 @@ impl CompiledProgramV1 {
             scenes: self.scene_bytes.map(|bytes| {
                 Box::new(scene_session::ScenePrograms {
                     anchor_offsets: Default::default(),
-                    bytes,
+                    bytes: std::sync::Arc::new(bytes),
                     stream_id,
                     sessions: Default::default(),
                 })
@@ -2333,7 +2335,7 @@ impl ProgramSessionV1 {
         {
             return Ok(None);
         }
-        let mut bytes = template.bytes.clone();
+        let mut bytes = template.bytes.as_ref().clone();
         for (offset, rgb) in writes {
             bytes[offset..offset + 3].copy_from_slice(&rgb.bytes());
         }
