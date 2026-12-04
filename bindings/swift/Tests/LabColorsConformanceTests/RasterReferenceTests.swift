@@ -3,6 +3,28 @@ import XCTest
 import LabColors
 
 final class RasterReferenceTests: XCTestCase {
+    func testAuthoredMaterialNeedsOnlyTheRenderer() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let black = ProgramRgb8(red: 0, green: 0, blue: 0)
+        let system = colors(reference: ["paper": white])
+        let phase = try system.opacity(name: "fade", reference: 0)
+        let base = try system.fixed(name: "film", anchor: white)
+            .on(surface: system.surface(name: "paper"), opacity: phase)
+        let ink = try system.fixed(name: "ink", anchor: black)
+            .on(surface: base.surface(), opacity: system.opacity(preferred: 0.5, alternatives: [1]))
+        let program = try system.compile(outputs: [ink], materialField: ColorMaterialField(coordinate: "transition", direct: [phase]))
+        let result = try program.compareMaterialRaster(surfaces: ["paper": white], sameViewingContext: true) { sample, reference, byte in
+            let paint = try sample.paint(application: ink)
+            XCTAssertEqual(try sample.opacity(handle: phase), Double(byte) / 255)
+            let alpha = paint.opacity * (reference ? 1 : 0.5)
+            let level = UInt8((255 * (1 - alpha)).rounded())
+            return MaterialRasterImage(width: 1, height: 1, rgba: Data([level, byte, 0, 255]))
+        }
+        XCTAssertEqual(result.action, "restored")
+        XCTAssertEqual(result.fieldRelation, "not-dirtier")
+        XCTAssertEqual(try result.frame.paint(application: ink)?.opacity, 1)
+    }
+
     private final class FieldRenderer: MaterialRasterRenderer, MaterialRasterProposals, @unchecked Sendable {
         let trial: ProgramRuntime
         var opacities: [UInt32: Double]

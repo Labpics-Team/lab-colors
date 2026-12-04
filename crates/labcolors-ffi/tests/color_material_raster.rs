@@ -48,7 +48,13 @@ fn selected_opacity_and_animated_backdrop_share_every_hard_contrast_case()
     )?;
     let white = program.resolve(HashMap::from([("page".into(), gray(255))]))?;
     assert_eq!(white.state(), "ready");
-    assert_eq!(white.paint(ink.clone())?.unwrap().opacity, 1.0);
+    assert_eq!(
+        white
+            .paint(ink.clone())?
+            .ok_or("missing verified paint")?
+            .opacity,
+        1.0
+    );
     let black = program.resolve(HashMap::from([("page".into(), gray(0))]))?;
     assert_ne!(black.state(), "ready");
     assert!(black.paint(ink)?.is_none());
@@ -59,6 +65,51 @@ struct InkRenderer {
     ink: Arc<ColorUse>,
     fade: Arc<ColorOpacity>,
     invalid: bool,
+}
+
+struct EditingRenderer {
+    ink: Box<InkRenderer>,
+    program: Arc<ColorProgram>,
+    surfaces: HashMap<String, ProgramRgb8>,
+    changed: std::sync::atomic::AtomicBool,
+}
+
+impl ColorMaterialRenderer for EditingRenderer {
+    fn draw(
+        &self,
+        input: Arc<ColorMaterialRenderInput>,
+        reference: bool,
+        byte: u8,
+    ) -> Result<MaterialRasterImage, LabColorsError> {
+        if !self
+            .changed
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.program.resolve_anchors(
+                self.surfaces.clone(),
+                HashMap::from([("ink".into(), gray(32))]),
+                None,
+                None,
+            )?;
+        }
+        self.ink.draw(input, reference, byte)
+    }
+}
+
+struct Stopped;
+
+impl ColorMaterialRenderer for Stopped {
+    fn draw(
+        &self,
+        _: Arc<ColorMaterialRenderInput>,
+        _: bool,
+        _: u8,
+    ) -> Result<MaterialRasterImage, LabColorsError> {
+        Err(LabColorsError::Refused {
+            code: "renderer_stopped".into(),
+            operation: "draw".into(),
+        })
+    }
 }
 
 struct Panel {
@@ -86,7 +137,9 @@ impl ColorMaterialRenderer for Panel {
         let pixels = match input.surface("base".into()) {
             Some(base) => [base; 2],
             None => {
-                let gradient = input.gradient("base".into()).unwrap();
+                let gradient = input
+                    .gradient("base".into())
+                    .expect("the independent gradient is registered");
                 [gradient.stops[0].color, gradient.stops[1].color]
             }
         };
@@ -214,8 +267,22 @@ fn shared_physical_coat_and_dependent_pigment_restore_together()
             (result.action.as_str(), result.field_relation.as_str()),
             ("restored", "not-dirtier")
         );
-        assert_eq!(result.frame.paint(repeat.clone())?.unwrap().opacity, 1.0);
-        assert_eq!(result.frame.paint(mark.clone())?.unwrap().rgb, gray(56));
+        assert_eq!(
+            result
+                .frame
+                .paint(repeat.clone())?
+                .ok_or("missing verified paint")?
+                .opacity,
+            1.0
+        );
+        assert_eq!(
+            result
+                .frame
+                .paint(mark.clone())?
+                .ok_or("missing verified paint")?
+                .rgb,
+            gray(56)
+        );
     }
     Ok(())
 }
@@ -229,7 +296,12 @@ impl ColorMaterialRenderer for InkRenderer {
     ) -> Result<MaterialRasterImage, LabColorsError> {
         let ink = input.paint(self.ink.clone())?;
         let layer = input.opacity(self.fade.clone())?;
-        let base = f64::from(input.surface("page".into()).unwrap().red);
+        let base = f64::from(
+            input
+                .surface("page".into())
+                .expect("page is registered")
+                .red,
+        );
         let paper = base * (1.0 - layer) + 255.0 * layer;
         let coverage = if reference { 1.0 } else { 0.5 };
         let alpha = ink.opacity * coverage;
@@ -302,7 +374,14 @@ fn one_authored_nested_material_restores_point_and_independent_gradient_after_an
         (point.action.as_str(), point.field_relation.as_str()),
         ("restored", "not-dirtier")
     );
-    assert_eq!(point.frame.paint(ink.clone())?.unwrap().opacity, 1.0);
+    assert_eq!(
+        point
+            .frame
+            .paint(ink.clone())?
+            .ok_or("missing verified paint")?
+            .opacity,
+        1.0
+    );
     let changed = program.resolve_anchors(
         surfaces.clone(),
         HashMap::from([("ink".into(), gray(16))]),
@@ -337,7 +416,10 @@ fn one_authored_nested_material_restores_point_and_independent_gradient_after_an
         (field.action.as_str(), field.frame.state().as_str()),
         ("restored", "modeled")
     );
-    let paint = field.frame.paint(ink.clone())?.unwrap();
+    let paint = field
+        .frame
+        .paint(ink.clone())?
+        .ok_or("missing verified paint")?;
     assert_eq!((paint.rgb, paint.opacity), (gray(16), 1.0));
     let invalid =
         program.compare_material_raster(surfaces.clone(), renderer(true), None, None, true)?;
@@ -345,8 +427,33 @@ fn one_authored_nested_material_restores_point_and_independent_gradient_after_an
         (invalid.action.as_str(), invalid.field_relation.as_str()),
         ("incomparable-bitmap", "unavailable")
     );
+    let edited = program.compare_material_raster(
+        surfaces.clone(),
+        Box::new(EditingRenderer {
+            ink: renderer(false),
+            program: program.clone(),
+            surfaces: surfaces.clone(),
+            changed: false.into(),
+        }),
+        None,
+        None,
+        true,
+    )?;
+    assert_eq!(
+        edited
+            .frame
+            .paint(ink.clone())?
+            .ok_or("missing verified paint")?
+            .rgb,
+        gray(16)
+    );
+    assert!(
+        matches!(program.compare_material_raster(surfaces.clone(), Box::new(Stopped), None, None, true),
+        Err(LabColorsError::Refused { code, .. }) if code == "renderer_stopped")
+    );
     let after = program.resolve(surfaces)?;
-    assert_eq!(after.snapshot().revision(), 2);
-    assert_eq!(after.paint(ink)?.unwrap().opacity, 0.5);
+    assert_eq!(after.snapshot().revision(), 3);
+    let paint = after.paint(ink)?.ok_or("missing verified paint")?;
+    assert_eq!((paint.rgb, paint.opacity), (gray(32), 0.5));
     Ok(())
 }

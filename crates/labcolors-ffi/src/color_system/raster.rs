@@ -263,7 +263,15 @@ impl ColorProgram {
                     render: selected.unwrap_or(&original).clone(),
                     byte,
                 });
-                let image = renderer.draw(sample, selected.is_none(), byte)?;
+                let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    renderer.draw(sample, selected.is_none(), byte)
+                }))
+                .unwrap_or_else(|_| {
+                    Err(LabColorsError::new(
+                        "program_host_protocol",
+                        "ColorMaterialRenderer.draw",
+                    ))
+                })?;
                 *storage = image.rgba;
                 Ok::<_, LabColorsError>(Some((image.width, image.height)))
             },
