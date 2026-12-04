@@ -1438,7 +1438,7 @@ impl CompileErrorV1 {
 /// Холодный декларативный builder канонической Program IR.
 #[must_use]
 pub(crate) struct DraftV1 {
-    pub(crate) inner: CoreProgramDraftV1,
+    inner: CoreProgramDraftV1,
 }
 
 /// Ошибка изменения Draft до компиляции.
@@ -2085,6 +2085,22 @@ impl DraftV1 {
     ) -> Result<crate::program_wire::ProgramPlacementV1, crate::program_wire::ProgramRuntimeErrorV1>
     {
         self.inner.place(placements, shared_emissions)
+    }
+
+    pub(crate) fn raster_conditions(
+        &self,
+        reference: &[crate::program_wire::ProgramReferenceSelectionV1],
+        ordinary: &[crate::program_wire::ProgramReferenceSelectionV1],
+        observed: &[(u32, f64)],
+    ) -> Result<
+        crate::program_session::raster_proposals::RasterPaintConditions,
+        crate::program_wire::ProgramRuntimeErrorV1,
+    > {
+        self.inner.raster_conditions(reference, ordinary, observed)
+    }
+
+    pub(crate) fn observe_selected_opacities(&mut self) {
+        self.inner.observe_selected_opacities();
     }
 
     // Caller has replaced only source RGB bytes of the previously accepted graph.

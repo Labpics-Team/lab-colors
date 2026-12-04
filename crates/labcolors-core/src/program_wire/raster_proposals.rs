@@ -9,8 +9,6 @@ use ProgramRuntimeErrorV1 as Error;
 pub struct ProgramRasterProposals<'a> {
     definition: &'a ProgramRasterDefinition,
     paints: RasterPaintConditions,
-    first_constraint: Option<u32>,
-    capacity: usize,
 }
 
 /// Immutable accepted declaration. It can outlive the source revision during a renderer callback.
@@ -49,14 +47,9 @@ impl ProgramRasterDefinition {
                 .unwrap_or_default()
         }
         let paints =
-            draft
-                .inner
-                .raster_conditions(selections(reference), selections(ordinary), observed)?;
-        let (first_constraint, capacity) = draft.inner.raster_constraint_space();
+            draft.raster_conditions(selections(reference), selections(ordinary), observed)?;
         Ok(ProgramRasterProposals {
             definition: self,
-            first_constraint,
-            capacity,
             paints,
         })
     }
@@ -77,17 +70,17 @@ impl ProgramRasterProposals<'_> {
         if action != RasterAction::TryOpacity && constraints.is_empty() {
             return Ok(RasterPreparation::NotReady);
         }
-        let start = self.first_constraint.unwrap_or(0);
+        let start = self.paints.first_constraint.unwrap_or(0);
         if !constraints.is_empty()
-            && (self.first_constraint.is_none()
-                || start.checked_add(constraints.len() as u32).is_none()
-                || constraints.len() > self.capacity)
+            && (self.paints.first_constraint.is_none()
+                || start.checked_add((constraints.len() - 1) as u32).is_none()
+                || constraints.len() > self.paints.capacity)
         {
             return Ok(RasterPreparation::ProposalLimit);
         }
         let compiled = compile_document(&self.definition.bytes, |mut draft| {
             if action == RasterAction::TryOpacity {
-                draft.inner.observe_selected_materials();
+                draft.observe_selected_opacities();
             }
             for (index, &(subject, expected)) in constraints.iter().enumerate() {
                 let id = ConstraintIdV1::new(start + index as u32);

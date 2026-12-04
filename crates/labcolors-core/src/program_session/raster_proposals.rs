@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct RasterPaintConditions {
     pub(crate) inverse: Vec<(u32, Srgb8)>,
     pub(crate) visible: Vec<(u32, Srgb8)>,
+    pub(crate) first_constraint: Option<u32>,
+    pub(crate) capacity: usize,
 }
 
 impl CoreProgramDraftV1 {
@@ -94,10 +96,11 @@ impl CoreProgramDraftV1 {
                     .push((selection.occurrence_id(), desired));
             }
         }
+        (constraints.first_constraint, constraints.capacity) = self.raster_constraint_space();
         Ok(constraints)
     }
 
-    pub(crate) fn observe_selected_materials(&mut self) {
+    pub(crate) fn observe_selected_opacities(&mut self) {
         for input in &mut self.program.opacities {
             if matches!(input.source, OpacitySourceV1::Selected(_)) {
                 input.source = OpacitySourceV1::Observed;
@@ -105,7 +108,7 @@ impl CoreProgramDraftV1 {
         }
     }
 
-    pub(crate) fn raster_constraint_space(&self) -> (Option<u32>, usize) {
+    fn raster_constraint_space(&self) -> (Option<u32>, usize) {
         let constraints = &self.program.constraints;
         let start = constraints
             .hard

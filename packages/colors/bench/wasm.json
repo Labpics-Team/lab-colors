@@ -36,12 +36,12 @@
     ]
   },
   "measurement": {
-    "source": "github-actions-run-47359497314",
+    "source": "github-actions-run-47382092161",
     "platform": "linux-x64",
-    "rawBytes": 1488300
+    "rawBytes": 1488376
   },
   "policy": {
-    "maxRawBytes": 1488300,
+    "maxRawBytes": 1488376,
     "basis": "measured-reproducible-program-runtime",
     "gzip": "diagnostic-only"
   }
