@@ -36,9 +36,6 @@ jobs:
     name: wasm build + headless test + size
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      BINARYEN_RELEASE: version_133
-      BINARYEN_NODE_SHA256: "3507aedecef25c46f2889530a7da304677e97122869274125f782b586cb508ab"
     outputs:
       node: ${{ steps.packer.outputs.node }}
       npm: ${{ steps.packer.outputs.npm }}
@@ -70,44 +67,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/install-wasm-bindgen.sh
-      - name: install byte-bound Binaryen Node transport
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/binaryen-$GITHUB_JOB.tar.gz"
-          root="$RUNNER_TEMP/binaryen-$GITHUB_JOB"
-          curl --fail-with-body --silent --show-error --location \
-            --retry 3 --retry-all-errors \
-            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_RELEASE}/binaryen-${BINARYEN_RELEASE}-node.tar.gz" \
-            -o "$archive"
-          printf '%s  %s\n' "$BINARYEN_NODE_SHA256" "$archive" \
-            | sha256sum --check --strict
-          mkdir -p "$root"
-          tar --extract --gzip --file "$archive" --directory "$root"
-          binaryen="$root/binaryen-${BINARYEN_RELEASE}"
-          test -f "$binaryen/wasm-opt.js"
-          test -f "$binaryen/wasm-opt.wasm"
-          echo "BINARYEN_ROOT=$binaryen" >> "$GITHUB_ENV"
       - name: repeat runtime WASM build in one toolchain-pinned CI job
+        id: runtime-build
         env:
+          LABCOLORS_WASM_FRESH: "1"
           PROGRAM_BENCHMARK: ${{ inputs.program-benchmark }}
           PROGRAM_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           PROGRAM_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-        # Remap убирает пути workspace/CARGO_HOME из WASM; повторимость проверяется внутри этого job.
+        # Локальная сборка и CI исполняют один рецепт из bench/wasm.json.
         run: |
           set -euo pipefail
-          export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/workspace/lab-colors"$'\x1f'"--remap-path-prefix=$CARGO_HOME=/cargo-home"
           build_runtime() {
-            wasm-pack build --no-opt --release --target web \
-              --out-dir ../../packages/colors/pkg --out-name labcolors \
-              crates/labcolors-wasm --locked
-            local wasm=packages/colors/pkg/labcolors_bg.wasm
-            local optimized=packages/colors/pkg/labcolors_bg.wasm-opt.wasm
-            node "$BINARYEN_ROOT/wasm-opt.js" "$wasm" -o "$optimized" \
-              --flatten --rereloop -Oz --converge --enable-bulk-memory --enable-nontrapping-float-to-int
-            mv -- "$optimized" "$wasm"
+            node "$GITHUB_WORKSPACE/scripts/build-wasm.mjs" "$PWD"
           }
 
-          rm -rf packages/colors/pkg
           build_runtime
 
           first="$RUNNER_TEMP/wasm-first-$GITHUB_JOB"
@@ -115,8 +88,6 @@ jobs:
           mkdir -p "$first"
           cp -a packages/colors/pkg "$first/pkg"
 
-          cargo clean
-          rm -rf packages/colors/pkg
           build_runtime
 
           if ! diff --no-dereference --recursive "$first/pkg" packages/colors/pkg; then
@@ -132,6 +103,7 @@ jobs:
             fi
           done
           sha256sum packages/colors/pkg/labcolors_bg.wasm
+          node scripts/record-wasm-measurement.mjs "$first/pkg" "$RUNNER_TEMP/wasm-measurement-$GITHUB_JOB"
           if [[ "$PROGRAM_BENCHMARK" == true ]]; then
             [[ "$PROGRAM_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
             [[ "$PROGRAM_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -144,7 +116,6 @@ jobs:
             git worktree add --detach "$baseline" "$PROGRAM_BASE_SHA"
             (
               cd "$baseline"
-              export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$baseline=/workspace/lab-colors"$'\x1f'"--remap-path-prefix=$CARGO_HOME=/cargo-home"
               build_runtime
             )
             node packages/colors/bench/wire-construction.mjs compare "$baseline/packages/colors" "$candidate"
@@ -158,6 +129,16 @@ jobs:
               --profile \
               --output "$results"
           fi
+      - name: upload canonical WASM measurement
+        # Review consumes these exact bytes when a feature changes the size baseline.
+        # A later benchmark or size failure does not invalidate an already reproduced build.
+        if: ${{ !cancelled() && steps.runtime-build.outputs.measurement-ready == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: colors-wasm-measurement-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wasm-measurement-${{ github.job }}
+          if-no-files-found: error
+          retention-days: 3
       - name: retain source-bound point-support evidence
         if: ${{ always() && inputs.program-benchmark }}
         run: |
@@ -173,6 +154,7 @@ jobs:
           npm ci
           npm run typecheck
           npm test
+          node --test ../../scripts/test_distribution_notices.mjs
       - name: verify byte-exact npm release artifact
         id: verified-release
         working-directory: packages/colors
@@ -214,6 +196,22 @@ jobs:
           echo "CHROME_PATH=$CHROME_BIN" >> "$GITHUB_ENV"
           echo "CHROMEDRIVER_PATH=$CHROMEDRIVER_BIN" >> "$GITHUB_ENV"
           echo "Chrome for Testing $CHROME_FOR_TESTING_VERSION installed"
+
+          # The next step renders through this exact browser and driver. APT
+          # is needed only when their runtime is missing from the runner.
+          check_chrome_runtime() {
+            local missing
+            missing="$(ldd "$CHROME_BIN" "$CHROMEDRIVER_BIN" | awk '/=> not found$/ { print $1 }')" || return 1
+            if [[ -n "$missing" ]]; then
+              printf 'missing Chrome runtime libraries:\n%s\n' "$missing" >&2
+              return 1
+            fi
+            "$CHROME_BIN" --version && "$CHROMEDRIVER_BIN" --version
+          }
+          if check_chrome_runtime; then
+            echo "Verified Chrome and ChromeDriver loaded with the runner's installed libraries"
+            exit 0
+          fi
 
           # -- Extract Chrome shared-lib dependencies from distro .deb (no sudo needed) --
           DEPS_DIR="$RUNNER_TEMP/chrome-deps-$GITHUB_JOB"
@@ -295,9 +293,9 @@ jobs:
               DISTRO_KEYRING=/usr/share/keyrings/ubuntu-archive-keyring.gpg
               test -r "$DISTRO_KEYRING"
               printf '%s\n' \
-                "deb [signed-by=$DISTRO_KEYRING] https://archive.ubuntu.com/ubuntu $VERSION_CODENAME main" \
-                "deb [signed-by=$DISTRO_KEYRING] https://archive.ubuntu.com/ubuntu $VERSION_CODENAME-updates main" \
-                "deb [signed-by=$DISTRO_KEYRING] https://security.ubuntu.com/ubuntu $VERSION_CODENAME-security main" \
+                "deb [signed-by=$DISTRO_KEYRING] https://azure.archive.ubuntu.com/ubuntu $VERSION_CODENAME main" \
+                "deb [signed-by=$DISTRO_KEYRING] https://azure.archive.ubuntu.com/ubuntu $VERSION_CODENAME-updates main" \
+                "deb [signed-by=$DISTRO_KEYRING] https://azure.archive.ubuntu.com/ubuntu $VERSION_CODENAME-security main" \
                 > "$APT_SOURCES/sources.list"
               ;;
             *)
@@ -340,24 +338,10 @@ jobs:
             dpkg --extract "$deb" "$DEPS_DIR"
           done
           DEPS_LIB="$(find "$DEPS_DIR/usr/lib" -maxdepth 2 -type d | tr '\n' ':' | sed 's/:$//')"
-          echo "LD_LIBRARY_PATH=${DEPS_LIB}:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          export LD_LIBRARY_PATH="${DEPS_LIB}:${LD_LIBRARY_PATH:-}"
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
           echo "Chrome deps: $DEPS_LIB"
-          assert_elf_closure() {
-            local executable="$1"
-            local missing
-            missing="$(
-              LD_LIBRARY_PATH="${DEPS_LIB}:${LD_LIBRARY_PATH:-}" ldd "$executable" \
-                | awk '/=> not found$/ { print $1 }'
-            )"
-            [[ -z "$missing" ]] || {
-              printf 'unresolved Chrome runtime closure for %s:\n%s\n' "$executable" "$missing" >&2
-              exit 1
-            }
-          }
-          assert_elf_closure "$CHROME_BIN"
-          assert_elf_closure "$CHROMEDRIVER_BIN"
-          LD_LIBRARY_PATH="${DEPS_LIB}:${LD_LIBRARY_PATH:-}" "$CHROME_BIN" --version
-          LD_LIBRARY_PATH="${DEPS_LIB}:${LD_LIBRARY_PATH:-}" "$CHROMEDRIVER_BIN" --version
+          check_chrome_runtime
 
       - name: terminal Program in real browser
         env:

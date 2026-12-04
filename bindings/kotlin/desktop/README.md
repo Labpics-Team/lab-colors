@@ -9,15 +9,16 @@ repositories { maven { url = uri("path/to/extracted/repository") }; mavenCentral
 dependencies { implementation("pics.lab:colors-desktop:<version>") }
 ```
 
-API совпадает с Android: `compileProgramWire`, `ProgramWireBuilderV1/V2`, `updateObserved`, `outputRgb`, `outputOpacity`. Program и snapshot освобождаются через `use`/`close`; возвращённые массивы принадлежат caller. Одна библиотека содержит все платформы, но JNA загружает только библиотеку текущего процесса.
+API совпадает с Android. Начните с [декларации ролей, изменения фона и чтения кадра](../README.md#использование). Ранее подготовленную программу в формате LCPW или [LCMF v1 с общей байтной координатой](../../../docs/reference/javascript-program.md#физическая-координата-двух-материалов) принимает `compileProgramWire`. Обновления с host-callback применяют контекст и связанные краски вместе. Объекты Program и снимки освобождаются через `use` или `close`.
 
 ```kotlin
 compileProgramWire(wire, 1024u).use { program ->
     program.updateObserved(1uL, listOf(31u), byteArrayOf(-1, -1, -1), 1u).use { snapshot ->
+        check(snapshot.state() == "ready")
         val rgb = snapshot.outputRgb(0u)
         val opacity = snapshot.outputOpacity(0u)
     }
 }
 ```
 
-`desktop/ci/build_native.py` компилирует библиотеки и проверяет предел glibc 2.31. `package.py` объединяет только одинаковую ревизию и одинаковый сгенерированный API. `test_consumer.py` запускает отдельное приложение на точном архиве: история Program, RGB/opacity, сохранённый snapshot, builder и освобождение ресурсов.
+`desktop/ci/build_native.py` компилирует библиотеки и проверяет предел glibc 2.31. `package.py` объединяет только одинаковую ревизию и одинаковый сгенерированный API. `test_consumer.py` запускает отдельное приложение на точном архиве: история Program, общий байтовый V3-эталон, изменение вычисленных цветов на разных фонах, отчёты, атомарный отказ/исключение обработчика, повторный вход и освобождение ресурсов.

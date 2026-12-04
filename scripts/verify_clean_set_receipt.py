@@ -36,9 +36,9 @@ RESEARCH_CAPSULE_PATH = (
     "plans/lab-colors/evidence/nominal-source-release-v2-20261007/public-proof-capsule"
 )
 RESEARCH_RELEASE_PATH = f"{RESEARCH_CAPSULE_PATH}/release-v2.json"
-RESEARCH_COMMIT = "0adb410a92e943dad67161ce616e9f8c701d8a51"
+RESEARCH_COMMIT = "d07484abcaaac5367c07cd1a75830fd0dc725ae9"
 RESEARCH_RELEASE_SHA256 = (
-    "5f8cebddf16b133d617c079146de47b5f7185c7f415b2f5b6b8e851416e2359c"
+    "a8143b9eec6ec715ee4abdb0605ca57d109b271d0552e80fb81ae5cd44481674"
 )
 
 RELEASE_ID = "exact-nominal-srgb8-point-clean-set-v2"
@@ -77,24 +77,69 @@ EXCLUDED_CLAIMS = (
     "independent human holdout validation of the fitted frontier",
 )
 
-# Первый точный product receipt намеренно связывает файлы целиком. После
-# разделения исходников схему надо выпустить заново, а не ослаблять замыкание
-# незаметно.
+# Product receipt связывает файлы целиком. Выделение модуля требует включить
+# его в явное замыкание и выпустить обновлённую квитанцию с новым digest;
+# прежние зависимости и проверяемое утверждение при этом не ослабляются.
 PRODUCT_ARTIFACT_PATHS = {
     "appearance_executor_source": "crates/labcolors-core/src/appearance.rs",
+    "appearance_execution_cone_source": "crates/labcolors-core/src/appearance/execution_cone.rs",
+    "appearance_numeric_kernel_source": "crates/labcolors-core/src/appearance/numeric_kernel.rs",
+    "appearance_certified_source": "crates/labcolors-core/src/appearance/certified.rs",
+    "appearance_continuous_source": "crates/labcolors-core/src/appearance/continuous.rs",
+    "certified_numeric_source": "crates/labcolors-core/src/certified_numeric.rs",
+    "certified_numeric_model_source": "crates/labcolors-core/src/certified_numeric/model.rs",
+    "certified_numeric_screening_source": "crates/labcolors-core/src/certified_numeric/screening.rs",
     "classifier_source": "crates/labcolors-core/src/clean_set.rs",
     "classifier_tests": "crates/labcolors-core/src/clean_set_tests.rs",
+    "colored_graph_source": "crates/labcolors-core/src/colored_graph.rs",
+    "color_intent_source": "crates/labcolors-core/src/color_intent.rs",
+    "source_character_preference": "crates/labcolors-core/src/color_intent/character.rs",
+    "reference_transport_source": "crates/labcolors-core/src/color_intent/reference_transport.rs",
     "composition_executor_source": "crates/labcolors-core/src/composition.rs",
     "content_digest_source": "crates/labcolors-core/src/sha256.rs",
+    "field_context_source": "crates/labcolors-core/src/field_context.rs",
+    "field_coordinate_partition_source": "crates/labcolors-core/src/field_context/joint.rs",
+    "field_distinct_grid_partition_source": "crates/labcolors-core/src/field_context/joint/distinct.rs",
+    "gradient_position_source": "crates/labcolors-core/src/gradient_domain/position.rs",
+    "gradient_domain_source": "crates/labcolors-core/src/gradient_domain.rs",
     "joint_selection_source": "crates/labcolors-core/src/joint.rs",
     "module_registration_source": "crates/labcolors-core/src/lib.rs",
+    "observed_pixel_capture_source": "crates/labcolors-core/src/observation/pixels.rs",
+    "observed_pixel_index_source": "crates/labcolors-core/src/observation/pixels/index.rs",
+    "observed_pixel_storage_source": "crates/labcolors-core/src/observation/pixels/storage.rs",
     "observation_runtime_source": "crates/labcolors-core/src/observation.rs",
+    "output_slot_source": "crates/labcolors-core/src/output_slot.rs",
     "point_attachment_allocator_oracle": "crates/labcolors-core/src/test_support.rs",
     "point_attachment_source": "crates/labcolors-core/src/program/attachment.rs",
     "point_attachment_test_support": "crates/labcolors-core/src/program/attachment/support.rs",
     "point_attachment_tests": "crates/labcolors-core/src/program/attachment/tests.rs",
     "program_facade_source": "crates/labcolors-core/src/program.rs",
     "program_identity_source": "crates/labcolors-core/src/program_identity.rs",
+    "program_observed_order_source": "crates/labcolors-core/src/program_identity/observed_order.rs",
+    "program_reference_source": "crates/labcolors-core/src/program_session/reference.rs",
+    "program_computed_assignment_source": "crates/labcolors-core/src/program_session/computed_assignment.rs",
+    "program_computed_components_source": "crates/labcolors-core/src/program_session/computed_assignment/components.rs",
+    "program_computed_contrast_bounds_source": "crates/labcolors-core/src/program_session/computed_assignment/contrast_bounds.rs",
+    "program_material_visibility_source": "crates/labcolors-core/src/program_session/computed_assignment/components/material_visibility.rs",
+    "program_point_equivalence_source": "crates/labcolors-core/src/program_session/computed_assignment/components/point_equivalence.rs",
+    "program_computed_contextual_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual.rs",
+    "program_computed_conditional_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/conditional.rs",
+    "program_computed_reference_search_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search.rs",
+    "program_reference_peers_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/peers.rs",
+    "program_point_search_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/point_search.rs",
+    "program_prepared_composition_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_completion.rs",
+    "program_authored_optimum_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_completion/authored_optimum.rs",
+    "program_computed_refinement_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/refinement.rs",
+    "program_computed_witness_source": "crates/labcolors-core/src/program_session/computed_assignment/witness.rs",
+    "program_wire_decoder_source": "crates/labcolors-core/src/program/wire.rs",
+    "program_wire_facade_source": "crates/labcolors-core/src/program_wire.rs",
+    "program_wire_field_source": "crates/labcolors-core/src/program_wire/field.rs",
+    "program_placed_occurrences_source": "crates/labcolors-core/src/program_session/placement.rs",
+    "program_placed_pixels_source": "crates/labcolors-core/src/program_wire/located_pixels.rs",
+    "program_pixel_scene_session_source": "crates/labcolors-core/src/program_wire/scene_session.rs",
+    "program_tonal_hierarchy_source": "crates/labcolors-core/src/constraints/computed_relation.rs",
+    "program_observed_pixels_source": "crates/labcolors-core/src/program_wire/observed_pixels.rs",
+    "program_search_probe_source": "crates/labcolors-core/src/program_session/search_probe.rs",
     "program_source": "crates/labcolors-core/src/program_session.rs",
     "program_tests": "crates/labcolors-core/src/program_clean_set_tests.rs",
     "runtime_codec": CODEC_PATH,
@@ -102,9 +147,14 @@ PRODUCT_ARTIFACT_PATHS = {
     "signal_transport_source": "crates/labcolors-core/src/lcs_occurrence.rs",
     "srgb_decode_source": "crates/labcolors-core/src/spaces/srgb/gamma_data.rs",
     "srgb_matrix_source": "crates/labcolors-core/src/spaces/srgb.rs",
+    "srgb8_oklab_source": "crates/labcolors-core/src/spaces/oklab.rs",
+    "srgb8_rounded_root_source": "crates/labcolors-core/src/spaces/oklab/rounded_root.rs",
     "srgb8_source": "crates/labcolors-core/src/srgb8.rs",
     "verifier_source": "scripts/verify_clean_set_receipt.py",
     "verifier_tests": "scripts/test_verify_clean_set_receipt.py",
+    "wcag22_measurement_source": "crates/labcolors-core/src/wcag22.rs",
+    "wcag22_kernel_source": "crates/labcolors-core/src/wcag22/kernel.rs",
+    "wcag22_luminance_table_source": "crates/labcolors-core/src/wcag22/q55_data.rs",
 }
 
 PRODUCT_ARTIFACT_LICENSES = {

@@ -9,8 +9,24 @@
 //! они не превращаются в отказ пользовательского графа или observation.
 
 use crate::Srgb8;
+pub use crate::constraints::{
+    ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
+};
 use crate::observation::{ScenarioId, SchemaOrderedScenarioSourceV1};
+mod authoring;
+mod material_document;
 use crate::program::wire::{ProgramWireErrorV1, decode_program_wire, decode_program_wire_v1};
+pub use crate::program_diagnostics::{
+    ProgramAttemptTargetV1, ProgramAttemptWitnessV1, ProgramDiagnosticSubjectV1,
+    ProgramDiagnosticV1, ProgramDiagnosticsV1, ProgramFieldCaseV1,
+};
+pub use authoring::{
+    AuthoredColorGraph, AuthoredColorIdentity, AuthoredColorNode, AuthoredColorOptions,
+    AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole, AuthoredOpacityChoice,
+    AuthoredRoleLimits, AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate,
+    EncodedColorComposition, EncodedColorGraph,
+};
+pub use material_document::compile_color_program_with_byte_material;
 
 /// Имя wire-секции в публичной диагностике.
 ///
@@ -70,7 +86,8 @@ fn section_name(error: &ProgramWireErrorV1) -> (ProgramWireSectionNameV1, usize)
             },
             *offset,
         ),
-        ProgramWireErrorV1::ResourceExhausted { section } => (
+        ProgramWireErrorV1::ResourceExhausted { section }
+        | ProgramWireErrorV1::AssignmentResourceExhausted { section } => (
             match section {
                 Section::Sources => "sources",
                 Section::Targets => "targets",
@@ -110,12 +127,17 @@ pub fn check_program_wire_v1(bytes: &[u8]) -> Result<[u8; 32], ProgramWireCheckE
 
 /// Check a supported Program envelope without creating runtime or writer authority.
 ///
-/// V1 is unchanged; V2 additionally admits an explicit authored selection release.
-/// Both versions compile the same Core graph and return its content identity.
+/// LCPW versions 1–3 identify an ordinary graph. LCMF v1 also identifies
+/// the directions that bind opacity ports to the byte coordinate.
 ///
 /// # Errors
 /// Returns a format, graph, resource or internal-invariant error at its original boundary.
 pub fn check_program_wire(bytes: &[u8]) -> Result<[u8; 32], ProgramWireCheckErrorV1> {
+    if bytes.starts_with(material_document::MAGIC) {
+        return material_document::compile(bytes, compile_draft)
+            .map(|program| program.content_identity())
+            .map_err(material_document::Refusal::checked);
+    }
     checked_draft(decode_program_wire(bytes))
 }
 
@@ -123,6 +145,12 @@ fn checked_draft(
     decoded: Result<crate::program::DraftV1, ProgramWireErrorV1>,
 ) -> Result<[u8; 32], ProgramWireCheckErrorV1> {
     let draft = decoded.map_err(|error| {
+        if matches!(
+            error,
+            ProgramWireErrorV1::AssignmentResourceExhausted { .. }
+        ) {
+            return ProgramWireCheckErrorV1::ResourceExhausted;
+        }
         let (section, offset) = section_name(&error);
         ProgramWireCheckErrorV1::Wire { section, offset }
     })?;
@@ -556,15 +584,160 @@ mod fv01_red_tests {
 /// Владеет immutable графом и content identity; Session появляется только
 /// через consuming [`Self::instantiate`], поэтому один runtime не может молча
 /// разделить владельца с другим.
+#[path = "program_assessment_report.rs"]
+mod assessment_report;
+pub use crate::cleanliness::assessment::{
+    ProgramCleanlinessAssessmentV1, ProgramCleanlinessStatusV1,
+};
+use assessment_report::ProgramAssessmentReportScratchV1;
+mod field;
+mod located_pixels;
+mod observed_pixels;
+mod scene_session;
+pub use crate::cleanliness::raster_reference::{
+    OpaqueRasterReference, RasterAction, RasterFieldRelation, RasterOpacityDomains,
+    RasterReferenceError, RasterSelection, RasterTrial, raster_paint_proposal,
+};
+
+pub use crate::field_context::{
+    ProgramGradientEventV1, ProgramGradientRegionV1, ProgramGradientStopV1,
+};
+pub use assessment_report::{
+    ProgramAssessmentCellV1, ProgramAssessmentReportV1, ProgramAssessmentVerdictV1,
+    ProgramConstraintAssessmentV1, ProgramReferenceCapacityV1, ProgramReferenceCaseV1,
+    ProgramReferencePreferenceV1, ProgramReferenceSelectionV1, ProgramScenarioProvenanceV1,
+    ProgramSelectionComponentV1, ProgramSelectionModeV1, ProgramTonalHierarchyPairV1,
+};
+pub use field::{
+    ProgramDeclaredFieldShapeErrorV1, ProgramDeclaredFieldV1, ProgramFieldAssessmentV1,
+    ProgramFieldWitnessV1,
+};
+pub use located_pixels::{ProgramPixelAreaV1, ProgramPixelAxisV1};
+pub use observed_pixels::{
+    ProgramObservedPixelRegionV1, ProgramPixelBindingsV1, ProgramPixelGridV1, ProgramPixelInputV1,
+    ProgramPixelPlaneV1, ProgramPixelV1,
+};
+
+impl RasterSelection {
+    /// Combine the trial with independently observed ports into one unambiguous update.
+    pub fn bind_opacity_trial(
+        &self,
+        mut observed: Vec<(u32, f64)>,
+    ) -> Result<Vec<(u32, f64)>, ProgramRuntimeErrorV1> {
+        if observed
+            .iter()
+            .any(|&(_, alpha)| crate::composition::AdmittedOpacityV1::new(alpha).is_err())
+        {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        let selected = self.opacity_trial_ports();
+        observed
+            .try_reserve_exact(selected.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        observed.extend(selected);
+        observed.sort_unstable_by_key(|&(port, _)| port);
+        if observed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        Ok(observed)
+    }
+}
+
+/// The caller may request the first verified composition available from the
+/// initial proposals. Both choices require a complete current composition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProgramResolutionGoalV1 {
+    /// Run the normal bounded selection and optimization.
+    #[default]
+    Quality,
+    /// Check the initial proposals and return without the wider search.
+    FirstFrame,
+}
+
 pub struct CompiledProgramV1 {
+    material_field: Option<Box<material_document::BoundField>>,
+    scene_bytes: Option<Vec<u8>>,
     owner: crate::program::OwnerV1,
+    placement: Option<std::sync::Arc<ProgramPlacementV1>>,
 }
 
 /// Единственный runtime-владелец одной Session публичного Program.
 pub struct ProgramSessionV1 {
+    material_field: Option<Box<material_document::BoundField>>,
+    scene_head: scene_session::Head,
+    scenes: Option<Box<scene_session::ScenePrograms>>,
+    placement: Option<std::sync::Arc<ProgramPlacementV1>>,
     owner: crate::program::OwnerV1,
     session: crate::program::SessionV1,
     outputs_scratch: Vec<ProgramPaintOutputV1>,
+    assessment_scratch: ProgramAssessmentReportScratchV1,
+}
+
+/// Полностью вычисленное предложение обновить значения. Drop оставляет
+/// прежнюю ревизию; снимок и все его хранилища подготовлены до внешнего эффекта.
+#[must_use = "commit the prepared update or drop it intentionally"]
+pub struct PreparedProgramUpdateV1<'session> {
+    scene_head: Option<scene_session::PendingFrame<'session>>,
+    transition: crate::program::PreparedSessionTransitionV1<'session>,
+    snapshot: ProgramSnapshotV1,
+}
+
+impl PreparedProgramUpdateV1<'_> {
+    /// Исторические данные предложения, не подтверждение его применения.
+    #[must_use]
+    pub const fn snapshot(&self) -> &ProgramSnapshotV1 {
+        &self.snapshot
+    }
+
+    /// Применяет уже вычисленное обновление без повторного поиска и аллокаций.
+    pub fn commit(self) -> ProgramSnapshotV1 {
+        let Self {
+            transition,
+            snapshot,
+            scene_head,
+        } = self;
+        transition.commit();
+        if let Some((head, slot, frame)) = scene_head {
+            head.publish(snapshot.revision(), slot, frame);
+        }
+        snapshot
+    }
+
+    /// Передаёт owned-снимок shell до commit. Только точный `Ok(true)` принимает
+    /// переход; `Ok(false)`, ошибка или panic callback сохраняют прежний Session.
+    /// Callback отвечает за атомарность принадлежащего ему внешнего эффекта.
+    ///
+    /// # Errors
+    /// Возвращает исходную ошибку callback без публикации обновления.
+    pub fn commit_with<E>(
+        self,
+        accept: impl FnOnce(ProgramSnapshotV1) -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        self.commit_with_result(|snapshot| accept(snapshot).map(|accepted| ((), accepted)))
+            .map(|(_, accepted)| accepted)
+    }
+
+    /// Возвращает прочитанный результат предложения также при отказе.
+    /// Передаёт единственный снимок callback; решение о переходе принимается после его ответа.
+    pub fn commit_with_result<T, E>(
+        self,
+        decide: impl FnOnce(ProgramSnapshotV1) -> Result<(T, bool), E>,
+    ) -> Result<(T, bool), E> {
+        let Self {
+            transition,
+            snapshot,
+            scene_head,
+        } = self;
+        let revision = snapshot.revision();
+        let (value, accepted) = decide(snapshot)?;
+        if accepted {
+            transition.commit();
+            if let Some((head, slot, frame)) = scene_head {
+                head.publish(revision, slot, frame);
+            }
+        }
+        Ok((value, accepted))
+    }
 }
 
 /// Один сценарий наблюдаемой среды: непрозрачный ID и значения surface inputs
@@ -652,6 +825,8 @@ pub enum ProgramSnapshotStateV1 {
     Ready,
     Stale,
     Failed,
+    Unsatisfied,
+    Incomplete,
 }
 
 /// Один сертифицированный Paint output.
@@ -682,9 +857,37 @@ impl ProgramPaintOutputV1 {
     }
 }
 
+/// Доказанность предпочтительности уже проверенного допустимого назначения.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramOptimalityV1 {
+    /// Авторская опора допустима либо весь объявленный domain исследован.
+    Exact,
+    /// Все обязательные ограничения выполнены; поиск более предпочтительного решения остановлен.
+    Unfinished,
+}
+
+impl ProgramOptimalityV1 {
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Unfinished => "unfinished",
+        }
+    }
+}
+
 /// Owned snapshot Session после атомарного update.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProgramSnapshotV1 {
+    observed_pixel_region: Option<ProgramObservedPixelRegionV1>,
+    located_pixels: Option<std::sync::Arc<located_pixels::LocatedPixels>>,
+    material_cases: Option<crate::observation::OpacityByteCases>,
+    field_assessment: Vec<ProgramFieldAssessmentV1>,
+    diagnostics: Option<ProgramDiagnosticsV1>,
+    snapshot_version: u32,
+    revision: u64,
+    assessment_report: Option<ProgramAssessmentReportV1>,
+    optimality: Option<ProgramOptimalityV1>,
     state: ProgramSnapshotStateV1,
     outputs: ProgramSnapshotOutputsV1,
 }
@@ -708,6 +911,75 @@ fn reserve_snapshot_outputs(
 }
 
 impl ProgramSnapshotV1 {
+    /// Declared model scope and exact report coordinates; absent for observations.
+    #[must_use]
+    pub fn field_assessment(&self) -> Option<&ProgramFieldAssessmentV1> {
+        match &self.field_assessment[..] {
+            [field] => Some(field),
+            _ => None,
+        }
+    }
+
+    /// Material position of a physical report or diagnostic case, when its
+    /// observation covers a bound UNORM8 coordinate.
+    pub fn material_byte_at(&self, case_index: usize) -> Option<u8> {
+        self.material_cases?
+            .coordinates(case_index)
+            .map(|(_, byte)| byte)
+    }
+
+    /// Per-input coverage. Witnesses of one coordinate group share a local case index.
+    pub fn field_assessments(&self) -> &[ProgramFieldAssessmentV1] {
+        &self.field_assessment
+    }
+    /// Конкретные нарушения авторского attempt для текущего Unsatisfied/Incomplete.
+    /// Это исторические данные; они не являются минимальным конфликтом или outputs.
+    #[must_use]
+    pub fn diagnostics(&self) -> Option<&ProgramDiagnosticsV1> {
+        self.diagnostics.as_ref()
+    }
+    /// Отдельна от Ready: оба варианта уже прошли final hard recheck.
+    #[must_use]
+    pub const fn optimality(&self) -> Option<ProgramOptimalityV1> {
+        self.optimality
+    }
+
+    /// Version 1 retains historical V1/V2 outputs; version 2 exposes only current computed outputs.
+    #[must_use]
+    pub const fn snapshot_version(&self) -> u32 {
+        self.snapshot_version
+    }
+    /// Revision of the admitted observation.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+    /// Why an incomplete observation has no current frame: bounded search or ambiguous preferences.
+    #[must_use]
+    pub const fn reason(&self) -> Option<&'static str> {
+        if matches!(self.state, ProgramSnapshotStateV1::Incomplete) {
+            match &self.diagnostics {
+                Some(report) if report.ambiguous_preference => Some("ambiguous-preference"),
+                _ => Some("limit"),
+            }
+        } else {
+            None
+        }
+    }
+    /// Final hard and report-only assessments for the current computed result.
+    #[must_use]
+    pub fn assessment_report(&self) -> Option<&ProgramAssessmentReportV1> {
+        self.assessment_report.as_ref()
+    }
+
+    /// Узкая сводка текущего Ready-результата без копирования клеток отчёта.
+    #[must_use]
+    pub fn cleanliness_assessment(&self) -> Option<ProgramCleanlinessAssessmentV1> {
+        self.assessment_report
+            .as_ref()
+            .map(ProgramAssessmentReportV1::cleanliness)
+    }
+
     #[must_use]
     pub const fn state(&self) -> ProgramSnapshotStateV1 {
         self.state
@@ -1371,6 +1643,11 @@ impl CompiledProgramV1 {
     where
         H: ProgramPointSinkHostV1,
     {
+        // This scalar attachment carries the legacy causal-certificate contract.
+        // Computed outputs are obtained from the revision-bound Program Session.
+        if self.owner.snapshot_version() != 1 {
+            return Err(ProgramAttachErrorV1::Binding);
+        }
         let output_count = self.owner.output_slots().count();
         if output_count != 1 {
             return Err(ProgramAttachErrorV1::Binding);
@@ -1619,8 +1896,9 @@ fn attachment_snapshot_from_commit(
     >,
 ) -> Result<ProgramAttachedSnapshotV1, ProgramAttachmentUpdateErrorV1> {
     // attach допускает ровно один output; snapshot хранит его inline.
-    let snapshot = snapshot_from_evidence_into(commit.evidence(), &mut Vec::new())
-        .map_err(|_| ProgramAttachmentUpdateErrorV1::ResourceExhausted)?;
+    let snapshot =
+        snapshot_from_evidence_into(commit.evidence().snapshot_evidence(), &mut Vec::new())
+            .map_err(|_| ProgramAttachmentUpdateErrorV1::ResourceExhausted)?;
     let render = commit.render_outputs().next().map(|render| {
         let mut terminal_composite = None;
         let mut saw_matching_certificate = false;
@@ -1689,10 +1967,20 @@ fn attachment_snapshot_from_commit(
 #[non_exhaustive]
 pub enum ProgramRuntimeErrorV1 {
     Wire,
+    /// The material document requests an unknown encoding version.
+    MaterialFieldVersion,
+    /// The coordinate has an invalid count, ordering or direction.
+    MaterialFieldBindings,
+    /// A coordinate binding refers to a port outside the observed opacity schema.
+    MaterialFieldPort,
     Compile,
     FamilyArtifactsRequired,
     Instantiate,
     Update,
+    /// A scalar output or the program's selection objective cannot represent a varying material.
+    UnsupportedMaterialField,
+    /// The compiled graph needs joint geometry for two varying roots.
+    FieldCorrelationRequired,
     /// Недостаточно ресурсов для компиляции, создания Session или update.
     ResourceExhausted,
     /// Нарушен внутренний инвариант, а не контракт пользовательского ввода.
@@ -1705,27 +1993,159 @@ pub enum ProgramRuntimeErrorV1 {
 /// artifact обеспечивает вызывающий, а public trust-параметр будет отдельной
 /// версией seam, не silent assumption.
 pub fn compile_program_wire_v1(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    compile_draft(decode_program_wire_v1(bytes))
+    compile_draft(decode_program_wire_v1(bytes).map_err(runtime_wire_error)?)
 }
 
 /// Compile a supported Program envelope into the existing immutable runtime owner.
 ///
-/// A V2 selection release orders the complete finite candidate space. Every
-/// observation still passes all hard constraints before the shared Session
-/// selects, rechecks and publishes a result. No scientific profile is implied.
+/// V2 declares the complete finite candidate order. V3 computes a tuple within
+/// authored domains and preferences. Every published tuple passes a fresh final
+/// hard recheck; `optimality` separately records whether preference search finished.
 ///
 /// # Errors
 /// Returns the same typed format, graph, resource and family admission failures
 /// as the V1-only entry point.
 pub fn compile_program_wire(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    compile_draft(decode_program_wire(bytes))
+    compile_document(bytes, compile_draft)
+}
+
+fn compile_document(
+    bytes: &[u8],
+    compile_graph: impl FnOnce(
+        crate::program::DraftV1,
+    ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1>,
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    if bytes.starts_with(material_document::MAGIC) {
+        return material_document::compile(bytes, compile_graph).map_err(|failure| failure.reason);
+    }
+    compile_graph(decode_program_wire(bytes).map_err(runtime_wire_error)?)
+}
+
+/// Retain the complete authored document for later role edits and scene observations.
+pub fn compile_color_program(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let mut compiled = compile_program_wire(bytes)?;
+    let mut retained = Vec::new();
+    retained
+        .try_reserve_exact(bytes.len())
+        .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+    retained.extend_from_slice(bytes);
+    compiled.scene_bytes = Some(retained);
+    Ok(compiled)
+}
+
+/// Retain the caller's allocation for later role edits and scene observations.
+pub fn compile_color_program_owned(
+    bytes: Vec<u8>,
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let mut compiled = compile_program_wire(&bytes)?;
+    compiled.scene_bytes = Some(bytes);
+    Ok(compiled)
+}
+
+/// Opens portable V3 occurrences that already describe all byte material states.
+/// The spatial update sizes the actual report tables before allocating them,
+/// just as for a bound coordinate. Ordinary V3 decoding keeps its existing limits.
+pub fn compile_expanded_material_program(
+    bytes: Vec<u8>,
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let draft = crate::program::wire::decode_program_wire_v3(&bytes).map_err(runtime_wire_error)?;
+    let mut compiled = compiled_owner(draft.compile_expanded_material_rows())?;
+    compiled.scene_bytes = Some(bytes);
+    Ok(compiled)
+}
+
+/// One source input in the coordinate space of an authored site. Slot 0 is the
+/// common site of occurrences with no explicitly assigned location.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProgramPlacementInputV1 {
+    Surface { source_index: usize, site: u32 },
+    SamePixel { left: u32, right: u32 },
+}
+
+pub(crate) struct ProgramPlacementV1 {
+    pub(crate) inputs: Vec<ProgramPlacementInputV1>,
+    pub(crate) source_count: usize,
+    pub(crate) occurrences: std::sync::Arc<[(u32, u32)]>,
+    pub(crate) groups: Vec<Vec<usize>>,
+}
+
+/// Specialize occurrence backdrops for renderer-owned sampling sites.
+/// Each pair is (occurrence id, nonzero site id). All appearances of a paint
+/// retain their shared target. The ordinary owner has already validated the graph.
+fn compile_program_at_sites(
+    bytes: &[u8],
+    shared_emissions: &[(u32, u32, u32)],
+    placements: &[(u32, u32)],
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let mut draft = decode_program_wire(bytes).map_err(runtime_wire_error)?;
+    let mut placement = draft.place(placements, shared_emissions)?;
+    let inputs = &placement.inputs;
+    let mut compiled = compile_draft(draft)?;
+    let mut groups = Vec::<Vec<usize>>::new();
+    compiled.owner.sampling_dependencies(|indices, endpoints| {
+        let sites = endpoints.map(|pair| {
+            pair.map(|id| {
+                placement
+                    .occurrences
+                    .binary_search_by_key(&id, |&(o, _)| o)
+                    .ok()
+                    .map(|i| placement.occurrences[i].1)
+            })
+        });
+        let mut group: Vec<_> = indices
+            .iter()
+            .copied()
+            .filter(|&slot| match (sites, inputs[slot]) {
+                (Some(sites), ProgramPlacementInputV1::Surface { site, .. }) => {
+                    sites.contains(&Some(site))
+                }
+                _ => true,
+            })
+            .collect();
+        group.sort_unstable();
+        group.dedup();
+        if !group.is_empty() {
+            groups.push(group);
+        }
+    });
+    groups.sort_unstable();
+    groups.dedup();
+    // A component, an objective, or a reported constraint sees every combination
+    // of its actual input sites. Unrelated graph components need no cross product.
+    let mut maximal = Vec::<Vec<usize>>::new();
+    groups.sort_by_key(|group| std::cmp::Reverse(group.len()));
+    for group in groups {
+        if !maximal
+            .iter()
+            .any(|other| group.iter().all(|site| other.binary_search(site).is_ok()))
+        {
+            maximal.push(group);
+        }
+    }
+    placement.groups = maximal;
+    compiled.placement = Some(std::sync::Arc::new(placement));
+    Ok(compiled)
+}
+
+fn runtime_wire_error(error: ProgramWireErrorV1) -> ProgramRuntimeErrorV1 {
+    match error {
+        ProgramWireErrorV1::AssignmentResourceExhausted { .. } => {
+            ProgramRuntimeErrorV1::ResourceExhausted
+        }
+        _ => ProgramRuntimeErrorV1::Wire,
+    }
 }
 
 fn compile_draft(
-    decoded: Result<crate::program::DraftV1, ProgramWireErrorV1>,
+    draft: crate::program::DraftV1,
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    let draft = decoded.map_err(|_| ProgramRuntimeErrorV1::Wire)?;
-    let owner = draft.compile().map_err(|error| match error {
+    compiled_owner(draft.compile())
+}
+
+fn compiled_owner(
+    result: Result<crate::program::OwnerV1, crate::program::CompileErrorV1>,
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let owner = result.map_err(|error| match error {
         crate::program::CompileErrorV1::ResourceExhausted => {
             ProgramRuntimeErrorV1::ResourceExhausted
         }
@@ -1737,11 +2157,33 @@ fn compile_draft(
     if owner.required_family_releases().next().is_some() {
         return Err(ProgramRuntimeErrorV1::FamilyArtifactsRequired);
     }
-    Ok(CompiledProgramV1 { owner })
+    Ok(CompiledProgramV1 {
+        owner,
+        material_field: None,
+        scene_bytes: None,
+        placement: None,
+    })
 }
 
 impl CompiledProgramV1 {
-    /// Content identity immutable графа.
+    /// Whether a session can accept these varying ports through
+    /// [`ProgramSessionV1::prepare_byte_material_field`]. Supply the IDs in
+    /// canonical order. An LCMF document already binds its coordinate.
+    #[must_use]
+    pub fn supports_byte_material_field(&self, varying_ports: &[u32]) -> bool {
+        let schema = self.owner.material_ports();
+        self.material_field.is_none()
+            && !varying_ports.is_empty()
+            && varying_ports.windows(2).all(|pair| pair[0] < pair[1])
+            && varying_ports
+                .iter()
+                .all(|port| schema.binary_search_by_key(port, |id| id.value()).is_ok())
+            && self
+                .owner
+                .accepts_material_coordinate(|id| varying_ports.binary_search(&id.value()).is_ok())
+    }
+
+    /// Content identity полной декларации, включая направления связанной координаты.
     #[must_use]
     pub fn content_identity(&self) -> [u8; 32] {
         *self.owner.content_identity().as_bytes()
@@ -1762,14 +2204,155 @@ impl CompiledProgramV1 {
                 _ => ProgramRuntimeErrorV1::Instantiate,
             })?;
         Ok(ProgramSessionV1 {
+            material_field: self.material_field,
+            scene_head: Default::default(),
+            scenes: self.scene_bytes.map(|bytes| {
+                Box::new(scene_session::ScenePrograms {
+                    anchor_offsets: Default::default(),
+                    bytes,
+                    stream_id,
+                    sessions: Default::default(),
+                })
+            }),
+            placement: self.placement,
             owner: self.owner,
             session,
             outputs_scratch: Vec::new(),
+            assessment_scratch: ProgramAssessmentReportScratchV1::default(),
         })
     }
 }
 
+pub use crate::observation::ProgramByteOpacityV1;
+
+/// How an observed port is bound for a finite material transition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ProgramMaterialValueV1 {
+    /// A scalar observed opacity in the closed unit interval.
+    Constant(f64),
+    /// A member of the single shared byte coordinate.
+    Byte(ProgramByteOpacityV1),
+}
+
+struct MaterialScenario<'a> {
+    source: &'a dyn SchemaOrderedScenarioSourceV1,
+    materials: crate::observation::ObservedOpacitiesV1,
+}
+
+impl SchemaOrderedScenarioSourceV1 for MaterialScenario<'_> {
+    fn materials(&self) -> Option<&crate::observation::ObservedOpacitiesV1> {
+        Some(&self.materials)
+    }
+    fn pixel_capture(
+        &self,
+    ) -> Option<&crate::shared::Shared<crate::observation::pixels::PixelCapture>> {
+        self.source.pixel_capture()
+    }
+    fn verified_observation(&self) -> Option<&crate::observation::RevisionBoundObservationV1> {
+        self.source
+            .verified_observation()
+            .filter(|observation| observation.materials() == Some(&self.materials))
+    }
+    fn scenario_count(&self) -> usize {
+        self.source.scenario_count()
+    }
+    fn scenario_id(&self, row: usize) -> crate::observation::ScenarioId {
+        self.source.scenario_id(row)
+    }
+    fn value_count(&self, row: usize) -> usize {
+        self.source.value_count(row)
+    }
+    fn value(&self, row: usize, column: usize) -> crate::Srgb8 {
+        self.source.value(row, column)
+    }
+}
+
 impl ProgramSessionV1 {
+    /// Accept one RGB triplet per authored target from a packed SDK call.
+    pub fn with_anchor_bytes(
+        &self,
+        targets: &[u32],
+        colors: &[u8],
+    ) -> Result<Option<ProgramSessionV1>, ProgramRuntimeErrorV1> {
+        if targets.len().checked_mul(3) != Some(colors.len()) {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        let mut changes = Vec::new();
+        changes
+            .try_reserve_exact(targets.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        changes.extend(
+            targets
+                .iter()
+                .zip(colors.chunks_exact(3))
+                .map(|(&target, rgb)| (target, crate::Srgb8::new([rgb[0], rgb[1], rgb[2]]))),
+        );
+        self.with_anchors(&changes)
+    }
+
+    /// Creates an independent program with the same graph and material coordinate. Anchors
+    /// are addressed by authored target ID, including fixed targets sharing a source.
+    /// Reference appearances and derived requirements belong to the new definition.
+    /// Returns `None` when every proposed anchor already matches the definition.
+    pub fn with_anchors(
+        &self,
+        changes: &[(u32, crate::Srgb8)],
+    ) -> Result<Option<ProgramSessionV1>, ProgramRuntimeErrorV1> {
+        let template = self.scenes.as_ref().ok_or(ProgramRuntimeErrorV1::Update)?;
+        if changes.is_empty() {
+            return Ok(None);
+        }
+
+        let graph_start = self
+            .material_field
+            .as_ref()
+            .map_or(0, |field| field.graph_start);
+        let layout = template
+            .anchor_offsets
+            .get_or_init(|| {
+                crate::program::wire::decode_color_anchor_offsets(&template.bytes[graph_start..])
+                    .map(|layout| layout.targets)
+                    .map_err(runtime_wire_error)
+            })
+            .as_ref()
+            .map_err(|e| *e)?;
+        let mut writes = std::collections::BTreeMap::new();
+        for &(target, rgb) in changes {
+            let &offset = layout.get(&target).ok_or(ProgramRuntimeErrorV1::Update)?;
+            if writes
+                .insert(graph_start + offset, rgb)
+                .is_some_and(|prior| prior != rgb)
+            {
+                return Err(ProgramRuntimeErrorV1::Update);
+            }
+        }
+        if writes
+            .iter()
+            .all(|(&offset, rgb)| template.bytes[offset..offset + 3] == rgb.bytes())
+        {
+            return Ok(None);
+        }
+        let mut bytes = template.bytes.clone();
+        for (offset, rgb) in writes {
+            bytes[offset..offset + 3].copy_from_slice(&rgb.bytes());
+        }
+        let mut compiled = compile_document(&bytes, |draft| {
+            compiled_owner(draft.compile_after_anchor_change(&self.owner, &self.session))
+        })?;
+        compiled.scene_bytes = Some(bytes);
+        let mut next = compiled.instantiate(template.stream_id)?;
+        if let Some(definition) = next.scenes.as_mut() {
+            definition.anchor_offsets = std::sync::Arc::clone(&template.anchor_offsets);
+        }
+        Ok(Some(next))
+    }
+
+    /// The original physical alternatives for renderer-observed bitmap trials.
+    #[must_use]
+    pub fn raster_opacities(&self) -> RasterOpacityDomains {
+        self.owner.raster_opacities()
+    }
+
     /// Атомарно применяет observed update и возвращает owned snapshot.
     ///
     /// Подготовленный переход либо commit'ится целиком, либо при любом отказе
@@ -1797,14 +2380,265 @@ impl ProgramSessionV1 {
         revision: u64,
         source: &dyn SchemaOrderedScenarioSourceV1,
     ) -> Result<ProgramSnapshotV1, ProgramRuntimeErrorV1> {
+        self.prepare_observed_source(revision, source)
+            .map(PreparedProgramUpdateV1::commit)
+    }
+
+    /// Готовит заимствованное наблюдение для атомарного применения shell.
+    /// Поиск и копирование снимка завершаются до возврата. Отказ от предложения
+    /// позволяет повторить ту же ревизию с другими входами.
+    ///
+    /// # Errors
+    /// Возвращает ошибки формы, ревизии, ресурса или внутреннего инварианта;
+    /// ни одна из них не изменяет принятую ревизию Session.
+    pub fn prepare_observed_view(
+        &mut self,
+        revision: u64,
+        observation: ProgramObservationV1<'_>,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_observed_source(revision, &observation)
+    }
+
+    /// Prepares one complete RGB and straight-alpha observation atomically.
+    pub fn prepare_observed_view_with_opacities(
+        &mut self,
+        revision: u64,
+        observation: ProgramObservationV1<'_>,
+        opacities: &[(u32, f64)],
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_observed_view_with_goal(
+            revision,
+            observation,
+            opacities,
+            ProgramResolutionGoalV1::Quality,
+        )
+    }
+
+    /// Prepares a complete point observation for the caller's presentation priority.
+    /// Use a newer revision for further optimization on the same physical inputs.
+    pub fn prepare_observed_view_with_goal(
+        &mut self,
+        revision: u64,
+        observation: ProgramObservationV1<'_>,
+        opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_point_source(revision, &observation, opacities, goal)
+    }
+
+    /// Prepares one physical coordinate with exactly the 256 normalized byte states.
+    pub fn prepare_byte_material_field(
+        &mut self,
+        revision: u64,
+        observation: ProgramObservationV1<'_>,
+        opacities: &[(u32, ProgramMaterialValueV1)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        use crate::composition::AdmittedOpacityV1;
+        use crate::observation::ObservedOpacitiesV1;
+        if self.material_field.is_some() {
+            return Err(ProgramRuntimeErrorV1::UnsupportedMaterialField);
+        }
+        let ports = self.owner.material_ports();
+        if observation.scenario_count() != 1 || ports.len() != opacities.len() {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        let mut initial = Vec::new();
+        let mut varying = Vec::new();
+        initial
+            .try_reserve_exact(ports.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        varying
+            .try_reserve_exact(ports.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        for (&port, &(id, value)) in ports.iter().zip(opacities) {
+            if port.value() != id {
+                return Err(ProgramRuntimeErrorV1::Update);
+            }
+            initial.push(match value {
+                ProgramMaterialValueV1::Constant(a) => {
+                    AdmittedOpacityV1::new(a).map_err(|_| ProgramRuntimeErrorV1::Update)?
+                }
+                ProgramMaterialValueV1::Byte(direction) => {
+                    varying.push((port, direction));
+                    direction.value(0)
+                }
+            });
+        }
+        if varying.is_empty() {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        if !self.owner.accepts_material_coordinate(|port| {
+            varying.binary_search_by_key(&port, |entry| entry.0).is_ok()
+        }) {
+            return Err(ProgramRuntimeErrorV1::UnsupportedMaterialField);
+        }
+        let material = MaterialScenario {
+            source: &observation,
+            materials: ObservedOpacitiesV1::Coordinate {
+                separate_surfaces: false,
+                initial: initial.into(),
+                ports: varying.into(),
+            },
+        };
+        self.prepare_admitted_source(revision, &material, goal)
+    }
+
+    fn admit_materials(
+        &self,
+        opacities: &[(u32, f64)],
+    ) -> Result<Option<crate::observation::ObservedOpacitiesV1>, ProgramRuntimeErrorV1> {
+        if self.material_field.is_some() {
+            return Err(ProgramRuntimeErrorV1::UnsupportedMaterialField);
+        }
+        let ports = self.owner.material_ports();
+        if ports.len() != opacities.len() {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        if ports.is_empty() {
+            return Ok(None);
+        }
+        let mut admitted = Vec::new();
+        admitted
+            .try_reserve_exact(ports.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        for (&port, &(id, alpha)) in ports.iter().zip(opacities) {
+            if port.value() != id {
+                return Err(ProgramRuntimeErrorV1::Update);
+            }
+            admitted.push(
+                crate::composition::AdmittedOpacityV1::new(alpha)
+                    .map_err(|_| ProgramRuntimeErrorV1::Update)?,
+            );
+        }
+        Ok(Some(admitted.into()))
+    }
+
+    fn prepare_observed_source(
+        &mut self,
+        revision: u64,
+        source: &dyn SchemaOrderedScenarioSourceV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_point_source(revision, source, &[], ProgramResolutionGoalV1::Quality)
+    }
+
+    fn prepare_point_source(
+        &mut self,
+        revision: u64,
+        source: &dyn SchemaOrderedScenarioSourceV1,
+        opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        if let Some(field) = &self.material_field {
+            if source.scenario_count() != 1 {
+                return Err(ProgramRuntimeErrorV1::Update);
+            }
+            let materials = field.observe(self.owner.material_ports(), opacities, false)?;
+            self.prepare_admitted_source(revision, &MaterialScenario { source, materials }, goal)
+        } else {
+            self.prepare_material_source_for(revision, source, opacities, goal)
+        }
+    }
+
+    fn prepare_material_source(
+        &mut self,
+        revision: u64,
+        source: &dyn SchemaOrderedScenarioSourceV1,
+        opacities: &[(u32, f64)],
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_material_source_for(
+            revision,
+            source,
+            opacities,
+            ProgramResolutionGoalV1::Quality,
+        )
+    }
+
+    fn prepare_material_source_for(
+        &mut self,
+        revision: u64,
+        source: &dyn SchemaOrderedScenarioSourceV1,
+        opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        let material;
+        let source = if let Some(materials) = self.admit_materials(opacities)? {
+            material = MaterialScenario { source, materials };
+            &material as &dyn SchemaOrderedScenarioSourceV1
+        } else {
+            source
+        };
+        self.prepare_admitted_source(revision, source, goal)
+    }
+
+    fn prepare_admitted_source(
+        &mut self,
+        revision: u64,
+        source: &dyn SchemaOrderedScenarioSourceV1,
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.scene_head.check(revision, None)?;
+        let computed = self.owner.snapshot_version() == 2;
+        if computed && source.verified_observation().is_none() {
+            Self::reserve_computed_snapshot(
+                &self.owner,
+                &mut self.outputs_scratch,
+                &mut self.assessment_scratch,
+                if source
+                    .materials()
+                    .and_then(crate::observation::ObservedOpacitiesV1::byte_ports)
+                    .is_some()
+                {
+                    256
+                } else {
+                    source.scenario_count()
+                },
+            )?;
+        }
         reserve_snapshot_outputs(&mut self.outputs_scratch, self.owner.output_slots().count())
             .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
         let transition = self
             .owner
-            .prepare_schema_ordered_update(&mut self.session, revision, source)
+            .prepare_schema_ordered_update(&mut self.session, revision, source, goal)
             .map_err(map_runtime_update_error)?;
-        let evidence = transition.commit();
-        snapshot_from_evidence_into(evidence, &mut self.outputs_scratch)
+        let evidence = transition.snapshot_evidence();
+        let snapshot = if computed {
+            snapshot_from_computed_evidence_into(
+                evidence,
+                &mut self.outputs_scratch,
+                &mut self.assessment_scratch,
+            )
+        } else {
+            snapshot_from_evidence_into(evidence, &mut self.outputs_scratch)
+                .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)
+        }?;
+        Ok(PreparedProgramUpdateV1 {
+            scene_head: Some((&mut self.scene_head, None, None)),
+            transition,
+            snapshot,
+        })
+    }
+
+    fn reserve_computed_snapshot(
+        owner: &crate::program::OwnerV1,
+        outputs: &mut Vec<ProgramPaintOutputV1>,
+        assessment: &mut ProgramAssessmentReportScratchV1,
+        count: usize,
+    ) -> Result<(), ProgramRuntimeErrorV1> {
+        let cells = owner
+            .evidence_cell_bounds(count)
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?
+            .verified_cells();
+        assessment
+            .reserve(
+                cells,
+                count,
+                owner
+                    .tonal_hierarchy_pair_bound(count)
+                    .ok_or(ProgramRuntimeErrorV1::ResourceExhausted)?,
+            )
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        reserve_snapshot_outputs(outputs, owner.output_slots().count())
             .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)
     }
 
@@ -1814,6 +2648,38 @@ impl ProgramSessionV1 {
         revision: u64,
         reason_id: u32,
     ) -> Result<ProgramSnapshotV1, ProgramRuntimeErrorV1> {
+        self.prepare_unknown(revision, reason_id)
+            .map(PreparedProgramUpdateV1::commit)
+    }
+
+    /// Готовит потерю наблюдения для той же атомарной установки, что и новый RGB.
+    pub fn prepare_unknown(
+        &mut self,
+        revision: u64,
+        reason_id: u32,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        let active = self.scene_head.active();
+        self.scene_head.check(revision, active)?;
+        if let Some(slot) = active {
+            let scenes = self
+                .scenes
+                .as_mut()
+                .ok_or(ProgramRuntimeErrorV1::InternalInvariant)?;
+            let (_, session) = scenes.sessions[slot]
+                .as_mut()
+                .ok_or(ProgramRuntimeErrorV1::InternalInvariant)?;
+            let mut update = session.prepare_unknown_base(revision, reason_id)?;
+            update.scene_head = Some((&mut self.scene_head, active, None));
+            return Ok(update);
+        }
+        self.prepare_unknown_base(revision, reason_id)
+    }
+
+    fn prepare_unknown_base(
+        &mut self,
+        revision: u64,
+        reason_id: u32,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         reserve_snapshot_outputs(&mut self.outputs_scratch, self.owner.output_slots().count())
             .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
         let transition = self
@@ -1826,8 +2692,22 @@ impl ProgramSessionV1 {
                 },
             )
             .map_err(map_runtime_update_error)?;
-        snapshot_from_evidence_into(transition.commit(), &mut self.outputs_scratch)
-            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)
+        let evidence = transition.snapshot_evidence();
+        let snapshot = if self.owner.snapshot_version() == 2 {
+            snapshot_from_computed_evidence_into(
+                evidence,
+                &mut self.outputs_scratch,
+                &mut self.assessment_scratch,
+            )
+        } else {
+            snapshot_from_evidence_into(evidence, &mut self.outputs_scratch)
+                .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)
+        }?;
+        Ok(PreparedProgramUpdateV1 {
+            scene_head: Some((&mut self.scene_head, None, None)),
+            transition,
+            snapshot,
+        })
     }
 }
 
@@ -1864,24 +2744,20 @@ impl SchemaOrderedScenarioSourceV1 for ProgramScenarioSourceV1<'_> {
 }
 
 fn snapshot_from_evidence_into(
-    evidence: crate::program::EvidenceViewV1<'_>,
+    evidence: crate::program::SnapshotEvidenceV1<'_>,
     outputs_scratch: &mut Vec<ProgramPaintOutputV1>,
 ) -> Result<ProgramSnapshotV1, ()> {
-    use crate::program::{CertificateV1, StateKindV1};
+    use crate::program::StateKindV1;
     let state = match evidence.kind() {
         StateKindV1::Waiting => ProgramSnapshotStateV1::Waiting,
         StateKindV1::Ready => ProgramSnapshotStateV1::Ready,
         StateKindV1::Stale => ProgramSnapshotStateV1::Stale,
         StateKindV1::Failed => ProgramSnapshotStateV1::Failed,
+        StateKindV1::Unsatisfied => ProgramSnapshotStateV1::Unsatisfied,
+        StateKindV1::Incomplete => ProgramSnapshotStateV1::Incomplete,
     };
     outputs_scratch.clear();
-    if let Some(verified) = evidence
-        .certificates()
-        .find_map(|certificate| match certificate {
-            CertificateV1::Verified(verified) => Some(verified),
-            CertificateV1::Conflict(_) => None,
-        })
-    {
+    if let Some(verified) = evidence.legacy_verified() {
         let mut outputs = verified.outputs().map(|output| ProgramPaintOutputV1 {
             slot: output.output_slot().value(),
             source: output.source(),
@@ -1890,7 +2766,19 @@ fn snapshot_from_evidence_into(
         if outputs.len() == 1 {
             if let Some(output) = outputs.next() {
                 return Ok(ProgramSnapshotV1 {
+                    located_pixels: None,
+                    observed_pixel_region: evidence
+                        .observation()
+                        .and_then(|observed| observed.pixel_capture())
+                        .map(|capture| capture.region()),
+                    material_cases: None,
+                    field_assessment: Vec::new(),
+                    diagnostics: None,
                     state,
+                    snapshot_version: 1,
+                    revision: evidence.revision(),
+                    assessment_report: None,
+                    optimality: None,
                     outputs: ProgramSnapshotOutputsV1::One(output),
                 });
             }
@@ -1901,8 +2789,92 @@ fn snapshot_from_evidence_into(
         outputs_scratch.extend(outputs);
     }
     Ok(ProgramSnapshotV1 {
+        located_pixels: None,
+        observed_pixel_region: evidence
+            .observation()
+            .and_then(|observed| observed.pixel_capture())
+            .map(|capture| capture.region()),
+        material_cases: None,
+        field_assessment: Vec::new(),
+        diagnostics: None,
         state,
+        snapshot_version: 1,
+        revision: evidence.revision(),
+        assessment_report: None,
+        optimality: None,
         outputs: ProgramSnapshotOutputsV1::Many(std::mem::take(outputs_scratch)),
+    })
+}
+
+fn snapshot_from_computed_evidence_into(
+    evidence: crate::program::SnapshotEvidenceV1<'_>,
+    outputs_scratch: &mut Vec<ProgramPaintOutputV1>,
+    assessment_scratch: &mut ProgramAssessmentReportScratchV1,
+) -> Result<ProgramSnapshotV1, ProgramRuntimeErrorV1> {
+    use crate::program::StateKindV1;
+    let state = match evidence.kind() {
+        StateKindV1::Waiting => ProgramSnapshotStateV1::Waiting,
+        StateKindV1::Ready => ProgramSnapshotStateV1::Ready,
+        StateKindV1::Stale => ProgramSnapshotStateV1::Stale,
+        StateKindV1::Unsatisfied => ProgramSnapshotStateV1::Unsatisfied,
+        StateKindV1::Incomplete => ProgramSnapshotStateV1::Incomplete,
+        StateKindV1::Failed => return Err(ProgramRuntimeErrorV1::InternalInvariant),
+    };
+    outputs_scratch.clear();
+    assessment_scratch.clear();
+    let mut outputs = ProgramSnapshotOutputsV1::Many(Vec::new());
+    let mut assessment_report = None;
+    let mut optimality = None;
+    if let Some(verified) = evidence.current_verified() {
+        let mut values = verified.outputs().map(|output| ProgramPaintOutputV1 {
+            slot: output.output_slot().value(),
+            source: output.source(),
+            opacity: output.opacity(),
+        });
+        outputs = if values.len() == 1 {
+            ProgramSnapshotOutputsV1::One(
+                values
+                    .next()
+                    .ok_or(ProgramRuntimeErrorV1::InternalInvariant)?,
+            )
+        } else {
+            if values.len() > outputs_scratch.capacity() {
+                return Err(ProgramRuntimeErrorV1::InternalInvariant);
+            }
+            outputs_scratch.extend(values);
+            ProgramSnapshotOutputsV1::Many(std::mem::take(outputs_scratch))
+        };
+        optimality = verified.optimality().map(|value| match value {
+            crate::program_session::computed_assignment::ComputedOptimalityV1::Exact => {
+                ProgramOptimalityV1::Exact
+            }
+            crate::program_session::computed_assignment::ComputedOptimalityV1::Unfinished => {
+                ProgramOptimalityV1::Unfinished
+            }
+        });
+        assessment_report = Some(assessment_scratch.copy_verified(verified));
+    }
+    Ok(ProgramSnapshotV1 {
+        located_pixels: None,
+        observed_pixel_region: evidence
+            .observation()
+            .and_then(|observed| observed.pixel_capture())
+            .map(|capture| capture.region()),
+        material_cases: evidence
+            .observation()
+            .and_then(|observation| observation.material_cases()),
+        field_assessment: field::copy_field_assessment(evidence)?,
+        diagnostics: evidence
+            .diagnostics()
+            .map(ProgramDiagnosticsV1::try_copy)
+            .transpose()
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?,
+        snapshot_version: 2,
+        revision: evidence.revision(),
+        state,
+        outputs,
+        assessment_report,
+        optimality,
     })
 }
 
@@ -1927,6 +2899,19 @@ mod runtime_tests {
             .exact_visible_unary(true, 10, 8, expected)
             .output(17, 4);
         builder.finish().unwrap()
+    }
+
+    #[test]
+    fn owned_color_program_keeps_its_wire_buffer_for_scene_compilation()
+    -> Result<(), ProgramRuntimeErrorV1> {
+        let wire = runtime_wire(crate::Srgb8::new([0x60; 3]));
+        let address = wire.as_ptr();
+        let session = compile_color_program_owned(wire)?.instantiate(1)?;
+        assert_eq!(
+            session.scenes.as_ref().map(|scene| scene.bytes.as_ptr()),
+            Some(address)
+        );
+        Ok(())
     }
 
     #[test]
@@ -2125,6 +3110,8 @@ impl ProgramSnapshotStateV1 {
             Self::Ready => "ready",
             Self::Stale => "stale",
             Self::Failed => "failed",
+            Self::Unsatisfied => "unsatisfied",
+            Self::Incomplete => "incomplete",
         }
     }
 }

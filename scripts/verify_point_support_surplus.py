@@ -23,11 +23,21 @@ if not __debug__:
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POINT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/point_support.rs"
 OBSERVATION_SOURCE = REPO_ROOT / "crates/labcolors-core/src/observation.rs"
+PIXEL_CAPTURE_SOURCE = REPO_ROOT / "crates/labcolors-core/src/observation/pixels.rs"
+PIXEL_INDEX_SOURCE = PIXEL_CAPTURE_SOURCE.with_suffix("") / "index.rs"
+PIXEL_STORAGE_SOURCE = PIXEL_CAPTURE_SOURCE.with_suffix("") / "storage.rs"
+FIELD_CONTEXT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context.rs"
+FIELD_JOINT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context/joint.rs"
+FIELD_DISTINCT_GRID_SOURCE = REPO_ROOT / "crates/labcolors-core/src/field_context/joint/distinct.rs"
+GRADIENT_POSITION_SOURCE = REPO_ROOT / "crates/labcolors-core/src/gradient_domain/position.rs"
+GRADIENT_DOMAIN_SOURCE = REPO_ROOT / "crates/labcolors-core/src/gradient_domain.rs"
 LCS_OCCURRENCE_SOURCE = REPO_ROOT / "crates/labcolors-core/src/lcs_occurrence.rs"
 NUMERICS_SOURCE = REPO_ROOT / "crates/labcolors-core/src/numerics.rs"
 SESSION_SOURCE = REPO_ROOT / "crates/labcolors-core/src/session.rs"
 COMPOSITION_SOURCE = REPO_ROOT / "crates/labcolors-core/src/composition.rs"
 APPEARANCE_SOURCE = REPO_ROOT / "crates/labcolors-core/src/appearance.rs"
+APPEARANCE_CONE_SOURCE = REPO_ROOT / "crates/labcolors-core/src/appearance/execution_cone.rs"
+APPEARANCE_KERNEL_SOURCE = REPO_ROOT / "crates/labcolors-core/src/appearance/numeric_kernel.rs"
 CONSTRAINTS_SOURCE = REPO_ROOT / "crates/labcolors-core/src/constraints/mod.rs"
 EXACT_CONSTRAINT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/constraints/exact.rs"
 WCAG22_CONSTRAINT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/constraints/wcag22.rs"
@@ -47,6 +57,7 @@ PROOF_PATH = (
     / "crates/labcolors-core/contracts/point-support-reference-surplus-q55-bps-proof-v1.json"
 )
 VERIFIER_PATH = Path(__file__).resolve()
+SOURCE_CONTRACT_PATH = REPO_ROOT / "scripts/point-support-source-cone.json"
 
 SCHEMA_VERSION = 2
 SOURCE_BINDING_SCHEMA_VERSION = 2
@@ -58,10 +69,10 @@ SITE_ID = "point-support-retained-reference-surplus-v1"
 SOURCE_BINDING_LAW = "point-support-rust-whole-file-semantic-cone-v2"
 SOURCE_BINDING_DOMAIN = b"labcolors.point-support.rust-whole-file-semantic-cone.v2"
 EXPECTED_Q55_PROOF_SHA256 = (
-    "6ffdf270ea964b01112eafdd3d8e62cb277d8415e5c2e2ae3fdc10cd01705ed5"
+    "33f3702074332f33f3d669a62bb78d30d86f0a0262dced60bc1dbfa697bf9761"
 )
 EXPECTED_Q55_PAYLOAD_SHA256 = (
-    "726d4a6038d8d30a76c7051de881b199c9d762dedb7ac609b1ba84b7252b7977"
+    "b0ad8061716be86d9fd1e12b580c5d4cf7918312319091b4b7bbcf4ed52b4237"
 )
 
 DROP_SCALE = 10_000
@@ -91,11 +102,21 @@ EXPECTED_WOLFRAM_RESULT_SHA256 = (
 SOURCE_CONE_PATHS = (
     POINT_SOURCE,
     OBSERVATION_SOURCE,
+    PIXEL_CAPTURE_SOURCE,
+    PIXEL_INDEX_SOURCE,
+    PIXEL_STORAGE_SOURCE,
+    FIELD_CONTEXT_SOURCE,
+    FIELD_JOINT_SOURCE,
+    FIELD_DISTINCT_GRID_SOURCE,
+    GRADIENT_POSITION_SOURCE,
+    GRADIENT_DOMAIN_SOURCE,
     LCS_OCCURRENCE_SOURCE,
     SESSION_SOURCE,
     NUMERICS_SOURCE,
     COMPOSITION_SOURCE,
     APPEARANCE_SOURCE,
+    APPEARANCE_CONE_SOURCE,
+    APPEARANCE_KERNEL_SOURCE,
     CONSTRAINTS_SOURCE,
     EXACT_CONSTRAINT_SOURCE,
     WCAG22_CONSTRAINT_SOURCE,
@@ -176,10 +197,11 @@ def mutate_source(
     return mutated
 
 
-def verify_source_binding() -> tuple[str, int]:
-    sources = read_source_cone()
-    digest = source_closure_digest(sources)
-    mutations = (
+def source_mutations() -> tuple[tuple[Path, bytes, bytes], ...]:
+    return (
+        (PIXEL_CAPTURE_SOURCE, b".at(self.capture.index.first[row])", b".at(0)"),
+        (PIXEL_INDEX_SOURCE, b"first.extend(replacement);", b"first.extend(None::<u32>);"),
+        (PIXEL_STORAGE_SOURCE, b".copy_from_slice(replacement);", b".fill(0);"),
         (POINT_SOURCE, b"matches!(self.decision, PointSupportStabilityDecisionV1::NotRetained)", b"false"),
         (POINT_SOURCE, b"matches!(self, Self::RequiredFailure(_))", b"false"),
         (POINT_SOURCE, b"matches!(self, Self::Failure(_))", b"false"),
@@ -191,7 +213,17 @@ def verify_source_binding() -> tuple[str, int]:
         (POINT_SOURCE, b"    if !observation.shares_schema_backing_with(&plan.surface_schema) {\n", b"    if observation.shares_schema_backing_with(&plan.surface_schema) {\n"),
         (POINT_SOURCE, b"        _permit: SessionObservationBindingPermitV1,\n", b"        _permit: (),\n"),
         (POINT_SOURCE, b"use crate::wcag22::{Wcag22CriterionV1, Wcag22MeasurementV1, measure_wcag22_srgb8};", b"use crate::wcag22::{Wcag22CriterionV1, Wcag22MeasurementV1, measure_wcag22_srgb8 as canonical_measure_wcag22_srgb8};\nfn measure_wcag22_srgb8(foreground: [u8; 3], background: [u8; 3]) -> Wcag22MeasurementV1 { canonical_measure_wcag22_srgb8(background, foreground) }"),
-        (OBSERVATION_SOURCE, b"        self.backing.set().values(case_index)\n", b"        None\n"),
+        (OBSERVATION_SOURCE, b"                set.values(case_index).map(PhysicalValuesV1::from_slice)\n", b"                None\n"),
+        (OBSERVATION_SOURCE, b"            AdmittedContextV1::Field(field) => field.values(case_index),\n", b"            AdmittedContextV1::Field(_) => None,\n"),
+        (OBSERVATION_SOURCE, b"            FieldReplacement::One(replaced, value) if index == replaced => Some(value),\n", b"            FieldReplacement::One(replaced, _) if index == replaced => self.fixed.get(index),\n"),
+        (FIELD_CONTEXT_SOURCE, b"                &field.support[local].value,\n", b"                &field.support[0].value,\n"),
+        (FIELD_CONTEXT_SOURCE, b"                field.input,\n                &field.support[local].value,\n", b"                0,\n                &field.support[local].value,\n"),
+        (OBSERVATION_SOURCE, b"            FieldReplacement::Joint(field, row) => field.value_at(row, index),\n", b"            FieldReplacement::Joint(field, _) => field.value_at(0, index),\n"),
+        (FIELD_JOINT_SOURCE, b"cells.extend(region.cells_on(segments).map(", b"cells.extend(region.cells_on(&segments[..1]).map("),
+        (FIELD_DISTINCT_GRID_SOURCE, b"            if !next.position.compare(first.position).is_eq() {\n", b"            if true {\n"),
+        (GRADIENT_POSITION_SOURCE, b"        left.iter().rev().cmp(right.iter().rev())\n", b"        left.iter().cmp(right.iter())\n"),
+        (GRADIENT_DOMAIN_SOURCE, b"            ((2 * value + denominator) / (2 * denominator)) as u8\n", b"            ((2 * value) / (2 * denominator)) as u8\n"),
+        (GRADIENT_DOMAIN_SOURCE, b"            nominal: segment.at(region.representative()),\n", b"            nominal: segment.at(SegmentCoordinate::ZERO),\n"),
         (OBSERVATION_SOURCE, b"            .extend(bindings.iter().map(|binding| binding.value));\n", b"            .extend(bindings.iter().map(|_| ColorSignal::from_srgb8(Srgb8::new([0, 0, 0]))));\n"),
         (OBSERVATION_SOURCE, b"        Shared::ptr_eq(&self.0, &other.0)\n", b"        self == other\n"),
         (OBSERVATION_SOURCE, b"        Self(Shared::clone(&self.0))\n", b"        Self(Shared::from(self.as_slice()))\n"),
@@ -202,18 +234,19 @@ def verify_source_binding() -> tuple[str, int]:
         (LCS_OCCURRENCE_SOURCE, b"    pub(crate) const fn srgb8(self) -> Srgb8 {\n        self.srgb8\n    }", b"    pub(crate) const fn srgb8(self) -> Srgb8 {\n        Srgb8::new([0, 0, 0])\n    }"),
         (SESSION_SOURCE, b"            Self::Observed(observation) => ObservationHeadViewV1::Observed(observation),\n", b"            Self::Observed(_) => ObservationHeadViewV1::Empty,\n"),
         (SESSION_SOURCE, b"            let (raw_head, observation) = prepared.into_parts();\n            let raw_observation = observation.clone();\n", b"            let (raw_head, observation) = prepared.into_parts();\n            *raw_head = SessionObservationHeadV1::Observed(observation.clone());\n            let raw_observation = observation.clone();\n"),
-        (SESSION_SOURCE, b"                let retired_raw_head = mem::replace(\n                    raw_head,\n                    SessionObservationHeadV1::Observed(raw_observation),\n                );\n", b"                let retired_raw_head = mem::replace(\n                    raw_head,\n                    SessionObservationHeadV1::Empty,\n                );\n"),
+        (SESSION_SOURCE, b"            let retired_raw_head = mem::replace(\n                raw_head,\n                SessionObservationHeadV1::Observed(raw_observation),\n            );\n", b"            let retired_raw_head = mem::replace(\n                raw_head,\n                SessionObservationHeadV1::Empty,\n            );\n"),
         (SESSION_SOURCE, b"                Some(previous) => SessionState::Stale { previous },", b"                Some(_) => SessionState::Waiting,"),
         (SESSION_SOURCE, b"            let permit = SessionObservationBindingPermitV1::mint(&observation);", b"            let permit = SessionObservationBindingPermitV1::for_test();"),
-        (SESSION_SOURCE, b"                    SessionDecision::Verified(current) => {\n                        (SessionState::Ready { current }, last_verified)\n                    }\n", b"                    SessionDecision::Verified(current) => {\n                        (SessionState::Stale { previous: current }, last_verified)\n                    }\n"),
-        (SESSION_SOURCE, b"                    SessionDecision::Violation(cause) => (\n                        SessionState::Failed {\n                            cause,\n                            previous: last_verified,\n                        },\n                        None,\n                    ),\n", b"                    SessionDecision::Violation(_) => (\n                        SessionState::Waiting,\n                        last_verified,\n                    ),\n"),
+        (SESSION_SOURCE, b"                SessionDecision::Verified(current) => {\n                    (SessionState::Ready { current }, last_verified)\n                }\n", b"                SessionDecision::Verified(current) => {\n                    (SessionState::Stale { previous: current }, last_verified)\n                }\n"),
+        (SESSION_SOURCE, b"                SessionDecision::Violation(cause) => (\n                    SessionState::Failed {\n                        cause,\n                        previous: last_verified,\n                    },\n                    None,\n                ),\n", b"                SessionDecision::Violation(_) => (\n                    SessionState::Waiting,\n                    last_verified,\n                ),\n"),
         (SESSION_SOURCE, b"                return Err(SessionUpdateError::EvidenceBindingInvariant);\n", b"                unreachable!();\n"),
         (NUMERICS_SOURCE, b"proof_ids: [NumericalProofIdV2::PointSupportReferenceSurplusIntegerV1],\n        bound_status: Available", b"proof_ids: [NumericalProofIdV2::PointSupportReferenceSurplusIntegerV1],\n        bound_status: Unavailable"),
-        (COMPOSITION_SOURCE, b"f64::from(backdrop) + alpha * (f64::from(tint) - f64::from(backdrop))", b"f64::from(tint)"),
+        (COMPOSITION_SOURCE, b"    backdrop + alpha * (tint - backdrop)\n", b"    tint\n"),
         (APPEARANCE_SOURCE, b"        Self { source, opacity }\n", b"        Self { source, opacity: crate::composition::AdmittedOpacityV1::OPAQUE }\n"),
+        (APPEARANCE_KERNEL_SOURCE, b"        Srgb8::new(occurrence.visible())\n", b"        Srgb8::new([0, 0, 0])\n"),
         (CONSTRAINTS_SOURCE, b"let measurement = evaluator.evaluate(&target, &invocation)?;\n    let classification = evaluator.classify(&invocation, &measurement);\n    let identity = evaluator.identity();", b"let measurement = evaluator.evaluate(&target, &invocation)?;\n    let classification = unreachable!();\n    let identity = evaluator.identity();"),
         (EXACT_CONSTRAINT_SOURCE, b"if actual == *invocation", b"if actual != *invocation"),
-        (WCAG22_CONSTRAINT_SOURCE, b"Wcag22ApplicableDecisionV1::Pass => HardDecision::Pass(Wcag22PassV1(()))", b"Wcag22ApplicableDecisionV1::Pass => HardDecision::Violation(Wcag22ViolationV1(()))"),
+        (WCAG22_CONSTRAINT_SOURCE, b"HardDecision::Pass(Wcag22PassV1(()))", b"HardDecision::Violation(Wcag22ViolationV1(()))"),
         (WCAG22_SOURCE, b"foreground_luminance: kernel::luminance_bounds(foreground),", b"foreground_luminance: kernel::luminance_bounds(background),"),
         (WCAG22_KERNEL_SOURCE, b"10 * light_lower >= 30 * dark_upper + scale", b"10 * light_lower > 30 * dark_upper + scale"),
         (WCAG22_Q55_DATA_SOURCE, b"pub(crate) const Q55_SCALE: u64 = 36028797018963968;", b"pub(crate) const Q55_SCALE: u64 = 36028797018963967;"),
@@ -222,8 +255,37 @@ def verify_source_binding() -> tuple[str, int]:
         (HASH_SOURCE, b"const FNV1A_32_PRIME: u32 = 16777619;", b"const FNV1A_32_PRIME: u32 = 16777621;"),
         (LIB_SOURCE, b"pub(crate) mod point_support;", b"#[path = \"alternate_point_support.rs\"]\npub(crate) mod point_support;"),
         (WCAG22_PROFILE_SOURCE, b'"normalTextRatio":"4.5"', b'"normalTextRatio":"4.4"'),
-        (Q55_PROOF, b'"proof_payload_sha256":"726d4a6038d8d30a76c7051de881b199c9d762dedb7ac609b1ba84b7252b7977"', b'"proof_payload_sha256":"0000000000000000000000000000000000000000000000000000000000000000"'),
+        (Q55_PROOF, b'"proof_payload_sha256":"b0ad8061716be86d9fd1e12b580c5d4cf7918312319091b4b7bbcf4ed52b4237"', b'"proof_payload_sha256":"0000000000000000000000000000000000000000000000000000000000000000"'),
     )
+
+
+def source_contract_bytes() -> bytes:
+    """Generate the release readers' contract from the verifier's actual controls."""
+    contract = {
+        "schema_version": 1,
+        "source_paths": sorted(path.relative_to(REPO_ROOT).as_posix() for path in SOURCE_CONE_PATHS),
+        "negative_controls": [
+            {
+                "path": path.relative_to(REPO_ROOT).as_posix(),
+                "before": old.decode("utf-8"),
+                "after": new.decode("utf-8"),
+            }
+            for path, old, new in source_mutations()
+        ],
+    }
+    return (json.dumps(contract, sort_keys=True, indent=2) + "\n").encode("utf-8")
+
+
+def verify_source_contract() -> None:
+    assert SOURCE_CONTRACT_PATH.read_bytes() == source_contract_bytes(), (
+        "point-support release source contract drifted; regenerate with --emit-source-contract"
+    )
+
+
+def verify_source_binding() -> tuple[str, int]:
+    sources = read_source_cone()
+    digest = source_closure_digest(sources)
+    mutations = source_mutations()
     for path, old, new in mutations:
         mutated = mutate_source(sources, path, old, new)
         assert source_closure_digest(mutated) != digest, "source mutation escaped complete-file binding"
@@ -745,6 +807,7 @@ def verify_integer_envelope(scale: int, maximum: int) -> dict[str, int | str]:
 
 
 def canonical_proof() -> dict[str, object]:
+    verify_source_contract()
     dependency = verify_q55_dependency()
     scale = int(dependency["q55_scale"])
     maximum = int(dependency["maximum_luminance_upper"])
@@ -790,12 +853,15 @@ def canonical_proof() -> dict[str, object]:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--emit-source-contract"]:
+        sys.stdout.buffer.write(source_contract_bytes())
+        return 0
     if sys.argv[1:] == ["--source-closure-digest"]:
         print(source_closure_digest())
         return 0
     emit_only = sys.argv[1:] == ["--emit"]
     if sys.argv[1:] not in ([], ["--emit"]):
-        raise ValueError("usage: verify_point_support_surplus.py [--emit|--source-closure-digest]")
+        raise ValueError("usage: verify_point_support_surplus.py [--emit|--emit-source-contract|--source-closure-digest]")
     # Проверка и явная генерация исполняют один независимый replay.
     # Исторический digest или самосогласованный JSON не удостоверяют ни
     # текущие исходники, ни численное содержимое записанного доказательства.
@@ -807,7 +873,9 @@ def main() -> int:
             "source and independent numerical replay; regenerate explicitly "
             "with --emit only after numerical review"
         )
-    sys.stdout.write(canonical)
+    # The receipt is canonical UTF-8/LF bytes on every host. Text stdout on
+    # Windows would translate LF to CRLF, producing an unreplayable receipt.
+    sys.stdout.buffer.write(canonical.encode("utf-8"))
     print("point-support retained-surplus independent verification: PASS", file=sys.stderr)
     return 0
 

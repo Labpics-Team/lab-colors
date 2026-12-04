@@ -17,7 +17,7 @@
   "proof_capsule": {
     "bytes": 11919,
     "manifest": "PROOF-MANIFEST.json",
-    "sha256": "2c4eb64a7cd5a0ba50760297e74371d093eca2c1143684153a89892a81273778"
+    "sha256": "fee0476a33c8d0f6c222a462d9a599159b15e522ca9e0556218683de922149ca"
   },
   "release_id": "exact-nominal-srgb8-point-clean-set-v2",
   "runtime_contract": {

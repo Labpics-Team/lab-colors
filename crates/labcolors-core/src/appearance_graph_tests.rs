@@ -125,6 +125,70 @@ fn terminal_chain() -> AppearanceGraphSpec {
 }
 
 #[test]
+fn certified_opacity_endpoints_preserve_visible_and_backdrop_independently()
+-> Result<(), BindingError> {
+    use crate::appearance::{AppearanceConeCompilerV1, PointPaintValueV1};
+    use crate::certified_numeric::{CertifiedRgbV1, NumericUncertaintyV1};
+    use crate::composition::AdmittedOpacityV1;
+
+    let graph = terminal_chain()
+        .compile()
+        .expect("acyclic occurrence chain");
+    let bindings = graph.admit_bindings(&AppearanceBindings::new(
+        vec![(SOURCE, opaque([42; 3]))],
+        vec![(CONTEXT, Srgb8::new([82; 3]))],
+        vec![],
+    ))?;
+    let first = graph
+        .bind_occurrence(FILL_OCCURRENCE)
+        .expect("first occurrence");
+    let next = graph
+        .bind_occurrence(OTHER_OCCURRENCE)
+        .expect("nested occurrence");
+    let mut compiler = AppearanceConeCompilerV1::new(&graph)?;
+    compiler.occurrence(OTHER_OCCURRENCE)?;
+    let cone = compiler.finish()?;
+    let mut workspace = graph.new_certified_workspace()?;
+    let known = CertifiedRgbV1::from_encoded([15.5, 42.0, 251.25]).expect("physical fixture RGB");
+    let error = Err(NumericUncertaintyV1::Underflow);
+    let agrees =
+        |actual: Result<CertifiedRgbV1, NumericUncertaintyV1>, expected| match (actual, expected) {
+            (Ok(a), Ok(b)) => a.proves_equal(b),
+            (Err(a), Err(b)) => a == b,
+            _ => false,
+        };
+    for scope in [None, Some(&cone)] {
+        for (alpha, source, backdrop, visible) in [
+            (0.0, error, Ok(known), Ok(known)),
+            (0.0, Ok(known), error, error),
+            (1.0, Ok(known), error, Ok(known)),
+            (1.0, error, Ok(known), error),
+            (0.5, Ok(known), error, error),
+            (0.5, error, Ok(known), error),
+        ] {
+            let alpha = AdmittedOpacityV1::new(alpha).expect("physical fixture opacity");
+            let mut paints = graph.prepare_certified_surface_cases(
+                scope,
+                &bindings,
+                |_| PointPaintValueV1::from_admitted(source, alpha),
+                &mut workspace,
+            )?;
+            let view = paints.evaluate_surface_inputs_canonical(|_| backdrop);
+            let parent = view
+                .occurrence_at(first)
+                .expect("first occurrence was evaluated");
+            let child = view
+                .occurrence_at(next)
+                .expect("nested occurrence was evaluated");
+            assert!(agrees(parent.backdrop, backdrop));
+            assert!(agrees(parent.visible, visible));
+            assert!(agrees(child.backdrop, visible));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn presentation_root_authority_is_minted_only_for_a_terminal_occurrence() {
     let graph = terminal_chain().compile().unwrap();
     assert!(matches!(
@@ -2133,6 +2197,235 @@ fn prepared_paints_render_current_surfaces_without_repeating_paint_work() -> Res
         Some([136, 232, 160])
     );
     assert_eq!(crate::appearance::paint_node_evaluation_count(), 6);
+    Ok(())
+}
+
+#[test]
+fn scoped_physical_views_reject_foreign_cones_and_hide_untouched_slots() -> Result<(), String> {
+    use crate::appearance::AppearanceConeCompilerV1;
+    let graph = terminal_chain()
+        .compile()
+        .map_err(|error| format!("compile: {error:?}"))?;
+    let admitted = graph
+        .admit_bindings(&AppearanceBindings::new(
+            vec![(SOURCE, opaque([200, 80, 40]))],
+            vec![(CONTEXT, Srgb8::new([255; 3]))],
+            vec![],
+        ))
+        .map_err(|error| format!("bindings: {error:?}"))?;
+    let mut workspace = graph
+        .new_workspace()
+        .map_err(|error| format!("workspace: {error:?}"))?;
+    let full = graph
+        .evaluate_admitted_into(&admitted, &mut workspace)
+        .map_err(|error| format!("full: {error:?}"))?;
+    let expected = *full.occurrence(FILL_OCCURRENCE).ok_or("full occurrence")?;
+    assert!(full.occurrence(OTHER_OCCURRENCE).is_some());
+    assert!(full.surface_rgb(DERIVED_SURFACE).is_some());
+    let mut compiler = AppearanceConeCompilerV1::new(&graph)
+        .map_err(|error| format!("cone compiler: {error:?}"))?;
+    compiler
+        .occurrence(FILL_OCCURRENCE)
+        .map_err(|error| format!("root: {error:?}"))?;
+    let cone = compiler
+        .finish()
+        .map_err(|error| format!("cone: {error:?}"))?;
+    let mut pass = graph
+        .prepare_scoped_surface_cases(&cone, &admitted, &mut workspace)
+        .map_err(|error| format!("prepare: {error:?}"))?;
+    let local = pass.evaluate_surface_inputs_canonical(|_| Srgb8::new([255; 3]));
+    assert_eq!(local.occurrence(FILL_OCCURRENCE), Some(&expected));
+    assert!(local.occurrence(OTHER_OCCURRENCE).is_none());
+    assert!(
+        local
+            .occurrence_at(
+                graph
+                    .bind_occurrence(OTHER_OCCURRENCE)
+                    .ok_or("other slot")?
+            )
+            .is_none()
+    );
+    assert!(local.surface_rgb(DERIVED_SURFACE).is_none());
+    assert_eq!(local.occurrences().count(), 1);
+
+    let next_source = [20, 60, 105];
+    let next_backdrop = [30, 35, 50];
+    let new_bindings = graph
+        .admit_bindings(&AppearanceBindings::new(
+            vec![(SOURCE, opaque(next_source))],
+            vec![(CONTEXT, Srgb8::new(next_backdrop))],
+            vec![],
+        ))
+        .map_err(|error| format!("updated bindings: {error:?}"))?;
+    let mut pass = graph
+        .prepare_scoped_surface_cases(&cone, &new_bindings, &mut workspace)
+        .map_err(|error| format!("repeat scope: {error:?}"))?;
+    let view = pass.evaluate_surface_inputs_canonical(|_| Srgb8::new(next_backdrop));
+    let current = view
+        .occurrence(FILL_OCCURRENCE)
+        .ok_or("updated occurrence")?;
+    assert_eq!(current.visible(), next_source);
+    assert_eq!(current.certificate().backdrop_rgb(), next_backdrop);
+    assert!(view.occurrence(OTHER_OCCURRENCE).is_none());
+
+    let other = terminal_chain()
+        .compile()
+        .map_err(|error| format!("foreign compile: {error:?}"))?;
+    let mut compiler = AppearanceConeCompilerV1::new(&other)
+        .map_err(|error| format!("foreign compiler: {error:?}"))?;
+    compiler
+        .occurrence(FILL_OCCURRENCE)
+        .map_err(|error| format!("foreign root: {error:?}"))?;
+    let foreign = compiler
+        .finish()
+        .map_err(|error| format!("foreign cone: {error:?}"))?;
+    assert!(matches!(
+        graph.prepare_scoped_surface_cases(&foreign, &admitted, &mut workspace),
+        Err(BindingError::IncompatibleEvaluationCone)
+    ));
+
+    let different = AppearanceGraphSpec::new(
+        vec![OTHER_SOURCE],
+        vec![CONTEXT],
+        vec![],
+        vec![PaintSpec::Input {
+            id: SOLID_PAINT,
+            input: OTHER_SOURCE,
+        }],
+        vec![SurfaceSpec::Input {
+            id: CONTEXT_SURFACE,
+            port: CONTEXT,
+        }],
+        vec![OccurrenceSpec {
+            id: FILL_OCCURRENCE,
+            subject: SOLID_PAINT,
+            against: CONTEXT_SURFACE,
+            profile: CompositionProfileV1::EncodedSrgb8SourceOverV1,
+        }],
+    )
+    .compile()
+    .map_err(|error| format!("different schema: {error:?}"))?;
+    let wrong_bindings = different
+        .admit_bindings(&AppearanceBindings::new(
+            vec![(OTHER_SOURCE, opaque([200, 80, 40]))],
+            vec![(CONTEXT, Srgb8::new([255; 3]))],
+            vec![],
+        ))
+        .map_err(|error| format!("foreign bindings: {error:?}"))?;
+    assert!(matches!(
+        graph.prepare_scoped_surface_cases(&cone, &wrong_bindings, &mut workspace),
+        Err(BindingError::IncompatibleAdmittedBindings)
+    ));
+    Ok(())
+}
+
+#[test]
+fn nested_scopes_retain_roots_and_reuse_one_allocation_free_workspace() -> Result<(), String> {
+    use crate::appearance::AppearanceConeCompilerV1;
+    const COUNT: u32 = 1000;
+    let surfaces = (0..COUNT)
+        .map(|index| {
+            if index == 0 {
+                SurfaceSpec::Input {
+                    id: SurfaceId::new(10_000),
+                    port: CONTEXT,
+                }
+            } else {
+                SurfaceSpec::FromOccurrence {
+                    id: SurfaceId::new(10_000 + index),
+                    occurrence: OccurrenceId::new(20_000 + index - 1),
+                }
+            }
+        })
+        .collect();
+    let occurrences = (0..COUNT)
+        .map(|index| OccurrenceSpec {
+            id: OccurrenceId::new(20_000 + index),
+            subject: SOLID_PAINT,
+            against: SurfaceId::new(10_000 + index),
+            profile: CompositionProfileV1::EncodedSrgb8SourceOverV1,
+        })
+        .collect();
+    let graph = AppearanceGraphSpec::new(
+        vec![SOURCE],
+        vec![CONTEXT],
+        vec![],
+        vec![PaintSpec::Input {
+            id: SOLID_PAINT,
+            input: SOURCE,
+        }],
+        surfaces,
+        occurrences,
+    )
+    .compile()
+    .map_err(|error| format!("compile chain: {error:?}"))?;
+    let mut compiler =
+        AppearanceConeCompilerV1::new(&graph).map_err(|error| format!("compiler: {error:?}"))?;
+    let mut cones = Vec::new();
+    for index in 0..COUNT {
+        compiler
+            .occurrence(OccurrenceId::new(20_000 + index))
+            .map_err(|error| format!("root: {error:?}"))?;
+        cones.push(
+            compiler
+                .finish()
+                .map_err(|error| format!("cone: {error:?}"))?,
+        );
+    }
+    assert_eq!(
+        cones
+            .iter()
+            .map(|cone| cone.retained_root_count())
+            .sum::<usize>(),
+        COUNT as usize
+    );
+    let admitted = graph
+        .admit_bindings(&AppearanceBindings::new(
+            vec![(SOURCE, opaque([200; 3]))],
+            vec![(CONTEXT, Srgb8::new([255; 3]))],
+            vec![],
+        ))
+        .map_err(|error| format!("bindings: {error:?}"))?;
+    let mut workspace = graph
+        .new_workspace()
+        .map_err(|error| format!("workspace: {error:?}"))?;
+    let (result, allocations) =
+        crate::test_support::measured_allocations(|| -> Result<(), &'static str> {
+            for index in [0, COUNT - 1, 0] {
+                let mut pass = graph
+                    .prepare_scoped_surface_cases(&cones[index as usize], &admitted, &mut workspace)
+                    .map_err(|_| "prepare scope")?;
+                let view = pass.evaluate_surface_inputs_canonical(|_| Srgb8::new([255; 3]));
+                assert_eq!(view.occurrences().count(), index as usize + 1);
+                assert_eq!(
+                    view.occurrence(OccurrenceId::new(20_000 + index))
+                        .ok_or("current root")?
+                        .visible(),
+                    [200; 3]
+                );
+                if index + 1 < COUNT {
+                    assert!(
+                        view.occurrence(OccurrenceId::new(20_000 + index + 1))
+                            .is_none()
+                    );
+                }
+            }
+            let full = graph
+                .evaluate_admitted_into(&admitted, &mut workspace)
+                .map_err(|_| "full evaluation")?;
+            assert_eq!(full.occurrences().count(), COUNT as usize);
+            let mut pass = graph
+                .prepare_scoped_surface_cases(&cones[0], &admitted, &mut workspace)
+                .map_err(|_| "scope after full")?;
+            let view = pass.evaluate_surface_inputs_canonical(|_| Srgb8::new([255; 3]));
+            assert!(
+                view.occurrence(OccurrenceId::new(20_000 + COUNT - 1))
+                    .is_none()
+            );
+            Ok(())
+        });
+    result?;
+    assert_eq!(allocations, 0);
     Ok(())
 }
 

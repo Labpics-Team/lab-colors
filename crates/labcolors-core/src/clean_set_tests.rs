@@ -1,10 +1,24 @@
 use crate::Srgb8;
 use crate::clean_set::{
     EXACT_NOMINAL_SRGB8_CLEAN_SET_ACCEPTED_COUNT_V2, EXACT_NOMINAL_SRGB8_CLEAN_SET_CODEC_SHA256_V2,
-    EXACT_NOMINAL_SRGB8_CLEAN_SET_RAW_TABLE_SHA256_V2, ExactNominalSrgb8CleanSetDecisionV1,
+    EXACT_NOMINAL_SRGB8_CLEAN_SET_RAW_TABLE_SHA256_V2,
+    EXACT_NOMINAL_SRGB8_CLEAN_SET_RELEASE_SHA256_V2, ExactNominalSrgb8CleanSetDecisionV1,
     ExactNominalSrgb8CleanSetV2, RejectedBlueIntervalV1, exact_nominal_srgb8_clean_set_codec_v1,
 };
 use crate::sha256::Hasher;
+
+#[test]
+fn runtime_release_selector_matches_the_receipt_scientific_source() {
+    let receipt: serde_json::Value = serde_json::from_str(include_str!(
+        "../contracts/clean-set-srgb8-v2/receipt-v2.json"
+    ))
+    .expect("the admitted product receipt is valid JSON");
+    let release = EXACT_NOMINAL_SRGB8_CLEAN_SET_RELEASE_SHA256_V2
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    assert_eq!(receipt["research"]["release_sha256"], release);
+}
 
 #[test]
 fn neutral_axis_precedes_declared_rejected_interval() {
@@ -18,6 +32,38 @@ fn neutral_axis_precedes_declared_rejected_interval() {
         profile.classify(Srgb8::new([0x80, 0x80, 0x81])),
         ExactNominalSrgb8CleanSetDecisionV1::Rejected(_),
     ));
+}
+
+#[test]
+fn box_intersection_matches_pointwise_classification_across_the_cube() {
+    let profile = ExactNominalSrgb8CleanSetV2;
+    // Unequal side lengths put neutral intersections inside boxes as well as
+    // on their boundaries; the last interval on each axis is truncated.
+    for r in (0..=u8::MAX).step_by(13) {
+        for g in (0..=u8::MAX).step_by(11) {
+            for b in (0..=u8::MAX).step_by(17) {
+                let lower = [r, g, b];
+                let upper = [
+                    r.saturating_add(12),
+                    g.saturating_add(10),
+                    b.saturating_add(16),
+                ];
+                let expected = (r..=upper[0]).any(|red| {
+                    (g..=upper[1]).any(|green| {
+                        (b..=upper[2]).any(|blue| {
+                            profile.classify(Srgb8::new([red, green, blue]))
+                                == ExactNominalSrgb8CleanSetDecisionV1::Accepted
+                        })
+                    })
+                });
+                assert_eq!(
+                    profile.intersects_box(lower, upper),
+                    expected,
+                    "{lower:?}..={upper:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -369,7 +369,8 @@ fn c7c_public_surface_has_no_recipe_root() {
     );
 }
 
-const GENERIC_SOURCES: [(&str, &str); 13] = [
+const GENERIC_SOURCES: [(&str, &str); 14] = [
+    ("colored_graph.rs", include_str!("colored_graph.rs")),
     ("appearance.rs", APPEARANCE_SOURCE),
     ("composition.rs", COMPOSITION_SOURCE),
     ("constraints/family.rs", FAMILY_CONSTRAINT_SOURCE),
@@ -386,6 +387,7 @@ const GENERIC_SOURCES: [(&str, &str); 13] = [
 ];
 
 const CLEAN_SET_PROGRAM_SOURCES: &[(&str, &str)] = &[
+    ("colored_graph.rs", include_str!("colored_graph.rs")),
     ("clean_set.rs", CLEAN_SET_SOURCE),
     ("program/attachment.rs", PROGRAM_ATTACHMENT_SOURCE),
     ("program.rs", PROGRAM_SOURCE),
@@ -537,6 +539,7 @@ fn clean_set_program_guard_covers_the_complete_classifier_and_program_path() {
         covered,
         [
             "clean_set.rs",
+            "colored_graph.rs",
             "program.rs",
             "program/attachment.rs",
             "program_identity.rs",
@@ -1009,9 +1012,9 @@ fn finite_target_intent_has_no_dead_source_axis() {
         normalized_source_scope(
             PROGRAM_SESSION_SOURCE,
             "pub enum TargetIntentV1 {",
-            "/// A Paint-addressable target",
+            "impl TargetIntentV1 {",
         ),
-        "pub enum TargetIntentV1 { FixedSource(SourceId), Finite(FinitePaintDomainV1), }",
+        "pub enum TargetIntentV1 { FixedSource(SourceId), Finite(FinitePaintDomainV1), Computed(ComputedTargetV1), }",
         "Target intent must remain a closed sum instead of a source × domain product",
     );
     assert_eq!(
@@ -1302,7 +1305,7 @@ fn staged_session_is_evidence_only_and_retired_operation_authority_cannot_return
     );
     for required in [
         "raw_head: &'session mut SessionObservationHeadV1,",
-        "state: &'session mut SessionState<Plan::Verified, Plan::Violation>,",
+        "state: &'session mut SessionState<Plan::Verified, Plan::Violation, Plan::Incomplete>,",
         "deferred_retirement: &'session mut Option<DeferredSessionRetirement<Plan>>,",
         "guard: PendingSessionTransitionGuard<'session, Plan>,",
     ] {
@@ -1324,7 +1327,7 @@ fn staged_session_is_evidence_only_and_retired_operation_authority_cannot_return
     );
     for required in [
         "plan: &'session mut Plan,",
-        "pending: Option<PendingSessionTransition<Plan::Verified, Plan::Violation>>,",
+        "pending: Option<PendingSessionTransition<Plan::Verified, Plan::Violation, Plan::Incomplete>>,",
         "owner: Option<Plan::OwnerLease>,",
     ] {
         assert_eq!(
@@ -1335,7 +1338,7 @@ fn staged_session_is_evidence_only_and_retired_operation_authority_cannot_return
     }
     assert!(
         abort_guard
-            .find("pending: Option<PendingSessionTransition<Plan::Verified, Plan::Violation>>,")
+            .find("pending: Option<PendingSessionTransition<Plan::Verified, Plan::Violation, Plan::Incomplete>>,")
             .expect("abort guard must own pending evidence")
             < abort_guard
                 .find("owner: Option<Plan::OwnerLease>,")
@@ -1415,7 +1418,8 @@ fn staged_session_is_evidence_only_and_retired_operation_authority_cannot_return
         "retired_raw_head: Option<SessionObservationHeadV1>,",
         "retired_verified: Option<Plan::Verified>,",
         "retired_violation: Option<Plan::Violation>,",
-        "displaced_placeholder: SessionState<Plan::Verified, Plan::Violation>,",
+        "retired_incomplete: Option<Plan::Incomplete>,",
+        "displaced_placeholder: SessionState<Plan::Verified, Plan::Violation, Plan::Incomplete>,",
     ] {
         assert!(
             deferred_retirement
@@ -1529,7 +1533,8 @@ fn shared_observation_ssot_has_one_backing_without_lifecycle_or_adapter_facades(
     for backing_field in [
         "arena_slot: ObservationArenaSlotV1,",
         "schema: CanonicalObservationSchemaV1,",
-        "set: ObservedScenarioSet,",
+        "context: AdmittedContextV1,",
+        "opacities: Option<super::ObservedOpacitiesV1>,",
     ] {
         assert_eq!(
             observation_backing.matches(backing_field).count(),
@@ -1537,6 +1542,20 @@ fn shared_observation_ssot_has_one_backing_without_lifecycle_or_adapter_facades(
             "one backing must own exactly one `{backing_field}`",
         );
     }
+    assert_eq!(
+        normalized_source_scope(
+            OBSERVATION_SOURCE,
+            "enum AdmittedContextV1 {",
+            "/// Canonical immutable schema shared by the compiled recheck",
+        ),
+        concat!(
+            "enum AdmittedContextV1 { ",
+            "Observations(ObservedScenarioSet), ",
+            "Field(DeclaredFieldV1), ",
+            "}",
+        ),
+        "one backing must retain exactly one finite or declared context",
+    );
     let observation_pool = source_scope(
         OBSERVATION_SOURCE,
         "pub(crate) struct ObservationArenaPoolV1 {",
@@ -1630,15 +1649,16 @@ fn shared_observation_ssot_has_one_backing_without_lifecycle_or_adapter_facades(
     assert_eq!(
         normalized_source_scope(
             SESSION_SOURCE,
-            "pub(crate) enum SessionState<Verified, Violation> {",
-            "impl<Verified, Violation> SessionState<Verified, Violation>",
+            "pub(crate) enum SessionState<Verified, Violation, Incomplete = Infallible> {",
+            "impl<Verified, Violation, Incomplete> SessionState<Verified, Violation, Incomplete>",
         ),
         concat!(
-            "pub(crate) enum SessionState<Verified, Violation> { ",
+            "pub(crate) enum SessionState<Verified, Violation, Incomplete = Infallible> { ",
             "Waiting, ",
             "Ready { current: Verified, }, ",
             "Stale { previous: Verified, }, ",
             "Failed { cause: Violation, previous: Option<Verified>, }, ",
+            "Incomplete { cause: Incomplete, previous: Option<Verified>, }, ",
             "}",
         ),
         "lifecycle state must not duplicate the current raw observation",
@@ -1666,7 +1686,7 @@ fn shared_observation_ssot_has_one_backing_without_lifecycle_or_adapter_facades(
     for required in [
         "observation_arenas: ObservationArenaPoolV1,",
         "raw_head: SessionObservationHeadV1,",
-        "state: SessionState<Plan::Verified, Plan::Violation>,",
+        "state: SessionState<Plan::Verified, Plan::Violation, Plan::Incomplete>,",
         "deferred_retirement: Option<DeferredSessionRetirement<Plan>>,",
     ] {
         assert_eq!(
@@ -1785,10 +1805,19 @@ fn shared_observation_ssot_has_one_backing_without_lifecycle_or_adapter_facades(
             "schema-ordered",
             source_scope(
                 SESSION_SOURCE,
-                "pub(crate) fn prepare_schema_ordered",
-                "fn prepare_session_transition",
+                "pub(crate) fn prepare_schema_ordered<",
+                "pub(crate) fn prepare_schema_ordered_field<",
             ),
             "prepare_schema_ordered_observation(",
+        ),
+        (
+            "declared-field",
+            source_scope(
+                SESSION_SOURCE,
+                "pub(crate) fn prepare_schema_ordered_field<",
+                "fn prepare_session_transition",
+            ),
+            "prepare_schema_ordered_field_observation(",
         ),
     ] {
         let owner_preflight = update
@@ -1946,6 +1975,7 @@ fn clean_set_program_path_cannot_smuggle_auto_or_writer_contracts() {
 
     for (path, source) in [
         ("clean_set.rs", CLEAN_SET_SOURCE),
+        ("colored_graph.rs", include_str!("colored_graph.rs")),
         ("program_session.rs", PROGRAM_SESSION_SOURCE),
         ("program_identity.rs", PROGRAM_IDENTITY_SOURCE),
     ] {
@@ -2131,7 +2161,7 @@ fn program_session_keeps_physical_evidence_separate_from_lazy_lcs_capability() {
         "let outputs = compile_outputs(",
     );
     for required in [
-        "compile_constraints::<Evaluation>( &program, &graph, &dependency_index, &mut dependency_scratch, &all_occurrence_contexts, &point_presentations, &program.constraints, )?",
+        "compile_constraints::<Evaluation>( &program, &graph, &dependency_index, &mut dependency_scratch, &all_occurrence_contexts, &point_presentations, reference.as_ref(), )?",
         "compact_constraint_contexts(&all_occurrence_contexts, &mut constraints)?",
     ] {
         assert!(

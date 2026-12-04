@@ -30,7 +30,25 @@ jobs:
     steps:
       - name: prepare minimum Linux userspace
         if: runner.os == 'Linux'
-        run: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git python3 build-essential pkg-config
+        env:
+          SDK_PACKAGES: build-essential pkg-config
+        run: &install-linux-packages |
+          set -eu
+          export DEBIAN_FRONTEND=noninteractive
+          set -- ca-certificates curl git python3 $SDK_PACKAGES
+          if [ "$(dpkg --print-architecture)" = amd64 ]; then
+            sources=/etc/apt/sources.list
+            cp "$sources" "$sources.image"
+            sed -i -E 's@(archive|security)\.ubuntu\.com/ubuntu@azure.archive.ubuntu.com/ubuntu@g' "$sources"
+            # Bound the whole download. A slow mirror can keep every HTTP connection alive.
+            if timeout -k 5s 120s sh -ec 'apt-get update && apt-get -y --download-only install "$@"' sh "$@"; then
+              exec apt-get -y --no-download install "$@"
+            fi
+            echo "Retrying the download from the Ubuntu image archives" >&2
+            mv "$sources.image" "$sources"
+          fi
+          apt-get update
+          exec apt-get -y install "$@"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -122,7 +140,9 @@ jobs:
     steps:
       - name: prepare minimum Linux userspace
         if: runner.os == 'Linux'
-        run: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git python3 libfreetype6 libfontconfig1
+        env:
+          SDK_PACKAGES: libfreetype6 libfontconfig1
+        run: *install-linux-packages
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false

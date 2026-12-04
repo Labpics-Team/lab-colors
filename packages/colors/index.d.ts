@@ -1,7 +1,20 @@
 /// <reference lib="esnext.disposable" />
 
-// Terminal C7c public surface: canonical Program wire is the sole authoring
-// and runtime root. Recipe DTOs and legacy theme helpers are not re-exported.
+export { colors, pixelGrid, ColorAuthoringError } from "./authoring.js";
+export type {
+  AuthoredColor, ColorAuthoringErrorCode, ColorIdentity, ColorRoleOptions, ColorMaterialField, ColorCompileOptions, ColorEncodeOptions, ColorMaterialFieldAssessment,
+  ColorInputSurface, ColorOpacityInput, ColorOpacityDomain, ColorSelectedOpacity, ColorSurface, ColorTonePolicy, ColorUsePolicy, ColorMaterialPolicy, ColorRole,
+  ColorAdaptiveRole, ColorFixedUsePolicy, ColorFixedRole, ColorFixedUse,
+  ColorUse, ResolvedColor, ColorDiagnostic, UnresolvedColorFrame, ColorResolution,
+  ColorContext, ColorResolveOptions, ColorAttachOptions, ColorViewUpdate, ColorViewReplacement, ColorView, ColorProgram, ColorSystem, EncodedColorSystem,
+  ColorSystemOptions, ReferencedColorSystem, ColorCleanlinessAssessment, ColorReferenceSelection, ColorSelectionComponent, ColorRasterResult, ColorRasterReference,
+  ColorAffineSrgb8Field, ResolvedColorAffineSrgb8Field, ColorLinearSrgb8Field, ResolvedColorLinearSrgb8Field, ResolvedColorContext,
+  ColorPixelGrid, ColorPixelArea, ColorPixelSurface, ColorPixelRegion, ObservedPixelColorFrame,
+  ColorGradientEvent, ColorGradientRegion, ColorFieldWitness, ColorFieldAssessment, ColorFieldModelScope, ModeledColorFrame,
+} from "./authoring.js";
+
+// Authoring declarations and low-level wire share one Program runtime.
+// Recipe DTOs and legacy theme helpers are not re-exported.
 
 import type { Wcag22AssessmentV1 } from "./pkg/labcolors.js";
 import type { ProgramAttachment } from "./pkg/labcolors.js";
@@ -35,8 +48,13 @@ export type ProgramCompileErrorCode =
   | "program_wire"
   | "program_compile"
   | "program_family_artifacts_required"
+  | "program_material_field_version"
+  | "program_material_field_bindings"
+  | "program_material_field_port"
+  | "program_unsupported_material_field"
   | "program_instantiate";
-export type ProgramUpdateErrorCode = "program_update" | ProgramInfrastructureErrorCode;
+export type ProgramUpdateErrorCode = "program_update" | "program_busy" | ProgramInfrastructureErrorCode;
+export type ProgramTransactionErrorCode = ProgramUpdateErrorCode | "program_host_protocol";
 export type ProgramAttachmentErrorCode =
   | ProgramCompileErrorCode
   | "program_attachment_binding"
@@ -78,11 +96,18 @@ export type ProgramMaterializationErrorCode =
   | "program_materialization_missing_point_absence_proof"
   | "program_materialization_ambiguous_observation_cases"
   | "program_attachment_busy";
-export type ProgramUpdateOperation = "updateObserved" | "updateUnknown";
+type FieldUpdate = "updateObservedPixels" | "updateObservedPixelsWith" | "updateIndependentGradients" | "updateIndependentGradientsWith" | "updateCoordinateGradients" | "updateCoordinateGradientsWith";
+export type ProgramUpdateOperation = "updateObserved" | "updateUnknown" | "updateObservedWith" | "updateDeclaredField" | "updateDeclaredFieldWith" | "updateGradient" | "updateGradientWith" | FieldUpdate;
 export type ProgramError = Error & (
+  | Readonly<{ code: "program_update" | ProgramCompileErrorCode; operation: "withAnchors" }>
+  | Readonly<{ code: "program_update" | "program_resource_exhausted"; operation: "opacityTrial" }>
   | Readonly<{ code: ProgramCompileErrorCode; operation: "compileProgramWire" }>
   | Readonly<{ code: ProgramUpdateErrorCode; operation: ProgramUpdateOperation }>
-  | Readonly<{ code: "program_resource_exhausted"; operation: "copyOutputTable" }>
+  | Readonly<{ code: "program_field_correlation_required"; operation: FieldUpdate }>
+  | Readonly<{ code: "program_unsupported_material_field"; operation: Exclude<ProgramUpdateOperation, "updateUnknown" | "updateObserved" | "updateObservedWith"> }>
+  | Readonly<{ code: ProgramTransactionErrorCode; operation: Extract<ProgramUpdateOperation, `${string}With`> }>
+  | Readonly<{ code: "program_busy"; operation: "runtimeFree" | "snapshotFree" }>
+  | Readonly<{ code: "program_resource_exhausted"; operation: "copyOutputTable" | "assessmentReport" | "cleanlinessAssessment" | "referenceSelections" | "selectionComponents" | "fieldAssessment" | "diagnostics" }>
   | Readonly<{ code: ProgramAttachmentErrorCode; operation: "attachProgramWire" }>
   | Readonly<{
       code: ProgramAttachmentUpdateErrorCode;

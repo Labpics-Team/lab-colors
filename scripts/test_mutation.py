@@ -2007,6 +2007,8 @@ class MutationTruthTest(unittest.TestCase):
         self.assertEqual(second["commands"]["Build"][0], "test")
 
     def test_expensive_proofs_have_independent_required_jobs(self) -> None:
+        from check_authority_mutations import REQUIRED_SCOPES
+
         source = (Path(__file__).resolve().parents[1] /
                   ".github/workflows/ci-worker.yml").read_text(encoding="utf-8")
         jobs = workflow_job_blocks(source, "ci-worker.yml")
@@ -2018,7 +2020,9 @@ class MutationTruthTest(unittest.TestCase):
             "core-tests-worker": (
                 "    timeout-minutes: 20\n",
                 "      max-parallel: 3\n",
-                "        lane: [default, private-fixture, proof-contracts]\n",
+                "          - { lane: default, property: ",
+                "          - { lane: private-fixture, property: ",
+                "          - { lane: proof-contracts, property: ",
             ),
             "region-proof-worker": (
                 "    timeout-minutes: 15\n",
@@ -2033,7 +2037,7 @@ class MutationTruthTest(unittest.TestCase):
             "authority-mutation-worker": (
                 "    timeout-minutes: 20\n",
                 "      max-parallel: 8\n",
-                "        scope: [authority, tq, lifecycle-geometry, cc-selection, cc-binding, eval, science, cli]\n",
+                f"        scope: [{', '.join(REQUIRED_SCOPES)}]\n",
             ),
             "formal-positive": (
                 "    timeout-minutes: 10\n",
@@ -2308,29 +2312,20 @@ class MutationTruthTest(unittest.TestCase):
             "wasm"
         ]
         self.assertNotIn("BINARYEN_CORES", workers["ci-worker.yml"])
-        self.assertIn("      BINARYEN_RELEASE: version_133\n", wasm)
+        # The builder owns the compiler and optimizer recipe. Its runtime
+        # receipts and measurement tests validate the tools and output bytes.
+        budget = json.loads((repo / "packages/colors/bench/wasm.json").read_bytes())
+        commands = budget["recipe"]["commands"]
         self.assertIn(
-            '      BINARYEN_NODE_SHA256: "'
-            '3507aedecef25c46f2889530a7da304677e97122869274125f782b586cb508ab"\n',
+            "          build_runtime() {\n"
+            + "".join(f"            {command}\n" for command in commands)
+            + "          }\n",
             wasm,
         )
-        self.assertIn("binaryen-${BINARYEN_RELEASE}-node.tar.gz", wasm)
-        self.assertIn('printf \'%s  %s\\n\' "$BINARYEN_NODE_SHA256"', wasm)
-        self.assertIn("sha256sum --check -", wasm)
-        self.assertIn("wasm-pack build --no-opt --release", wasm)
-        self.assertEqual(wasm.count("wasm-pack build "), 1)
-        self.assertIn(
-            'node "$BINARYEN_ROOT/wasm-opt.js" "$wasm" -o "$optimized" \\\n'
-            "              --flatten --rereloop -Oz --converge --enable-bulk-memory "
-            "--enable-nontrapping-float-to-int",
-            wasm,
-        )
-        self.assertEqual(
-            wasm.count(
-                "--flatten --rereloop -Oz --converge --enable-bulk-memory --enable-nontrapping-float-to-int"
-            ),
-            1,
-        )
+        for duplicate in ("BINARYEN_RELEASE:", "BINARYEN_NODE_SHA256:",
+                          "wasm-pack build ", "wasm-opt.js"):
+            self.assertNotIn(duplicate, wasm)
+        self.assertIn("node scripts/record-wasm-measurement.mjs ", wasm)
         self.assertIn("          npm test\n", wasm)
         self.assertIn("node scripts/test-program-runtime-browser.mjs", wasm)
         self.assertNotIn(
@@ -2343,10 +2338,6 @@ class MutationTruthTest(unittest.TestCase):
         )
         self.assertLess(
             wasm.index("uses: actions/setup-node@"),
-            wasm.index("name: install byte-bound Binaryen Node transport"),
-        )
-        self.assertLess(
-            wasm.index("name: install byte-bound Binaryen Node transport"),
             wasm.index("name: repeat runtime WASM build"),
         )
 
@@ -3207,19 +3198,77 @@ jobs:
         self.assertNotIn("crates/labcolors-core/src/recheck.rs", config)
         self.assertIn("crates/labcolors-core/src/point_support.rs", config)
         self.assertIn("crates/labcolors-core/src/program_identity.rs", config)
+        self.assertIn("crates/labcolors-core/src/colored_graph.rs", config)
 
 
 class AuthorityMutationShardContractTest(unittest.TestCase):
+    def test_borrow_probes_restore_exact_source_bytes(self):
+        import check_authority_mutations as gate
+        diagnostic = json.dumps({
+            "reason": "compiler-message",
+            "message": {"level": "error", "code": {"code": "E0502"},
+                        "spans": [{"file_name": "authority/evaluation.rs"}]},
+        })
+        for ending in (b"\n", b"\r\n"):
+            for interrupted in (False, True):
+                with self.subTest(ending=ending, interrupted=interrupted), tempfile.TemporaryDirectory() as folder:
+                    source = Path(folder) / "evaluation.rs"
+                    original = b"fn fixture() -> Result<CurrentPointEvaluationV1<'a>, PointEvaluationErrorV1> {}" + ending
+                    source.write_bytes(original)
+                    outcomes = [subprocess.CompletedProcess([], code, stdout=output, stderr="")
+                                for code, output in ((0, ""), (1, diagnostic), (1, diagnostic), (0, ""))]
+                    effect = RuntimeError("interrupted test process") if interrupted else outcomes
+                    with mock.patch.object(gate, "EVAL_SOURCE", source), \
+                         mock.patch.object(gate.subprocess, "run", side_effect=effect) as calls, \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        if interrupted:
+                            with self.assertRaisesRegex(RuntimeError, "interrupted test process"):
+                                gate.verify_evaluation_borrows()
+                        else:
+                            gate.verify_evaluation_borrows()
+                            self.assertEqual(calls.call_count, 4)
+                    self.assertEqual(source.read_bytes(), original)
+
+    def test_mutants_restore_exact_source_bytes_after_every_outcome(self):
+        import check_authority_mutations as gate
+        for ending in (b"\n", b"\r\n"):
+            for outcome in ("caught", "survived", "unexpected", "interrupted"):
+                with self.subTest(ending=ending, outcome=outcome), tempfile.TemporaryDirectory() as folder:
+                    source = Path(folder) / "fixture.rs"
+                    original = ending.join((b"fn fixture() {", b"    original();", b"}", b""))
+                    source.write_bytes(original)
+
+                    def run(*_args, **_kwargs):
+                        self.assertIn(b"    mutated();", source.read_bytes())
+                        if outcome == "interrupted":
+                            raise RuntimeError("interrupted test process")
+                        return subprocess.CompletedProcess(
+                            args=[], returncode=0 if outcome == "survived" else 1,
+                            stdout="test result: FAILED" if outcome == "caught" else "unrelated result",
+                        )
+
+                    with mock.patch.object(gate.subprocess, "run", side_effect=run), \
+                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        def execute():
+                            gate.run_mutant("fixture", source, [], "    original();", "    mutated();",
+                                            source.read_text(encoding="utf-8"))
+
+                        if outcome == "caught":
+                            execute()
+                        elif outcome == "interrupted":
+                            with self.assertRaisesRegex(RuntimeError, "interrupted test process"):
+                                execute()
+                        else:
+                            with self.assertRaises(SystemExit):
+                                execute()
+                    self.assertEqual(source.read_bytes(), original)
+
     def test_required_scopes_partition_every_semantic_mutant_once(self):
         import check_authority_mutations as gate
         gate.validate_scope_partition()
-        self.assertEqual(
-            gate.REQUIRED_SCOPES,
-            ("authority", "tq", "lifecycle-geometry", "cc-selection", "cc-binding",
-             "eval", "science", "cli"),
-        )
-        self.assertEqual(len(gate.MUTATION_SCOPES["cc-selection"]["bounded"]), 5)
-        self.assertEqual(len(gate.MUTATION_SCOPES["cc-binding"]["bounded"]), 5)
+        self.assertEqual(len(gate.REQUIRED_SCOPES), len(set(gate.REQUIRED_SCOPES)))
+        self.assertEqual(len(gate.MUTATION_SCOPES["clean-convention-selection"]["bounded"]), 5)
+        self.assertEqual(len(gate.MUTATION_SCOPES["clean-convention-binding"]["bounded"]), 5)
         bounded = (gate.TQ_MUTANTS | gate.LIFECYCLE_MUTANTS | gate.POINT_MUTANTS
                    | gate.RASTER_MUTANTS | gate.HANDOFF_MUTANTS
                    | gate.CC_MUTANTS | gate.EVAL_MUTANTS)
@@ -3236,8 +3285,8 @@ class AuthorityMutationShardContractTest(unittest.TestCase):
     def test_external_scopes_do_not_execute_core_mutants(self):
         from unittest.mock import patch
         import check_authority_mutations as gate
-        for scope, script in (("science", "check_science_mutations.py"),
-                              ("cli", "check_evaluation_mutations.py")):
+        for scope, script in (("scientific-law-provenance", "check_science_mutations.py"),
+                              ("command-line-evaluation", "check_evaluation_mutations.py")):
             with self.subTest(scope=scope), \
                  patch.object(gate, "run_mutant") as mutants, \
                  patch.object(gate, "verify_evaluation_borrows") as borrows, \
@@ -3311,8 +3360,16 @@ class CoreConsumerProjectionTest(unittest.TestCase):
                     else: package["dependencies"].append(copy.deepcopy(dep))
                     with self.assertRaisesRegex(SystemExit, consumer):
                         execute(altered)
-        # Нулевая зависимость ядра относится ко всем feature/target-наборам,
-        # а не только к default. Dev-only инструменты остаются допустимы.
+        for floating in ("=0.2", "^0.2.3", ">=0.2.3"):
+            with self.subTest(requirement=floating):
+                altered = copy.deepcopy(metadata)
+                core = next(p for p in altered["packages"] if p["name"] == "labcolors-core")
+                arithmetic = next(dep for dep in core["dependencies"] if dep["name"] == "rustc_apfloat")
+                arithmetic["req"] = floating
+                with self.assertRaisesRegex(SystemExit, "pinned, portable and private"):
+                    execute(altered)
+        # The private arithmetic dependency is the only permitted runtime edge,
+        # including optional and target-specific declarations.
         for optional in (False, True):
             for target in (None, "cfg(target_arch = \"wasm32\")"):
                 with self.subTest(optional=optional, target=target):
@@ -3322,7 +3379,7 @@ class CoreConsumerProjectionTest(unittest.TestCase):
                         "name": "repository-parser", "kind": None,
                         "optional": optional, "target": target,
                     })
-                    with self.assertRaisesRegex(SystemExit, "zero runtime dependencies"):
+                    with self.assertRaisesRegex(SystemExit, "one private numerical dependency"):
                         execute(altered)
         allowed = copy.deepcopy(metadata)
         core = next(p for p in allowed["packages"] if p["name"] == "labcolors-core")

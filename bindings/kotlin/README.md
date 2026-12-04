@@ -1,8 +1,10 @@
 # Lab Colors для Android
 
-Kotlin вызывает общий Rust Core через сгенерированный UniFFI API. Builder
-кодирует ProgramWire v1/v2 без JavaScript. Цветовая математика и выбор
-результата не дублируются.
+Kotlin вызывает общий Rust Core через UniFFI. В `colors()` вы объявляете
+цветовые опоры и их применения на поверхностях. Core подбирает краски при
+изменении контекста.
+
+Для раннего кадра на однотонных поверхностях вызовите `program.resolve(map, priority = ColorResolutionPriority.FIRST_FRAME)`. Приложение может передать карту текущих `opacities` тому же вызову. Состояние `ready` означает, что весь кадр прошёл проверку. Если стартовых предложений недостаточно, состояние будет `incomplete` и `paint` не выдаст цвет. Обычный `resolve` на тех же входах и той же программе продолжает подбор качества, заново проверяя стартовые предложения.
 
 ## Подключение
 
@@ -52,38 +54,237 @@ CI исполняет внешний debug-потребитель и прило�
 
 ## Использование
 
+Объявите краску для текста на поверхности страницы. При смене фона приложение
+передаёт наблюдаемый цвет и читает краску по сохранённому применению `title`.
+
 ```kotlin
 import pics.lab.colors.*
 
-val wire = ProgramWireBuilderV1().apply {
-    source(11u, byteArrayOf(20, 20, 20))
-    fixedTarget(21u, 11u)
-    surfaceInputPort(31u)
-    solidPaint(41u, 21u)
-    inputSurface(51u, 31u)
-    sourceOverOccurrence(61u, 41u, 51u, 64.0, 0.2, ProgramSurround.AVERAGE)
-    presentationRoot(71u, 61u)
-    presentationTarget(71u, 61u)
-    wcag22VisibleUnary(true, 81u, 61u, Wcag22Criterion.SC143_TEXT_DEFAULT)
-    output(91u, 41u)
-}.finish()
-compileProgramWire(wire, 1u).use { runtime ->
-    runtime.updateObserved(1uL, listOf(1u), byteArrayOf(-1, -1, -1), 1u).use { snapshot ->
-        check(snapshot.state() == "ready")
-        val outputs: List<Double> = snapshot.copyOutputTable()
-        for (offset in outputs.indices step 5) {
-            val slot = outputs[offset].toUInt()
-            println("$slot: ${outputs[offset + 1]}, ${outputs[offset + 2]}, ${outputs[offset + 3]}; opacity=${outputs[offset + 4]}")
+val c = colors()
+val page = c.surface("page")
+val ink = c.role("ink", ProgramRgb8(80u, 80u, 80u))
+val title = ink.on(page, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+c.compile(listOf(title)).use { program ->
+    for (paper in listOf<UByte>(255u, 0u)) {
+        program.resolve(mapOf("page" to ProgramRgb8(paper, paper, paper))).use { frame ->
+            frame.paint(title)?.let { paint -> println("${paint.rgb} @ ${paint.opacity}") }
         }
     }
 }
 ```
 
+Для вложенного текста укажите `ink.on(panel.surface())`, где `panel` — применение
+со своей `opacity`. Повторный вызов `on` создаёт отдельную краску. Если два
+элемента используют `title`, оба читают один результат. При конфликте
+`frame.violations()` возвращает роли и пути подложек затронутых применений.
+Для конкретной надписи вызовите `frame.violations(title)`. При потере наблюдения
+`frame.missingInputs()` содержит имена отсутствующих поверхностей.
+
+Цветной роли можно задать предпочтение один раз для всех применений.
+
+```kotlin
+val ink = c.role("accent", ProgramRgb8(31u, 45u, 92u), prefer = ColorRolePreference.HUE_AND_CHROMA)
+val tint = ink.on(page, opacity = 0.5)
+```
+
+При смене фона Core старается сохранить оттенок и насыщенность исходной краски.
+У полупрозрачного `tint` её видимый цвет определяется наложением. Обязательные
+условия применения и явная локальная кривая `tone` сохраняют приоритет.
+
+Можно задать обязательные границы всей роли, например
+`c.role("ink", anchor, ColorRoleOptions(chroma = ColorRange(0.04, 0.07)))`.
+`maxHueDeviation` задаёт угол в градусах, `chroma` — цветность Oklch,
+`lightness` — светлоту Oklab, `maxChange` — расстояние Oklab от опоры.
+Обе границы каждого диапазона включены. [Характер роли в композиции](../../docs/explanation/color-system.md#характер-и-свойства-применения).
+
+В системе с `reference` вызов `ink.on(page, opacity = 0.5, tone = ColorTone.REFERENCE)`
+выбирает краску по исходному видимому цвету этого нанесения. Core учитывает
+исходную прозрачность и подложку. При смене фона он стремится сохранить
+исходные координаты Oklab после наложения. Для именованного входа непрозрачности
+применяется та же форма вызова.
+
+### Одна обводка на весь переход прозрачностей
+
+Материалы получают общий байт: при `k=0` видна заглушка, при `k=255` — фотография. Обводка должна отличаться от видимого изображения на всём переходе.
+
+```kotlin
+val outgoing = c.opacity("outgoing", 1.0)
+val incoming = c.opacity("incoming", 0.0)
+val placeholder = c.fixed("placeholder", placeholderRgb).on(matte, opacity = outgoing)
+val photo = c.fixed("photo", imageRgb).on(placeholder.surface(), opacity = incoming)
+val stroke = c.role("outline", outlineRgb).on(photo.surface())
+c.separate(stroke, photo, minimum = 0.09, maximum = 2.0)
+val field = ColorMaterialField("load", direct = listOf(incoming), complement = listOf(outgoing))
+c.compile(listOf(stroke), materialField = field).use { program ->
+    val matteGradient = ColorGradient(listOf(ProgramGradientStop(0.0, fromRgb),
+                                             ProgramGradientStop(1.0, toRgb)), coordinate = "position")
+    program.resolve(gradients = mapOf("matte" to matteGradient), anchors = mapOf("outline" to nextOutline)).use { frame ->
+        frame.paint(stroke)?.let { drawOutline(it.rgb) }
+    }
+}
+```
+
+Один пигмент подходит для всех положений градиента и 256 пар непрозрачностей. Остальные однотонные входы и скалярные прозрачности передаются в том же вызове через `surfaces` и `opacities`. У пригодного градиентного кадра состояние `modeled`, результат растеризации неизвестен. При отказе `frame.fieldViolations(stroke)` возвращает нарушенное отношение. Для проверки, зависящей от градиента, `gradients["matte"]` содержит позицию и номинальный цвет. Для проверки, зависящей от перехода, `materialByte` сообщает его байт. Пространственная координата и байт материала независимы, совпадающие имена отклоняются. [Композиция и область применимости](../../docs/reference/javascript-program.md#физическая-координата-двух-материалов).
+
+Когда несколько градиентов одной оси имеют разные остановки, `sharedRegion` задаёт общее положение нарушения. `At` указывает точку, `Between` — открытый интервал. У каждой границы есть имя входа, номер исходного сегмента и точная дробь внутри него. Локальные позиции в `gradients` по отдельности воспроизводят номинальные цвета каждого входа. Для одновременного воспроизведения используйте `sharedRegion`: внутри узкого интервала может не существовать представимого `Double`.
+
+### Сравнить две текстуры в одном кадре
+
+Снимите обе видимые подложки в одной системе координат устройства, с одинаковой
+пиксельной фазой. Зарегистрируйте их на одной сетке. В примере `leftRgba` и
+`rightRgba` содержат построчные непрозрачные пиксели RGBA8 sRGB этого прямоугольника.
+
+```kotlin
+val grid = ColorPixelGrid(x, y, width, height)
+val planes = mapOf("left" to grid.rgba8(leftRgba), "right" to grid.rgba8(rightRgba))
+program.resolvePixels(planes).use { frame ->
+    frame.paint(label)?.let { drawLabel(it) }
+    for (issue in frame.pixelViolations(label)) issue.pixel?.let { highlight(it.x, it.y) }
+}
+```
+
+Локальное изменение можно передать как `left.patchRgba8(x, y, width, height, bytes)`, где `left` — плоскость, возвращённая `grid.rgba8`. Полученную плоскость передайте в следующее обновление. Координаты абсолютные, прежняя плоскость сохраняет свои пиксели.
+
+Для однотонных подложек передайте дополнительную карту `surfaces`. При
+управляемой замене используйте `resolvePixelsWith(planes, host)`. Установщик
+принимает краски вместе с подготовленным кадром. `observedPixelRegion()`
+возвращает проверенный набор дискретных мест. Координата в нарушении указывает
+на первое наблюдавшееся место этого сочетания цветов. Новая позиция, фаза
+или кадр требуют актуальных наблюдений.
+
+### Проверить текст там, где он нарисован
+
+Передайте маску глифа из рендерера. Каждый ненулевой байт включает пиксель,
+на котором Core проверяет одну общую краску надписи.
+
+```kotlin
+val glyphs = grid.mask(glyphCoverage)
+val scene = grid.scene(mapOf("paper" to paper), listOf(label.at(glyphs)))
+program.resolveScene(scene).use { frame -> frame.paint(label)?.let(::drawLabel) }
+```
+
+Область также можно задать через `rectangle` или упорядоченные `points`.
+Разные области сравниваются независимо. Если соответствие точек известно,
+создайте ось вызовом `a.correspondence()` и передайте её в `onAxis` обеих
+областей. В `placedPixelViolations()` у каждого участника свои координаты.
+Для управляемого обновления используйте `resolveSceneWith(scene, host)`.
+
+## Работать с явной wire-программой
+
+```kotlin
+import pics.lab.colors.*
+
+val wire = ProgramWireBuilderV3().apply {
+    colorTarget(21u, byteArrayOf(0, 103, 244.toByte()),
+        ProgramWireColorOptionsV3(appearance = 61u))
+    surfaceInputPort(31u)
+    solidPaint(41u, 21u)
+    inputSurface(51u, 31u)
+    pointOccurrence(61u, 41u, 51u)
+    wcag22VisibleUnary(true, 81u, 61u, Wcag22Criterion.SC143_TEXT_DEFAULT)
+    output(91u, 41u)
+    assignment(listOf(21u))
+}.finish()
+compileProgramWire(wire, 1u).use { runtime ->
+    val backgrounds = listOf(byteArrayOf(-1, -1, -1), byteArrayOf(0, 0, 0))
+    for ((index, background) in backgrounds.withIndex()) {
+        runtime.updateObserved((index + 1).toULong(), listOf(1u), background, 1u).use { snapshot ->
+            check(snapshot.state() == "ready")
+            val channels = snapshot.outputRgb(0u).map { it.toInt() and 255 }
+            println("${snapshot.outputSlot(0u)}: $channels; ${snapshot.optimality()}")
+        }
+    }
+}
+```
+
+Один синий источник здесь связан с местом использования. Смена фона меняет
+вычисленное значение, сохраняя объявленный характер и требование для текста.
+Числовые ID задаёт приложение; Core не назначает им роли дизайн-системы.
+
 `UInt` и `ULong` сохраняют полный диапазон идентификаторов и ревизий.
 `ByteArray` содержит необработанные байты, а `finish()` выдаёт независимую копию.
+JVM-вызовы `assignment` и `ProgramWireColorOptionsV3`, скомпилированные с v0.3,
+сохраняются. Прежние constructor/copy-перегрузки остаются в байткоде;
+новый Kotlin-код использует полную форму с `referenceAppearance`.
 Builder принадлежит одному вызывающему контексту; отказ не меняет принятую
 декларацию. Сессия допускает перенос между потоками, но одновременная запись
 и повторный вход получают явный отказ, не скрытую очередь.
+
+## Настройки цвета и связи
+
+`colorTarget(id, anchor, options)` принимает исходный sRGB8 и
+`ProgramWireColorOptionsV3`. Неуказанные поля `identity` передаются как
+неуказанные; значения по умолчанию определяет общий Core.
+
+| Поле | Значение |
+| --- | --- |
+| `domain` | `SRGB` или `NEUTRAL` для нейтрального видимого цвета. |
+| `identity.maxHueDeviation` | Допустимое отклонение тона Oklab в градусах, `0..180`. |
+| `identity.chroma`, `identity.lightness` | Пара упорядоченных границ в `0..1`. |
+| `maxChange` | Максимальное расстояние Oklab от исходного цвета, `0..2`; по умолчанию `2`. |
+| `appearance` | ID occurrence, на котором оценивается характер видимого цвета. |
+| `referenceAppearance` | ID occurrence с исходным видом на объявленной опорной поверхности; не совмещается с `appearance`. |
+| `tone` | `ProgramWireToneV3(from, curve)`: предпочтительная светлота относительно входной поверхности. Кривая содержит минимум две пары, начинается с входа `0`, заканчивается `1`; входы строго возрастают, обе координаты в `0..1`. |
+
+Аргумент `opacities` у `compose` и `composeReference` принимает идентификаторы
+управляемых `opacityInput`. При обновлении передавайте значения в `Map<UInt, Double>` по этим идентификаторам.
+
+Для кривой от видимой подложки используйте
+`colorTarget(id, anchor, options, backdropTone = curve)` с `compose` или
+`composeReference`. В `options` укажите `appearance` или `referenceAppearance`
+и оставьте `tone` пустым. Выбор одной и той же кривой для вложенных слоёв
+связывает её с фактическим фоном каждого слоя.
+
+В `colorTarget(id, anchor, options, tone = pairs, from = port)` обе координаты
+пары могут быть `ProgramWireToneCoordinateV3.Lightness(value)` или
+`ProgramWireToneCoordinateV3.Swatch(rgb)`. Без `from` кривая читает подложку.
+Core вычисляет Oklab L образцов при компиляции.
+
+`pointOccurrence(id, paint, surface)` связывает краску с поверхностью.
+`occurrenceSurface` позволяет использовать результат слоя как следующую
+поверхность. `visibleSeparationHard(id, occurrence, minimum, maximum)` задаёт
+интервал расстояния Oklab от видимого цвета до его подложки, `0..2`.
+`visiblePairSeparationHard(id, left, right, minimum, maximum)` сравнивает итоговые
+цвета двух разных `pointOccurrence` с учётом их подложек и прозрачности. Обе
+границы входят в интервал и удовлетворяют `0 ≤ minimum ≤ maximum ≤ 2`.
+При заданном `reference` вызов `c.separate(left, right)` сохраняет нижнюю
+границу расстояния, которую Core подтвердил для этой пары в исходной композиции.
+На уровне wire ему соответствует `visiblePairSeparationHard(id, left, right)`.
+При конфликте `frame.snapshot().pairSeparationRange(constraintId)` возвращает
+обе границы по идентификатору из `ColorViolation.detail`.
+
+`c.orderByLightness(listOf(shade, surface, highlight))` задаёт строгий порядок
+видимой светлоты Oklab L. Core проверяет каждую соседнюю пару после наложения
+на её подложки. При `allowTies = true` равная светлота допустима.
+`visibleLightnessOrderHard(id, darker, lighter, allowTies)` задаёт одну пару
+в wire V3. При нарушении `frame.violations()` указывает оба её применения.
+
+Для собственной конечной области поиска есть
+`computedTarget(id, ProgramWireDomainV3.Box(lower, upper), anchor, maxDelta)`
+и `ProgramWireDomainV3.Gray(lower, upper)`. `maxDelta` неотрицателен, его квадрат
+должен быть конечным. `assignment(targetsInPreferenceOrder)` объявляется один
+раз и задаёт порядок предпочтений вычисляемых targets; для графа только с
+фиксированными цветами список пуст. Семантическую совместимость деклараций
+проверяет `compileProgramWire`.
+
+`assignment(targetsInPreferenceOrder, ProgramWireAssignmentOptionsV3(reference = ...))`
+передаёт исходные поверхности как список `ProgramWireReferenceInputV3(port, rgb)`.
+`null` оставляет reference неуказанным, пустой список явно задаёт reference без
+входных поверхностей. Каждый port встречается один раз. Входы и RGB копируются
+при добавлении декларации; дальнейшее изменение исходных коллекций её не меняет.
+
+`preserveTonalHierarchy(id, occurrences)` связывает минимум два различных
+occurrence. Core выводит исходные отношения тонального контраста из reference и
+сохраняет их при адаптации. Порядок, величины отношений и роли дизайн-системы не
+зашиты в Kotlin. [Семантика reference и её границы](../../docs/explanation/reference-appearance.md)
+одинаковы для всех потребителей.
+
+У готового снимка `referenceSelections()` возвращает те же записи, что
+`assessmentReport().referenceSelections`: исходный и фактический вид, контраст,
+полярность, потерю силы, расстояние до виртуальной опоры и оценку достижимой силы.
+Пары иерархии находятся в `assessmentReport().tonalHierarchy`. У состояния,
+отличного от `ready`, `referenceSelections()` возвращает `null`. Полученные
+записи сохраняются после следующих обновлений и закрытия runtime.
 
 ## Чтение всех выходов
 
@@ -95,9 +296,12 @@ Builder принадлежит одному вызывающему контек�
 округления. `outputSlot`, `outputRgb` и `outputOpacity` доступны для отдельного
 выхода; в `ByteArray` от `outputRgb` канал 255 по-прежнему представлен байтом -1.
 
-Применяйте цвета только при `state() == "ready"`. Таблица `failed` или `stale`
-может хранить последние проверенные значения, которые не удостоверены для
-текущего контекста. Снимок без outputs возвращает пустой список.
+Применяйте цвета при `state() == "ready"`. Для V3 `optimality()` показывает,
+завершён ли поиск предпочтительного результата (`exact` или `unfinished`);
+обязательные условия выполнены в обоих случаях. `assessmentReport()` содержит
+проверки по связям, `diagnostics()` — диагностику поиска и нарушения конкретной
+проверенной попытки. Таблица состояния, отличного от `ready`, может хранить прошлые значения.
+Снимок без outputs возвращает пустой список.
 Сохранённый список не зависит от следующих обновлений и остаётся доступен
 после `dispose` и `close()` native-объектов. Если Rust не может выделить таблицу,
 метод бросает `LabColorsException.Refused` с `code: "program_resource_exhausted"`
@@ -105,11 +309,26 @@ Builder принадлежит одному вызывающему контек�
 
 ## Привязка к интерфейсу и ресурсы
 
+`runtime.updateObservedWith(revision, scenarioIds, surfaces, surfaceCount, host)`
+передаёт готовый независимый `ProgramSnapshot` в `ProgramUpdateHost.accept`.
+В обработчике скопируйте нужные значения, подготовьте обновление поверхности
+и всех цветов, затем установите их одной операцией. Возврат `true` принимает
+новую ревизию Core; `false` или исключение до установки сохраняют предыдущую
+ревизию. Снимок принадлежит обработчику: его можно сохранить или закрыть через
+`use` прямо в `accept`. Повторный вход в тот же runtime получает `program_busy`.
+
+`updateObserved` принимает уже наблюдённые внешние факты. Для управляемого
+приложением изменения поверхности вместе с цветами используйте
+`updateObservedWith`. Обработчик выполняется синхронно на вызывающем потоке;
+Android main thread выбирает приложение.
+
 `attachProgramWire` принимает `ProgramPointSinkHost`. `tryInstall` выполняется
 синхронно на вызывающем потоке и подтверждает целиком установленную команду.
 `false` или исключение допустимы только до внешнего эффекта. Android main thread
 выбирает приложение, движок не делает скрытый dispatch. Compose/UI-kit остаются
 внешними потребителями; подтверждение рендера не выводится из расчёта цвета.
+Эта точечная привязка принимает ProgramWire v1/v2; связанные выходы V3
+устанавливаются через `ProgramUpdateHost`.
 
 Объекты UniFFI освобождаются через `use`/`close`. Для attachment сначала отзовите
 внешнюю привязку и вызовите `dispose(true)`, затем `close()`. Освобождение памяти

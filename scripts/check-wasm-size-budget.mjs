@@ -13,9 +13,9 @@ export const DEFAULT_BUDGET = resolve(
   REPO_ROOT,
   "packages/colors/bench/wasm.json",
 );
-export const WASM_BUDGET_FILE_SHA256 = "3917b8e1bd831c3e89e2843f6d9f31485e1f622fb7a6aca77a66920c78f080f4";
+export const WASM_BUDGET_FILE_SHA256 = "9e292e6ef43bb3c50b8cf4dda9c22184f400630746a47cf9b53f9286f750e663";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const CANONICAL_ARTIFACT = "packages/colors/pkg/labcolors_bg.wasm";
 const CANONICAL_PLATFORM = "linux-x64";
 const TOOLCHAIN_KEYS = [
@@ -90,7 +90,22 @@ function validateBudgetValue(budget) {
     nonEmptyLine(budget.toolchain[key], `toolchain.${key}`);
   }
 
-  exactKeys(budget.recipe, ["rustPathRemap", "commands"], "recipe");
+  if (budget.toolchain.cargoProfile !== "release" || budget.toolchain.target !== "wasm32-unknown-unknown") {
+    fail("toolchain must select the supported release WASM target");
+  }
+  exactKeys(budget.recipe, ["cargoProfile", "rustPathRemap", "commands"], "recipe");
+  const profile = budget.recipe.cargoProfile;
+  exactKeys(profile, ["opt-level", "debug", "split-debuginfo", "strip", "debug-assertions", "overflow-checks",
+    "lto", "panic", "incremental", "codegen-units", "rpath"], "recipe.cargoProfile");
+  if (![0, 1, 2, 3, "s", "z"].includes(profile["opt-level"])) fail("invalid recipe.cargoProfile.opt-level");
+  for (const key of ["debug", "debug-assertions", "overflow-checks", "incremental", "rpath"]) {
+    if (typeof profile[key] !== "boolean") fail(`recipe.cargoProfile.${key} must be a boolean`);
+  }
+  if (profile["split-debuginfo"] !== "off" || profile.strip !== "symbols" ||
+      profile.lto !== "fat" || profile.panic !== "abort") {
+    fail("recipe.cargoProfile must retain the supported WASM link and debug settings");
+  }
+  positiveSafeInteger(profile["codegen-units"], "recipe.cargoProfile.codegen-units");
   if (
     !Array.isArray(budget.recipe.rustPathRemap) ||
     budget.recipe.rustPathRemap.length === 0 ||

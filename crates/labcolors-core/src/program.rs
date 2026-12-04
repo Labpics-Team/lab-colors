@@ -47,7 +47,8 @@ use crate::constraints::{
     FamilyCategoryRelationMeasurementV1 as CoreFamilyCategoryRelationMeasurementV1,
     FamilyCategoryRelationViolationV1 as CoreFamilyCategoryRelationViolationV1,
     ProgramVisiblePointBindingV1, ProgramVisiblePointPassEvidence,
-    ProgramVisiblePointViolationEvidence, Wcag22Srgb8V1,
+    ProgramVisiblePointViolationEvidence, ProgramVisibleSeparationMeasurementV1,
+    VisibleSeparationBoundsV1, Wcag22Srgb8V1,
 };
 use crate::family::{
     FamilyDeclarationV2, FamilyId,
@@ -65,7 +66,8 @@ use crate::lcs_occurrence::{
 use crate::numerics::NumericalDecisionEvidenceV1;
 use crate::observation::{
     ObservationError, ObservationHeadViewV1, ObservationSchemaMismatchV1, ObservationStreamId,
-    Revision, ScenarioId, SchemaOrderedScenarioSourceV1, UnknownReasonId,
+    Revision, ScenarioId, SchemaOrderedFieldSourceV1, SchemaOrderedScenarioSourceV1,
+    UnknownReasonId,
 };
 #[cfg(test)]
 use crate::program_session::DeclaredJointSelectionV1;
@@ -83,15 +85,18 @@ use crate::program_session::{
     ProgramConstraintPassEvidenceV1, ProgramConstraintResultV1, ProgramConstraintSubjectV1,
     ProgramConstraintViolationEvidenceV1, ProgramContentIdentityV9, ProgramIntrinsicPaintBindingV1,
     ProgramIntrinsicUnaryPassEvidenceV1, ProgramIntrinsicUnaryViolationEvidenceV1,
-    ProgramPaintOutputV1, ProgramRelationMemberDecisionV1, ProgramRelationMemberEvidenceV1,
-    ProgramReportV1, ProgramSessionEvaluationError, ProgramSessionInstantiateError,
-    ProgramSessionPlan, ProgramVerifiedV1, ProgramVisibleRelationBindingV1, Source, SourceId,
-    Surface, Target, TargetCandidateChoiceV1, TargetCandidateId,
+    ProgramOwnerIdentityV1, ProgramPaintOutputV1, ProgramRelationMemberDecisionV1,
+    ProgramRelationMemberEvidenceV1, ProgramReportV1, ProgramSessionEvaluationError,
+    ProgramSessionInstantiateError, ProgramSessionPlan, ProgramVerifiedOutcomeV1,
+    ProgramVerifiedV1, ProgramViolationOutcomeV1, ProgramVisibleRelationBindingV1, Source,
+    SourceId, Surface, Target, TargetCandidateChoiceV1, TargetCandidateId,
     TargetCandidateV1 as CoreTargetCandidateV1, TargetId,
 };
 #[cfg(test)]
 pub(crate) use crate::relation::DirectedRelationErrorV1;
-pub(crate) use crate::relation::DirectedRelationV1;
+pub(crate) use crate::relation::{
+    DirectedRelationV1, PairAdmissionError as VisiblePairAdmissionError,
+};
 use crate::selection_release::{MaterialisedSelectionV1, SelectionReleaseIdentityV1};
 use crate::session::{
     PreparedSessionTransition, Session, SessionState, SessionUpdateError, SessionView,
@@ -105,7 +110,13 @@ type CoreVerifiedV1 = ProgramVerifiedV1<CoreProgramEvaluatorsV1>;
 type CoreConflictV1 = ProgramConflictV1<CoreProgramEvaluatorsV1>;
 type CoreProgramPlanV1 = ProgramSessionPlan<CoreProgramEvaluatorsV1>;
 type CoreProgramSessionV1 = Session<CoreProgramPlanV1>;
-type CoreProgramStateV1 = SessionState<CoreVerifiedV1, CoreConflictV1>;
+type CoreVerifiedOutcomeV1 = ProgramVerifiedOutcomeV1<CoreProgramEvaluatorsV1>;
+type CoreViolationOutcomeV1 = ProgramViolationOutcomeV1<CoreProgramEvaluatorsV1>;
+type CoreProgramStateV1 = SessionState<
+    CoreVerifiedOutcomeV1,
+    CoreViolationOutcomeV1,
+    crate::program_session::computed_assignment::ComputedStoppedV1,
+>;
 type CoreProgramSessionViewV1<'a> = SessionView<'a, CoreProgramPlanV1>;
 type CorePreparedSessionTransitionV1<'a> = PreparedSessionTransition<'a, CoreProgramPlanV1>;
 type CoreProgramPlanErrorV1 = ProgramSessionEvaluationError<CoreProgramEvaluatorErrorV1>;
@@ -541,6 +552,8 @@ impl AppearanceContextV1 {
 /// Закрытая классификация ошибки компиляции.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompileErrorKindV1 {
+    Unsupported,
+    InvalidAssignment,
     /// Повторно объявлен исходный сигнал.
     DuplicateSource,
     /// Повторно объявлена цель.
@@ -800,6 +813,8 @@ pub(crate) enum JointOrderErrorV1 {
 /// [`Self::related_handle`] — только удобные проекции полного payload.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CompileErrorV1 {
+    Unsupported,
+    InvalidAssignment,
     /// Повторно объявлен исходный сигнал.
     DuplicateSource {
         /// Повторный ID.
@@ -1200,6 +1215,8 @@ impl CompileErrorV1 {
             Self::UnconstrainedFiniteTarget { .. } => Kind::UnconstrainedFiniteTarget,
             Self::DisconnectedFiniteTargets => Kind::DisconnectedFiniteTargets,
             Self::UnassessedOutput { .. } => Kind::UnassessedOutput,
+            Self::Unsupported => Kind::Unsupported,
+            Self::InvalidAssignment => Kind::InvalidAssignment,
             Self::MissingJointSelection => Kind::MissingJointSelection,
             Self::JointSelectionWithoutTargets => Kind::JointSelectionWithoutTargets,
             Self::JointStateDuplicateTarget { .. } => Kind::JointStateDuplicateTarget,
@@ -1316,6 +1333,8 @@ impl CompileErrorV1 {
             | Self::EmptyOutputSet
             | Self::Field(_)
             | Self::ResourceExhausted
+            | Self::Unsupported
+            | Self::InvalidAssignment
             | Self::InternalInvariant => None,
         }
     }
@@ -1409,6 +1428,8 @@ impl CompileErrorV1 {
             | Self::DuplicateOutputSlot { .. }
             | Self::Field(_)
             | Self::ResourceExhausted
+            | Self::Unsupported
+            | Self::InvalidAssignment
             | Self::InternalInvariant => None,
         }
     }
@@ -1508,6 +1529,24 @@ impl DraftV1 {
     }
 
     /// Объявляет числовой вход прозрачности; домен проверяется при компиляции.
+    pub(crate) fn push_observed_opacity(&mut self, id: OpacityInputIdV1, reference: f64) {
+        self.inner
+            .push_opacity_input(OpacityInput::observed(id.into_core(), reference));
+    }
+
+    pub(crate) fn push_selected_opacity(
+        &mut self,
+        id: OpacityInputIdV1,
+        reference: f64,
+        alternatives: crate::program_session::OpacityAlternativesV1,
+    ) {
+        self.inner.push_opacity_input(OpacityInput::selected(
+            id.into_core(),
+            reference,
+            alternatives,
+        ));
+    }
+
     pub(crate) fn push_opacity_input(&mut self, id: OpacityInputIdV1, value: f64) -> &mut Self {
         self.inner
             .push_opacity_input(OpacityInput::new(id.into_core(), value));
@@ -1582,6 +1621,24 @@ impl DraftV1 {
         self
     }
 
+    /// Объявляет материал с общим контрактом точности encoded-sRGB8 вывода.
+    pub(crate) fn push_raster_occurrence(
+        &mut self,
+        id: OccurrenceIdV1,
+        subject: PaintIdV1,
+        against: SurfaceIdV1,
+        context: AppearanceContextV1,
+    ) -> &mut Self {
+        self.inner.push_occurrence(Occurrence::new(
+            id.into_core(),
+            subject.into_core(),
+            against.into_core(),
+            CompositionProfile::RasterSrgb8SourceOverV1,
+            context.0,
+        ));
+        self
+    }
+
     /// Объявляет один терминальный корень моделируемого точечного графа.
     pub(crate) fn push_point_presentation_root(
         &mut self,
@@ -1608,6 +1665,36 @@ impl DraftV1 {
             .push_point_presentation_target(PointPresentationTargetV1::new(
                 root.into_core(),
                 occurrence.into_core(),
+            ));
+        self
+    }
+
+    /// Проверяет nominal v2 membership видимого результата без требования вклада.
+    pub(crate) fn push_nominal_srgb8_visible_hard(
+        &mut self,
+        id: ConstraintIdV1,
+        occurrence: OccurrenceIdV1,
+    ) -> &mut Self {
+        self.inner
+            .push_hard_constraint(ConstraintInvocation::visible_unary_hard(
+                id.into_core(),
+                occurrence.into_core(),
+                CoreProgramConstraintInvocationV1::NominalSrgb8Visible(()),
+            ));
+        self
+    }
+
+    /// Сохраняет ту же nominal v2 оценку без влияния на допустимость выбора.
+    pub(crate) fn push_nominal_srgb8_visible_report_only(
+        &mut self,
+        id: ConstraintIdV1,
+        occurrence: OccurrenceIdV1,
+    ) -> &mut Self {
+        self.inner
+            .push_report_constraint(ConstraintInvocation::visible_unary_report_only(
+                id.into_core(),
+                occurrence.into_core(),
+                CoreProgramConstraintInvocationV1::NominalSrgb8Visible(()),
             ));
         self
     }
@@ -1800,6 +1887,38 @@ impl DraftV1 {
         self
     }
 
+    /// Ограничивает расстояние Oklab итогового visible до фактического backdrop.
+    pub(crate) fn push_visible_separation_hard(
+        &mut self,
+        id: ConstraintIdV1,
+        occurrence: OccurrenceIdV1,
+        bounds: VisibleSeparationBoundsV1,
+    ) -> &mut Self {
+        self.inner
+            .push_hard_constraint(ConstraintInvocation::visible_unary_hard(
+                id.into_core(),
+                occurrence.into_core(),
+                CoreProgramConstraintInvocationV1::VisibleSeparation(bounds),
+            ));
+        self
+    }
+
+    /// Измеряет ту же клиентскую policy, не влияя на выбор.
+    pub(crate) fn push_visible_separation_report_only(
+        &mut self,
+        id: ConstraintIdV1,
+        occurrence: OccurrenceIdV1,
+        bounds: VisibleSeparationBoundsV1,
+    ) -> &mut Self {
+        self.inner
+            .push_report_constraint(ConstraintInvocation::visible_unary_report_only(
+                id.into_core(),
+                occurrence.into_core(),
+                CoreProgramConstraintInvocationV1::VisibleSeparation(bounds),
+            ));
+        self
+    }
+
     /// Требует принадлежности непустого финального вклада точной цели
     /// представления к закреплённому пакетом множеству encoded sRGB8.
     pub(crate) fn push_declared_srgb8_clean_set_hard(
@@ -1844,6 +1963,113 @@ impl DraftV1 {
         self
     }
 
+    pub(crate) fn push_computed_target(
+        &mut self,
+        id: TargetIdV1,
+        domain: crate::program_session::computed_assignment::AssignmentDomainV1,
+        anchor: Srgb8,
+        max_delta: f64,
+    ) {
+        self.inner.push_target(Target::new(
+            id.into_core(),
+            crate::program_session::TargetIntentV1::Computed(
+                crate::program_session::computed_assignment::ComputedTargetV1::declared(
+                    domain, anchor, max_delta,
+                ),
+            ),
+        ));
+    }
+    pub(crate) fn order_visible_lightness_pair(
+        &mut self,
+        id: ConstraintIdV1,
+        darker: OccurrenceId,
+        lighter: OccurrenceId,
+        allow_ties: bool,
+    ) -> Result<(), VisiblePairAdmissionError> {
+        let constraint = crate::program_session::ConstraintInvocation::visible_lightness_order(
+            id.into_core(),
+            darker,
+            lighter,
+            allow_ties,
+        )?;
+        self.inner.push_hard_constraint(constraint);
+        Ok(())
+    }
+
+    pub(crate) fn separate_visible_pair(
+        &mut self,
+        id: ConstraintIdV1,
+        relation: DirectedRelationV1<OccurrenceId>,
+        bounds: Option<VisibleSeparationBoundsV1>,
+    ) {
+        self.inner.push_hard_constraint(
+            crate::program_session::ConstraintInvocation::pair_separation(
+                id.into_core(),
+                relation,
+                bounds,
+            ),
+        );
+    }
+
+    pub(crate) fn preserve_tonal_hierarchy(
+        &mut self,
+        id: ConstraintIdV1,
+        occurrences: Vec<OccurrenceId>,
+    ) {
+        self.inner.push_hard_constraint(
+            crate::program_session::ConstraintInvocation::preserve_tonal_hierarchy(
+                id.into_core(),
+                occurrences,
+            ),
+        );
+    }
+
+    pub(crate) fn set_reference_inputs(&mut self, inputs: Vec<(SurfaceInputPortId, Srgb8)>) {
+        self.inner.set_reference_inputs(inputs);
+    }
+
+    pub(crate) fn set_assignment(&mut self, order: Vec<TargetId>) {
+        self.inner.set_assignment(order);
+    }
+
+    pub(crate) fn set_reference_composition(&mut self, targets: Vec<TargetId>) {
+        self.inner.set_reference_composition(targets);
+    }
+
+    pub(crate) fn set_composition(&mut self, legacy_reference_order: Vec<TargetId>) {
+        self.inner.set_composition(legacy_reference_order);
+    }
+
+    pub(crate) fn push_color_target(
+        &mut self,
+        id: TargetIdV1,
+        anchor: Srgb8,
+        max_delta: f64,
+        identity: crate::color_intent::ColorIdentityDomainV1,
+        appearance: Option<(
+            OccurrenceIdV1,
+            crate::program_session::computed_assignment::ColorAppearanceV1,
+        )>,
+        tone: Option<crate::color_intent::ToneIntentV1>,
+    ) {
+        use crate::program_session::computed_assignment::{ColorUseIntentV1, ComputedTargetV1};
+        self.inner.push_target(Target::new(
+            id.into_core(),
+            crate::program_session::TargetIntentV1::Computed(
+                ComputedTargetV1::color(
+                    anchor,
+                    max_delta,
+                    ColorUseIntentV1 {
+                        identity,
+                        appearance: appearance.map(|(id, _)| id.into_core()),
+                        tone,
+                    },
+                )
+                .with_appearance(appearance.map(|(_, kind)| kind)),
+            ),
+        ));
+    }
+
     /// Связывает клиентский output slot с выбранным encoded Paint.
     pub(crate) fn push_output(&mut self, output: OutputSlotIdV1, paint: PaintIdV1) -> &mut Self {
         self.inner
@@ -1852,9 +2078,37 @@ impl DraftV1 {
     }
 
     /// Атомарно проверяет и компилирует весь граф.
+    pub(crate) fn place(
+        &mut self,
+        placements: &[(u32, u32)],
+        shared_emissions: &[(u32, u32, u32)],
+    ) -> Result<crate::program_wire::ProgramPlacementV1, crate::program_wire::ProgramRuntimeErrorV1>
+    {
+        self.inner.place(placements, shared_emissions)
+    }
+
+    // Caller has replaced only source RGB bytes of the previously accepted graph.
+    pub(crate) fn compile_after_anchor_change(
+        self,
+        previous: &OwnerV1,
+        session: &SessionV1,
+    ) -> Result<OwnerV1, CompileErrorV1> {
+        self.inner
+            .compile_after_anchor_change(&previous.compiled, &session.session)
+            .map(OwnerV1::from_compiled)
+            .map_err(map_program_compile_error)
+    }
+
     pub(crate) fn compile(self) -> Result<OwnerV1, CompileErrorV1> {
         let compiled = self.inner.compile().map_err(map_program_compile_error)?;
         Ok(OwnerV1::from_compiled(compiled))
+    }
+
+    pub(crate) fn compile_expanded_material_rows(self) -> Result<OwnerV1, CompileErrorV1> {
+        self.inner
+            .compile_expanded_material_rows()
+            .map(OwnerV1::from_compiled)
+            .map_err(map_program_compile_error)
     }
 }
 
@@ -1906,6 +2160,14 @@ pub(crate) enum EvidenceBoundsErrorV1 {
 }
 
 impl OwnerV1 {
+    pub(crate) fn raster_opacities(&self) -> crate::program_wire::RasterOpacityDomains {
+        self.compiled.raster_opacities()
+    }
+
+    pub(crate) fn material_ports(&self) -> &[crate::appearance::OpacityInputId] {
+        self.compiled.material_ports()
+    }
+
     /// Внутренняя передача из канонического компилятора.
     pub(crate) const fn from_compiled(compiled: CompiledCoreProgramV1) -> Self {
         Self { compiled }
@@ -1915,14 +2177,29 @@ impl OwnerV1 {
     ///
     /// Identity доступна до первого update, но не заменяет полномочия этой
     /// конкретной owner-эпохи.
-    pub(crate) fn content_identity(&self) -> ContentIdentityV9 {
-        ContentIdentityV9::from_core(self.compiled.content_identity())
+    pub(crate) fn content_identity(&self) -> ProgramOwnerIdentityV1 {
+        self.compiled.content_identity()
+    }
+
+    pub(crate) fn bind_material_coordinate_identity(
+        &mut self,
+        bindings: &[u8],
+    ) -> Result<(), ProgramCompileError> {
+        self.compiled.bind_material_coordinate_identity(bindings)
+    }
+
+    pub(crate) fn snapshot_version(&self) -> u32 {
+        self.content_identity().snapshot_version()
     }
 
     /// Точный авторский `SelectionRelease` конечного Program; у fixed-only
     /// Program нет полномочий выбора.
     pub(crate) fn selection_release_identity(&self) -> Option<SelectionReleaseIdentityV1> {
         self.compiled.selection_release_identity()
+    }
+
+    pub(crate) fn tonal_hierarchy_pair_bound(&self, scenarios: usize) -> Option<usize> {
+        self.compiled.tonal_hierarchy_pair_bound(scenarios)
     }
 
     /// Вычисляет верхние границы клеток для prospective Observed-update.
@@ -1943,6 +2220,38 @@ impl OwnerV1 {
                 conflict_cells,
             })
             .ok_or(EvidenceBoundsErrorV1::CardinalityOverflow)
+    }
+
+    pub(crate) fn accepts_material_coordinate(
+        &self,
+        varies: impl Fn(crate::appearance::OpacityInputId) -> bool,
+    ) -> bool {
+        self.compiled.accepts_material_coordinate(varies)
+    }
+
+    pub(crate) fn independent_material_surfaces(
+        &self,
+        spatial: impl Fn(usize) -> bool,
+        byte: impl Fn(crate::appearance::OpacityInputId) -> bool,
+    ) -> bool {
+        self.compiled.independent_material_surfaces(spatial, byte)
+    }
+
+    pub(crate) fn accepts_field_coordinates(
+        &self,
+        coordinate: impl Fn(usize) -> Option<usize>,
+    ) -> bool {
+        self.compiled.accepts_field_coordinates(coordinate)
+    }
+
+    pub(crate) fn shared_emission_relations(
+        &self,
+        materials: Option<&crate::observation::ObservedOpacitiesV1>,
+    ) -> Result<Vec<(u32, u32, u32)>, crate::program_wire::ProgramRuntimeErrorV1> {
+        self.compiled.shared_emission_relations(materials)
+    }
+    pub(crate) fn sampling_dependencies(&self, visit: impl FnMut(&[usize], Option<[u32; 2]>)) {
+        self.compiled.sampling_dependencies(visit);
     }
 
     /// Число значений Surface в каждом schema-ordered сценарии.
@@ -2039,6 +2348,7 @@ impl OwnerV1 {
         session: &'session mut SessionV1,
         revision: u64,
         source: &Source,
+        goal: crate::program_wire::ProgramResolutionGoalV1,
     ) -> Result<PreparedSessionTransitionV1<'session>, UpdateErrorV1>
     where
         Source: SchemaOrderedScenarioSourceV1 + ?Sized,
@@ -2046,7 +2356,38 @@ impl OwnerV1 {
         if !self.compiled.owns_session(&session.session) {
             return Err(UpdateErrorV1::OwnerMismatch);
         }
-        let transition = session.prepare_schema_ordered_observed(revision, source)?;
+        let transition = session
+            .session
+            .prepare_schema_ordered_for(
+                Revision::new(revision),
+                source,
+                &mut session.scenario_order_scratch,
+                |plan| plan.begin_update_with_goal(goal),
+            )
+            .map_err(map_session_update_error)?;
+        Ok(PreparedSessionTransitionV1 { transition })
+    }
+
+    /// Допускает непрерывный объявленный источник через тот же Session owner.
+    pub(crate) fn prepare_schema_ordered_field_update<'session, Source>(
+        &self,
+        session: &'session mut SessionV1,
+        revision: u64,
+        source: &Source,
+        goal: crate::program_wire::ProgramResolutionGoalV1,
+    ) -> Result<PreparedSessionTransitionV1<'session>, UpdateErrorV1>
+    where
+        Source: SchemaOrderedFieldSourceV1 + ?Sized,
+    {
+        if !self.compiled.owns_session(&session.session) {
+            return Err(UpdateErrorV1::OwnerMismatch);
+        }
+        let transition = session
+            .session
+            .prepare_schema_ordered_field_for(Revision::new(revision), source, |plan| {
+                plan.begin_update_with_goal(goal)
+            })
+            .map_err(map_session_update_error)?;
         Ok(PreparedSessionTransitionV1 { transition })
     }
 
@@ -2258,6 +2599,8 @@ pub(crate) enum StateKindV1 {
     Stale,
     /// Текущая ревизия имеет исчерпывающий конфликт.
     Failed,
+    Unsatisfied,
+    Incomplete,
 }
 
 /// Текущая сырая голова наблюдений независимо от evaluator lifecycle.
@@ -2292,18 +2635,28 @@ pub(crate) struct EvidenceViewV1<'a> {
 }
 
 impl<'a> EvidenceViewV1<'a> {
+    pub(crate) fn snapshot_evidence(self) -> SnapshotEvidenceV1<'a> {
+        SnapshotEvidenceV1::from_state(
+            self.state(),
+            self.session
+                .raw_head()
+                .revision()
+                .map_or(0, |value| value.value()),
+        )
+    }
+
+    pub(crate) fn current_verified(self) -> Option<VerifiedOutputV1<'a>> {
+        self.state()
+            .current_verified()
+            .map(|inner| VerifiedOutputV1 { inner })
+    }
     const fn state(self) -> &'a CoreProgramStateV1 {
         self.session.state()
     }
 
     /// Возвращает lifecycle-класс текущего состояния.
     pub(crate) const fn kind(self) -> StateKindV1 {
-        match self.state() {
-            SessionState::Waiting => StateKindV1::Waiting,
-            SessionState::Ready { .. } => StateKindV1::Ready,
-            SessionState::Stale { .. } => StateKindV1::Stale,
-            SessionState::Failed { .. } => StateKindV1::Failed,
-        }
+        SnapshotEvidenceV1::state_kind(self.state())
     }
 
     /// Возвращает сырую голову наблюдений вместе с provenance.
@@ -2325,7 +2678,15 @@ impl<'a> EvidenceViewV1<'a> {
     /// Индекс cause-сертификата в [`Self::certificates`] для `Failed`.
     pub(crate) const fn cause_certificate_index(self) -> Option<usize> {
         match self.state() {
-            SessionState::Failed { .. } => Some(0),
+            SessionState::Incomplete { .. }
+            | SessionState::Failed {
+                cause: ProgramViolationOutcomeV1::Computed(_),
+                ..
+            } => None,
+            SessionState::Failed {
+                cause: ProgramViolationOutcomeV1::Legacy(_),
+                ..
+            } => Some(0),
             SessionState::Waiting | SessionState::Ready { .. } | SessionState::Stale { .. } => None,
         }
     }
@@ -2334,15 +2695,25 @@ impl<'a> EvidenceViewV1<'a> {
     pub(crate) fn certificates(
         self,
     ) -> impl ExactSizeIterator<Item = CertificateV1<'a>> + FusedIterator + 'a {
+        let legacy =
+            |current: &'a CoreVerifiedOutcomeV1| current.legacy().map(CertificateV1::verified);
         let (first, second) = match self.state() {
             SessionState::Waiting => (None, None),
             SessionState::Ready { current } | SessionState::Stale { previous: current } => {
-                (Some(CertificateV1::verified(current)), None)
+                (legacy(current), None)
             }
-            SessionState::Failed { cause, previous } => (
+            SessionState::Failed {
+                cause: ProgramViolationOutcomeV1::Legacy(cause),
+                previous,
+            } => (
                 Some(CertificateV1::conflict(cause)),
-                previous.as_ref().map(CertificateV1::verified),
+                previous.as_ref().and_then(legacy),
             ),
+            SessionState::Failed {
+                cause: ProgramViolationOutcomeV1::Computed(_),
+                ..
+            }
+            | SessionState::Incomplete { .. } => (None, None),
         };
         CertificatesV1::new(first, second)
     }
@@ -2360,12 +2731,180 @@ pub(crate) struct PreparedSessionTransitionV1<'session> {
 }
 
 impl<'session> PreparedSessionTransitionV1<'session> {
+    /// Копируемые данные для снимка будущего результата. Они не обозначают
+    /// принятую ревизию и не дают полномочий записи во внешний sink.
+    pub(crate) fn snapshot_evidence(&self) -> SnapshotEvidenceV1<'_> {
+        use crate::session::{PreparedSessionDispositionV1 as D, SessionEvidenceV1};
+        let previous = self.transition.previous_verified();
+        match self.transition.disposition() {
+            D::Idempotent { raw_head, state } => SnapshotEvidenceV1::from_state(
+                state,
+                raw_head.revision().map_or(0, |value| value.value()),
+            ),
+            D::Unknown(unknown) => SnapshotEvidenceV1 {
+                observation: None,
+                diagnostics: None,
+                kind: if previous.is_some() {
+                    StateKindV1::Stale
+                } else {
+                    StateKindV1::Waiting
+                },
+                revision: unknown.revision().value(),
+                current_verified: None,
+                legacy_verified: previous
+                    .and_then(|value| value.legacy())
+                    .map(|inner| VerifiedCertificateV1 { inner }),
+            },
+            D::Verified(inner) => SnapshotEvidenceV1 {
+                observation: Some(ObservationV1 {
+                    inner: inner.observation(),
+                }),
+                diagnostics: None,
+                kind: StateKindV1::Ready,
+                revision: inner.observation().revision().value(),
+                current_verified: Some(VerifiedOutputV1 { inner }),
+                legacy_verified: inner.legacy().map(|inner| VerifiedCertificateV1 { inner }),
+            },
+            D::Violation(cause) => SnapshotEvidenceV1 {
+                observation: Some(ObservationV1 {
+                    inner: cause.observation(),
+                }),
+                diagnostics: match cause {
+                    ProgramViolationOutcomeV1::Legacy(_) => None,
+                    ProgramViolationOutcomeV1::Computed(stopped) => Some(stopped.diagnostics()),
+                },
+                kind: match cause {
+                    ProgramViolationOutcomeV1::Legacy(_) => StateKindV1::Failed,
+                    ProgramViolationOutcomeV1::Computed(_) => StateKindV1::Unsatisfied,
+                },
+                revision: cause.observation().revision().value(),
+                current_verified: None,
+                legacy_verified: match cause {
+                    ProgramViolationOutcomeV1::Legacy(_) => previous
+                        .and_then(|value| value.legacy())
+                        .map(|inner| VerifiedCertificateV1 { inner }),
+                    ProgramViolationOutcomeV1::Computed(_) => None,
+                },
+            },
+            D::Incomplete(cause) => SnapshotEvidenceV1 {
+                observation: Some(ObservationV1 {
+                    inner: cause.observation(),
+                }),
+                diagnostics: Some(cause.diagnostics()),
+                kind: StateKindV1::Incomplete,
+                revision: cause.observation().revision().value(),
+                current_verified: None,
+                legacy_verified: None,
+            },
+        }
+    }
+
     /// Публикует только уже подготовленные raw head и lifecycle Session и
     /// возвращает exact evidence-only snapshot без sink-authority.
     pub(crate) fn commit(self) -> EvidenceViewV1<'session> {
         EvidenceViewV1 {
             session: self.transition.commit(),
         }
+    }
+}
+
+/// Data-only проекция для owned-снимка. В отличие от EvidenceView она может
+/// описывать ещё не принятый переход; lifecycle Session от её чтения не меняется.
+#[derive(Clone, Copy)]
+pub(crate) struct SnapshotEvidenceV1<'a> {
+    observation: Option<ObservationV1<'a>>,
+    diagnostics: Option<&'a crate::program_diagnostics::ProgramDiagnosticsV1>,
+    kind: StateKindV1,
+    revision: u64,
+    current_verified: Option<VerifiedOutputV1<'a>>,
+    legacy_verified: Option<VerifiedCertificateV1<'a>>,
+}
+
+impl<'a> SnapshotEvidenceV1<'a> {
+    const fn state_kind(state: &CoreProgramStateV1) -> StateKindV1 {
+        match state {
+            SessionState::Waiting => StateKindV1::Waiting,
+            SessionState::Ready { .. } => StateKindV1::Ready,
+            SessionState::Stale { .. } => StateKindV1::Stale,
+            SessionState::Failed {
+                cause: ProgramViolationOutcomeV1::Legacy(_),
+                ..
+            } => StateKindV1::Failed,
+            SessionState::Failed {
+                cause: ProgramViolationOutcomeV1::Computed(_),
+                ..
+            } => StateKindV1::Unsatisfied,
+            SessionState::Incomplete { .. } => StateKindV1::Incomplete,
+        }
+    }
+
+    fn from_state(state: &'a CoreProgramStateV1, revision: u64) -> Self {
+        use crate::session::SessionEvidenceV1;
+        let kind = Self::state_kind(state);
+        let legacy_verified = match kind {
+            StateKindV1::Ready | StateKindV1::Stale | StateKindV1::Failed => state
+                .last_verified()
+                .and_then(|value| value.legacy())
+                .map(|inner| VerifiedCertificateV1 { inner }),
+            StateKindV1::Waiting | StateKindV1::Unsatisfied | StateKindV1::Incomplete => None,
+        };
+        Self {
+            observation: match state {
+                SessionState::Ready { .. } => state.current_verified().map(|inner| ObservationV1 {
+                    inner: inner.observation(),
+                }),
+                SessionState::Failed { cause, .. } => Some(ObservationV1 {
+                    inner: cause.observation(),
+                }),
+                SessionState::Incomplete { cause, .. } => Some(ObservationV1 {
+                    inner: cause.observation(),
+                }),
+                SessionState::Waiting | SessionState::Stale { .. } => None,
+            },
+            diagnostics: match state {
+                SessionState::Failed {
+                    cause: ProgramViolationOutcomeV1::Computed(cause),
+                    ..
+                }
+                | SessionState::Incomplete { cause, .. } => Some(cause.diagnostics()),
+                _ => None,
+            },
+            kind,
+            revision,
+            current_verified: state
+                .current_verified()
+                .map(|inner| VerifiedOutputV1 { inner }),
+            legacy_verified,
+        }
+    }
+
+    pub(crate) const fn kind(self) -> StateKindV1 {
+        self.kind
+    }
+    /// Текущий доступный контекст, в том числе причина незавершённого или
+    /// неудовлетворённого вычисления. Unknown не заимствует прежний контекст.
+    pub(crate) const fn observation(self) -> Option<ObservationV1<'a>> {
+        self.observation
+    }
+    pub(crate) const fn revision(self) -> u64 {
+        self.revision
+    }
+    pub(crate) fn verified_observation(
+        self,
+    ) -> Option<crate::observation::RevisionBoundObservationV1> {
+        self.current_verified
+            .map(|verified| verified.observation().inner.clone())
+    }
+    pub(crate) const fn current_verified(self) -> Option<VerifiedOutputV1<'a>> {
+        self.current_verified
+    }
+    pub(crate) const fn diagnostics(
+        self,
+    ) -> Option<&'a crate::program_diagnostics::ProgramDiagnosticsV1> {
+        self.diagnostics
+    }
+    pub(crate) const fn legacy_verified(self) -> Option<VerifiedCertificateV1<'a>> {
+        self.legacy_verified
     }
 }
 
@@ -2384,6 +2923,73 @@ impl ContentIdentityV9 {
     /// Возвращает 256-битное каноническое представление identity.
     pub(crate) const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct VerifiedOutputV1<'a> {
+    inner: &'a CoreVerifiedOutcomeV1,
+}
+
+impl<'a> VerifiedOutputV1<'a> {
+    pub(crate) fn pixel_report_cache(
+        self,
+    ) -> Option<&'a std::sync::OnceLock<crate::program_wire::ProgramAssessmentReportV1>> {
+        match self.inner {
+            ProgramVerifiedOutcomeV1::Computed(value) => value.pixel_report_cache(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn selection_components(
+        self,
+    ) -> Option<&'a std::sync::Arc<[crate::program_wire::ProgramSelectionComponentV1]>> {
+        match self.inner {
+            ProgramVerifiedOutcomeV1::Computed(value) => Some(value.selection_components()),
+            ProgramVerifiedOutcomeV1::Legacy(_) => None,
+        }
+    }
+
+    pub(crate) fn reference_selections(
+        self,
+    ) -> Option<&'a std::sync::Arc<[crate::program_wire::ProgramReferenceSelectionV1]>> {
+        match self.inner {
+            ProgramVerifiedOutcomeV1::Computed(value) => value.reference_selections(),
+            ProgramVerifiedOutcomeV1::Legacy(_) => None,
+        }
+    }
+    pub(crate) fn relation_members(
+        self,
+        span: crate::program_session::NonEmptyRelationMemberSpanV1,
+    ) -> &'a [ProgramRelationMemberEvidenceV1] {
+        self.inner.relation_members(span)
+    }
+
+    pub(crate) fn optimality(
+        self,
+    ) -> Option<crate::program_session::computed_assignment::ComputedOptimalityV1> {
+        self.inner.optimality()
+    }
+    pub(crate) fn observation(self) -> ObservationV1<'a> {
+        ObservationV1 {
+            inner: crate::session::SessionEvidenceV1::observation(self.inner),
+        }
+    }
+    pub(crate) fn content_identity(self) -> ProgramOwnerIdentityV1 {
+        self.inner.content_identity()
+    }
+    pub(crate) fn cells(
+        self,
+    ) -> impl ExactSizeIterator<Item = &'a CoreProgramConstraintCellV1> + FusedIterator + 'a {
+        self.inner.cells().iter()
+    }
+    pub(crate) fn outputs(
+        self,
+    ) -> impl ExactSizeIterator<Item = CertifiedPaintOutputV1<'a>> + FusedIterator + 'a {
+        self.inner
+            .outputs()
+            .iter()
+            .map(CertifiedPaintOutputV1::from_core)
     }
 }
 
@@ -2552,6 +3158,22 @@ pub(crate) struct ObservationV1<'a> {
 }
 
 impl<'a> ObservationV1<'a> {
+    pub(crate) fn material_cases(self) -> Option<crate::observation::OpacityByteCases> {
+        self.inner.material_cases()
+    }
+
+    pub(crate) fn pixel_capture(
+        self,
+    ) -> Option<&'a crate::shared::Shared<crate::observation::pixels::PixelCapture>> {
+        self.inner.pixel_capture()
+    }
+
+    /// Возвращает направленный descriptor и точные области координаты для
+    /// объявленного поля; конечное наблюдение не имеет такого descriptor.
+    pub(crate) fn declared_field(self) -> Option<crate::observation::DeclaredFieldViewV1<'a>> {
+        self.inner.declared_field()
+    }
+
     /// Возвращает stream provenance наблюдения.
     pub(crate) const fn stream(self) -> StreamIdV1 {
         StreamIdV1::from_core(self.inner.stream())
@@ -2621,7 +3243,7 @@ impl<'a> PhysicalCaseV1<'a> {
     ) -> impl ExactSizeIterator<Item = ScenarioIdV1> + FusedIterator + 'a {
         self.observation
             .provenance(self.index)
-            .expect("physical case originates from the same observation")
+            .unwrap_or(&[])
             .iter()
             .copied()
             .map(ScenarioIdV1::from_core)
@@ -2640,6 +3262,7 @@ pub(crate) enum ConstraintModeV1 {
 /// Полный физический объект ограничения без подстановки одного лишь `Occurrence`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConstraintSubjectV1 {
+    ComputedVisibleRelation,
     /// Видимый результат одного `Occurrence` в объявленном для него контексте.
     VisibleUnary {
         occurrence: OccurrenceIdV1,
@@ -2665,6 +3288,9 @@ pub(crate) enum ConstraintSubjectV1 {
 
 const fn project_constraint_subject(subject: ProgramConstraintSubjectV1) -> ConstraintSubjectV1 {
     match subject {
+        ProgramConstraintSubjectV1::ComputedVisibleRelation => {
+            ConstraintSubjectV1::ComputedVisibleRelation
+        }
         ProgramConstraintSubjectV1::VisibleUnary {
             occurrence,
             context,
@@ -2799,6 +3425,40 @@ fn project_assessment<'a>(
 ) -> AssessmentV1<'a> {
     match cell.result() {
         ProgramConstraintResultV1::Pass(ProgramConstraintPassEvidenceV1::VisibleUnary(
+            CoreProgramPassEvidenceV1::NominalSrgb8Visible(evidence),
+        )) => AssessmentV1::NominalSrgb8Visible(NominalSrgb8VisibleEvidenceV1 {
+            verdict: VerdictV1::Pass,
+            binding: evidence.binding(),
+            visible: *evidence.measurement().value(),
+            rejected_blue_interval: None,
+        }),
+        ProgramConstraintResultV1::Violation(
+            ProgramConstraintViolationEvidenceV1::VisibleUnary(
+                CoreProgramViolationEvidenceV1::NominalSrgb8Visible(evidence),
+            ),
+        ) => AssessmentV1::NominalSrgb8Visible(NominalSrgb8VisibleEvidenceV1 {
+            verdict: VerdictV1::Violation,
+            binding: evidence.binding(),
+            visible: *evidence.measurement().value(),
+            rejected_blue_interval: Some(evidence.measurement().classification().endpoints()),
+        }),
+        ProgramConstraintResultV1::Pass(ProgramConstraintPassEvidenceV1::VisibleUnary(
+            CoreProgramPassEvidenceV1::VisibleSeparation(evidence),
+        )) => AssessmentV1::VisibleSeparation(VisibleSeparationEvidenceV1 {
+            verdict: VerdictV1::Pass,
+            binding: evidence.binding(),
+            measurement: *evidence.measurement().value(),
+        }),
+        ProgramConstraintResultV1::Violation(
+            ProgramConstraintViolationEvidenceV1::VisibleUnary(
+                CoreProgramViolationEvidenceV1::VisibleSeparation(evidence),
+            ),
+        ) => AssessmentV1::VisibleSeparation(VisibleSeparationEvidenceV1 {
+            verdict: VerdictV1::Violation,
+            binding: evidence.binding(),
+            measurement: *evidence.measurement().value(),
+        }),
+        ProgramConstraintResultV1::Pass(ProgramConstraintPassEvidenceV1::VisibleUnary(
             CoreProgramPassEvidenceV1::ExactSrgb8(evidence),
         )) => AssessmentV1::ExactSrgb8(ExactSrgb8EvidenceV1 {
             inner: ExactSrgb8EvidenceRefV1::Pass(evidence),
@@ -2864,6 +3524,10 @@ fn project_assessment<'a>(
 /// Закрытое семейство сохранённого evaluator evidence.
 #[derive(Clone, Copy)]
 pub(crate) enum AssessmentV1<'a> {
+    /// Nominal membership видимого цвета; не доказательство causal contribution.
+    NominalSrgb8Visible(NominalSrgb8VisibleEvidenceV1<'a>),
+    /// Прямое расстояние Oklab по двум окончательным encoded цветам.
+    VisibleSeparation(VisibleSeparationEvidenceV1<'a>),
     /// Evidence точного сравнения encoded sRGB8.
     ExactSrgb8(ExactSrgb8EvidenceV1<'a>),
     /// Evidence применимого критерия WCAG 2.2.
@@ -2879,6 +3543,8 @@ impl AssessmentV1<'_> {
     /// Возвращает несовместимый с противоположным исход классификатора.
     pub(crate) const fn verdict(self) -> VerdictV1 {
         match self {
+            Self::NominalSrgb8Visible(value) => value.verdict(),
+            Self::VisibleSeparation(value) => value.verdict(),
             Self::ExactSrgb8(value) => value.verdict(),
             Self::Wcag22Srgb8(value) => value.verdict(),
             Self::IntrinsicUnary(value) => value.verdict(),
@@ -3075,6 +3741,7 @@ impl<'a> RelationEvidenceV1<'a> {
 
 #[derive(Clone, Copy)]
 pub(crate) enum RelationMemberV1<'a> {
+    TonalHierarchy(TonalHierarchyMemberV1<'a>),
     Intrinsic(IntrinsicRelationMemberV1<'a>),
     Visible(VisibleRelationMemberV1<'a>),
 }
@@ -3082,6 +3749,9 @@ pub(crate) enum RelationMemberV1<'a> {
 impl<'a> RelationMemberV1<'a> {
     fn from_core(inner: &'a ProgramRelationMemberEvidenceV1) -> Self {
         match inner {
+            ProgramRelationMemberEvidenceV1::TonalHierarchy { .. } => {
+                Self::TonalHierarchy(TonalHierarchyMemberV1 { inner })
+            }
             ProgramRelationMemberEvidenceV1::Intrinsic { .. } => {
                 Self::Intrinsic(IntrinsicRelationMemberV1 { inner })
             }
@@ -3095,6 +3765,7 @@ impl<'a> RelationMemberV1<'a> {
         let measurement = match self {
             Self::Intrinsic(value) => value.inner.measurement(),
             Self::Visible(value) => value.inner.measurement(),
+            Self::TonalHierarchy(value) => value.inner.measurement(),
         };
         project_relation_measurement(measurement)
     }
@@ -3103,6 +3774,7 @@ impl<'a> RelationMemberV1<'a> {
         match self {
             Self::Intrinsic(value) => value.verdict(),
             Self::Visible(value) => value.verdict(),
+            Self::TonalHierarchy(value) => project_relation_verdict(value.inner.decision()),
         }
     }
 
@@ -3110,8 +3782,29 @@ impl<'a> RelationMemberV1<'a> {
         let decision = match self {
             Self::Intrinsic(value) => value.inner.decision(),
             Self::Visible(value) => value.inner.decision(),
+            Self::TonalHierarchy(value) => value.inner.decision(),
         };
         project_relation_proof(decision)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TonalHierarchyMemberV1<'a> {
+    inner: &'a ProgramRelationMemberEvidenceV1,
+}
+
+impl<'a> TonalHierarchyMemberV1<'a> {
+    pub(crate) fn stronger(self) -> VisibleRelationEndpointV1<'a> {
+        let ProgramRelationMemberEvidenceV1::TonalHierarchy { stronger, .. } = self.inner else {
+            unreachable!()
+        };
+        VisibleRelationEndpointV1 { inner: stronger }
+    }
+    pub(crate) fn weaker(self) -> VisibleRelationEndpointV1<'a> {
+        let ProgramRelationMemberEvidenceV1::TonalHierarchy { weaker, .. } = self.inner else {
+            unreachable!()
+        };
+        VisibleRelationEndpointV1 { inner: weaker }
     }
 }
 
@@ -3224,6 +3917,9 @@ impl FamilyCategoryRelationMeasurementV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RelationMeasurementV1 {
+    VisibleLightnessOrder(crate::constraints::ProgramVisibleLightnessOrderMeasurementV1),
+    PairSeparation(ProgramVisibleSeparationMeasurementV1),
+    TonalHierarchy(crate::constraints::TonalHierarchyPairMeasurementV1),
     ExactSrgb8(ExactSrgb8RelationMeasurementV1),
     ExactSrgb8Distinction(ExactSrgb8RelationMeasurementV1),
     FamilyCategory(FamilyCategoryRelationMeasurementV1),
@@ -3239,6 +3935,12 @@ pub(crate) enum FamilyCategoryViolationKindV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RelationMemberProofV1 {
+    VisibleLightnessOrderPass,
+    VisibleLightnessOrderViolation,
+    PairSeparationPass,
+    PairSeparationViolation,
+    TonalHierarchyPass,
+    TonalHierarchyViolation,
     ExactSrgb8Pass,
     ExactSrgb8Violation,
     ExactSrgb8DistinctionPass,
@@ -3249,6 +3951,15 @@ pub(crate) enum RelationMemberProofV1 {
 
 const fn project_relation_measurement(value: CoreRelationMeasurementV1) -> RelationMeasurementV1 {
     match value {
+        CoreRelationMeasurementV1::VisibleLightnessOrder(value) => {
+            RelationMeasurementV1::VisibleLightnessOrder(value)
+        }
+        CoreRelationMeasurementV1::PairSeparation(value) => {
+            RelationMeasurementV1::PairSeparation(value)
+        }
+        CoreRelationMeasurementV1::TonalHierarchy(value) => {
+            RelationMeasurementV1::TonalHierarchy(value)
+        }
         CoreRelationMeasurementV1::ExactSrgb8(value) => {
             RelationMeasurementV1::ExactSrgb8(ExactSrgb8RelationMeasurementV1 {
                 reference: value.reference(),
@@ -3280,6 +3991,24 @@ const fn project_relation_verdict(value: ProgramRelationMemberDecisionV1) -> Ver
 
 const fn project_relation_proof(value: ProgramRelationMemberDecisionV1) -> RelationMemberProofV1 {
     match value {
+        ProgramRelationMemberDecisionV1::Pass(CoreRelationPassV1::VisibleLightnessOrder) => {
+            RelationMemberProofV1::VisibleLightnessOrderPass
+        }
+        ProgramRelationMemberDecisionV1::Violation(
+            CoreRelationViolationV1::VisibleLightnessOrder,
+        ) => RelationMemberProofV1::VisibleLightnessOrderViolation,
+        ProgramRelationMemberDecisionV1::Pass(CoreRelationPassV1::PairSeparation) => {
+            RelationMemberProofV1::PairSeparationPass
+        }
+        ProgramRelationMemberDecisionV1::Violation(CoreRelationViolationV1::PairSeparation) => {
+            RelationMemberProofV1::PairSeparationViolation
+        }
+        ProgramRelationMemberDecisionV1::Pass(CoreRelationPassV1::TonalHierarchy) => {
+            RelationMemberProofV1::TonalHierarchyPass
+        }
+        ProgramRelationMemberDecisionV1::Violation(CoreRelationViolationV1::TonalHierarchy) => {
+            RelationMemberProofV1::TonalHierarchyViolation
+        }
         ProgramRelationMemberDecisionV1::Pass(CoreRelationPassV1::ExactSrgb8(_)) => {
             RelationMemberProofV1::ExactSrgb8Pass
         }
@@ -3330,6 +4059,15 @@ pub(crate) struct DeclaredSrgb8CleanSetEvidenceV1<'a> {
 }
 
 impl DeclaredSrgb8CleanSetEvidenceV1<'_> {
+    /// Копирует сохранённый исход, сохраняя обязательные payload каждого варианта.
+    /// Это проекция свидетельства; повторного вычисления предиката здесь нет.
+    pub(crate) const fn outcome(self) -> Result<Srgb8, CoreDeclaredSrgb8CleanSetViolationV1> {
+        match self.inner {
+            DeclaredSrgb8CleanSetEvidenceRefV1::Pass(evidence) => Ok(evidence.visible()),
+            DeclaredSrgb8CleanSetEvidenceRefV1::Violation(evidence) => Err(*evidence),
+        }
+    }
+
     pub(crate) const fn verdict(self) -> VerdictV1 {
         match self.inner {
             DeclaredSrgb8CleanSetEvidenceRefV1::Pass(_) => VerdictV1::Pass,
@@ -3487,6 +4225,62 @@ impl<'a> Wcag22Srgb8EvidenceV1<'a> {
             Wcag22Srgb8EvidenceRefV1::Violation(value) => value.binding(),
         };
         PointBindingV1 { inner: value }
+    }
+}
+
+/// Сохранённый nominal verdict и физическая привязка видимого результата.
+#[derive(Clone, Copy)]
+pub(crate) struct NominalSrgb8VisibleEvidenceV1<'a> {
+    verdict: VerdictV1,
+    binding: &'a ProgramVisiblePointBindingV1,
+    visible: Srgb8,
+    rejected_blue_interval: Option<[u8; 2]>,
+}
+
+impl<'a> NominalSrgb8VisibleEvidenceV1<'a> {
+    pub(crate) const fn verdict(self) -> VerdictV1 {
+        self.verdict
+    }
+
+    pub(crate) const fn visible(self) -> Srgb8 {
+        self.visible
+    }
+
+    pub(crate) const fn rejected_blue_interval(self) -> Option<[u8; 2]> {
+        self.rejected_blue_interval
+    }
+
+    pub(crate) const fn binding(self) -> PointBindingV1<'a> {
+        PointBindingV1 {
+            inner: self.binding,
+        }
+    }
+}
+
+/// Сохранённое измерение и physical binding клиентской separation policy.
+#[derive(Clone, Copy)]
+pub(crate) struct VisibleSeparationEvidenceV1<'a> {
+    verdict: VerdictV1,
+    binding: &'a ProgramVisiblePointBindingV1,
+    measurement: ProgramVisibleSeparationMeasurementV1,
+}
+
+impl<'a> VisibleSeparationEvidenceV1<'a> {
+    /// Сохранённое решение по включённым границам клиента.
+    pub(crate) const fn verdict(self) -> VerdictV1 {
+        self.verdict
+    }
+
+    /// Сохранённые encoded цвета, distance и оба порога.
+    pub(crate) const fn measurement(self) -> ProgramVisibleSeparationMeasurementV1 {
+        self.measurement
+    }
+
+    /// Физическая occurrence, на которой выполнено измерение.
+    pub(crate) const fn binding(self) -> PointBindingV1<'a> {
+        PointBindingV1 {
+            inner: self.binding,
+        }
     }
 }
 
@@ -3922,6 +4716,13 @@ pub(crate) enum UpdateErrorV1 {
         /// Фактическое число переданных значений.
         actual: usize,
     },
+    /// Число входов объявленного поля не равно скомпилированной schema.
+    DeclaredFieldValueCountMismatch { expected: usize, actual: usize },
+    /// Изменяемый вход отсутствует в скомпилированной schema.
+    DeclaredFieldInputOutOfBounds {
+        input_index: usize,
+        input_count: usize,
+    },
     /// Входная ревизия старше уже принятой.
     RevisionOutOfOrder {
         /// Текущая принятая ревизия.
@@ -3966,7 +4767,9 @@ impl UpdateErrorV1 {
             Self::OwnerMismatch => UpdateErrorKindV1::OwnerMismatch,
             Self::EmptyScenarioSet
             | Self::DuplicateScenarioId { .. }
-            | Self::ScenarioValueCountMismatch { .. } => UpdateErrorKindV1::InvalidObservation,
+            | Self::ScenarioValueCountMismatch { .. }
+            | Self::DeclaredFieldValueCountMismatch { .. }
+            | Self::DeclaredFieldInputOutOfBounds { .. } => UpdateErrorKindV1::InvalidObservation,
             Self::RevisionOutOfOrder { .. } => UpdateErrorKindV1::RevisionOutOfOrder,
             Self::RevisionConflict { .. } => UpdateErrorKindV1::RevisionConflict,
             Self::ResourceExhausted { .. } => UpdateErrorKindV1::ResourceExhausted,
@@ -4332,6 +5135,10 @@ fn map_program_compile_error(error: ProgramCompileError) -> CompileErrorV1 {
         ProgramCompileError::Field(error) => CompileErrorV1::Field(error),
         ProgramCompileError::ResourceExhausted => CompileErrorV1::ResourceExhausted,
         ProgramCompileError::InternalInvariant => CompileErrorV1::InternalInvariant,
+        ProgramCompileError::InvalidComputedAssignment(error) => match error {
+            crate::program_session::computed_assignment::ComputedAdmissionErrorV1::MixedSelection => CompileErrorV1::Unsupported,
+            _ => CompileErrorV1::InvalidAssignment,
+        },
     }
 }
 
@@ -4398,6 +5205,16 @@ fn map_observation_error(error: ObservationError) -> UpdateErrorV1 {
             scenario: ScenarioIdV1::from_core(scenario),
             expected,
             actual,
+        },
+        ObservationError::DeclaredFieldValueCountMismatch { expected, actual } => {
+            UpdateErrorV1::DeclaredFieldValueCountMismatch { expected, actual }
+        }
+        ObservationError::DeclaredFieldInputOutOfBounds {
+            input_index,
+            input_count,
+        } => UpdateErrorV1::DeclaredFieldInputOutOfBounds {
+            input_index,
+            input_count,
         },
         ObservationError::DuplicateSurfaceInputBinding { scenario, input } => {
             UpdateErrorV1::InternalInvariant {
@@ -4519,6 +5336,8 @@ fn map_evaluator_error(
     error: CoreProgramEvaluatorErrorV1,
 ) -> Result<EvaluatorFailureV1, EvaluatorProtocolFailureV1> {
     match error {
+        CoreProgramEvaluatorErrorV1::NominalSrgb8Visible(source) => match source {},
+        CoreProgramEvaluatorErrorV1::VisibleSeparation(source) => match source {},
         CoreProgramEvaluatorErrorV1::ExactSrgb8(source) => match source {},
         CoreProgramEvaluatorErrorV1::Wcag22Srgb8(source) => {
             let profile_id = wcag22_profile_v1().profile_id;

@@ -1,0 +1,299 @@
+//! Семантические декларации клиентской композиции на границе Program wire.
+use super::ProgramRuntimeErrorV1;
+use crate::Srgb8;
+use crate::color_intent::ColorIdentityDomainV1;
+pub use crate::color_intent::IdentityOptionsV1 as AuthoredColorIdentity;
+use crate::composition::AdmittedOpacityV1;
+use crate::program_session::OpacityAlternativesV1;
+use crate::wcag22::Wcag22CriterionV1;
+use std::collections::{HashMap, HashSet};
+
+/// Предпочтение автора для всех применений роли после обязательных условий.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum ColorRolePreference {
+    /// Сохранять координаты Oklab a/b исходной краски до наложения.
+    HueAndChroma,
+}
+
+/// Обязательные границы характера и расстояния от опоры для всех применений роли.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct AuthoredRoleLimits {
+    /// Геометрия Oklch относительно опорного цвета роли.
+    pub identity: AuthoredColorIdentity,
+    /// Наибольшее расстояние от опоры в Oklab.
+    pub max_change: Option<f64>,
+}
+
+impl AuthoredRoleLimits {
+    /// Полная граница расстояния для colorTarget формата V3.
+    pub(crate) const MAX_CHANGE: f64 = 2.0;
+
+    /// Проверяет совместимость заданных границ с опорой и областью роли.
+    pub fn validate(&self, anchor: Srgb8, neutral: bool) -> Result<(), ProgramRuntimeErrorV1> {
+        if self
+            .max_change
+            .is_some_and(|d| !(0.0..=Self::MAX_CHANGE).contains(&d))
+        {
+            return Err(ProgramRuntimeErrorV1::Compile);
+        }
+        ColorIdentityDomainV1::new(anchor, neutral, self.identity)
+            .map(|_| ())
+            .map_err(|_| ProgramRuntimeErrorV1::Compile)
+    }
+}
+
+#[derive(Debug, Clone)]
+/// Исходный характер, общий для локальных применений одной роли.
+pub struct AuthoredColorRole {
+    /// Имя роли, выбранное приложением.
+    pub name: String,
+    /// Опорный цвет в encoded sRGB8.
+    pub anchor: Srgb8,
+    /// Закрепляет физическую краску роли.
+    pub fixed: bool,
+    /// Ограничивает адаптивную краску серой осью.
+    pub neutral: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+/// Координата тональной кривой в Oklab L.
+pub enum ColorToneCoordinate {
+    /// Нормированная светлота в диапазоне [0, 1].
+    Lightness(f64),
+    /// Цветовой образец, чью светлоту вычисляет Core.
+    Swatch(Srgb8),
+}
+
+#[derive(Debug, Clone)]
+/// Предпочтительная светлота в зависимости от подложки или явного входа.
+pub struct AuthoredToneCurve {
+    /// None reads the actual visible backdrop of this use.
+    pub input: Option<usize>,
+    /// Упорядоченные пары входной и желаемой светлоты.
+    pub stops: Vec<[ColorToneCoordinate; 2]>,
+}
+
+#[derive(Debug)]
+/// Реальная поверхность или применение роли к уже объявленной поверхности.
+pub enum AuthoredColorNode {
+    /// Внешняя наблюдаемая поверхность.
+    Input {
+        /// Имя поверхности в приложении.
+        name: String,
+        /// Исходное значение для reference-композиции.
+        reference: Option<Srgb8>,
+    },
+    /// Одно физическое применение роли на собственной подложке.
+    Use {
+        /// Индекс записи в графе ролей.
+        role: usize,
+        /// Индекс предшествующего входа или видимого применения.
+        backdrop: usize,
+        /// Непрозрачность материала от нуля до единицы.
+        opacity: f64,
+        /// Обязательная проверка читаемости этого применения.
+        contrast: Option<Wcag22CriterionV1>,
+        /// Предпочтительная светлота этого применения.
+        tone: Option<AuthoredToneCurve>,
+    },
+}
+
+#[derive(Debug)]
+/// Условие над видимыми цветами нескольких применений.
+#[non_exhaustive]
+pub enum AuthoredColorRelation {
+    /// Включённый диапазон расстояния в Oklab.
+    Separate {
+        /// Два различных применения.
+        members: [usize; 2],
+        /// Нижняя граница расстояния.
+        minimum: f64,
+        /// Верхняя граница расстояния.
+        maximum: f64,
+    },
+    /// Исходный минимум расстояния пары в её авторском окружении.
+    SeparateFromReference {
+        /// Два различных применения.
+        members: [usize; 2],
+    },
+    /// Светлота конечных применений в порядке от тёмного к светлому.
+    LightnessOrder {
+        /// Различные применения в порядке, выбранном автором.
+        members: Vec<usize>,
+        /// Разрешить одинаковую видимую светлоту у соседних применений.
+        allow_ties: bool,
+    },
+    /// Порядок исходной тональной силы применений на общей подложке.
+    Hierarchy(Vec<usize>),
+}
+
+#[derive(Debug, Default)]
+/// Декларация композиции до назначения wire-адресов.
+pub struct AuthoredColorGraph {
+    /// Исходные цветовые роли.
+    pub roles: Vec<AuthoredColorRole>,
+    /// Входы и локальные применения в порядке объявления.
+    pub nodes: Vec<AuthoredColorNode>,
+    /// Связи между применениями.
+    pub relations: Vec<AuthoredColorRelation>,
+}
+
+/// Авторская область физической непрозрачности одной краски.
+#[derive(Debug)]
+pub struct AuthoredOpacityChoice {
+    preferred: AdmittedOpacityV1,
+    pub(crate) alternatives: OpacityAlternativesV1,
+}
+
+impl AuthoredOpacityChoice {
+    /// Сначала исходная доля, затем различные допустимые доли в порядке предпочтения.
+    pub fn values(preferred: f64, alternatives: Vec<f64>) -> Result<Self, ProgramRuntimeErrorV1> {
+        let limit = crate::program::wire::MAX_SECTION_ENTRIES_V1 as usize;
+        if alternatives.is_empty() || alternatives.len() > limit {
+            return Err(ProgramRuntimeErrorV1::Compile);
+        }
+        let admit =
+            |value| AdmittedOpacityV1::new(value).map_err(|_| ProgramRuntimeErrorV1::Compile);
+        let preferred = admit(preferred)?;
+        let mut seen = HashSet::with_capacity(alternatives.len() + 1);
+        seen.insert(preferred.bits());
+        let mut values = Vec::with_capacity(alternatives.len());
+        for value in alternatives {
+            let value = admit(value)?;
+            if !seen.insert(value.bits()) {
+                return Err(ProgramRuntimeErrorV1::Compile);
+            }
+            values.push(value);
+        }
+        Ok(Self {
+            preferred,
+            alternatives: OpacityAlternativesV1::Values(values.into()),
+        })
+    }
+
+    /// Все коды UNORM8 от исходного до конечного включительно, в любом направлении.
+    pub fn unorm8(from: u8, through: u8) -> Result<Self, ProgramRuntimeErrorV1> {
+        if from == through {
+            return Err(ProgramRuntimeErrorV1::Compile);
+        }
+        let preferred = AdmittedOpacityV1::new(f64::from(from) / 255.0)
+            .map_err(|_| ProgramRuntimeErrorV1::Compile)?;
+        Ok(Self {
+            preferred,
+            alternatives: OpacityAlternativesV1::Unorm8 { from, through },
+        })
+    }
+
+    /// Опорная физическая доля для исходного окружения.
+    pub fn preferred(&self) -> f64 {
+        self.preferred.value()
+    }
+}
+
+/// Параметры выбора краски, привязанные к ролям и применениям графа.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct AuthoredColorOptions {
+    /// Явные границы выбора по индексам адаптивных ролей.
+    pub role_limits: HashMap<usize, AuthoredRoleLimits>,
+    /// Индексы адаптивных применений, сохраняющих свой видимый цвет исходной композиции.
+    pub reference_tones: HashSet<usize>,
+    /// Индекс повторного нанесения и индекс предыдущего применения той же роли.
+    pub shared_paints: HashMap<usize, usize>,
+    /// Явное предпочтение адаптивной роли.
+    pub role_preferences: HashMap<usize, ColorRolePreference>,
+    /// Применения, получающие непрозрачность из одного именованного входа.
+    /// Ключ — индекс применения, значение — идентификатор входа у автора.
+    /// Поле `Use::opacity` задаёт исходную физическую долю этого входа.
+    pub opacity_ports: HashMap<usize, usize>,
+    /// Порты, для которых долю выбирает Core. Остальные именованные порты наблюдаются.
+    pub selected_opacities: HashMap<usize, AuthoredOpacityChoice>,
+}
+
+/// Node indices refer to the author's declaration; slots belong to these bytes.
+pub struct EncodedColorComposition {
+    /// Полная программа LCPW V3.
+    pub bytes: Vec<u8>,
+    /// Индексы входных узлов в порядке схемы наблюдения.
+    pub inputs: Vec<usize>,
+    /// Пары из индекса применения и уникального слота программы.
+    pub outputs: Vec<(usize, u32)>,
+    /// Происхождение внутренних адресов, на которые ссылается диагностика.
+    pub origins: Vec<(u32, AuthoredColorOrigin)>,
+}
+
+/// Байты программы и адреса её применений для размещения на пиксельной сетке.
+#[non_exhaustive]
+pub struct EncodedColorGraph {
+    /// Программа и обычные метаданные её кодирования.
+    pub composition: EncodedColorComposition,
+    /// Пары (индекс достижимого авторского применения, occurrence в этой программе).
+    pub occurrences: Vec<(usize, u32)>,
+    /// Индекс достижимой роли и адрес краски, которая получает её опорный цвет.
+    pub anchor_targets: Vec<(usize, u32)>,
+    /// Идентификатор авторского входа непрозрачности и его адрес в этой программе.
+    pub opacity_ports: Vec<(usize, u32)>,
+}
+
+/// Исходное применение или правило, для которого компилятор назначил адрес.
+pub enum AuthoredColorOrigin {
+    /// Target или occurrence локального применения.
+    Use(usize),
+    /// Правило WCAG локального применения.
+    Contrast(usize),
+    /// Два участника правила видимой различимости.
+    Separation([usize; 2]),
+    /// Соседние применения в порядке от тёмного к светлому.
+    LightnessOrder([usize; 2]),
+    /// Участники правила исходной тональной иерархии.
+    Hierarchy(Vec<usize>),
+}
+
+impl AuthoredColorGraph {
+    /// Кодирует экспорты, их подложки, входы тональных кривых и связанные условия.
+    pub fn encode(
+        &self,
+        outputs: &[usize],
+        reference: bool,
+    ) -> Result<EncodedColorComposition, ProgramRuntimeErrorV1> {
+        Ok(self
+            .encode_reachable(outputs, reference, None, None, false)?
+            .composition)
+    }
+
+    /// Дополнительно возвращает адреса применений, включая вложенные и неэкспортированные.
+    pub fn encode_with_occurrences(
+        &self,
+        outputs: &[usize],
+        reference: bool,
+    ) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
+        self.encode_reachable(outputs, reference, None, None, true)
+    }
+
+    /// Учитывает явные предпочтения по индексам адаптивных ролей этой декларации.
+    pub fn encode_with_role_preferences(
+        &self,
+        outputs: &[usize],
+        reference: bool,
+        preferences: &HashMap<usize, ColorRolePreference>,
+    ) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
+        self.encode_reachable(outputs, reference, Some(preferences), None, true)
+    }
+
+    /// Кодирует общие RGB, локальные материалы и предпочтения в едином графе.
+    pub fn encode_with_options(
+        &self,
+        outputs: &[usize],
+        reference: bool,
+        options: &AuthoredColorOptions,
+    ) -> Result<EncodedColorGraph, ProgramRuntimeErrorV1> {
+        self.encode_reachable(
+            outputs,
+            reference,
+            Some(&options.role_preferences),
+            Some(options),
+            true,
+        )
+    }
+}

@@ -37,6 +37,13 @@ async function boot(module: WebAssembly.Module, wire: Uint8Array): Promise<Progr
   snapshot.outputCount();
   const table: Float64Array = snapshot.copyOutputTable();
   void table;
+  const component = snapshot.selectionComponents()?.[0];
+  if (component) {
+    const mode: "ordered-v1" | "joint-point-v1" | "ordered-reference-v1" | "joint-reference-peers-v1" = component.mode;
+    const targets: ReadonlyArray<number> = component.targets;
+    void mode;
+    void targets;
+  }
   if (snapshot.outputCount() > 0) {
     snapshot.outputSlot(0);
     snapshot.outputRgb(0);
@@ -56,11 +63,16 @@ const invalidDeclaration = new ProgramWireError(
 const invalidCode: ProgramWireError["code"] = invalidDeclaration.code;
 const readProgramFailure = (error: unknown): readonly [ProgramErrorCode, ProgramOperation] | undefined =>
   isProgramError(error) ? [error.code, error.operation] : undefined;
+const readDiagnosticsFailure = (error: unknown): "program_resource_exhausted" | undefined => {
+  if (isProgramError(error) && error.operation === "diagnostics") return error.code;
+  return undefined;
+};
 
 void boot;
 void wire;
 void invalidCode;
 void readProgramFailure;
+void readDiagnosticsFailure;
 void evaluateWcag22("#000000", "#FFFFFF", "sc-1.4.3-text-default");
 void numericalCapabilityManifest();
 void MAX_CERTIFICATE_ENVELOPE_BYTES;

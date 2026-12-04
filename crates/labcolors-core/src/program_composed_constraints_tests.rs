@@ -1,12 +1,6 @@
-//! Исполняемый exit-гейт V5: слои V5a–V5d составляются в одной Program.
-//!
-//! Гейт строит один составной Program через production-путь SelectionRelease
-//! (без тестового шва) и требует, чтобы каждый слой оставил своё точное
-//! свидетельство: доверенный family artifact (V5a), расщепление semantic
-//! release и artifact receipt (V5b), визуальные/intrinsic отношения и
-//! единственный авторский порядок над hard-допустимым множеством (V5c),
-//! категориальные и distinction-адаптеры с положительными сертификатами (V5d).
-//! Пропуск любой оси — release, context, scenario или identity — валит гейт.
+//! Совместное действие ограничений Program через публичный SelectionRelease.
+//! Проверки связывают выбор допустимого состояния, сертификаты отношений и
+//! идентичность результата с семантикой выпуска и заданным окружением.
 
 use crate::family::FamilyDefinitionDigestV2;
 use crate::family_artifact::{
@@ -70,29 +64,34 @@ fn gate_family(codec: Option<FixtureFamilyArtifactCodecV1>) -> GateFamilyV1 {
     match codec {
         None => {
             let (certificate, encoded) =
-                encode_raw_bitmap24_family_artifact_v2_for_test(definition, &members).unwrap();
+                encode_raw_bitmap24_family_artifact_v2_for_test(definition, &members)
+                    .expect("encode the canonical family membership fixture");
             GateFamilyV1 {
                 semantic: program::FamilySemanticReleaseV2::from_core(
                     certificate.semantic_release(),
                 ),
-                artifact: FamilyArtifactLoaderV1::load(certificate, encoded).unwrap(),
+                artifact: FamilyArtifactLoaderV1::load(certificate, encoded)
+                    .expect("admit the canonical family membership fixture"),
             }
         }
         Some(codec) => {
             let (certificate, encoded) =
-                encode_fixture_family_artifact_v2(definition, &members, codec).unwrap();
+                encode_fixture_family_artifact_v2(definition, &members, codec)
+                    .expect("encode the alternate family membership fixture");
             GateFamilyV1 {
                 semantic: program::FamilySemanticReleaseV2::from_core(
                     certificate.semantic_release(),
                 ),
-                artifact: FamilyArtifactLoaderV1::load_fixture(certificate, encoded).unwrap(),
+                artifact: FamilyArtifactLoaderV1::load_fixture(certificate, encoded)
+                    .expect("admit the alternate family membership fixture"),
             }
         }
     }
 }
 
 fn gate_context() -> program::AppearanceContextV1 {
-    program::AppearanceContextV1::try_new(64.0, 0.2, program::SurroundV1::Average).unwrap()
+    program::AppearanceContextV1::try_new(64.0, 0.2, program::SurroundV1::Average)
+        .expect("construct the observation context")
 }
 
 /// Оси гейта, каждую из которых состав обязан нести. Пропуск одной оси меняет
@@ -123,7 +122,7 @@ fn gate_draft(family: &GateFamilyV1, axis: GateAxisV1) -> program::DraftV1 {
                 program::PaintValueV1::opaque(Srgb8::new(INSIDE_SIGNAL)),
             ),
         ])
-        .unwrap(),
+        .expect("construct the two-candidate paint domain"),
     );
     // Единственный авторский порядок: production admission + materialisation.
     // Первый ранг отдаётся outside-кандидату, чтобы гейт доказал, что hard-
@@ -142,7 +141,7 @@ fn gate_draft(family: &GateFamilyV1, axis: GateAxisV1) -> program::DraftV1 {
         ]
         .into_boxed_slice(),
     ))
-    .unwrap();
+    .expect("admit the authored candidate order");
     let selection = materialise_joint_selection_v1(
         &admitted,
         &[
@@ -162,8 +161,10 @@ fn gate_draft(family: &GateFamilyV1, axis: GateAxisV1) -> program::DraftV1 {
             ),
         ],
     )
-    .unwrap();
-    draft.set_materialised_joint_selection(selection).unwrap();
+    .expect("bind the authored order to the two candidate states");
+    draft
+        .set_materialised_joint_selection(selection)
+        .expect("attach the authorised selection to the draft");
     draft.push_family(CATEGORY_FAMILY, family.semantic);
     draft.push_solid_paint(REFERENCE_PAINT, REFERENCE_TARGET);
     draft.push_solid_paint(FINITE_PAINT, FINITE_TARGET);
@@ -188,7 +189,8 @@ fn gate_draft(family: &GateFamilyV1, axis: GateAxisV1) -> program::DraftV1 {
     if axis != GateAxisV1::WithoutCategoryRelation {
         draft.push_intrinsic_family_category_relation_hard(
             CATEGORY_CONSTRAINT,
-            program::DirectedRelationV1::try_new(REFERENCE_TARGET, vec![FINITE_TARGET]).unwrap(),
+            program::DirectedRelationV1::try_new(REFERENCE_TARGET, vec![FINITE_TARGET])
+                .expect("construct the intrinsic category relation"),
             CATEGORY_FAMILY,
         );
     } else {
@@ -203,7 +205,7 @@ fn gate_draft(family: &GateFamilyV1, axis: GateAxisV1) -> program::DraftV1 {
         draft.push_exact_visible_distinction_hard(
             DISTINCTION_CONSTRAINT,
             program::DirectedRelationV1::try_new(REFERENCE_OCCURRENCE, vec![FINITE_OCCURRENCE])
-                .unwrap(),
+                .expect("construct the visible distinction relation"),
         );
     }
     if axis != GateAxisV1::WithoutExactRelation {
@@ -214,7 +216,8 @@ fn gate_draft(family: &GateFamilyV1, axis: GateAxisV1) -> program::DraftV1 {
         draft.push_solid_paint(TWIN_PAINT, TWIN_TARGET);
         draft.push_exact_intrinsic_relation_hard(
             EXACT_RELATION_CONSTRAINT,
-            program::DirectedRelationV1::try_new(REFERENCE_TARGET, vec![TWIN_TARGET]).unwrap(),
+            program::DirectedRelationV1::try_new(REFERENCE_TARGET, vec![TWIN_TARGET])
+                .expect("construct the intrinsic equality relation"),
         );
     }
     if axis != GateAxisV1::WithoutCleanSet {
@@ -239,7 +242,9 @@ struct GateRunV1 {
 }
 
 fn run_gate(family: GateFamilyV1, axis: GateAxisV1) -> GateRunV1 {
-    let owner = gate_draft(&family, axis).compile().unwrap();
+    let owner = gate_draft(&family, axis)
+        .compile()
+        .expect("compile the composed scenario");
     let mut session = owner
         .instantiate_with_family_artifacts(
             22,
@@ -260,10 +265,13 @@ fn run_gate(family: GateFamilyV1, axis: GateAxisV1) -> GateRunV1 {
                 scenarios: &scenarios,
             },
         )
-        .unwrap();
+        .expect("commit the two observation scenarios");
     let evidence = session.evidence();
     let kind = evidence.kind();
-    let certificate = evidence.certificates().next().unwrap();
+    let certificate = evidence
+        .certificates()
+        .next()
+        .expect("the composed observation must produce a certificate");
     let mut proofs = Vec::new();
     let mut constraints = Vec::new();
     let mut scenario_cases = std::collections::BTreeSet::new();
@@ -303,7 +311,7 @@ fn run_gate(family: GateFamilyV1, axis: GateAxisV1) -> GateRunV1 {
 }
 
 #[test]
-fn v5_exit_gate_composes_every_layer_in_one_verified_program() {
+fn composed_constraints_filter_candidates_before_applying_authored_order() {
     let run = run_gate(gate_family(None), GateAxisV1::Complete);
     // V5c: жёсткие законы пересекают допустимое множество, затем единственный
     // авторский порядок выбирает состояние. Первое по порядку состояние
@@ -350,12 +358,12 @@ fn v5_exit_gate_composes_every_layer_in_one_verified_program() {
 }
 
 #[test]
-fn v5_exit_gate_fails_when_any_axis_is_omitted() {
+fn omitting_a_constraint_changes_identity_and_removes_its_evidence() {
     // Анти-вакуум гейта: состав без любой оси либо теряет обязательную клетку,
     // либо меняет адрес содержимого. Гейт не может пройти «случайно».
     let complete_identity = gate_draft(&gate_family(None), GateAxisV1::Complete)
         .compile()
-        .unwrap()
+        .expect("compile the complete selection scenario")
         .content_identity();
     for (axis, lost_constraint, lost_proof) in [
         (
@@ -378,7 +386,7 @@ fn v5_exit_gate_fails_when_any_axis_is_omitted() {
     ] {
         let identity = gate_draft(&gate_family(None), axis)
             .compile()
-            .unwrap()
+            .expect("compile the selection scenario without one constraint")
             .content_identity();
         assert_ne!(
             identity, complete_identity,
@@ -410,7 +418,7 @@ fn v5_exit_gate_fails_when_any_axis_is_omitted() {
             INSIDE_CANDIDATE,
             program::PaintValueV1::opaque(Srgb8::new(INSIDE_SIGNAL)),
         )])
-        .unwrap(),
+        .expect("construct the single-candidate paint domain"),
     );
     draft.push_family(CATEGORY_FAMILY, family.semantic);
     draft.push_solid_paint(FINITE_PAINT, FINITE_TARGET);
@@ -439,7 +447,7 @@ fn v5_exit_gate_fails_when_any_axis_is_omitted() {
 }
 
 #[test]
-fn v5_exit_gate_binds_semantics_to_the_release_not_the_transport_bytes() {
+fn selection_release_identity_is_independent_of_family_artifact_encoding() {
     // V5a/V5b: два lossless-кодека одного семантического release обязаны дать
     // одинаковый вердикт гейта и одинаковый content identity, при этом их
     // artifact receipts различаются — семантика отделена от транспорта.
@@ -452,11 +460,11 @@ fn v5_exit_gate_binds_semantics_to_the_release_not_the_transport_bytes() {
     );
     let canonical_identity = gate_draft(&canonical, GateAxisV1::Complete)
         .compile()
-        .unwrap()
+        .expect("compile with the canonical artifact encoding")
         .content_identity();
     let reversed_identity = gate_draft(&reversed, GateAxisV1::Complete)
         .compile()
-        .unwrap()
+        .expect("compile with the reversed artifact encoding")
         .content_identity();
     assert_eq!(canonical_identity, reversed_identity);
 

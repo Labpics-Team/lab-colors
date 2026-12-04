@@ -37,6 +37,9 @@ const PREPACK_FIXTURE_SCRIPT_FILES = Object.freeze([
   "atomic-write.mjs",
   "cargo-workspace.mjs",
   "package-licenses.mjs",
+  "core-licenses.mjs",
+  "distribution-licenses.mjs",
+  "wasm-build-licenses.mjs",
   "release-evidence.mjs",
   "package-runtime-snippets.mjs",
 ]);
@@ -50,6 +53,7 @@ test("package-smoke reaches tarball installation without dev dependencies while 
       ...PREPACK_FIXTURE_SCRIPT_FILES,
       "verify-package-release.mjs",
       "point-support-release-contract.cjs",
+      "point-support-source-cone.json",
     ];
     assertPrepackFixtureScriptClosure(scriptFiles);
     for (const file of scriptFiles) {
@@ -617,7 +621,7 @@ function assertPrepackFixtureScriptClosure(scriptFiles) {
 
 function copyPrepackFixture(fixture, { includeAtomicWriter = true } = {}) {
   for (const path of [
-    "LICENSE", "crates/labcolors-core/NOTICE.md",
+    "LICENSE", "Cargo.lock", "crates/labcolors-core/NOTICE.md",
     "crates/labcolors-core/LICENSES/CC-BY-4.0.txt",
     "crates/labcolors-core/LICENSES/CC-BY-SA-4.0.txt",
     "crates/labcolors-core/Cargo.toml",
@@ -650,6 +654,30 @@ function copyPrepackFixture(fixture, { includeAtomicWriter = true } = {}) {
     { recursive: true },
   );
   return scripts;
+}
+
+function fixtureWasmLicenses(sourceRoot, packageDirectory = join(sourceRoot, "packages/colors")) {
+  const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const generated = join(packageDirectory, "pkg");
+  mkdirSync(generated, { recursive: true });
+  const wasm = join(generated, "labcolors_bg.wasm");
+  if (!existsSync(wasm)) writeFileSync(wasm, Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  const notices = Buffer.from("Fixture notices for an empty test module.\n");
+  writeFileSync(join(generated, "THIRD-PARTY-NOTICES.md"), notices);
+  const inventory = {
+    schemaVersion: 1,
+    components: ["labcolors-core", "labcolors-wasm"].map((name) => ({
+      ref: `cargo:${name}@0.0.0#workspace`, name, version: "0.0.0", licenseExpressions: ["MIT"],
+    })),
+  };
+  writeFileSync(join(generated, "dependency-licenses.json"), JSON.stringify({
+    ...inventory,
+    build: {
+      inventorySha256: hash(JSON.stringify(inventory)),
+      cargoLockSha256: hash(readFileSync(join(sourceRoot, "Cargo.lock"))),
+      wasmSha256: hash(readFileSync(wasm)), noticesSha256: hash(notices),
+    },
+  }));
 }
 
 test("prepack source graph fails closed without its atomic writer", async () => {
@@ -853,7 +881,7 @@ test("npm 11.9.0 packs canonical hex while the release guard rejects hostile sni
   }
 });
 
-test("prepack includes the generated snippet despite wasm-pack gitignore without widening the archive", async () => {
+test("prepack ships the exact snippet and dependency notices to an isolated installed consumer", async () => {
   const fixture = mkdtempSync(join(tmpdir(), "labcolors-prepack-ignore-"));
   const previousSha = process.env.GITHUB_SHA;
   try {
@@ -888,6 +916,7 @@ test("prepack includes the generated snippet despite wasm-pack gitignore without
     writeFileSync(join(packageDirectory, snippet), "export const fixture = true;\n");
     writeFileSync(join(generated, "labcolors.js"), `import "./${snippet.slice("pkg/".length)}";\n`);
     writeFileSync(join(generated, "labcolors_bg.wasm"), Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+    fixtureWasmLicenses(fixture);
     writeFileSync(join(generated, ".gitignore"), "*\n");
     writeFileSync(join(generated, "LICENSE"), "nested licence must not ship\n");
     writeFileSync(join(generated, "package.json"), "{}\n");
@@ -903,12 +932,24 @@ test("prepack includes the generated snippet despite wasm-pack gitignore without
     const npx = process.platform === "win32"
       ? { command: process.env.ComSpec ?? "cmd.exe", prefix: ["/d", "/s", "/c", "npx.cmd"] }
       : { command: "npx", prefix: [] };
-    const [pack] = JSON.parse(command(npx.command, [...npx.prefix, "--yes", "npm@11.9.0", "pack", "--dry-run", "--json", "--ignore-scripts"], packageDirectory));
+    const [pack] = JSON.parse(command(npx.command, [...npx.prefix, "--yes", "npm@11.9.0", "pack", "--json", "--ignore-scripts", "--pack-destination", fixture], packageDirectory));
     const packedPaths = pack.files.map(({ path }) => path).sort();
     assert.deepEqual(packedPaths, [
       ...packageJson.files.filter((file) => !file.includes("[0-9a-f]")),
       snippet, "README.md", "package.json",
     ].sort());
+    const consumer = join(fixture, "consumer");
+    mkdirSync(consumer);
+    writeFileSync(join(consumer, "package.json"), JSON.stringify({ private: true }));
+    command(npx.command, [...npx.prefix, "--yes", "npm@11.9.0", "install", "--offline", "--ignore-scripts",
+      "--no-audit", "--no-fund", "--no-package-lock", join(fixture, pack.filename)], consumer);
+    const installed = join(consumer, "node_modules/@labpics/colors");
+    const { verifyPackageLicenses } = await import(pathToFileURL(join(scripts, "package-licenses.mjs")));
+    await verifyPackageLicenses(installed);
+    rmSync(packageDirectory, { recursive: true });
+    rmSync(join(fixture, "Cargo.lock"));
+    const { verifyWasmLicenses } = await import(pathToFileURL(join(scripts, "wasm-build-licenses.mjs")));
+    await verifyWasmLicenses(installed);
   } finally {
     if (previousSha === undefined) delete process.env.GITHUB_SHA;
     else process.env.GITHUB_SHA = previousSha;
@@ -940,8 +981,14 @@ test("canonical package inventory includes legal materials and one exact snippet
     packageJson,
     'import "./snippets/labcolors-wasm-0123456789abcdef/inline0.js";',
   );
-  assert.equal(inventory.length, 24);
-  for (const path of ["program-wire/encoding.js", "program-wire/abi-v2.js", "program-wire/abi-v2.d.ts"]) {
+  assert.equal(inventory.length, packageJson.files.length + 2); // npm always supplies README.md and package.json.
+  for (const path of [
+    "authoring.js", "authoring.d.ts", "authoring-graph.js", "authoring-material-field.js", "authoring-frame.js",
+    "authoring-program.js", "authoring-css.js", "authoring-view.js", "authoring-raster.js", "authoring-pixels.js", "program-transaction.js",
+    "program-wire/encoding.js", "program-wire/abi-v2.js", "program-wire/abi-v2.d.ts",
+    "program-wire/abi-v3.js", "program-wire/abi-v3.d.ts",
+    "pkg/dependency-licenses.json", "pkg/THIRD-PARTY-NOTICES.md",
+  ]) {
     assert.ok(inventory.includes(path));
   }
   assert.deepEqual(
@@ -980,7 +1027,11 @@ test("point-support release validator rejects one changed source byte", async ()
   const fixture = mkdtempSync(join(tmpdir(), "labcolors-point-source-binding-"));
   try {
     const scripts = copyPrepackFixture(fixture);
-    for (const file of ["verify-package-release.mjs", "point-support-release-contract.cjs"]) {
+    for (const file of [
+      "verify-package-release.mjs",
+      "point-support-release-contract.cjs",
+      "point-support-source-cone.json",
+    ]) {
       copyFileSync(join(root, "scripts", file), join(scripts, file));
     }
     const { default: { POINT_SUPPORT_SOURCE_PATHS } } = await import(
@@ -1011,22 +1062,27 @@ test("point-support release validator rejects one changed source byte", async ()
     const healthy = await validate();
     assert.equal(healthy.proofSha256, artifact.sha256);
 
-    const sourcePath = "crates/labcolors-core/src/composition.rs";
-    assert.ok(POINT_SUPPORT_SOURCE_PATHS.includes(sourcePath));
-    const original = readFileSync(join(fixture, sourcePath));
-    const changed = Buffer.from(original);
-    const offset = original.indexOf(0x20);
-    assert.ok(offset >= 0, "the source fixture must contain a space byte");
-    changed[offset] = 0x09;
-    assert.equal(changed.length, original.length);
-    assert.equal(changed.reduce((count, byte, index) => count + (byte !== original[index]), 0), 1);
-    try {
-      writeFileSync(join(fixture, sourcePath), changed);
-      await assert.rejects(validate(), {
-        message: `point-support proof does not bind source bytes: ${sourcePath}`,
-      });
-    } finally {
-      writeFileSync(join(fixture, sourcePath), original);
+    for (const sourcePath of [
+      "crates/labcolors-core/src/composition.rs",
+      "crates/labcolors-core/src/field_context.rs",
+      "crates/labcolors-core/src/gradient_domain.rs",
+    ]) {
+      assert.ok(POINT_SUPPORT_SOURCE_PATHS.includes(sourcePath));
+      const original = readFileSync(join(fixture, sourcePath));
+      const changed = Buffer.from(original);
+      const offset = original.indexOf(0x20);
+      assert.ok(offset >= 0, "the source fixture must contain a space byte");
+      changed[offset] = 0x09;
+      assert.equal(changed.length, original.length);
+      assert.equal(changed.reduce((count, byte, index) => count + (byte !== original[index]), 0), 1);
+      try {
+        writeFileSync(join(fixture, sourcePath), changed);
+        await assert.rejects(validate(), {
+          message: `point-support proof does not bind source bytes: ${sourcePath}`,
+        });
+      } finally {
+        writeFileSync(join(fixture, sourcePath), original);
+      }
     }
     assert.deepEqual(await validate(), healthy);
   } finally {
@@ -1128,6 +1184,7 @@ test("npm carries canonical data attribution and rejects incomplete or altered l
       mkdirSync(dirname(join(installed, path)), { recursive: true });
       writeFileSync(join(installed, path), bytes);
     }
+    fixtureWasmLicenses(fixture, installed);
     await verifyPackageLicenses(installed);
 
     for (const { path, bytes } of inputs) {

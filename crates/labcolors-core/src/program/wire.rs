@@ -1,4 +1,4 @@
-//! Каноническая wire-грамматика авторского Draft-графа Program (v1).
+//! Каноническая wire-грамматика авторского Draft-графа Program (V1–V3).
 //!
 //! Слой 1 двухслойного публичного контракта: байты -> декларации. Семантику
 //! графа проверяет слой 2 — атомарный [`super::DraftV1::compile`]; декодер
@@ -13,6 +13,9 @@
 
 use crate::Srgb8;
 
+pub(crate) mod authoring;
+mod material_choices;
+
 use super::{
     AppearanceContextErrorV1, AppearanceContextV1, ConstraintIdV1, DirectedRelationV1, DraftV1,
     FamilyIdV1, FamilySemanticReleaseV2, FinitePaintDomainErrorV1, FinitePaintDomainV1,
@@ -25,14 +28,16 @@ use crate::wcag22::Wcag22CriterionV1;
 
 /// Magic-префикс формата: Lab Colors Program Wire.
 pub(crate) const PROGRAM_WIRE_MAGIC_V1: [u8; 4] = *b"LCPW";
-/// Единственная версия, которую понимает этот декодер. Field-секции (C7e
-/// stage 2) войдут НОВОЙ версией, а не форком формата.
+/// Исходный envelope без авторской записи joint selection.
 pub(crate) const PROGRAM_WIRE_VERSION_V1: u16 = 1;
 /// Explicit authored SelectionRelease envelope; V1 remains unchanged.
 pub(crate) const PROGRAM_WIRE_VERSION_V2: u16 = 2;
+pub(crate) const PROGRAM_WIRE_VERSION_V3: u16 = 3;
 /// Верхняя граница записей одной секции: fail-closed budget pin по образцу
 /// evidence-bounds. Значение намеренно щедрое для авторских графов и
 /// намеренно фатальное для hostile length-полей.
+pub(super) const MATERIAL_PORTS_FLAG_V3: u16 = 0x10;
+pub(super) const MATERIAL_CHOICES_FLAG_V3: u16 = 0x20;
 pub(crate) const MAX_SECTION_ENTRIES_V1: u32 = 4096;
 
 /// Секция, в которой декодер зафиксировал отказ. Нумерация — порядок секций
@@ -68,7 +73,9 @@ pub(crate) enum ProgramWireErrorV1 {
     /// Первые четыре байта не `LCPW`.
     InvalidMagic,
     /// Версию формата этот декодер не понимает.
-    UnsupportedVersion { declared: u16 },
+    UnsupportedVersion {
+        declared: u16,
+    },
     /// Буфер короче заявленной длины, длина не совпадает с фактической или
     /// после последней секции остался непустой хвост.
     InvalidLength,
@@ -79,7 +86,12 @@ pub(crate) enum ProgramWireErrorV1 {
         offset: usize,
     },
     /// Длина секции превышает объявленный wire-limit.
-    ResourceExhausted { section: WireSectionV1 },
+    ResourceExhausted {
+        section: WireSectionV1,
+    },
+    AssignmentResourceExhausted {
+        section: WireSectionV1,
+    },
 }
 
 /// Позиционный reader: та же fail-closed дисциплина, что у private fixture
@@ -151,6 +163,20 @@ impl<'a> WireReader<'a> {
         Ok(Srgb8::new(self.read_bytes::<3>()?))
     }
 
+    fn read_tone_coordinate(&mut self, swatch: bool) -> Result<f64, ProgramWireErrorV1> {
+        if !swatch {
+            return self.read_f64_bits();
+        }
+        let rgb = self.read_rgb()?;
+        Ok(match rgb.bytes() {
+            [0, 0, 0] => 0.0,
+            // The white end of the authored axis is exactly one. Decimal Oklab
+            // matrix coefficients can put its numerical projection just below it.
+            [255, 255, 255] => 1.0,
+            _ => crate::color_intent::oklab(rgb)[0],
+        })
+    }
+
     fn read_count(&mut self) -> Result<u32, ProgramWireErrorV1> {
         let count = self.read_u32()?;
         if count > MAX_SECTION_ENTRIES_V1 {
@@ -161,7 +187,7 @@ impl<'a> WireReader<'a> {
         Ok(count)
     }
 
-    fn finish(self) -> Result<(), ProgramWireErrorV1> {
+    fn finish(&self) -> Result<(), ProgramWireErrorV1> {
         if self.offset == self.bytes.len() {
             Ok(())
         } else {
@@ -232,17 +258,22 @@ fn read_selection_release(
 /// selection на wire v1 непредставим (0 записей обязательно): материализация
 /// порядка принадлежит `SelectionRelease`-допуску, не авторским байтам.
 pub(crate) fn decode_program_wire_v1(bytes: &[u8]) -> Result<DraftV1, ProgramWireErrorV1> {
-    decode_program_wire_version(bytes, Some(PROGRAM_WIRE_VERSION_V1))
+    decode_program_wire_version(bytes, Some(PROGRAM_WIRE_VERSION_V1), None)
+}
+
+pub(crate) fn decode_program_wire_v3(bytes: &[u8]) -> Result<DraftV1, ProgramWireErrorV1> {
+    decode_program_wire_version(bytes, Some(PROGRAM_WIRE_VERSION_V3), None)
 }
 
 /// Decode a supported envelope into the same admitted Program draft.
 pub(crate) fn decode_program_wire(bytes: &[u8]) -> Result<DraftV1, ProgramWireErrorV1> {
-    decode_program_wire_version(bytes, None)
+    decode_program_wire_version(bytes, None, None)
 }
 
 fn decode_program_wire_version(
     bytes: &[u8],
     required: Option<u16>,
+    anchors: Option<&mut AnchorOffsets>,
 ) -> Result<DraftV1, ProgramWireErrorV1> {
     let mut reader = WireReader::new(bytes);
 
@@ -252,8 +283,10 @@ fn decode_program_wire_version(
         return Err(ProgramWireErrorV1::InvalidMagic);
     }
     let version = reader.read_u16()?;
-    if !matches!(version, PROGRAM_WIRE_VERSION_V1 | PROGRAM_WIRE_VERSION_V2)
-        || required.is_some_and(|expected| version != expected)
+    if !matches!(
+        version,
+        PROGRAM_WIRE_VERSION_V1 | PROGRAM_WIRE_VERSION_V2 | PROGRAM_WIRE_VERSION_V3
+    ) || required.is_some_and(|expected| version != expected)
     {
         return Err(ProgramWireErrorV1::UnsupportedVersion { declared: version });
     }
@@ -263,12 +296,37 @@ fn decode_program_wire_version(
         return Err(ProgramWireErrorV1::InvalidLength);
     }
 
+    decode_body(&mut reader, version, anchors)
+}
+
+#[derive(Default)]
+pub(crate) struct AnchorOffsets {
+    sources: std::collections::BTreeMap<u32, usize>,
+    pub(crate) targets: std::collections::BTreeMap<u32, usize>,
+}
+
+pub(crate) fn decode_color_anchor_offsets(
+    bytes: &[u8],
+) -> Result<AnchorOffsets, ProgramWireErrorV1> {
+    let mut anchors = AnchorOffsets::default();
+    let _ = decode_program_wire_version(bytes, Some(PROGRAM_WIRE_VERSION_V3), Some(&mut anchors))?;
+    Ok(anchors)
+}
+
+fn decode_body(
+    reader: &mut WireReader<'_>,
+    version: u16,
+    mut anchors: Option<&mut AnchorOffsets>,
+) -> Result<DraftV1, ProgramWireErrorV1> {
     let mut draft = DraftV1::new();
 
     // Sources: id u32 + rgb.
     reader.enter(WireSectionV1::Sources);
     for _ in 0..reader.read_count()? {
         let id = reader.read_u32()?;
+        if let Some(layout) = anchors.as_deref_mut() {
+            layout.sources.insert(id, reader.offset);
+        }
         let rgb = reader.read_rgb()?;
         draft.push_source(SourceIdV1::new(id), rgb);
     }
@@ -281,6 +339,11 @@ fn decode_program_wire_version(
         match reader.read_u8()? {
             1 => {
                 let source = reader.read_u32()?;
+                if let Some(layout) = anchors.as_deref_mut() {
+                    if let Some(&offset) = layout.sources.get(&source) {
+                        layout.targets.insert(id, offset);
+                    }
+                }
                 draft.push_fixed_target(TargetIdV1::new(id), SourceIdV1::new(source));
             }
             2 => {
@@ -306,6 +369,147 @@ fn decode_program_wire_version(
                 })?;
                 draft.push_finite_target(TargetIdV1::new(id), domain);
             }
+            3 if version == PROGRAM_WIRE_VERSION_V3 => {
+                use crate::program_session::computed_assignment::AssignmentDomainV1;
+                let domain = match reader.read_u8()? {
+                    1 => AssignmentDomainV1::Cube {
+                        lower: reader.read_bytes::<3>()?,
+                        upper: reader.read_bytes::<3>()?,
+                    },
+                    2 => AssignmentDomainV1::Gray {
+                        lower: reader.read_u8()?,
+                        upper: reader.read_u8()?,
+                    },
+                    _ => return Err(reader.declaration_error(entry_offset)),
+                };
+                let anchor = reader.read_rgb()?;
+                let tolerance = reader.read_f64_bits()?;
+                draft.push_computed_target(TargetIdV1::new(id), domain, anchor, tolerance);
+            }
+            4 if version == PROGRAM_WIRE_VERSION_V3 => {
+                use crate::color_intent::{
+                    ColorIdentityDomainV1, IdentityOptionsV1, ToneCurveV1, ToneIntentV1,
+                };
+                if let Some(layout) = anchors.as_deref_mut() {
+                    layout.targets.insert(id, reader.offset);
+                }
+                let anchor = reader.read_rgb()?;
+                let neutral = match reader.read_u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(reader.declaration_error(entry_offset)),
+                };
+                let mask = reader.read_u8()?;
+                if mask & !7 != 0 {
+                    return Err(reader.declaration_error(entry_offset));
+                }
+                let hue_deviation = if mask & 1 != 0 {
+                    Some(reader.read_f64_bits()?)
+                } else {
+                    None
+                };
+                let chroma = if mask & 2 != 0 {
+                    Some([reader.read_f64_bits()?, reader.read_f64_bits()?])
+                } else {
+                    None
+                };
+                let lightness = if mask & 4 != 0 {
+                    Some([reader.read_f64_bits()?, reader.read_f64_bits()?])
+                } else {
+                    None
+                };
+                let identity = ColorIdentityDomainV1::new(
+                    anchor,
+                    neutral,
+                    IdentityOptionsV1 {
+                        hue_deviation,
+                        chroma,
+                        lightness,
+                    },
+                )
+                .map_err(|_| reader.declaration_error(entry_offset))?;
+                let max_delta = reader.read_f64_bits()?;
+                if !(0.0..=crate::program_wire::AuthoredRoleLimits::MAX_CHANGE).contains(&max_delta)
+                {
+                    return Err(reader.declaration_error(entry_offset));
+                }
+                use crate::program_session::computed_assignment::ColorAppearanceV1;
+                let kind = match reader.read_u8()? {
+                    0 => None,
+                    1 => Some(ColorAppearanceV1::Authored),
+                    2 => Some(ColorAppearanceV1::Reference),
+                    3 => Some(ColorAppearanceV1::AuthoredHueChroma),
+                    4 => Some(ColorAppearanceV1::ReferenceHueChroma),
+                    _ => return Err(reader.declaration_error(entry_offset)),
+                };
+                let appearance = kind
+                    .map(|kind| reader.read_u32().map(|id| (OccurrenceIdV1::new(id), kind)))
+                    .transpose()?;
+                let tone = match reader.read_u8()? {
+                    0 => None,
+                    // Port and backdrop curves use tags 1 and 2. Tags 3 and 4
+                    // add a two-bit mask per stop for sRGB8 coordinates.
+                    source_tag @ 1..=4 => {
+                        let sampled = source_tag >= 3;
+                        let input = if matches!(source_tag, 1 | 3) {
+                            Some(reader.read_u32()?)
+                        } else {
+                            None
+                        };
+                        if input.is_none() && appearance.is_none() {
+                            return Err(reader.declaration_error(entry_offset));
+                        }
+                        let count = reader.read_count()?;
+                        let mut stops = Vec::new();
+                        stops.try_reserve_exact(count as usize).map_err(|_| {
+                            ProgramWireErrorV1::AssignmentResourceExhausted {
+                                section: reader.section,
+                            }
+                        })?;
+                        let mut has_swatch = false;
+                        for _ in 0..count {
+                            let kinds = if sampled { reader.read_u8()? } else { 0 };
+                            if kinds > 3 {
+                                return Err(reader.declaration_error(entry_offset));
+                            }
+                            has_swatch |= kinds != 0;
+                            stops.push([
+                                reader.read_tone_coordinate(kinds & 1 != 0)?,
+                                reader.read_tone_coordinate(kinds & 2 != 0)?,
+                            ]);
+                        }
+                        if sampled && !has_swatch {
+                            return Err(reader.declaration_error(entry_offset));
+                        }
+                        Some(ToneIntentV1::Curve(
+                            match input {
+                                Some(port) => ToneCurveV1::new(port, stops),
+                                None => ToneCurveV1::with_source(
+                                    crate::color_intent::ToneSourceV1::Backdrop,
+                                    stops,
+                                ),
+                            }
+                            .map_err(|_| reader.declaration_error(entry_offset))?,
+                        ))
+                    }
+                    5 if matches!(
+                        kind,
+                        Some(ColorAppearanceV1::Reference | ColorAppearanceV1::ReferenceHueChroma)
+                    ) =>
+                    {
+                        Some(ToneIntentV1::Reference)
+                    }
+                    _ => return Err(reader.declaration_error(entry_offset)),
+                };
+                draft.push_color_target(
+                    TargetIdV1::new(id),
+                    anchor,
+                    max_delta,
+                    identity,
+                    appearance,
+                    tone,
+                );
+            }
             _ => return Err(reader.declaration_error(entry_offset)),
         }
     }
@@ -326,10 +530,78 @@ fn decode_program_wire_version(
     reader.enter(WireSectionV1::JointSelection);
     let joint_offset = reader.offset;
     let selection_count = reader.read_count()?;
+    let mut material_ports = Vec::new();
+    let mut material_choices = Vec::new();
     match (version, selection_count) {
-        (_, 0) => {}
+        (PROGRAM_WIRE_VERSION_V1 | PROGRAM_WIRE_VERSION_V2, 0) => {}
+        (PROGRAM_WIRE_VERSION_V3, 1) => {
+            let wire_tag = reader.read_u16()?;
+            let managed = wire_tag & MATERIAL_PORTS_FLAG_V3 != 0;
+            let selectable = wire_tag & MATERIAL_CHOICES_FLAG_V3 != 0;
+            let tag = wire_tag & !(MATERIAL_PORTS_FLAG_V3 | MATERIAL_CHOICES_FLAG_V3);
+            if (managed || selectable) && !matches!(tag, 5..=7) {
+                return Err(reader.declaration_error(joint_offset));
+            }
+            if !matches!(tag, 3..=7) {
+                return Err(reader.declaration_error(joint_offset));
+            }
+            let count = reader.read_count()?;
+            let mut order = Vec::new();
+            order.try_reserve_exact(count as usize).map_err(|_| {
+                ProgramWireErrorV1::AssignmentResourceExhausted {
+                    section: WireSectionV1::JointSelection,
+                }
+            })?;
+            for _ in 0..count {
+                order.push(crate::program_session::TargetId::new(reader.read_u32()?));
+            }
+            if tag == 7 {
+                draft.set_reference_composition(order);
+            } else if matches!(tag, 5 | 6) {
+                draft.set_composition(order);
+            } else {
+                draft.set_assignment(order);
+            }
+            if matches!(tag, 4 | 6 | 7) {
+                let count = reader.read_count()?;
+                let mut inputs = Vec::new();
+                inputs.try_reserve_exact(count as usize).map_err(|_| {
+                    ProgramWireErrorV1::AssignmentResourceExhausted {
+                        section: reader.section,
+                    }
+                })?;
+                for _ in 0..count {
+                    inputs.push((
+                        crate::appearance::SurfaceInputPortId::new(reader.read_u32()?),
+                        reader.read_rgb()?,
+                    ));
+                }
+                draft.set_reference_inputs(inputs);
+            }
+            if managed {
+                let count = reader.read_count()?;
+                if count == 0 {
+                    return Err(reader.declaration_error(joint_offset));
+                }
+                material_ports
+                    .try_reserve_exact(count as usize)
+                    .map_err(|_| ProgramWireErrorV1::AssignmentResourceExhausted {
+                        section: reader.section,
+                    })?;
+                for _ in 0..count {
+                    let port = reader.read_u32()?;
+                    if material_ports.last().is_some_and(|&last| last >= port) {
+                        return Err(reader.declaration_error(joint_offset));
+                    }
+                    material_ports.push(port);
+                }
+            }
+            if selectable {
+                material_choices = material_choices::read(reader, &material_ports)?;
+            }
+        }
         (PROGRAM_WIRE_VERSION_V2, 1) => {
-            let selection = read_selection_release(&mut reader)?;
+            let selection = read_selection_release(reader)?;
             draft
                 .set_materialised_joint_selection(selection)
                 .map_err(|_| reader.declaration_error(joint_offset))?;
@@ -346,10 +618,34 @@ fn decode_program_wire_version(
 
     // Opacity inputs: id u32 + f64-bits (домен проверяет компиляция).
     reader.enter(WireSectionV1::OpacityInputs);
+    let mut declared_materials = 0;
     for _ in 0..reader.read_count()? {
+        let entry_offset = reader.offset;
         let id = reader.read_u32()?;
         let value = reader.read_f64_bits()?;
-        draft.push_opacity_input(OpacityInputIdV1::new(id), value);
+        if material_ports.binary_search(&id).is_ok() {
+            declared_materials += 1;
+            draft.push_observed_opacity(OpacityInputIdV1::new(id), value);
+        } else if let Ok(i) = material_choices.binary_search_by_key(&id, |entry| entry.0) {
+            let encoded = material_choices[i]
+                .1
+                .take()
+                .ok_or_else(|| reader.declaration_error(entry_offset))?;
+            let alternatives = encoded
+                .admit(value)
+                .ok_or_else(|| reader.declaration_error(entry_offset))?;
+            draft.push_selected_opacity(OpacityInputIdV1::new(id), value, alternatives);
+        } else {
+            draft.push_opacity_input(OpacityInputIdV1::new(id), value);
+        }
+    }
+    if declared_materials != material_ports.len()
+        || material_choices.iter().any(|entry| entry.1.is_some())
+    {
+        return Err(ProgramWireErrorV1::InvalidDeclaration {
+            section: WireSectionV1::JointSelection,
+            offset: joint_offset,
+        });
     }
 
     // Paints: tag u8 (1=solid{target} | 2=opacity{source paint, opacity input}).
@@ -405,10 +701,21 @@ fn decode_program_wire_version(
         let against = reader.read_u32()?;
         let adapting = reader.read_f64_bits()?;
         let background_ratio = reader.read_f64_bits()?;
-        let surround = match reader.read_u8()? {
-            1 => SurroundV1::Average,
-            2 => SurroundV1::Dim,
-            3 => SurroundV1::Dark,
+        let surround_tag = reader.read_u8()?;
+        let (adapting, background_ratio, surround) = match surround_tag {
+            0 if version == PROGRAM_WIRE_VERSION_V3
+                && adapting.to_bits() == 0
+                && background_ratio.to_bits() == 0 =>
+            {
+                (
+                    crate::spaces::vc::SRGB_ADAPTING_LUMINANCE_CD_M2,
+                    crate::spaces::vc::SRGB_BACKGROUND_LUMINANCE_RATIO,
+                    SurroundV1::Average,
+                )
+            }
+            1 => (adapting, background_ratio, SurroundV1::Average),
+            2 => (adapting, background_ratio, SurroundV1::Dim),
+            3 => (adapting, background_ratio, SurroundV1::Dark),
             _ => return Err(reader.declaration_error(entry_offset)),
         };
         let context = AppearanceContextV1::try_new(adapting, background_ratio, surround).map_err(
@@ -417,12 +724,21 @@ fn decode_program_wire_version(
                 reader.declaration_error(entry_offset)
             },
         )?;
-        draft.push_source_over_occurrence(
-            OccurrenceIdV1::new(id),
-            PaintIdV1::new(subject),
-            SurfaceIdV1::new(against),
-            context,
-        );
+        if surround_tag == 0 {
+            draft.push_raster_occurrence(
+                OccurrenceIdV1::new(id),
+                PaintIdV1::new(subject),
+                SurfaceIdV1::new(against),
+                context,
+            );
+        } else {
+            draft.push_source_over_occurrence(
+                OccurrenceIdV1::new(id),
+                PaintIdV1::new(subject),
+                SurfaceIdV1::new(against),
+                context,
+            );
+        }
     }
 
     // Presentation roots: id + terminal occurrence.
@@ -451,11 +767,11 @@ fn decode_program_wire_version(
     // разный режим. Report-грамматика допускает только report-able виды.
     reader.enter(WireSectionV1::HardConstraints);
     for _ in 0..reader.read_count()? {
-        decode_constraint(&mut reader, &mut draft, ConstraintModeV1::Hard)?;
+        decode_constraint(reader, &mut draft, ConstraintModeV1::Hard, version)?;
     }
     reader.enter(WireSectionV1::ReportConstraints);
     for _ in 0..reader.read_count()? {
-        decode_constraint(&mut reader, &mut draft, ConstraintModeV1::ReportOnly)?;
+        decode_constraint(reader, &mut draft, ConstraintModeV1::ReportOnly, version)?;
     }
 
     // Outputs: slot + paint.
@@ -489,17 +805,105 @@ const KIND_VISIBLE_DISTINCTION: u8 = 7;
 const KIND_FAMILY_CATEGORY_RELATION: u8 = 8;
 const KIND_WCAG22_VISIBLE_UNARY: u8 = 9;
 const KIND_CLEAN_SET: u8 = 10;
+const KIND_VISIBLE_SEPARATION: u8 = 11;
+const KIND_NOMINAL_SRGB8_VISIBLE: u8 = 12;
+const KIND_TONAL_HIERARCHY: u8 = 13;
+const KIND_VISIBLE_PAIR_SEPARATION: u8 = 14;
+const KIND_REFERENCE_PAIR_SEPARATION: u8 = 15;
+const KIND_VISIBLE_LIGHTNESS_ORDER: u8 = 16;
 
 fn decode_constraint(
     reader: &mut WireReader<'_>,
     draft: &mut DraftV1,
     mode: ConstraintModeV1,
+    version: u16,
 ) -> Result<(), ProgramWireErrorV1> {
     let entry_offset = reader.offset;
     let id = ConstraintIdV1::new(reader.read_u32()?);
     let kind = reader.read_u8()?;
     let hard = matches!(mode, ConstraintModeV1::Hard);
     match kind {
+        KIND_VISIBLE_LIGHTNESS_ORDER if hard && version == PROGRAM_WIRE_VERSION_V3 => {
+            let darker = crate::appearance::OccurrenceId::new(reader.read_u32()?);
+            let lighter = crate::appearance::OccurrenceId::new(reader.read_u32()?);
+            let allow_ties = match reader.read_u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(reader.declaration_error(entry_offset)),
+            };
+            draft
+                .order_visible_lightness_pair(id, darker, lighter, allow_ties)
+                .map_err(|err| match err {
+                    super::VisiblePairAdmissionError::SameOccurrence => {
+                        reader.declaration_error(entry_offset)
+                    }
+                    super::VisiblePairAdmissionError::ResourceExhausted => {
+                        ProgramWireErrorV1::AssignmentResourceExhausted {
+                            section: reader.section,
+                        }
+                    }
+                })?;
+        }
+        KIND_VISIBLE_PAIR_SEPARATION | KIND_REFERENCE_PAIR_SEPARATION
+            if hard && version == PROGRAM_WIRE_VERSION_V3 =>
+        {
+            let left = crate::appearance::OccurrenceId::new(reader.read_u32()?);
+            let right = crate::appearance::OccurrenceId::new(reader.read_u32()?);
+            let bounds = if kind == KIND_VISIBLE_PAIR_SEPARATION {
+                Some(
+                    crate::constraints::VisibleSeparationBoundsV1::new(
+                        reader.read_f64_bits()?,
+                        reader.read_f64_bits()?,
+                    )
+                    .ok_or_else(|| reader.declaration_error(entry_offset))?,
+                )
+            } else {
+                None
+            };
+            let mut peer = Vec::new();
+            peer.try_reserve_exact(1).map_err(|_| {
+                ProgramWireErrorV1::AssignmentResourceExhausted {
+                    section: reader.section,
+                }
+            })?;
+            peer.push(right);
+            let relation = DirectedRelationV1::try_new(left, peer)
+                .map_err(|_| reader.declaration_error(entry_offset))?;
+            draft.separate_visible_pair(id, relation, bounds);
+        }
+        KIND_TONAL_HIERARCHY if hard && version == PROGRAM_WIRE_VERSION_V3 => {
+            let count = reader.read_count()?;
+            let mut occurrences = Vec::new();
+            occurrences.try_reserve_exact(count as usize).map_err(|_| {
+                ProgramWireErrorV1::AssignmentResourceExhausted {
+                    section: reader.section,
+                }
+            })?;
+            for _ in 0..count {
+                occurrences.push(crate::appearance::OccurrenceId::new(reader.read_u32()?));
+            }
+            draft.preserve_tonal_hierarchy(id, occurrences);
+        }
+        KIND_NOMINAL_SRGB8_VISIBLE => {
+            let occurrence = OccurrenceIdV1::new(reader.read_u32()?);
+            if hard {
+                draft.push_nominal_srgb8_visible_hard(id, occurrence);
+            } else {
+                draft.push_nominal_srgb8_visible_report_only(id, occurrence);
+            }
+        }
+        KIND_VISIBLE_SEPARATION if version == PROGRAM_WIRE_VERSION_V3 => {
+            let occurrence = OccurrenceIdV1::new(reader.read_u32()?);
+            let minimum = reader.read_f64_bits()?;
+            let maximum = reader.read_f64_bits()?;
+            let bounds = crate::constraints::VisibleSeparationBoundsV1::new(minimum, maximum)
+                .ok_or_else(|| reader.declaration_error(entry_offset))?;
+            if hard {
+                draft.push_visible_separation_hard(id, occurrence, bounds);
+            } else {
+                draft.push_visible_separation_report_only(id, occurrence, bounds);
+            }
+        }
         KIND_EXACT_VISIBLE_UNARY => {
             let occurrence = OccurrenceIdV1::new(reader.read_u32()?);
             let expected = reader.read_rgb()?;
@@ -879,6 +1283,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sampled_tone_requires_known_coordinate_kinds_and_at_least_one_swatch() {
+        for first_mask in [0, 4] {
+            let mut wire = WireBuilder::new();
+            wire.u32(0)
+                .u32(1) // no sources, one color target
+                .u32(21)
+                .u8(4)
+                .rgb([68; 3])
+                .u8(0)
+                .u8(0)
+                .f64_bits(2.0)
+                .u8(1)
+                .u32(61) // appearance
+                .u8(4)
+                .u32(2) // sampled backdrop curve
+                .u8(first_mask)
+                .f64_bits(0.0)
+                .f64_bits(1.0)
+                .u8(0)
+                .f64_bits(1.0)
+                .f64_bits(0.0);
+            let mut bytes = wire.seal();
+            bytes[4..6].copy_from_slice(&PROGRAM_WIRE_VERSION_V3.to_le_bytes());
+            assert!(matches!(
+                decode_program_wire(&bytes),
+                Err(ProgramWireErrorV1::InvalidDeclaration {
+                    section: WireSectionV1::Targets,
+                    ..
+                })
+            ));
+        }
+    }
+
     /// Wire v1 не умеет объявлять joint selection: ненулевой счётчик — отказ.
     #[test]
     fn joint_selection_on_wire_is_refused() {
@@ -909,6 +1347,31 @@ mod tests {
                 section: WireSectionV1::Sources
             })
         ));
+    }
+
+    #[test]
+    fn wire_limits_remain_format_errors_in_every_version() {
+        for version in [
+            PROGRAM_WIRE_VERSION_V1,
+            PROGRAM_WIRE_VERSION_V2,
+            PROGRAM_WIRE_VERSION_V3,
+        ] {
+            let mut wire = WireBuilder::new();
+            wire.u32(MAX_SECTION_ENTRIES_V1 + 1);
+            let mut bytes = wire.seal();
+            bytes[4..6].copy_from_slice(&version.to_le_bytes());
+            assert!(matches!(
+                crate::program_wire::check_program_wire(&bytes),
+                Err(crate::program_wire::ProgramWireCheckErrorV1::Wire {
+                    section: "sources",
+                    ..
+                })
+            ));
+            assert!(matches!(
+                crate::program_wire::compile_program_wire(&bytes),
+                Err(crate::program_wire::ProgramRuntimeErrorV1::Wire)
+            ));
+        }
     }
 
     /// Неканоничная opacity (NaN) в кандидате — байтовый отказ, не паника.
@@ -1096,6 +1559,67 @@ impl ProgramWireBuilderV1 {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn computed_box_target(
+        &mut self,
+        id: u32,
+        lower: [u8; 3],
+        upper: [u8; 3],
+        anchor: Srgb8,
+        max_delta: f64,
+    ) -> &mut Self {
+        push_u32(&mut self.targets, id);
+        self.targets.extend_from_slice(&[3, 1]);
+        self.targets.extend_from_slice(&lower);
+        self.targets.extend_from_slice(&upper);
+        self.targets.extend_from_slice(&anchor.bytes());
+        push_f64_bits(&mut self.targets, max_delta);
+        self.targets_count += 1;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn computed_gray_target(
+        &mut self,
+        id: u32,
+        lower: u8,
+        upper: u8,
+        anchor: Srgb8,
+        max_delta: f64,
+    ) -> &mut Self {
+        push_u32(&mut self.targets, id);
+        self.targets.extend_from_slice(&[3, 2, lower, upper]);
+        self.targets.extend_from_slice(&anchor.bytes());
+        push_f64_bits(&mut self.targets, max_delta);
+        self.targets_count += 1;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_assignment(
+        self,
+        targets: &[u32],
+    ) -> Result<Vec<u8>, ProgramWireEncodeErrorV1> {
+        let offset = 10 + 12 + self.sources.len() + self.targets.len() + self.families.len();
+        let mut bytes = self.finish()?;
+        let mut selection = Vec::new();
+        selection.extend_from_slice(&3_u16.to_le_bytes());
+        push_u32(
+            &mut selection,
+            u32::try_from(targets.len()).map_err(|_| ProgramWireEncodeErrorV1::TooManyEntries)?,
+        );
+        for &target in targets {
+            push_u32(&mut selection, target);
+        }
+        bytes[4..6].copy_from_slice(&3_u16.to_le_bytes());
+        bytes[offset..offset + 4].copy_from_slice(&1_u32.to_le_bytes());
+        bytes.splice(offset + 4..offset + 4, selection);
+        let len =
+            u32::try_from(bytes.len()).map_err(|_| ProgramWireEncodeErrorV1::TooManyEntries)?;
+        bytes[6..10].copy_from_slice(&len.to_le_bytes());
+        Ok(bytes)
+    }
+
     /// Кандидаты — пары (id, rgb, opacity-bits) в authored-порядке.
     pub(crate) fn finite_target(&mut self, id: u32, candidates: &[(u32, Srgb8, f64)]) -> &mut Self {
         push_u32(&mut self.targets, id);
@@ -1209,6 +1733,19 @@ impl ProgramWireBuilderV1 {
         }
     }
 
+    pub(crate) fn nominal_srgb8_visible(
+        &mut self,
+        hard: bool,
+        id: u32,
+        occurrence: u32,
+    ) -> &mut Self {
+        let section = self.constraint_section(hard);
+        push_u32(section, id);
+        section.push(KIND_NOMINAL_SRGB8_VISIBLE);
+        push_u32(section, occurrence);
+        self
+    }
+
     pub(crate) fn exact_visible_unary(
         &mut self,
         hard: bool,
@@ -1263,18 +1800,54 @@ impl ProgramWireBuilderV1 {
         self
     }
 
+    /// Test encoder пропускает raw bounds, чтобы проверять admission decoder-а.
+    #[cfg(test)]
+    pub(crate) fn visible_separation(
+        &mut self,
+        hard: bool,
+        id: u32,
+        occurrence: u32,
+        minimum: f64,
+        maximum: f64,
+    ) -> &mut Self {
+        let (bytes, count) = if hard {
+            (&mut self.hard_constraints, &mut self.hard_constraints_count)
+        } else {
+            (
+                &mut self.report_constraints,
+                &mut self.report_constraints_count,
+            )
+        };
+        push_u32(bytes, id);
+        bytes.push(KIND_VISIBLE_SEPARATION);
+        push_u32(bytes, occurrence);
+        push_f64_bits(bytes, minimum);
+        push_f64_bits(bytes, maximum);
+        *count += 1;
+        self
+    }
+
     /// Эмитирует единственные канонические байты объявленного графа.
     pub(crate) fn finish(self) -> Result<Vec<u8>, ProgramWireEncodeErrorV1> {
+        self.finish_with_selection(PROGRAM_WIRE_VERSION_V1, 0, &[])
+    }
+
+    fn finish_with_selection(
+        self,
+        version: u16,
+        selection_count: usize,
+        selection: &[u8],
+    ) -> Result<Vec<u8>, ProgramWireEncodeErrorV1> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&PROGRAM_WIRE_MAGIC_V1);
-        bytes.extend_from_slice(&PROGRAM_WIRE_VERSION_V1.to_le_bytes());
+        bytes.extend_from_slice(&version.to_le_bytes());
         bytes.extend_from_slice(&0_u32.to_le_bytes());
 
         let sections: [(usize, &[u8]); 14] = [
             (self.sources_count, &self.sources),
             (self.targets_count, &self.targets),
             (self.families_count, &self.families),
-            (0, &[]), // joint selection: РЅРµРїСЂРµРґСЃС‚Р°РІРёРј РЅР° wire v1 by design
+            (selection_count, selection),
             (self.surface_input_ports_count, &self.surface_input_ports),
             (self.opacity_inputs_count, &self.opacity_inputs),
             (self.paints_count, &self.paints),
@@ -1304,6 +1877,244 @@ impl ProgramWireBuilderV1 {
 
 #[cfg(kani)]
 mod proofs;
+
+#[cfg(test)]
+#[path = "visible_separation_tests.rs"]
+mod visible_separation_tests;
+
+#[cfg(test)]
+#[path = "nominal_visible_tests.rs"]
+mod nominal_visible_tests;
+
+#[cfg(test)]
+#[path = "material_emission_tests.rs"]
+mod material_emission_tests;
+
+#[cfg(test)]
+mod assignment_v3_tests {
+    use super::*;
+    use crate::program::CompileErrorV1;
+    use crate::program_wire::{ProgramRuntimeErrorV1, ProgramScenarioV1, compile_program_wire};
+
+    fn reference_declaration(ports: &[u32], inputs: &[(u32, Srgb8)]) -> Vec<u8> {
+        let mut builder = ProgramWireBuilderV1::new();
+        builder
+            .computed_gray_target(10, 0, 255, Srgb8::new([68; 3]), 1.0)
+            .solid_paint(20, 10)
+            .output(50, 20);
+        for &port in ports {
+            builder
+                .surface_input_port(port)
+                .input_surface(30 + port, port)
+                .source_over_occurrence(40 + port, 20, 30 + port, 64.0, 0.2, 1);
+        }
+        let selection_offset =
+            10 + 12 + builder.sources.len() + builder.targets.len() + builder.families.len();
+        let mut bytes = builder
+            .finish_assignment(&[10])
+            .expect("reference wire fixture encodes");
+        bytes[selection_offset + 4..selection_offset + 6].copy_from_slice(&4_u16.to_le_bytes());
+        let mut reference = Vec::new();
+        push_u32(&mut reference, inputs.len() as u32);
+        for &(port, value) in inputs {
+            push_u32(&mut reference, port);
+            reference.extend_from_slice(&value.bytes());
+        }
+        let reference_offset = selection_offset + 4 + 2 + 4 + 4;
+        bytes.splice(reference_offset..reference_offset, reference);
+        let len = u32::try_from(bytes.len()).expect("reference wire fixture is small");
+        bytes[6..10].copy_from_slice(&len.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn v3_reference_input_order_is_normalized_before_content_identity() {
+        let a = (1, Srgb8::new([255; 3]));
+        let b = (2, Srgb8::new([240; 3]));
+        let c = (3, Srgb8::new([220; 3]));
+        for ports in [&[1, 2][..], &[1, 2, 3][..]] {
+            let canonical = reference_declaration(ports, &[a, b, c][..ports.len()]);
+            let expected = compile_program_wire(&canonical)
+                .expect("canonical reference inputs compile")
+                .content_identity();
+            let permutations = if ports.len() == 2 {
+                vec![vec![b, a]]
+            } else {
+                vec![
+                    vec![a, c, b],
+                    vec![b, a, c],
+                    vec![b, c, a],
+                    vec![c, a, b],
+                    vec![c, b, a],
+                ]
+            };
+            for inputs in permutations {
+                let compiled = compile_program_wire(&reference_declaration(ports, &inputs))
+                    .expect("permuted reference inputs compile");
+                assert_eq!(compiled.content_identity(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn v3_reference_input_admission_rejects_duplicates_missing_and_extra_ports() {
+        let a = (1, Srgb8::new([255; 3]));
+        let b = (2, Srgb8::new([240; 3]));
+        let c = (3, Srgb8::new([220; 3]));
+        for inputs in [
+            vec![a, a, b],
+            vec![a, b, a],
+            vec![c, b, c],
+            vec![a, b],
+            vec![a, b, c, (4, Srgb8::new([200; 3]))],
+        ] {
+            let bytes = reference_declaration(&[1, 2, 3], &inputs);
+            let draft = decode_program_wire(&bytes).expect("reference wire structure is valid");
+            assert!(matches!(
+                draft.compile(),
+                Err(CompileErrorV1::InvalidAssignment)
+            ));
+        }
+    }
+
+    fn declaration(lower: u8, upper: u8, tolerance: f64) -> ProgramWireBuilderV1 {
+        let mut builder = ProgramWireBuilderV1::new();
+        builder
+            .computed_gray_target(2, lower, upper, Srgb8::new([150; 3]), tolerance)
+            .surface_input_port(6)
+            .solid_paint(3, 2)
+            .input_surface(7, 6)
+            .source_over_occurrence(8, 3, 7, 64.0, 0.2, 1)
+            .wcag22_visible_unary(true, 10, 8, 3)
+            .output(17, 3);
+        builder
+    }
+
+    #[test]
+    fn v3_admission_owns_domains_tolerance_and_complete_preference_order() {
+        for tolerance in [-1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+            let bytes = declaration(0, 255, tolerance)
+                .finish_assignment(&[2])
+                .expect("wire декларации кодируется");
+            assert!(matches!(
+                compile_program_wire(&bytes),
+                Err(ProgramRuntimeErrorV1::Compile)
+            ));
+        }
+        for order in [vec![], vec![77], vec![2, 2]] {
+            let bytes = declaration(0, 255, 1.0)
+                .finish_assignment(&order)
+                .expect("wire декларации кодируется");
+            assert!(matches!(
+                compile_program_wire(&bytes),
+                Err(ProgramRuntimeErrorV1::Compile)
+            ));
+        }
+        let invalid_domain = declaration(200, 100, 1.0)
+            .finish_assignment(&[2])
+            .expect("wire декларации кодируется");
+        assert!(matches!(
+            compile_program_wire(&invalid_domain),
+            Err(ProgramRuntimeErrorV1::Compile)
+        ));
+        let positive = declaration(0, 255, 0.0)
+            .finish_assignment(&[2])
+            .expect("wire декларации кодируется");
+        let negative = declaration(0, 255, -0.0)
+            .finish_assignment(&[2])
+            .expect("wire декларации кодируется");
+        assert_eq!(
+            compile_program_wire(&positive)
+                .expect("допустимый Program компилируется")
+                .content_identity(),
+            compile_program_wire(&negative)
+                .expect("допустимый Program компилируется")
+                .content_identity()
+        );
+
+        let mut mixed = declaration(0, 255, 1.0);
+        mixed.finite_target(20, &[(21, Srgb8::new([50; 3]), 1.0)]);
+        let bytes = mixed
+            .finish_assignment(&[2])
+            .expect("wire декларации кодируется");
+        assert!(matches!(
+            compile_program_wire(&bytes),
+            Err(ProgramRuntimeErrorV1::Compile)
+        ));
+        assert!(
+            compile_program_wire(
+                &declaration(0, 255, 1.0)
+                    .finish_assignment(&[2])
+                    .expect("wire декларации кодируется")
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn v3_joint_assignment_uses_the_authored_preference_list() {
+        let declaration = |order: &[u32]| {
+            let mut builder = ProgramWireBuilderV1::new();
+            builder
+                .computed_gray_target(21, 0, 4, Srgb8::new([0; 3]), 1.0)
+                .computed_gray_target(22, 0, 4, Srgb8::new([0; 3]), 1.0)
+                .surface_input_port(31)
+                .opacity_input(32, 0.5)
+                .solid_paint(41, 21)
+                .solid_paint(42, 22)
+                .opacity_paint(43, 42, 32)
+                .input_surface(51, 31)
+                .source_over_occurrence(61, 41, 51, 64.0, 0.2, 1)
+                .occurrence_surface(52, 61)
+                .source_over_occurrence(62, 43, 52, 64.0, 0.2, 1)
+                .exact_visible_unary(true, 81, 62, Srgb8::new([2; 3]))
+                .output(91, 41)
+                .output(92, 43);
+            builder
+                .finish_assignment(order)
+                .expect("wire декларации кодируется")
+        };
+        let mut identities = Vec::new();
+        for (order, expected) in [([21, 22], [0, 3]), ([22, 21], [3, 0])] {
+            let compiled = compile_program_wire(&declaration(&order))
+                .expect("допустимый Program компилируется");
+            identities.push(compiled.content_identity());
+            let mut session = compiled
+                .instantiate(1)
+                .expect("Session создаётся с допустимым stream");
+            let snapshot = session
+                .update_observed(1, &[ProgramScenarioV1::new(1, vec![Srgb8::new([0; 3])])])
+                .expect("наблюдение принимается");
+            for (slot, gray) in [(91, expected[0]), (92, expected[1])] {
+                let output = snapshot
+                    .outputs()
+                    .iter()
+                    .find(|output| output.slot() == slot)
+                    .expect("объявленный output присутствует");
+                assert_eq!(output.source(), Srgb8::new([gray; 3]));
+            }
+        }
+        assert_ne!(identities[0], identities[1]);
+    }
+
+    #[test]
+    fn v3_computed_declaration_reaches_the_existing_program_owner() {
+        let mut builder = ProgramWireBuilderV1::new();
+        builder
+            .computed_gray_target(2, 0, 255, Srgb8::new([150; 3]), 1.0)
+            .surface_input_port(6)
+            .solid_paint(3, 2)
+            .input_surface(7, 6)
+            .source_over_occurrence(8, 3, 7, 64.0, 0.2, 1)
+            .wcag22_visible_unary(true, 10, 8, 3)
+            .output(17, 3);
+        let bytes = builder
+            .finish_assignment(&[2])
+            .expect("wire декларации кодируется");
+        assert!(decode_program_wire_v1(&bytes).is_err());
+        assert!(crate::program_wire::compile_program_wire(&bytes).is_ok());
+    }
+}
 
 #[cfg(test)]
 mod selection_v2_tests {
