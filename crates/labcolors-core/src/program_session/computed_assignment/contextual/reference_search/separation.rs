@@ -44,6 +44,19 @@ fn compatible(
     kept
 }
 
+pub(in crate::program_session::computed_assignment) fn is_peer<Invocation>(
+    constraint: &CompiledPointConstraint<Invocation>,
+) -> bool {
+    ProgramEvaluationPhaseV1::Hard.includes(constraint.mode)
+        && matches!(
+            constraint.body,
+            CompiledProgramConstraintBodyV1::VisibleRelation {
+                invocation: CompiledCoreRelationInvocationV1::PairSeparation(_),
+                ..
+            }
+        )
+}
+
 pub(super) fn propose<E: ProgramConstraintEvaluatorSetV1>(
     search: &ReferenceRuntimeV1<'_, '_, '_, '_, E>,
     epoch: &ProgramEpochV1<E>,
@@ -56,30 +69,26 @@ pub(super) fn propose<E: ProgramConstraintEvaluatorSetV1>(
     let [case] = *context.local_cases.order else {
         return Ok(None);
     };
-    let mut work = search
+    let work = search
         .budget
         .saturating_sub(search.evidence.visited)
         .min(EXECUTION_NODE_LIMIT_V1);
+    // Bound preparation and scratch space before touching source rays. The remaining
+    // allowance bounds forward checks even when a cyclic graph cannot be constructed.
+    let setup = n.saturating_mul(n).saturating_add(
+        n.saturating_add(indices.len())
+            .saturating_mul(u32::BITS as usize),
+    );
+    let Some(work) = work.checked_sub(setup as u64) else {
+        return Ok(None);
+    };
     if n < 2
-        || n.saturating_mul(n).saturating_add(
-            n.saturating_add(indices.len())
-                .saturating_mul(u32::BITS as usize),
-        ) as u64
-            > work
         || context
             .targets
             .iter()
             .any(|t| !t.independent_backdrop || t.appearance.is_none())
         || (0..n).any(|t| !context.represents_target(t))
-        || !indices.iter().any(|&i| {
-            matches!(
-                epoch.constraints[i].body,
-                CompiledProgramConstraintBodyV1::VisibleRelation {
-                    invocation: CompiledCoreRelationInvocationV1::PairSeparation(_),
-                    ..
-                }
-            )
-        })
+        || !indices.iter().any(|&i| is_peer(&epoch.constraints[i]))
     {
         return Ok(None);
     }
@@ -188,11 +197,22 @@ pub(super) fn propose<E: ProgramConstraintEvaluatorSetV1>(
         }
         masks[i] = u32::MAX >> (u32::BITS - row.len() as u32);
     }
+    assemble(&hints, &peers, &masks, values, work)
+}
+
+fn assemble(
+    hints: &[Vec<Hint>],
+    peers: &[Vec<Peer>],
+    masks: &[u32],
+    mut values: Vec<Srgb8>,
+    mut work: u64,
+) -> Result<Option<Vec<Srgb8>>, ()> {
+    let n = masks.len();
     // A depth owns the remaining colours of each variable. A failed extension
     // restores the preceding row, including every previously admitted option.
     // Allocation is bounded by the same quadratic work check as the variable scan.
     let mut domains = buffer(n.checked_mul(n + 1).ok_or(())?, 0_u32)?;
-    domains[..n].copy_from_slice(&masks);
+    domains[..n].copy_from_slice(masks);
     let mut branches = Vec::<(usize, u32)>::new();
     branches.try_reserve_exact(n).map_err(|_| ())?;
     let mut depth = 0;

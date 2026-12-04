@@ -1326,6 +1326,15 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
             b"labcolors.shared-paint.encoded-response-span.v1\0",
         );
     }
+    if constraints
+        .iter()
+        .any(contextual::reference_search::has_separation_start)
+    {
+        selection.execution_profile = contextual::profile_with_policy(
+            selection.execution_profile,
+            b"labcolors.visible-pair-separation.tonal-start.v1\0",
+        );
+    }
     if selection.has_material_choices() {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,

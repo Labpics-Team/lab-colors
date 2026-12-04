@@ -17,6 +17,7 @@ use crate::program_wire::{
     ProgramReferenceSelectionV1,
 };
 use peers::PeerProfiles;
+pub(in crate::program_session::computed_assignment) use separation::is_peer as has_separation_start;
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::{Hash, Hasher};
 
@@ -1903,8 +1904,8 @@ pub(in crate::program_session::computed_assignment) fn select_component<
     if let Some(peers) = &mut search.peers {
         peers.prepare(&search.context, &search.appearance);
     }
-    // This selector's next phase can enumerate a finite character domain. Stop
-    // at the authored tuple, which the quality path has also assessed and retained.
+    // First-frame returns after its fully checked starting tuples. Only quality
+    // enters finite character optimization and the unrestricted product search.
     if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
         if search.authored_exact() {
             search.evidence.completion = CompletionV1::AuthoredExact;
