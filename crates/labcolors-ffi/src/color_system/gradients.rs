@@ -18,11 +18,13 @@ pub fn resolve_color_gradients(
     anchors: HashMap<String, ProgramRgb8>,
     opacities: Option<HashMap<String, f64>>,
 ) -> Result<Arc<ColorFrame>> {
-    program.resolve_context(
-        &surfaces,
-        ColorObservation::Gradients(gradients, &anchors),
-        opacities.as_ref(),
-        "resolveGradients",
+    resolve_gradient_colors_with_priority(
+        program,
+        surfaces,
+        gradients,
+        anchors,
+        opacities,
+        ColorResolutionPriority::Quality,
     )
 }
 
@@ -35,9 +37,47 @@ pub fn resolve_color_gradients_with(
     opacities: Option<HashMap<String, f64>>,
     host: Box<dyn ColorUpdateHost>,
 ) -> Result<ColorUpdate> {
+    resolve_gradient_colors_with_host_and_priority(
+        program,
+        surfaces,
+        gradients,
+        anchors,
+        opacities,
+        ColorResolutionPriority::Quality,
+        host,
+    )
+}
+
+#[uniffi::export]
+pub fn resolve_gradient_colors_with_priority(
+    program: Arc<ColorProgram>,
+    surfaces: HashMap<String, ProgramRgb8>,
+    gradients: HashMap<String, ColorGradient>,
+    anchors: HashMap<String, ProgramRgb8>,
+    opacities: Option<HashMap<String, f64>>,
+    priority: ColorResolutionPriority,
+) -> Result<Arc<ColorFrame>> {
+    program.resolve_context(
+        &surfaces,
+        ColorObservation::Gradients(priority, gradients, &anchors),
+        opacities.as_ref(),
+        "resolveGradients",
+    )
+}
+
+#[uniffi::export]
+pub fn resolve_gradient_colors_with_host_and_priority(
+    program: Arc<ColorProgram>,
+    surfaces: HashMap<String, ProgramRgb8>,
+    gradients: HashMap<String, ColorGradient>,
+    anchors: HashMap<String, ProgramRgb8>,
+    opacities: Option<HashMap<String, f64>>,
+    priority: ColorResolutionPriority,
+    host: Box<dyn ColorUpdateHost>,
+) -> Result<ColorUpdate> {
     program.resolve_context_with(
         &surfaces,
-        ColorObservation::Gradients(gradients, &anchors),
+        ColorObservation::Gradients(priority, gradients, &anchors),
         opacities.as_ref(),
         host,
         "resolveGradientsWith",

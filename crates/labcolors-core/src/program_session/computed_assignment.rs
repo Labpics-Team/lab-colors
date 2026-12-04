@@ -1213,6 +1213,23 @@ impl<'a> ComputedTargetsV1<'a> {
         self.indices.map_or(self.all.len(), <[usize]>::len)
     }
 
+    /// Copy committed sources into the incoming component's execution order.
+    /// The caller tests the resulting tuple against this observation.
+    fn propose_retained(self, prior: Option<&[Srgb8]>, values: &mut [Srgb8]) -> bool {
+        let Some(prior) = prior else {
+            return false;
+        };
+        debug_assert_eq!(self.all.len(), prior.len());
+        debug_assert_eq!(self.len(), values.len());
+        let mut changed = false;
+        for (local, value) in values.iter_mut().enumerate() {
+            let next = prior[self.indices.map_or(local, |indices| indices[local])];
+            changed |= *value != next;
+            *value = next;
+        }
+        changed
+    }
+
     fn iter(
         self,
     ) -> impl ExactSizeIterator<Item = &'a CompiledComputedTargetV1> + DoubleEndedIterator {
@@ -1919,6 +1936,7 @@ fn select_component<Evaluation>(
     epoch: &ProgramEpochV1<Evaluation>,
     scenario_set: NonEmptyScenarioSetV1<'_>,
     budget: u64,
+    retained: Option<&[Srgb8]>,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<Evaluation>>>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -1949,34 +1967,46 @@ where
         .iter_mut()
         .zip(targets.iter())
         .for_each(|(value, target)| *value = target.declaration.anchor);
-    evidence.visited += 1;
-    evidence.points += 1;
-    if targets
-        .iter()
-        .zip(&values)
-        .all(|(target, &value)| target.declaration.domain.contains(value))
-    {
-        evidence.examined += 1;
-        apply_targets::<Evaluation>(targets, runtime, &values)?;
-        if !scan_program_candidate_scoped(
-            runtime,
-            epoch,
-            scenario_set,
-            0,
-            ProgramEvaluationPhaseV1::Hard,
-            ProgramCandidateCollectionV1::none(),
-            ProgramCandidateScanV1::Constraints {
-                indices: &component.constraints,
-                physical: Some(&component.physical),
-            },
-        )? {
-            evidence.completion = CompletionV1::AuthoredExact;
-            return Ok(SearchResultV1 {
-                reference_selections: None,
-                evidence,
-                values: Some(values),
-            });
+    let mut authored = true;
+    loop {
+        evidence.visited += 1;
+        evidence.points += 1;
+        if targets
+            .iter()
+            .zip(&values)
+            .all(|(target, &value)| target.declaration.domain.contains(value))
+        {
+            evidence.examined += 1;
+            apply_targets::<Evaluation>(targets, runtime, &values)?;
+            if !scan_program_candidate_scoped(
+                runtime,
+                epoch,
+                scenario_set,
+                0,
+                ProgramEvaluationPhaseV1::Hard,
+                ProgramCandidateCollectionV1::none(),
+                ProgramCandidateScanV1::Constraints {
+                    indices: &component.constraints,
+                    physical: Some(&component.physical),
+                },
+            )? {
+                if authored {
+                    evidence.completion = CompletionV1::AuthoredExact;
+                }
+                return Ok(SearchResultV1 {
+                    reference_selections: None,
+                    evidence,
+                    values: Some(values),
+                });
+            }
         }
+        if !authored
+            || evidence.visited >= budget
+            || !targets.propose_retained(retained, &mut values)
+        {
+            break;
+        }
+        authored = false;
     }
     if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
         return Ok(SearchResultV1 {

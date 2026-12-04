@@ -161,6 +161,7 @@ pub(super) fn search_product<Error>(
     ends: &[usize],
     budget: u64,
     goal: ProgramResolutionGoalV1,
+    retained: Option<&[usize]>,
     result: &mut SearchResultV1,
     mut search: impl FnMut(
         &[usize],
@@ -192,11 +193,26 @@ pub(super) fn search_product<Error>(
     let mut last_radius = usize::MAX;
     let initial = goal == ProgramResolutionGoalV1::FirstFrame && n > 1;
     let mut step = 0;
-    'product: while if initial {
-        product.next_initial(&mut step)
-    } else {
-        product.next_shape(advance, last_radius)
-    } {
+    let mut pending = retained
+        .filter(|r| goal == ProgramResolutionGoalV1::FirstFrame && r.iter().any(|&rank| rank != 0));
+    let mut tried_shape = Vec::new();
+    'product: loop {
+        let prior = pending.take();
+        if let Some(ranks) = prior {
+            product.ranks.copy_from_slice(ranks);
+        } else {
+            let available = if initial {
+                product.next_initial(&mut step)
+            } else {
+                product.next_shape(advance, last_radius)
+            };
+            if !available {
+                break;
+            }
+            if product.ranks == tried_shape {
+                continue;
+            }
+        }
         advance = n;
         if let Some(cut) = chosen.as_ref().and_then(|r| product.dominated_suffix(r)) {
             advance = cut;
@@ -209,6 +225,7 @@ pub(super) fn search_product<Error>(
         let mut witness = None;
         let mut orbit_unfinished = false;
         let mut many = false;
+        let mut permutations = 0;
         loop {
             let remaining = budget.saturating_sub(result.evidence.visited);
             if remaining == 0 {
@@ -253,9 +270,35 @@ pub(super) fn search_product<Error>(
                     }
                 }
             }
-            if !product.next_permutation() {
+            if let Some(ranks) = prior {
+                // Start with the accepted physical assignment. A previous
+                // witness cannot break a tie between equivalent ports. Visit
+                // at most as many permutations as a single-port sweep.
+                permutations += 1;
+                product.next_permutation();
+                if product.ranks == ranks {
+                    tried_shape
+                        .try_reserve_exact(n)
+                        .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+                    tried_shape.extend_from_slice(ranks);
+                    let mut start = 0;
+                    for &end in product.ends {
+                        tried_shape[start..end].sort_unstable();
+                        start = end;
+                    }
+                    break;
+                }
+                if permutations == n {
+                    unfinished = true;
+                    orbit_unfinished = true;
+                    break;
+                }
+            } else if !product.next_permutation() {
                 break;
             }
+        }
+        if prior.is_some() {
+            product.ranks.fill(0);
         }
         if !many && !orbit_unfinished {
             if let Some((ranks, values, reports, proof)) = witness {
@@ -264,6 +307,11 @@ pub(super) fn search_product<Error>(
                 chosen_proof = proof;
                 last_radius = product.last_competing_radius(&ranks);
                 chosen = Some(ranks);
+                if prior.is_some() {
+                    // Other admissible ranks may be preferable on this field.
+                    unfinished = true;
+                    break;
+                }
             }
         }
     }
@@ -344,6 +392,7 @@ mod tests {
                         ends,
                         budget,
                         ProgramResolutionGoalV1::Quality,
+                        None,
                         &mut result,
                         |ranks, _| {
                             Ok::<_, ProgramSessionEvaluationError<()>>(point(
@@ -400,6 +449,7 @@ mod tests {
                 &[1, 2],
                 3,
                 ProgramResolutionGoalV1::FirstFrame,
+                None,
                 &mut result,
                 |ranks, _| Ok::<_, ProgramSessionEvaluationError<()>>(point(ranks == feasible)),
             )
@@ -432,6 +482,7 @@ mod tests {
                 ends,
                 45,
                 ProgramResolutionGoalV1::Quality,
+                None,
                 &mut result,
                 |ranks, _| {
                     let current: [usize; 3] = ranks.try_into().expect("one rank per declared port");
@@ -450,6 +501,52 @@ mod tests {
             assert_eq!(seen, oracle);
             assert_eq!(result.evidence.completion, CompletionV1::Complete);
             assert_eq!(result.evidence.visited, 45);
+        }
+    }
+
+    #[test]
+    fn retained_ranks_need_a_unique_current_assignment_in_their_structural_class() {
+        let ports: Vec<_> = (1..=4)
+            .map(|id| {
+                OpacityInput::selected(
+                    OpacityInputId::new(id),
+                    0.0,
+                    OpacityAlternativesV1::Unorm8 {
+                        from: 0,
+                        through: 4,
+                    },
+                )
+            })
+            .collect();
+        for (retained, allow_permutations, expect_value) in [
+            (&[2, 1][..], false, true),
+            (&[2, 1][..], true, false),
+            // Six equivalent permutations exceed the linear extra sweep.
+            (&[2, 2, 1, 1][..], false, false),
+        ] {
+            let n = retained.len();
+            let mut attempts = Vec::new();
+            let mut result = point(false);
+            let chosen = search_product(
+                &ports[..n],
+                &[n],
+                65_536,
+                ProgramResolutionGoalV1::FirstFrame,
+                Some(retained),
+                &mut result,
+                |ranks, _| {
+                    attempts.push(ranks.to_vec());
+                    let swapped =
+                        allow_permutations && n == 2 && ranks == [retained[1], retained[0]];
+                    Ok::<_, ProgramSessionEvaluationError<()>>(point(ranks == retained || swapped))
+                },
+            )
+            .expect("recheck the accepted tuple within the product budget");
+            assert_eq!(attempts.first().map(Vec::as_slice), Some(retained));
+            assert_eq!(chosen.as_deref(), expect_value.then_some(retained));
+            assert_eq!(result.values.is_some(), expect_value);
+            assert_eq!(result.evidence.completion, CompletionV1::BudgetExhausted);
+            assert!(attempts.len() <= 3 * n + 2);
         }
     }
 
@@ -473,6 +570,7 @@ mod tests {
             &[20],
             65_536,
             ProgramResolutionGoalV1::FirstFrame,
+            None,
             &mut result,
             |_, _| Ok::<_, ProgramSessionEvaluationError<()>>(point(false)),
         )

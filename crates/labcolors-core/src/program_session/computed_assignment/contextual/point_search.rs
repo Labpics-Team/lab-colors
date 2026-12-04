@@ -717,6 +717,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
     buffers: &mut BuffersV1,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
     let budget = selection.budget.min(observation.work_limit);
+    let retained = observation.retained;
     let component = observation.component;
     let scenarios = observation.scenarios;
     let context = ContextV1::for_observation::<E>(selection, observation, None)?;
@@ -842,6 +843,21 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             && context.propose_sources_in_authored_ranges(&mut state.buffers.values)
         {
             state.assess(runtime, epoch, scenarios, arena)?;
+        }
+        if runtime.goal == ProgramResolutionGoalV1::FirstFrame
+            && !state.incumbent.has_value()
+            && context
+                .targets
+                .propose_retained(retained, &mut state.buffers.values)
+        {
+            state.assess(runtime, epoch, scenarios, arena)?;
+            if !state.incumbent.has_value() {
+                state
+                    .buffers
+                    .values
+                    .copy_from_slice(&state.buffers.authored);
+                apply_targets::<E>(context.targets, runtime, &state.buffers.values)?;
+            }
         }
         if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
             return finish(state, runtime, epoch, scenarios, false);

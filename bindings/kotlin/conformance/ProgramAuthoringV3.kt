@@ -498,6 +498,20 @@ private fun verifyAuthoredMaterialField() {
                 })
             refused.frame.use { check(!refused.accepted) }
             program.resolve(gradients = fields).use { check(it.paint(outline)?.rgb == color(178, 145, 185)) }
+            fun band(lo: Int) = mapOf("matte" to ColorGradient(
+                listOf(ProgramGradientStop(0.0, color(lo,lo,lo)), ProgramGradientStop(1.0, color(lo+2,lo+2,lo+2))), "x"))
+            val originalAnchor = mapOf("outline" to color(141,187,206))
+            program.resolve(gradients = band(18), anchors = originalAnchor).use {
+                check(it.paint(outline)?.rgb == color(121,166,185))
+            }
+            program.resolve(gradients = band(60), priority = ColorResolutionPriority.FIRST_FRAME).use {
+                check(it.state() == "modeled" && it.paint(outline)?.rgb == color(121,166,185))
+            }
+            program.resolve(gradients = band(60)).use { check(it.paint(outline)?.rgb == color(131,177,196)) }
+            program.resolve(gradients = band(18)).close()
+            val early = program.resolveWith(gradients = band(15), priority = ColorResolutionPriority.FIRST_FRAME,
+                host = object : ColorUpdateHost { override fun accept(frame: ColorFrame): Boolean = error("unverified field") })
+            early.frame.use { check(!early.accepted && it.state() == "incomplete" && it.paint(outline) == null) }
             try {
                 program.resolve(gradients = mapOf("matte" to spatial.copy(coordinate = "load"))).close()
                 error("spatial and material coordinates cannot be aliased")

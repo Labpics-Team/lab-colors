@@ -131,15 +131,15 @@ export function parseColorContext(graph, values, priority, operation) {
   if ((scene || pixels.length) && fields.length) {
     authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
   }
-  if (priority === "first-frame" && !unknown.length && (scene || pixels.length || fields.length)) {
-    authoringError(operation + ".options.priority", "first-frame requires point observations", "color_unsupported_context");
+  if (priority === "first-frame" && !unknown.length && (scene || pixels.length)) {
+    authoringError(operation + ".options.priority", "first-frame requires a point or declared gradient context", "color_unsupported_context");
   }
   return { rgb, opacities, materialValues: materialValues && Object.freeze(Object.fromEntries(materialValues)),
     colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
 }
 
 /** Transport only. Core derives physical cases and selects one assignment. */
-export function updateColorField(runtime, revision, context, accept) {
+export function updateColorField(runtime, revision, context, accept, priority) {
   if (context.fields.length > 1) {
     const inputs = new Uint32Array(context.fields.length), coordinates = new Uint32Array(inputs.length);
     const offsets = new Uint32Array(inputs.length + 1);
@@ -165,7 +165,7 @@ export function updateColorField(runtime, revision, context, accept) {
     }
     const args = [revision, context.rgb, inputs, coordinates, offsets, positions, colors];
     try {
-      return accept === undefined ? runtime.updateCoordinateGradients(...args, context.opacities) : runtime.updateCoordinateGradientsWith(...args, accept, context.opacities);
+      return accept === undefined ? runtime.updateCoordinateGradients(...args, context.opacities, priority) : runtime.updateCoordinateGradientsWith(...args, accept, context.opacities, priority);
     } catch (error) {
       if (error?.code === "program_field_correlation_required") authoringError("context", "related gradients require a shared coordinate", "color_unsupported_context");
       throw error;
@@ -175,15 +175,15 @@ export function updateColorField(runtime, revision, context, accept) {
   const args = [revision, context.rgb, inputIndex];
   if (descriptor.kind === "affine-srgb8") {
     args.push(new Uint8Array(descriptor.from), new Uint8Array(descriptor.to));
-    return accept === undefined ? runtime.updateDeclaredField(...args, context.opacities) : runtime.updateDeclaredFieldWith(...args, accept, context.opacities);
+    return accept === undefined ? runtime.updateDeclaredField(...args, context.opacities, priority) : runtime.updateDeclaredFieldWith(...args, accept, context.opacities, priority);
   }
   const positions = new Float64Array(descriptor.stops.length), colors = new Uint8Array(positions.length * 3);
   for (const [i, { at, color }] of descriptor.stops.entries()) {
     positions[i] = at;
     colors.set(color, i * 3);
   }
-  return accept === undefined ? runtime.updateGradient(...args, positions, colors, context.opacities)
-    : runtime.updateGradientWith(...args, positions, colors, accept, context.opacities);
+  return accept === undefined ? runtime.updateGradient(...args, positions, colors, context.opacities, priority)
+    : runtime.updateGradientWith(...args, positions, colors, accept, context.opacities, priority);
 }
 
 export function cssColor(rgb, opacity) {
@@ -365,7 +365,7 @@ const scenario = new Uint32Array([1]);
 export function updateColorSnapshot(runtime, graph, context, revision, accept, priority) {
   if (context.unknown.length > 0) return runtime.updateUnknown(revision, 1);
   if (context.scene || context.pixels.length) return updateObservedPixels(runtime, revision, context, accept);
-  if (context.fields.length) return updateColorField(runtime, revision, context, accept);
+  if (context.fields.length) return updateColorField(runtime, revision, context, accept, priority);
   return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length, context.opacities, priority)
     : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept, context.opacities, priority);
 }

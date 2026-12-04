@@ -106,7 +106,7 @@ test("a changed surface with no admissible initial proposal yields no outputs, a
     assert.equal("values" in stale, false);
     assert.throws(() => program.resolve(context, { priority: "quick" }), { code: "color_invalid_definition" });
     const field = { map: { kind: "affine-srgb8", from: "#ffffff", to: "#eeeeee" } };
-    assert.throws(() => program.resolve(field, firstFrame), { code: "color_unsupported_context" });
+    assert.equal(program.resolve(field, firstFrame).state, "modeled");
     assert.equal(program.resolve(field, { priority: "quality" }).state, "modeled");
   } finally { program.dispose(); }
   const fixed = await c.compile({ ink: c.fixed("fixed ink", "#666666").on(map, { contrast: "wcag22-text" }) });
@@ -136,4 +136,57 @@ test("declining a prepared first frame leaves the revision available for a full 
       assert.notDeepEqual(Array.from(quality.outputRgb(0)), seen);
     } finally { quality.free(); }
   } finally { runtime.free(); }
+});
+
+test("a retained reference pigment reports the current gradient and its original reference", async () => {
+  const c = colors({reference:{paper:"#ffffff"}});
+  const ink = c.role("ink","#777777",{prefer:"hue-and-chroma"}).on(c.surface("paper"),{contrast:"wcag22-text"});
+  const program = await c.compile({ink});
+  const gray = n => [n,n,n];
+  const band = n => ({paper:{kind:"affine-srgb8",from:gray(n),to:gray(n+2)}});
+  try {
+    const original = program.resolve(band(238));
+    const early = program.resolve(band(239),firstFrame);
+    assert.equal(early.state,"modeled");
+    assert.deepEqual(early.values.ink.rgb,original.values.ink.rgb);
+    assert.deepEqual(early.reference[0].cases.map(row=>row.actualBackdrop[0]).sort(),[239,240,241]);
+    assert.ok(early.reference[0].cases.every(row=>row.referenceVisible[0]===119 && row.referenceBackdrop[0]===255));
+    assert.ok(early.reference[0].cases.every(row=>row.actualContrast>=4.5));
+    assert.deepEqual(original.reference[0].cases.map(row=>row.actualBackdrop[0]).sort(),[238,239,240]);
+  } finally {program.dispose();}
+});
+
+test("a field rechecks the accepted middle ranks of two materials as one assignment", async () => {
+  const c = colors(), paper = c.surface("paper"), options = {preferred:0, alternatives:[0.25,0.5,0.75,1]};
+  const left = c.fixed("left","#000000").on(paper,{opacity:c.opacity(options),separation:[0.31,0.45]});
+  const right = c.fixed("right","#101010").on(paper,{opacity:c.opacity(options),separation:[0.31,0.45]});
+  c.separate(left,right,[0,0.2]);
+  const p = await c.compile({left,right}), oracle = await c.compile({left,right});
+  const band = n => ({paper:{kind:"affine-srgb8",from:[n,n,n],to:[n+2,n+2,n+2]}});
+  try {
+    const old = p.resolve(band(248));
+    assert.equal(old.state,"modeled");
+    assert.deepEqual([old.values.left.opacity,old.values.right.opacity],[0.5,0.5]);
+    const early = p.resolve(band(247),firstFrame);
+    assert.equal(early.state,"modeled");
+    assert.deepEqual(early.values,old.values);
+    assert.equal(early.optimality,"unfinished");
+    assert.deepEqual(p.resolve(band(247)).values,oracle.resolve(band(247)).values);
+    const impossible = p.resolve(band(0),firstFrame);
+    assert.ok(impossible.state === "unresolved" || impossible.state === "conflict");
+    assert.equal("values" in impossible,false);
+  } finally {p.dispose();oracle.dispose();}
+});
+
+test("a feasible proposal from the authored lightness range precedes a retained pigment", async () => {
+  const c = colors(), paper = c.surface("paper");
+  const ink = c.role("ink","#fafafa",{domain:"neutral",identity:{lightness:[0.35,0.5]}}).on(paper,{contrast:"wcag22-text"});
+  const warm = await c.compile({ink}), fresh = await c.compile({ink});
+  const band = n => ({paper:{kind:"affine-srgb8",from:[n,n,n],to:[n+2,n+2,n+2]}});
+  try {
+    assert.deepEqual(warm.resolve(band(165)).values.ink.rgb,[59,59,59]);
+    const early = warm.resolve(band(245),firstFrame);
+    assert.deepEqual(early.values,fresh.resolve(band(245),firstFrame).values);
+    assert.deepEqual(early.values.ink.rgb,[99,99,99]);
+  } finally {warm.dispose();fresh.dispose();}
 });
