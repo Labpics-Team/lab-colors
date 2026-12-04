@@ -155,3 +155,25 @@ test("a retained reference pigment reports the current gradient and its original
     assert.deepEqual(original.reference[0].cases.map(row=>row.actualBackdrop[0]).sort(),[238,239,240]);
   } finally {program.dispose();}
 });
+
+test("a field rechecks the accepted middle ranks of two materials as one assignment", async () => {
+  const c = colors(), paper = c.surface("paper"), options = {preferred:0, alternatives:[0.25,0.5,0.75,1]};
+  const left = c.fixed("left","#000000").on(paper,{opacity:c.opacity(options),separation:[0.31,0.45]});
+  const right = c.fixed("right","#101010").on(paper,{opacity:c.opacity(options),separation:[0.31,0.45]});
+  c.separate(left,right,[0,0.2]);
+  const p = await c.compile({left,right}), oracle = await c.compile({left,right});
+  const band = n => ({paper:{kind:"affine-srgb8",from:[n,n,n],to:[n+2,n+2,n+2]}});
+  try {
+    const old = p.resolve(band(248));
+    assert.equal(old.state,"modeled");
+    assert.deepEqual([old.values.left.opacity,old.values.right.opacity],[0.5,0.5]);
+    const early = p.resolve(band(247),firstFrame);
+    assert.equal(early.state,"modeled");
+    assert.deepEqual(early.values,old.values);
+    assert.equal(early.optimality,"unfinished");
+    assert.deepEqual(p.resolve(band(247)).values,oracle.resolve(band(247)).values);
+    const impossible = p.resolve(band(0),firstFrame);
+    assert.ok(impossible.state === "unresolved" || impossible.state === "conflict");
+    assert.equal("values" in impossible,false);
+  } finally {p.dispose();oracle.dispose();}
+});

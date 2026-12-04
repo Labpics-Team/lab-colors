@@ -2256,6 +2256,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                     &component.choice_classes,
                     selection.budget,
                     runtime.goal,
+                    retained.and_then(|prior| prior.components[index].ranks.as_deref()),
                     &mut result,
                     |ranks, remaining| {
                         bind_ranks(
