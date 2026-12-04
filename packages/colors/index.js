@@ -276,6 +276,10 @@ for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredFie
       }
       const materialSlot = acceptIndex !== undefined ? acceptIndex + 1
         : buffers !== undefined ? buffers.length + 1 : method === "updateObserved" ? 4 : 5;
+      if (method !== "updateUnknown" && method !== "free" && !method.startsWith("updateObservedPixels")) {
+        const priority = args[materialSlot + 1];
+        if (priority !== undefined && typeof priority !== "string") throw programIngressError(operation, "program_update");
+      }
       if (method !== "updateUnknown" && method !== "free" && args[materialSlot] != null) {
         args[materialSlot] = copyProgramInput(args[materialSlot], positionStorage, operation, "program_update");
       }
@@ -414,6 +418,10 @@ const COMPILE_PROGRAM_ERROR_CODES = new Set([
   ...PROGRAM_INFRASTRUCTURE_ERROR_CODES,
   "program_wire",
   "program_compile",
+  "program_material_field_version",
+  "program_material_field_bindings",
+  "program_material_field_port",
+  "program_unsupported_material_field",
   "program_family_artifacts_required",
   "program_instantiate",
 ]);
@@ -479,10 +487,15 @@ export function isProgramError(error) {
     const operation = error.operation;
     const code = error.code;
     if (operation === "compileProgramWire") return COMPILE_PROGRAM_ERROR_CODES.has(code);
+    if (operation === "withAnchors") return code === "program_update" || COMPILE_PROGRAM_ERROR_CODES.has(code);
+    if (operation === "opacityTrial") return code === "program_update" || code === "program_resource_exhausted";
     if (fieldUpdateBuffers.has(operation)) {
       return UPDATE_PROGRAM_ERROR_CODES.has(code) || code === "program_field_correlation_required"
+        || code === "program_unsupported_material_field"
         || (transactionCallbackSlot.has(operation) && code === "program_host_protocol");
     }
+    if (code === "program_unsupported_material_field" && (operation === "updateDeclaredField"
+        || operation === "updateDeclaredFieldWith" || operation === "updateGradient" || operation === "updateGradientWith")) return true;
     if (operation === "updateObserved" || operation === "updateDeclaredField" || operation === "updateGradient" || operation === "updateUnknown") {
       return UPDATE_PROGRAM_ERROR_CODES.has(code);
     }

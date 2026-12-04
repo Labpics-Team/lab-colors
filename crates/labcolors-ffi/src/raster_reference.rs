@@ -2,11 +2,29 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use labcolors_core::program_wire::{
-    OpaqueRasterReference, RasterSelection, RasterTrial, raster_paint_proposal,
+    OpaqueRasterReference, RasterOpacityDomains, RasterSelection, RasterTrial,
+    raster_paint_proposal,
 };
 
 #[derive(uniffi::Object)]
-pub struct RasterReference(OpaqueRasterReference);
+pub struct RasterReference {
+    bitmap: OpaqueRasterReference,
+    opacities: RasterOpacityDomains,
+}
+
+impl RasterReference {
+    pub(crate) fn capture(
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        opacities: RasterOpacityDomains,
+    ) -> Option<Arc<Self>> {
+        Some(Arc::new(Self {
+            bitmap: OpaqueRasterReference::capture(width, height, rgba).ok()?,
+            opacities,
+        }))
+    }
+}
 
 /// Retains the complete row-major opaque sRGB RGBA8 image. Invalid readbacks have no reference.
 #[uniffi::export]
@@ -15,9 +33,7 @@ pub fn capture_raster_reference(
     height: u32,
     rgba: Vec<u8>,
 ) -> Option<Arc<RasterReference>> {
-    OpaqueRasterReference::capture(width, height, rgba)
-        .ok()
-        .map(|reference| Arc::new(RasterReference(reference)))
+    RasterReference::capture(width, height, rgba, Default::default())
 }
 
 #[uniffi::export]
@@ -30,10 +46,11 @@ impl RasterReference {
         rgba: Vec<u8>,
         has_paints: bool,
     ) -> Arc<RasterChoice> {
-        let same = self.0.same_field(width, height, &rgba);
+        let same = self.bitmap.same_field(width, height, &rgba);
+        let selection = RasterSelection::with_opacities(same, has_paints, self.opacities.clone());
         Arc::new(RasterChoice {
             reference: self,
-            selection: Mutex::new(RasterSelection::start(same, has_paints)),
+            selection: Mutex::new(selection),
         })
     }
 }
@@ -55,6 +72,24 @@ impl RasterChoice {
 
 #[uniffi::export]
 impl RasterChoice {
+    /// Merge the selected tuple with the renderer's independent observed ports.
+    pub fn opacity_trial(
+        &self,
+        mut observed: std::collections::HashMap<u32, f64>,
+    ) -> Result<std::collections::HashMap<u32, f64>, crate::LabColorsError> {
+        let mut ports = crate::program::storage(observed.len(), "opacityTrial")?;
+        ports.extend(observed.drain());
+        let trial = self
+            .selection()
+            .bind_opacity_trial(ports)
+            .map_err(|error| crate::program::runtime_error(error, "opacityTrial"))?;
+        observed.try_reserve(trial.len()).map_err(|_| {
+            crate::LabColorsError::new("program_resource_exhausted", "opacityTrial")
+        })?;
+        observed.extend(trial);
+        Ok(observed)
+    }
+
     pub fn action(&self) -> String {
         self.selection().action().as_str().into()
     }
@@ -67,7 +102,7 @@ impl RasterChoice {
     }
 
     pub fn inspect(&self, width: u32, height: u32, rgba: Vec<u8>) {
-        let same = self.reference.0.same_field(width, height, &rgba);
+        let same = self.reference.bitmap.same_field(width, height, &rgba);
         self.selection().observe(same.into());
     }
 

@@ -9,7 +9,7 @@ repositories { maven { url = uri("path/to/extracted/repository") }; mavenCentral
 dependencies { implementation("pics.lab:colors-desktop:<version>") }
 ```
 
-API совпадает с Android. Начните с [декларации ролей, изменения фона и чтения кадра](../README.md#использование). Ранее подготовленную программу в формате LCPW принимает `compileProgramWire`. Обновления с host-callback применяют контекст и связанные краски вместе. Объекты Program и снимки освобождаются через `use` или `close`.
+API совпадает с Android. Начните с [декларации ролей, изменения фона и чтения кадра](../README.md#использование). Ранее подготовленную программу в формате LCPW или [LCMF v1 с общей байтной координатой](../../../docs/reference/javascript-program.md#физическая-координата-двух-материалов) принимает `compileProgramWire`. Обновления с host-callback применяют контекст и связанные краски вместе. Объекты Program и снимки освобождаются через `use` или `close`.
 
 ```kotlin
 compileProgramWire(wire, 1024u).use { program ->

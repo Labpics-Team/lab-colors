@@ -414,7 +414,37 @@ impl ProgramSessionV1 {
         field: ProgramDeclaredFieldV1<'_>,
         opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
-        let admitted = self.admit_materials(opacities)?;
+        self.prepare_declared_field_with_goal(
+            revision,
+            field,
+            opacities,
+            ProgramResolutionGoalV1::Quality,
+        )
+    }
+
+    /// Resolves the entire nominal field at the requested search priority.
+    pub fn prepare_declared_field_with_goal(
+        &mut self,
+        revision: u64,
+        field: ProgramDeclaredFieldV1<'_>,
+        opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        let admitted = match &self.material_field {
+            Some(binding) => {
+                let varies = |input| match field.sources {
+                    FieldSources::One { input: varying, .. } => input == varying,
+                    FieldSources::Multiple { inputs, .. } => {
+                        inputs.binary_search(&(input as u32)).is_ok()
+                    }
+                };
+                let separate = self
+                    .owner
+                    .independent_material_surfaces(varies, |port| binding.varies(port));
+                Some(binding.observe(self.owner.material_ports(), opacities, separate)?)
+            }
+            None => self.admit_materials(opacities)?,
+        };
         let field = ProgramDeclaredFieldV1 {
             materials: admitted.as_ref(),
             ..field
@@ -439,7 +469,7 @@ impl ProgramSessionV1 {
         }
         let transition = self
             .owner
-            .prepare_schema_ordered_field_update(&mut self.session, revision, &field)
+            .prepare_schema_ordered_field_update(&mut self.session, revision, &field, goal)
             .map_err(map_runtime_update_error)?;
         let evidence = transition.snapshot_evidence();
         let count = evidence

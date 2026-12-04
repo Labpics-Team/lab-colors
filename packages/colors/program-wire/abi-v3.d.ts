@@ -22,8 +22,8 @@ export interface ProgramWireColorOptionsV3 {
   readonly appearance?: number;
   /** Anchor и identity относятся к source; visible-опору и maxChange Core выводит из reference occurrence. */
   readonly referenceAppearance?: number;
-  /** Без from читает подложку occurrence, указанного в appearance или referenceAppearance. */
-  readonly tone?: Readonly<{from?: number; curve: readonly (readonly [number | ProgramWireRgbV1, number | ProgramWireRgbV1])[]}>;
+  /** Кривая без from читает подложку occurrence. "reference" берёт видимую опору из referenceAppearance. */
+  readonly tone?: "reference" | Readonly<{from?: number; curve: readonly (readonly [number | ProgramWireRgbV1, number | ProgramWireRgbV1])[]}>;
 }
 
 export interface ProgramWireAssignmentOptionsV3 {
@@ -31,7 +31,13 @@ export interface ProgramWireAssignmentOptionsV3 {
   readonly reference?: readonly (readonly [number, ProgramWireRgbV1])[];
 }
 
+/** Предпочтительное значение задано в opacityInput соответствующего порта. */
+export type ProgramWireOpacityAlternativesV3 =
+  | Readonly<{ alternatives: readonly number[]; throughByte?: never }>
+  | Readonly<{ throughByte: number; alternatives?: never }>;
+
 export interface ProgramWireComposeOptionsV3 {
+  readonly selectedOpacities?: readonly (readonly [number, ProgramWireOpacityAlternativesV3])[];
   readonly opacities?: readonly number[];
   /** Неизменяемое авторское окружение: [SurfaceInputPortId, RGB]; [] задаёт окружение без входов. */
   readonly reference?: readonly (readonly [number, ProgramWireRgbV1])[];
@@ -60,6 +66,6 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
    * порядок деклараций сохраняется только для совместимости implicit-reference компонентов. */
   compose(targets: readonly number[], options?: ProgramWireComposeOptionsV3): this;
   /** Core совместно подбирает связанные применения с учётом физических подложек, включая адаптивные. */
-  composeReference(targets: readonly number[], reference: NonNullable<ProgramWireComposeOptionsV3["reference"]>, opacities?: readonly number[]): this;
+  composeReference(targets: readonly number[], reference: NonNullable<ProgramWireComposeOptionsV3["reference"]>, opacities?: readonly number[], selectedOpacities?: ProgramWireComposeOptionsV3["selectedOpacities"]): this;
   finish(): Uint8Array;
 }

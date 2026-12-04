@@ -55,6 +55,23 @@ impl CompiledAppearanceGraph {
 }
 
 impl<'program> PreparedCertifiedAppearancePaints<'program, '_, '_> {
+    pub(crate) fn evaluate_physical_case(
+        &mut self,
+        values: crate::observation::PhysicalValuesV1<'_>,
+    ) -> CertifiedAppearanceEvaluationView<'program, '_> {
+        self.program.apply_material_case(
+            self.scope,
+            self._bindings,
+            self.workspace,
+            values.material,
+        );
+        self.evaluate_surface_inputs_canonical(|index| {
+            crate::certified_numeric::CertifiedRgbV1::from_encoded(
+                values[index].srgb8().bytes().map(f64::from),
+            )
+        })
+    }
+
     pub(crate) fn evaluate_surface_inputs_canonical(
         &mut self,
         value_at: impl Fn(usize) -> CertifiedColorResultV1,

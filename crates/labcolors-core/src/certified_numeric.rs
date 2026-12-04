@@ -100,15 +100,22 @@ const TRANSFORM_SLOTS: usize = 32;
 const OKLAB_SLOTS: usize = 64;
 
 #[derive(Clone, Copy)]
-struct TransformEntry {
-    key: [u128; 2],
-    result: CertifiedScalarV1,
+enum TransformEntry {
+    Empty,
+    Refined {
+        key: [u128; 2],
+        result: CertifiedScalarV1,
+    },
+    ScreenedDecode {
+        key: [u64; 2],
+        result: screening::ScreenedScalarV1,
+    },
 }
 
 /// One bounded workspace for the entire Point session, independent of role
 /// and observation count. A matching refined result also serves screening.
 pub(crate) struct PointTransformCache {
-    entries: Vec<Option<TransformEntry>>,
+    entries: Vec<TransformEntry>,
     labs: Vec<Option<OklabCacheEntryV1>>,
 }
 
@@ -116,7 +123,7 @@ impl PointTransformCache {
     pub(crate) fn new() -> Result<Self, std::collections::TryReserveError> {
         let mut entries = Vec::new();
         entries.try_reserve_exact(2 * TRANSFORM_SLOTS)?;
-        entries.resize(2 * TRANSFORM_SLOTS, None);
+        entries.resize(2 * TRANSFORM_SLOTS, TransformEntry::Empty);
         let mut labs = Vec::new();
         labs.try_reserve_exact(OKLAB_SLOTS)?;
         labs.resize(OKLAB_SLOTS, None);
@@ -124,7 +131,7 @@ impl PointTransformCache {
     }
 
     fn cached_scalar(
-        entries: &mut [Option<TransformEntry>],
+        entries: &mut [TransformEntry],
         key: [u128; 2],
         compute: impl FnOnce() -> Result<CertifiedScalarV1, NumericUncertaintyV1>,
     ) -> Result<CertifiedScalarV1, NumericUncertaintyV1> {
@@ -132,11 +139,15 @@ impl PointTransformCache {
         let mixed = fold(key[0]).rotate_left(21) ^ fold(key[1]);
         let slot =
             (mixed.wrapping_mul(0x9e3779b97f4a7c15) >> (64 - TRANSFORM_SLOTS.ilog2())) as usize;
-        if let Some(entry) = entries[slot].filter(|entry| entry.key == key) {
-            return Ok(entry.result);
+        match entries[slot] {
+            TransformEntry::Refined {
+                key: stored,
+                result,
+            } if key == stored => return Ok(result),
+            _ => {}
         }
         let result = compute()?;
-        entries[slot] = Some(TransformEntry { key, result });
+        entries[slot] = TransformEntry::Refined { key, result };
         Ok(result)
     }
 
@@ -190,7 +201,7 @@ impl PointTransformCache {
             return Ok(entry.lab);
         }
         let (lab, precision) = if requested == OklabPrecisionV1::Screened {
-            match screening::oklab(rgb) {
+            match screening::oklab(rgb, &mut self.entries) {
                 Ok(lab) => (lab, OklabPrecisionV1::Screened),
                 Err(_) => (self.oklab(rgb)?, OklabPrecisionV1::Refined),
             }
@@ -203,6 +214,13 @@ impl PointTransformCache {
             precision,
         });
         Ok(lab)
+    }
+    pub(crate) fn region_loss_witness(
+        &mut self,
+        rgb: CertifiedRgbV1,
+        preferred: [CertifiedScalarV1; 3],
+    ) -> Result<CertifiedScalarV1, NumericUncertaintyV1> {
+        screening::region_loss_witness(rgb, preferred, &mut self.entries)
     }
 }
 
@@ -603,13 +621,6 @@ fn root_point(target: Quad, degree: u32) -> Result<CertifiedScalarV1, NumericUnc
 }
 
 impl CertifiedRgbV1 {
-    pub(crate) fn region_loss_witness(
-        self,
-        preferred: [CertifiedScalarV1; 3],
-    ) -> Result<CertifiedScalarV1, NumericUncertaintyV1> {
-        screening::region_loss_witness(self, preferred)
-    }
-
     /// Exact equality of the encoded real colors, never equality of rounded
     /// output cells or matching non-singleton enclosures.
     pub(crate) fn proves_equal(self, rhs: Self) -> bool {

@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   workflow-policy:
-    name: CI workflow contracts
+    name: Delivery · Verification completeness
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -31,20 +31,20 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_ci_*.py'
 
   ci:
-    name: CI
+    name: Color system
     uses: ./.github/workflows/ci-worker.yml
 
   formal:
-    name: Formal qualification
+    name: Color core · Proof qualification
     if: ${{ always() && github.event_name != 'pull_request' }}
     uses: ./.github/workflows/formal-worker.yml
 
   native:
-    name: Native conformance
+    name: Distribution · SDK compatibility
     uses: ./.github/workflows/native-conformance-worker.yml
 
   admission:
-    name: code-admission-public
+    name: Source · Candidate safety
     uses: ./.github/workflows/code-admission-public.yml
 
   gate:

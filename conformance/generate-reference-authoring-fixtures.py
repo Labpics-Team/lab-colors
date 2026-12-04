@@ -60,25 +60,38 @@ def mixed_pair_program():
     return encode(sections)
 
 
-def composition(targets, reference=None, materials=()):
+def composition(targets, reference=None, materials=(), choices=()):
     sections = [[] for _ in range(14)]
     tag = 5 if reference is None else 6
-    payload = bytes([tag | (0x10 if materials else 0), 0]) + u32(len(targets))
+    payload = bytes([tag | (0x10 if materials else 0) | (0x20 if choices else 0), 0]) + u32(len(targets))
     payload += b"".join(u32(target) for target in targets)
     if reference is not None:
         payload += u32(len(reference))
         payload += b"".join(u32(port) + bytes(rgb) for port, rgb in reference)
     if materials:
         payload += u32(len(materials)) + b"".join(u32(port) for port in materials)
+    if choices:
+        payload += u32(len(choices))
+        for port, alternatives in choices:
+            payload += u32(port)
+            if isinstance(alternatives, int):
+                payload += bytes([2, alternatives])
+            else:
+                payload += bytes([1]) + u32(len(alternatives))
+                payload += b"".join(struct.pack("<d", value) for value in alternatives)
     sections[3].append(payload)
     return encode(sections)
 
 
-def tone_program(tone):
+def tone_program(tone, appearance=1):
     sections = [[] for _ in range(14)]
     sections[1].append(u32(21) + bytes([4, 68, 68, 68, 0, 0]) + struct.pack("<d", 2.0)
-                       + bytes([1]) + u32(61) + tone)
-    sections[3].append(bytes([5, 0]) + u32(1) + u32(21))
+                       + bytes([appearance]) + u32(61) + tone)
+    reference = appearance in (2, 4)
+    assignment = bytes([7 if reference else 5, 0]) + u32(1) + u32(21)
+    if reference:
+        assignment += u32(1) + u32(31) + bytes([255, 255, 255])
+    sections[3].append(assignment)
     sections[4].append(u32(31))
     sections[6].append(u32(41) + bytes([1]) + u32(21))
     sections[7].append(u32(51) + bytes([1]) + u32(31))
@@ -108,6 +121,8 @@ if __name__ == "__main__":
     fixture["composeReference"] = composition(targets, reference).hex()
     fixture["composeMaterials"] = composition(targets, materials=[3, 0xFFFFFFFF]).hex()
     fixture["composeMaterialsReference"] = composition(targets, reference, [3, 0xFFFFFFFF]).hex()
+    fixture["composeOpacityChoices"] = composition(targets, reference, [3, 0xFFFFFFFF],
+        [(4, [0.90123, 0.5]), (9, 42)]).hex()
     fixture["composeEmpty"] = composition([]).hex()
     fixture["composeReferenceEmpty"] = composition([], []).hex()
     pair = [[] for _ in range(14)]
@@ -126,6 +141,8 @@ if __name__ == "__main__":
         order[11].append(struct.pack("<IBIIB", constraint, 16, darker, lighter, allow_ties))
     fixture["visibleLightnessOrder"] = encode(order).hex()
     fixture["backdropTone"] = tone_program(bytes([2]) + u32(2) + struct.pack("<dddd", 0, 1, 1, 0)).hex()
+    fixture["referenceVisibleTone"] = tone_program(bytes([5]), appearance=2).hex()
+    fixture["referenceVisibleToneHueChroma"] = tone_program(bytes([5]), appearance=4).hex()
     # Three mixed knots: 0 -> white, red -> gray 34, white -> 0.
     knots = (u32(3) + struct.pack("<Bd3B", 2, 0, 255, 255, 255)
              + bytes([3, 255, 0, 0, 34, 34, 34]) + struct.pack("<4Bd", 1, 255, 255, 255, 0))

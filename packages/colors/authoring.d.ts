@@ -212,6 +212,16 @@ export interface ColorTonePolicy {
   readonly curve: readonly (readonly [number | AuthoredColor, number | AuthoredColor])[];
 }
 
+/** Core пробует исходную долю первой, затем разрешённые доли в указанном порядке. */
+export type ColorOpacityDomain =
+  | Readonly<{ preferred: number; alternatives: readonly number[]; fromByte?: never; throughByte?: never }>
+  | Readonly<{ fromByte: number; throughByte: number; preferred?: never; alternatives?: never }>;
+
+export interface ColorSelectedOpacity {
+  readonly [colorHandle]: "selected-opacity";
+  readonly reference: number;
+}
+
 export interface ColorOpacityInput {
   readonly [colorHandle]: "opacity";
   readonly id: string;
@@ -221,8 +231,9 @@ export interface ColorOpacityInput {
 export interface ColorUsePolicy {
   readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic";
   /** Opacity самого paint, а не CSS opacity всей группы с дочерними элементами. */
-  readonly opacity?: number | ColorOpacityInput;
-  readonly tone?: ColorTonePolicy;
+  readonly opacity?: number | ColorOpacityInput | ColorSelectedOpacity;
+  /** "reference" предпочитает видимый цвет этого применения в исходном окружении, включая его материал. */
+  readonly tone?: ColorTonePolicy | "reference";
   /** Требуемый диапазон прямого ΔE Oklab между final visible и backdrop; не JND. */
   readonly separation?: readonly [number, number];
 }
@@ -263,7 +274,7 @@ export interface ResolvedColor {
 }
 
 type NamedFieldWitness = Readonly<ColorFieldWitness & { input: string }>;
-type FieldDiagnostic = (Readonly<{
+type FieldDiagnostic = { readonly materialWitness?: Readonly<{ coordinate: string; byte: number }> } & ((Readonly<{
   fieldWitness?: NamedFieldWitness;
   fieldWitnesses?: never;
   sharedRegion?: never;
@@ -287,7 +298,24 @@ type FieldDiagnostic = (Readonly<{
   pixelWitness?: never;
   sharedRegion?: never;
   pixelWitnesses: readonly Readonly<{use: ColorUse; x: number; y: number}>[];
-}>;
+}>);
+
+/** A physical byte drive shared by every named opacity. Direct uses k/255 and complement uses (255-k)/255. */
+export interface ColorMaterialField {
+  readonly kind: "unorm8";
+  readonly coordinate: string;
+  readonly opacities: Readonly<Record<string, "direct" | "complement">>;
+}
+
+export interface ColorCompileOptions {
+  readonly materialField?: ColorMaterialField;
+}
+
+/** Без encoding поле разворачивается в V3. Загрузчику нужна поддержка остальных возможностей исходного графа. */
+export type ColorEncodeOptions = (ColorCompileOptions & {readonly encoding?: undefined}) |
+  {readonly encoding: "compact"; readonly materialField: ColorMaterialField};
+
+export type ColorMaterialFieldAssessment = ColorMaterialField & Readonly<{ stateCount: 256 }>;
 
 export type ColorDiagnostic =
   | Readonly<{
@@ -337,19 +365,20 @@ export type ColorDiagnostic =
       distanceSquared?: number;
       maximumDistance?: number;
     } & FieldDiagnostic>
-  | Readonly<{ kind: "search-limit"; visited: bigint; budget: bigint }>
+  | Readonly<{ kind: "ambiguous-preference" }>
+  | Readonly<{ kind: "search-limit"; visited: bigint; budget: bigint; stoppedAfter?: "initial-proposals" }>
   | Readonly<{ kind: "unknown-input"; input: string }>
   | Readonly<{ kind: "stale-context"; revision: bigint }>;
 
-export type UnresolvedColorFrame = ObservedMaterialInputs & (
+export type UnresolvedColorFrame = ObservedMaterialInputs & {readonly materialField?: ColorMaterialFieldAssessment} & (
   | Readonly<{ state: "conflict"; scope?: never; revision: bigint; diagnostics: readonly ColorDiagnostic[] }>
   | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[] } & ObservedPixelScope>
   | Readonly<{ state: "conflict"; revision: bigint; diagnostics: readonly ColorDiagnostic[];
       context: ResolvedFieldContext } & ColorFieldModelScope<"violated">>
-  | Readonly<{ state: "unresolved"; scope?: never; reason: "search-limit"; revision: bigint; diagnostics: readonly ColorDiagnostic[] }>
-  | Readonly<{ state: "unresolved"; reason: "search-limit"; revision: bigint; diagnostics: readonly ColorDiagnostic[] } & ObservedPixelScope>
-  | Readonly<{ state: "unresolved"; reason: "search-limit"; revision: bigint; diagnostics: readonly ColorDiagnostic[];
-      context: ResolvedFieldContext } & ColorFieldModelScope<"incomplete">>
+  | Readonly<{ state: "unresolved"; reason: "search-limit" | "ambiguous-preference"; revision: bigint;
+      diagnostics: readonly ColorDiagnostic[] } & (
+        { scope?: never } | ObservedPixelScope | ({ context: ResolvedFieldContext } & ColorFieldModelScope<"incomplete">)
+      )>
   | Readonly<{ state: "unknown"; revision: bigint; diagnostics: readonly ColorDiagnostic[]; context?: ResolvedColorContext }>
   | Readonly<{ state: "stale"; revision: bigint; diagnostics: readonly ColorDiagnostic[]; context?: ResolvedColorContext }>);
 
@@ -369,6 +398,7 @@ export type ModeledColorFrame<Name extends string = string> = Readonly<{
 
 type ReadyColorFrame<Name extends string> = ObservedMaterialInputs & Readonly<{
   state: "ready";
+  readonly materialField?: ColorMaterialFieldAssessment;
   revision: bigint;
   optimality: "exact" | "unfinished";
   cleanliness: ColorCleanlinessAssessment;
@@ -401,6 +431,14 @@ export type ColorViewUpdate<Name extends string = string, State extends Displaya
 
 /** Каждая выбираемая компонента и каждое условие могут читать несколько полей на одной координате с общими позициями остановок. */
 export type ColorContext = Readonly<Record<string, number | AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | ColorPixelSurface | null | undefined>>;
+type GradientColorContext = Readonly<Record<string, number | AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | null | undefined>>;
+
+/** Приложение выбирает объём поиска для точечных цветов и объявленных полей. */
+export interface ColorResolveOptions {
+  /** Новые опоры достижимых ролей. После принятия кадра они действуют для следующих обновлений той же сессии. */
+  readonly anchors?: Readonly<Record<string, AuthoredColor>>;
+  readonly priority?: "quality" | "first-frame";
+}
 
 export interface ColorAttachOptions {
   /** Доверенный nonce приложения для принадлежащего view stylesheet при CSP. */
@@ -420,11 +458,20 @@ export interface ColorView<Name extends string = string, State extends Displayab
   /** При отклонённом replace имена proposed.values принадлежат новой программе. */
   readonly lastUpdate: ColorViewUpdate<Name, State> | Extract<ColorViewReplacement<string>, { state: "rejected" }> | null;
   /** Предлагает полный контекст. Способ подключения определяет, может ли view отобразить modeled. */
-  set(surfaces: ColorContext): ColorViewUpdate<Name, State>;
+  set(surfaces: GradientColorContext, options?: ColorResolveOptions): ColorViewUpdate<Name, State>;
+  set(surfaces: ColorContext, options?: ColorResolveOptions & { readonly priority?: "quality" }): ColorViewUpdate<Name, State>;
+  /** Уточняет текущий принятый ранний кадр. Возвращает null, если уточнять нечего. */
+  refine(): ColorViewUpdate<Name, State> | null;
   /** Новая authored revision; успешный полный frame заменяет прежние variables в том же sink. */
   replace<NextName extends string>(
     program: ColorProgram<NextName>,
+    surfaces: GradientColorContext,
+    options?: Pick<ColorResolveOptions, "priority">,
+  ): ColorViewReplacement<NextName, State>;
+  replace<NextName extends string>(
+    program: ColorProgram<NextName>,
     surfaces: ColorContext,
+    options?: { readonly priority?: "quality" },
   ): ColorViewReplacement<NextName, State>;
   dispose(): void;
 }
@@ -454,9 +501,10 @@ export interface ColorProgram<Name extends string = string> {
   captureRaster(draw: (frame: Extract<ColorResolution<Name>, { state: "ready" | "modeled" }>) => ImageData): ColorRasterReference<Name>;
   readonly inputs: readonly string[];
   readonly outputs: readonly Name[];
+  readonly materialField?: ColorMaterialFieldAssessment;
   /** Явные данные контекста; поле возвращает modeled, недоступный результат не выдаёт старые outputs за свежие. */
-  resolve(surfaces: Readonly<Record<string, number | AuthoredColor | null | undefined>>): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
-  resolve(surfaces: ColorContext): ColorResolution<Name>;
+  resolve(surfaces: GradientColorContext, options?: ColorResolveOptions): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
+  resolve(surfaces: ColorContext, options?: ColorResolveOptions & { readonly priority?: "quality" }): ColorResolution<Name>;
   /** Владеет CSS custom properties; modeled остаётся lastUpdate.proposed, автоматически не применяется. */
   attach(element: HTMLElement, surfaces?: ColorContext, options?: ColorAttachOptions): ColorView<Name>;
   /** Показывает также пригодное в модели поле; точность его растеризации остаётся неизвестной. */
@@ -464,10 +512,13 @@ export interface ColorProgram<Name extends string = string> {
   dispose(): void;
 }
 
-/** A Program V3 declaration and the names needed to use its ports and output slots. */
+/** A portable program and the names needed to use its ports and output slots. */
 export interface EncodedColorSystem<Name extends string = string> {
   /** Owned by this invocation. Mutating these bytes cannot change other programs. */
   readonly bytes: Uint8Array;
+  readonly materialField?: ColorMaterialFieldAssessment;
+  /** Portable witness map from a Core hard-constraint id to its physical byte state. */
+  readonly materialConstraintBytes?: readonly (readonly [constraintId: number, byte: number])[];
   readonly inputs: readonly Readonly<{ name: string; port: number }>[];
   readonly opacities?: readonly Readonly<{ name: string; port: number }>[];
   readonly outputs: readonly Readonly<{ name: Name; slot: number }>[];
@@ -477,6 +528,8 @@ export interface ColorSystem {
   surface(id: string): ColorInputSurface;
   /** Именованный вход непрозрачности и его значение в исходной композиции. */
   opacity(id: string, reference: number): ColorOpacityInput;
+  /** Общая доля материала, подбираемая Core вместе с RGB. Байтовый путь включает обе границы. */
+  opacity(domain: ColorOpacityDomain): ColorSelectedOpacity;
   role(id: string, anchor: AuthoredColor, options?: ColorRoleOptions): ColorAdaptiveRole;
   fixed(id: string, source: AuthoredColor): ColorFixedRole;
   /** Та же выбранная RGB-краска на другой подложке. Явная opacity заменяет исходную. */
@@ -489,14 +542,14 @@ export interface ColorSystem {
   preserveTonalHierarchy(members: readonly ColorUse[]): void;
   /** Encode once at build time for distribution to compatible Core runtimes. */
   encode<const Outputs extends Readonly<Record<string, ColorUse>>>(
-    outputs: Outputs,
+    outputs: Outputs, options?: ColorEncodeOptions,
   ): EncodedColorSystem<Extract<keyof Outputs, string>>;
   /** Экспортирует reachable graph. Core совместно выбирает Point-применения без приоритета имён и порядка создания.
    * Связанные reference-применения, включая вложенные адаптивные подложки, подбираются совместно.
    * Режим каждой группы доступен в frame.selection.
    */
   compile<const Outputs extends Readonly<Record<string, ColorUse>>>(
-    outputs: Outputs,
+    outputs: Outputs, options?: ColorCompileOptions,
   ): Promise<ColorProgram<Extract<keyof Outputs, string>>>;
 }
 

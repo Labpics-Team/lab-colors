@@ -6,6 +6,7 @@ import {
   WCAG22_SC1411_GRAPHICAL_OBJECT_V1,
 } from "./program-wire/abi-v3.js";
 import { authoringError } from "./authoring.js";
+import { analyzeMaterialField, encodeMaterialField, expandMaterialField } from "./authoring-material-field.js";
 
 const criteria = Object.freeze({
   "wcag22-text": WCAG22_SC143_TEXT_DEFAULT_V1,
@@ -30,7 +31,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     if (node.kind === "use") {
       pending.push(node.against);
       if (node.source !== undefined) pending.push(node.source);
-      if (node.policy.tone?.from !== undefined) pending.push(node.policy.tone.from);
+      if (typeof node.policy.tone === "object" && node.policy.tone.from !== undefined) pending.push(node.policy.tone.from);
       for (const relation of options.relationsByUse?.get(node) ?? []) {
         if (relation.ordinal >= options.beforeOrdinal) break;
         if (reachableRelations.has(relation)) continue;
@@ -42,7 +43,18 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   // A use can only refer to already-created handles. Declaration order is therefore
   // topological and keeps graph IDs and legacy reference order independent of exported aliases.
   const declaredOrder = (a, b) => a.ordinal - b.ordinal;
-  const declaredNodes = [...reachable].sort(declaredOrder);
+  let declaredNodes = [...reachable].sort(declaredOrder);
+  let relations = [...reachableRelations].sort(declaredOrder);
+  if (options.materialField && options.portableMaterialField) {
+    // Each neighbouring pair is a distinct V3 condition. Keep its own phase support.
+    relations = relations.flatMap(r => r.requirement === "visible-lightness-order" && r.nodes.length > 2
+      ? r.nodes.slice(1).map((node, i) => ({...r, nodes: [r.nodes[i], node]})) : [r]);
+  }
+  const field = options.materialField && analyzeMaterialField(declaredNodes, relations, entries, options.materialField, options);
+  const compact = field && !options.portableMaterialField;
+  if (field && !compact) {
+    ({nodes: declaredNodes, relations, entries} = expandMaterialField(declaredNodes, relations, entries, field));
+  }
 
   const nodes = new Map(), sources = new Map(), constraints = new Map(), targets = new Map(), occurrences = new Map();
   const adaptive = [], materials = new Map();
@@ -72,12 +84,12 @@ export function lowerColorSystem(entries, options, rasterProposal) {
         builder.colorTarget(target, role.anchor, {
           ...role.options,
           ...(options.reference === undefined ? { appearance: occurrence } : { referenceAppearance: occurrence }),
-          ...(policy.tone === undefined ? {} : {
-            tone: {
+          tone: typeof policy.tone === "object"
+            ? {
               from: policy.tone.from === undefined ? undefined : nodes.get(policy.tone.from).port,
               curve: policy.tone.curve,
-            },
-          }),
+            }
+            : policy.tone,
         });
         adaptive.push(target);
       } else {
@@ -104,7 +116,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
         if (typeof material === "number") builder.opacityInput(opacity, material);
         else {
           builder.opacityInput(opacity, material.reference);
-          materials.set(material, Object.freeze({ name: material.id, reference: material.reference, port: opacity }));
+          materials.set(material, Object.freeze({ name: material.id, reference: material.reference, choices: material.choices, port: opacity }));
         }
       }
       paint = id();
@@ -130,29 +142,29 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     if (policy.contrast !== undefined) {
       const constraint = id();
       builder.wcag22VisibleUnary(true, constraint, occurrence, criteria[policy.contrast]);
-      constraints.set(constraint, { node, requirement: "contrast" });
+      constraints.set(constraint, { node, requirement: "contrast", materialByte: node.materialByte });
     }
     if (policy.separation !== undefined) {
       const constraint = id();
       builder.visibleSeparationHard(constraint, occurrence, ...policy.separation);
-      constraints.set(constraint, { node, requirement: "separation" });
+      constraints.set(constraint, { node, requirement: "separation", materialByte: node.materialByte });
     }
-    if (options.cleanliness !== undefined) {
+    if (options.cleanliness !== undefined && (node.materialByte === undefined || node.materialByte === 0 || node.visibleMaterialByte !== undefined)) {
       // Each declared use is an observable point on its actual backdrop. The
       // appearance may equal its backdrop; conformance does not require a
       // causal change to that pixel or terminal materialization authority.
       const constraint = id();
       builder.nominalSrgb8Visible(true, constraint, occurrence);
-      constraints.set(constraint, { node, requirement: "cleanliness" });
+      constraints.set(constraint, { node, requirement: "cleanliness", materialByte: node.visibleMaterialByte });
     }
   }
-  for (const relation of [...reachableRelations].sort(declaredOrder)) {
+  for (const relation of relations) {
     const members = relation.nodes.map((node) => nodes.get(node).occurrence);
     if (relation.requirement === "visible-lightness-order") {
       for (let i = 1; i < members.length; i++) {
         const constraint = id();
         builder.visibleLightnessOrderHard(constraint, members[i - 1], members[i], relation.ties);
-        constraints.set(constraint, { requirement: relation.requirement, ties: relation.ties,
+        constraints.set(constraint, { requirement: relation.requirement, ties: relation.ties, materialByte: relation.materialByte,
           nodes: [relation.nodes[i - 1], relation.nodes[i]] });
       }
       continue;
@@ -168,10 +180,22 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     return [input.port, rgb];
   });
   // Even an all-fixed declaration gets one complete tuple check under V3.
-  const materialInputs = Object.freeze([...materials.values()]);
-  const ports = materialInputs.map(input => input.port);
-  if (reference === undefined) builder.compose(adaptive, { opacities: ports });
-  else builder.composeReference(adaptive, reference, ports);
+  const observed = [...materials.values()].filter(material => material.choices === undefined);
+  // Canonical observed port order. A scalar stays an ordinary input, even when
+  // its name matches the coordinate label.
+  const materialInputs = Object.freeze(compact ? observed.filter(({name}) => !field.directions.has(name)) : observed);
+  const selected = [...materials.values()].filter(material => material.choices !== undefined)
+    .map(({ port, choices }) => [port, choices]);
+  if (compact && options.encoding === "compact" && selected.length) {
+    authoringError("encode.options.encoding", "selectable opacity requires expanded material states", "color_unsupported_context");
+  }
+  // A renderer trial supplies the selected tuple through the same actual-input
+  // transport. Every port retains its original reference for derived conditions.
+  const trial = rasterProposal?.kind === "try-opacity";
+  const ports = (trial ? [...materials.values()] : observed).map(input => input.port);
+  const choices = trial ? [] : selected;
+  if (reference === undefined) builder.compose(adaptive, { opacities: ports, selectedOpacities: choices });
+  else builder.composeReference(adaptive, reference, ports, choices);
 
   const outputNodes = new Map();
   for (const node of [...new Set(entries.map((entry) => entry.node))].sort(declaredOrder)) {
@@ -185,11 +209,19 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     return Object.freeze({ name, ...outputNodes.get(node) });
   });
   // Compile aliases once; frame projection stays linear in the number of uses.
-  const outputNames = new Map(declaredNodes.filter((node) => node.kind === "use").map((node) => [node, []]));
+  const namesByUse = new Map();
+  const outputNames = new Map();
+  for (const node of declaredNodes) {
+    if (node.kind !== "use") continue;
+    const names = namesByUse.get(node.handle) ?? [];
+    namesByUse.set(node.handle, names);
+    outputNames.set(node, names);
+  }
   for (const { name, node } of outputs) outputNames.get(node).push(name);
-  for (const names of outputNames.values()) Object.freeze(names);
+  for (const names of namesByUse.values()) Object.freeze(names);
+  const wire = builder.finish();
   return {
-    wire: builder.finish(),
+    wire: compact ? encodeMaterialField(wire, observed, field.directions) : wire, materialField: options.materialField,
     inputs: Object.freeze(inputs.map(Object.freeze)),
     materials: materialInputs,
     inputNames: Object.freeze([...inputs, ...materialInputs].map(input => input.name)),

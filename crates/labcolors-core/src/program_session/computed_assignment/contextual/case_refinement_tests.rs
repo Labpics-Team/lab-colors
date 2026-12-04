@@ -453,8 +453,13 @@ fn identity_membership_reuses_true_and_false_without_skipping_physical_cases() {
             panic!("computed selection");
         };
         let component = &selection.components[0];
-        let context = ContextV1::new::<Wcag22Srgb8V1>(selection, Some(component), scenarios)
-            .expect("fixed target identity context");
+        let context = ContextV1::new::<Wcag22Srgb8V1>(
+            selection,
+            Some(component),
+            scenarios,
+            &epoch.material_ports,
+        )
+        .expect("fixed target identity context");
         let pass = |values: &[Srgb8], cases: &[usize], work, failures| {
             check_membership_pass(&context, epoch, scenarios, values, cases, work, failures);
         };
@@ -479,8 +484,13 @@ fn identity_membership_reuses_true_and_false_without_skipping_physical_cases() {
             if reference { 3 } else { 2 },
         );
         pass(&[gray(128)], &[2], 1, if reference { 0 } else { 1 });
-        let fresh = ContextV1::new::<Wcag22Srgb8V1>(selection, Some(component), scenarios)
-            .expect("independent context");
+        let fresh = ContextV1::new::<Wcag22Srgb8V1>(
+            selection,
+            Some(component),
+            scenarios,
+            &epoch.material_ports,
+        )
+        .expect("independent context");
         check_membership_pass(
             &fresh,
             epoch,
@@ -547,8 +557,9 @@ fn identity_membership_never_borrows_another_targets_result_for_the_same_rgb() {
     let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection else {
         panic!("computed selection");
     };
-    let context = ContextV1::new::<Wcag22Srgb8V1>(selection, None, scenarios)
-        .expect("complete target context");
+    let context =
+        ContextV1::new::<Wcag22Srgb8V1>(selection, None, scenarios, &epoch.material_ports)
+            .expect("complete target context");
     check_membership_pass(&context, epoch, scenarios, &[gray(128); 2], &[0, 0], 2, 2);
     check_membership_pass(&context, epoch, scenarios, &[gray(128); 2], &[0, 0], 0, 2);
 }
@@ -694,8 +705,13 @@ fn visible_lab_reuse_preserves_exact_composites_and_every_case_decision() {
             panic!("computed selection");
         };
         let component = &selection.components[0];
-        let context = ContextV1::new::<Wcag22Srgb8V1>(selection, Some(component), scenarios)
-            .expect("visible objective context");
+        let context = ContextV1::new::<Wcag22Srgb8V1>(
+            selection,
+            Some(component),
+            scenarios,
+            &epoch.material_ports,
+        )
+        .expect("visible objective context");
         let pass = |values: &[Srgb8], cases: &[usize], conversions| {
             check_visible_lab_pass(&context, epoch, scenarios, values, cases, conversions)
         };
@@ -712,8 +728,13 @@ fn visible_lab_reuse_preserves_exact_composites_and_every_case_decision() {
         pass(&[Srgb8::new([128, 120, 140])], &[2], 1);
         pass(&[Srgb8::new([128, 140, 140])], &[2], 1);
         pass(&[Srgb8::new([128, 140, 142])], &[2], 1);
-        let fresh = ContextV1::new::<Wcag22Srgb8V1>(selection, Some(component), scenarios)
-            .expect("independent context");
+        let fresh = ContextV1::new::<Wcag22Srgb8V1>(
+            selection,
+            Some(component),
+            scenarios,
+            &epoch.material_ports,
+        )
+        .expect("independent context");
         check_visible_lab_pass(&fresh, epoch, scenarios, &[gray(128)], &[2], 1);
     }
 }
@@ -768,8 +789,9 @@ fn visible_lab_hits_keep_opaque_backdrops_fresh_and_support_sources_without_appe
     let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection else {
         panic!("computed selection");
     };
-    let context = ContextV1::new::<Wcag22Srgb8V1>(selection, None, scenarios)
-        .expect("complete target context");
+    let context =
+        ContextV1::new::<Wcag22Srgb8V1>(selection, None, scenarios, &epoch.material_ports)
+            .expect("complete target context");
     assert!(
         context
             .targets
@@ -916,13 +938,14 @@ fn interior_tone_extremum_changes_the_later_lexicographic_target() {
     let TargetIntentV1::Computed(first) = &mut p.targets[0].intent else {
         unreachable!()
     };
-    first.intent.as_mut().expect("first intent").tone =
-        Some(ToneCurveV1::new(2, vec![[0.0, 1.0], [1.0, 1.0]]).expect("constant first preference"));
+    first.intent.as_mut().expect("first intent").tone = Some(ToneIntentV1::Curve(
+        ToneCurveV1::new(2, vec![[0.0, 1.0], [1.0, 1.0]]).expect("constant first preference"),
+    ));
     p.targets.push(color(20, 15, 80, 64, 192, false));
     let TargetIntentV1::Computed(second) = &mut p.targets[1].intent else {
         unreachable!()
     };
-    second.intent.as_mut().expect("later intent").tone = Some(curve);
+    second.intent.as_mut().expect("later intent").tone = Some(ToneIntentV1::Curve(curve));
     p.paints.push(Paint::Solid {
         id: PaintId::new(13),
         target: TargetId::new(20),

@@ -2007,6 +2007,8 @@ class MutationTruthTest(unittest.TestCase):
         self.assertEqual(second["commands"]["Build"][0], "test")
 
     def test_expensive_proofs_have_independent_required_jobs(self) -> None:
+        from check_authority_mutations import REQUIRED_SCOPES
+
         source = (Path(__file__).resolve().parents[1] /
                   ".github/workflows/ci-worker.yml").read_text(encoding="utf-8")
         jobs = workflow_job_blocks(source, "ci-worker.yml")
@@ -2018,7 +2020,9 @@ class MutationTruthTest(unittest.TestCase):
             "core-tests-worker": (
                 "    timeout-minutes: 20\n",
                 "      max-parallel: 3\n",
-                "        lane: [default, private-fixture, proof-contracts]\n",
+                "          - { lane: default, property: ",
+                "          - { lane: private-fixture, property: ",
+                "          - { lane: proof-contracts, property: ",
             ),
             "region-proof-worker": (
                 "    timeout-minutes: 15\n",
@@ -2033,7 +2037,7 @@ class MutationTruthTest(unittest.TestCase):
             "authority-mutation-worker": (
                 "    timeout-minutes: 20\n",
                 "      max-parallel: 8\n",
-                "        scope: [authority, tq, lifecycle-geometry, cc-selection, cc-binding, eval, science, cli]\n",
+                f"        scope: [{', '.join(REQUIRED_SCOPES)}]\n",
             ),
             "formal-positive": (
                 "    timeout-minutes: 10\n",
@@ -3262,13 +3266,9 @@ class AuthorityMutationShardContractTest(unittest.TestCase):
     def test_required_scopes_partition_every_semantic_mutant_once(self):
         import check_authority_mutations as gate
         gate.validate_scope_partition()
-        self.assertEqual(
-            gate.REQUIRED_SCOPES,
-            ("authority", "tq", "lifecycle-geometry", "cc-selection", "cc-binding",
-             "eval", "science", "cli"),
-        )
-        self.assertEqual(len(gate.MUTATION_SCOPES["cc-selection"]["bounded"]), 5)
-        self.assertEqual(len(gate.MUTATION_SCOPES["cc-binding"]["bounded"]), 5)
+        self.assertEqual(len(gate.REQUIRED_SCOPES), len(set(gate.REQUIRED_SCOPES)))
+        self.assertEqual(len(gate.MUTATION_SCOPES["clean-convention-selection"]["bounded"]), 5)
+        self.assertEqual(len(gate.MUTATION_SCOPES["clean-convention-binding"]["bounded"]), 5)
         bounded = (gate.TQ_MUTANTS | gate.LIFECYCLE_MUTANTS | gate.POINT_MUTANTS
                    | gate.RASTER_MUTANTS | gate.HANDOFF_MUTANTS
                    | gate.CC_MUTANTS | gate.EVAL_MUTANTS)
@@ -3285,8 +3285,8 @@ class AuthorityMutationShardContractTest(unittest.TestCase):
     def test_external_scopes_do_not_execute_core_mutants(self):
         from unittest.mock import patch
         import check_authority_mutations as gate
-        for scope, script in (("science", "check_science_mutations.py"),
-                              ("cli", "check_evaluation_mutations.py")):
+        for scope, script in (("scientific-law-provenance", "check_science_mutations.py"),
+                              ("command-line-evaluation", "check_evaluation_mutations.py")):
             with self.subTest(scope=scope), \
                  patch.object(gate, "run_mutant") as mutants, \
                  patch.object(gate, "verify_evaluation_borrows") as borrows, \

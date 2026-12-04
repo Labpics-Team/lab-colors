@@ -456,23 +456,12 @@ CC_BINDING_MUTANTS = (
     "cc-unbound-materialization",
 )
 
-REQUIRED_SCOPES = (
-    "authority",
-    "tq",
-    "lifecycle-geometry",
-    "cc-selection",
-    "cc-binding",
-    "eval",
-    "science",
-    "cli",
-)
-
 MUTATION_SCOPES = {
     "authority": {
         "authority": tuple(AUTH_MUTANTS),
         "bounded": (),
     },
-    "tq": {
+    "technical-quality": {
         "authority": (),
         "bounded": tuple(TQ_MUTANTS),
     },
@@ -482,19 +471,25 @@ MUTATION_SCOPES = {
             LIFECYCLE_MUTANTS | POINT_MUTANTS | RASTER_MUTANTS | HANDOFF_MUTANTS
         ),
     },
-    "cc-selection": {
+    "clean-convention-selection": {
         "authority": (),
         "bounded": CC_SELECTION_MUTANTS,
     },
-    "cc-binding": {
+    "clean-convention-binding": {
         "authority": (),
         "bounded": CC_BINDING_MUTANTS,
     },
-    "eval": {
+    "point-evaluation": {
         "authority": (),
         "bounded": tuple(EVAL_MUTANTS),
     },
 }
+
+EXTERNAL_MUTATION_SCOPES = {
+    "scientific-law-provenance": "check_science_mutations.py",
+    "command-line-evaluation": "check_evaluation_mutations.py",
+}
+REQUIRED_SCOPES = (*MUTATION_SCOPES, *EXTERNAL_MUTATION_SCOPES)
 
 
 def validate_scope_partition() -> None:
@@ -554,7 +549,7 @@ def run_mutation_scope(scope: str) -> None:
         if source.read_bytes() != original:
             raise SystemExit(f"{source}: source was not restored")
 
-    if scope == "eval":
+    if scope == "point-evaluation":
         verify_evaluation_borrows()
     print(f"mutation shard {scope}: caught {len(authority_names) + len(bounded_names)} semantic mutants")
 
@@ -569,10 +564,8 @@ def run_scope(scope: str) -> None:
     """Dispatch a validated required scope to its canonical owner."""
     if scope in MUTATION_SCOPES:
         run_mutation_scope(scope)
-    elif scope == "science":
-        run_external_mutations("check_science_mutations.py", scope)
-    elif scope == "cli":
-        run_external_mutations("check_evaluation_mutations.py", scope)
+    elif scope in EXTERNAL_MUTATION_SCOPES:
+        run_external_mutations(EXTERNAL_MUTATION_SCOPES[scope], scope)
     else:
         raise SystemExit(f"unknown mutation scope: {scope}")
 

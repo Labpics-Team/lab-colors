@@ -64,7 +64,7 @@ pub(super) fn measured<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 pub(in crate::program_session) fn execution_profile_identity(budget: u64) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.composition-point.v15.transparent-primary.independent-neutral-tone-traversal.bounded-opaque-backdrop-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
+    const DOMAIN: &[u8] = b"labcolors.composition-point.v16.authored-range-start.transparent-primary.independent-neutral-tone-traversal.bounded-opaque-backdrop-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
     execution_identity_with_budget(DOMAIN, budget)
 }
 
@@ -232,7 +232,7 @@ fn compare_primary<E: ProgramConstraintEvaluatorSetV1>(
         // Matching non-singleton bounds never authorize cancellation.
         for variable in 0..component.point_variable_count() {
             let local = component.point_variable(variable);
-            if context.targets[local].tone_input.is_some() != explicit_tone
+            if context.targets[local].has_explicit_tone() != explicit_tone
                 || buffers.constant_primary.get(local) == Some(&true)
                 || prepared.same_point_expression(
                     component,
@@ -716,6 +716,8 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
     prepared: &mut PreparedPointSelectionV1<'_, '_, E>,
     buffers: &mut BuffersV1,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let budget = selection.budget.min(observation.work_limit);
+    let retained = observation.retained;
     let component = observation.component;
     let scenarios = observation.scenarios;
     let context = ContextV1::for_observation::<E>(selection, observation, None)?;
@@ -773,7 +775,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             examined: 0,
             open_regions: 0,
         },
-        budget: selection.budget,
+        budget,
         incumbent: FeasibleIncumbentV1::default(),
         initial_precision: initial_precision(),
     };
@@ -795,6 +797,9 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         // source domain. The authored tuple also minimizes every source distance.
         state.evidence.completion = CompletionV1::AuthoredExact;
     } else {
+        if runtime.goal == ProgramResolutionGoalV1::FirstFrame && state.incumbent.has_value() {
+            return finish(state, runtime, epoch, scenarios, false);
+        }
         // Opacity is uniform across surface cases. A zero-alpha primary use on
         // an independent backdrop has a constant visible and preferred color
         // for every tuple. One physical evaluation covers the entire component.
@@ -819,7 +824,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                 runtime.workspace,
             )
             .map_err(map_program_execution_binding_error)?;
-            let evaluation = paints.evaluate_surface_inputs_canonical(|i| inputs[i].srgb8());
+            let evaluation = paints.evaluate_physical_case(inputs);
             for target in context.targets.iter() {
                 constants.push(
                     target.independent_backdrop
@@ -832,7 +837,31 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                 );
             }
         }
-        let seed_limit = (selection.budget / COORDINATE_BUDGET_DIVISOR).max(state.evidence.visited);
+        let seed_limit = (budget / COORDINATE_BUDGET_DIVISOR).max(state.evidence.visited);
+        if !state.incumbent.has_value()
+            && state.evidence.visited < seed_limit
+            && context.propose_sources_in_authored_ranges(&mut state.buffers.values)
+        {
+            state.assess(runtime, epoch, scenarios, arena)?;
+        }
+        if runtime.goal == ProgramResolutionGoalV1::FirstFrame
+            && !state.incumbent.has_value()
+            && context
+                .targets
+                .propose_retained(retained, &mut state.buffers.values)
+        {
+            state.assess(runtime, epoch, scenarios, arena)?;
+            if !state.incumbent.has_value() {
+                state
+                    .buffers
+                    .values
+                    .copy_from_slice(&state.buffers.authored);
+                apply_targets::<E>(context.targets, runtime, &state.buffers.values)?;
+            }
+        }
+        if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
+            return finish(state, runtime, epoch, scenarios, false);
+        }
         if !state.incumbent.has_value() && variables >= 2 {
             let proposals = component
                 .point_constraints()
@@ -853,17 +882,22 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         }
         // Independent contextual starts and physical coordinate repair share
         // the component's existing cap; no conditional subsolver runs here.
-        for origin in 0..=context.local_cases.order.len() {
+        // Projected sources and the tone hint of a fully opaque paint with a
+        // fixed preference do not vary with the backdrop. Repeating the same
+        // hints for every byte spends the component budget on duplicate tuples.
+        let origin_cases = state
+            .prepared
+            .point_objective_cases(component, &context.local_cases.order);
+        for origin in 0..=origin_cases.len() {
             if state.evidence.visited >= seed_limit {
                 break;
             }
             let origin_limit = state.evidence.visited
-                + (seed_limit - state.evidence.visited)
-                    / (context.local_cases.order.len() + 1 - origin) as u64;
+                + (seed_limit - state.evidence.visited) / (origin_cases.len() + 1 - origin) as u64;
             copy(&mut state.buffers.values, &state.buffers.authored)
                 .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
             if origin > 0 {
-                let case = context.local_cases.order[origin - 1];
+                let case = origin_cases[origin - 1];
                 for ordinal in 0..variables {
                     let local = tree_order.map_or_else(
                         || component.point_variable(ordinal),
@@ -897,7 +931,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                     let Some(intent) = target.effective_intent() else {
                         continue;
                     };
-                    for &case in &context.local_cases.order {
+                    for &case in origin_cases {
                         if state.evidence.visited >= origin_limit {
                             break 'sweeps;
                         }
@@ -975,8 +1009,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         } else {
             0
         };
-        let tree_limit =
-            selection.budget - polish_work.min(selection.budget / COORDINATE_BUDGET_DIVISOR);
+        let tree_limit = budget - polish_work.min(budget / COORDINATE_BUDGET_DIVISOR);
         let constraints = region_constraints(epoch, context.constraint_indices)
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
         let mut bounds = BoundsV1 {
@@ -1128,7 +1161,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         }
         if complete {
             state.evidence.completion = CompletionV1::Complete;
-        } else if tree_limit < selection.budget {
+        } else if tree_limit < budget {
             if segment_polish {
                 state.polish_toward_authored(runtime, epoch, scenarios, arena)?;
             }
@@ -1137,6 +1170,17 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             }
         }
     }
+    finish(state, runtime, epoch, scenarios, authored_optimal)
+}
+
+fn finish<E: ProgramConstraintEvaluatorSetV1>(
+    mut state: SearchV1<'_, '_, '_, '_, E>,
+    runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+    epoch: &ProgramEpochV1<E>,
+    scenarios: NonEmptyScenarioSetV1<'_>,
+    authored_optimal: bool,
+) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let context = state.context;
     state.evidence.numerical_order_unresolved = !authored_optimal && state.incumbent.unresolved();
     let values = if state.incumbent.has_value() {
         let mut values = Vec::new();
@@ -1153,7 +1197,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             .any(|target| target.reference_backdrop.is_some())
         {
             Some(reference_search::reports_for_values(
-                &context,
+                context,
                 runtime,
                 epoch,
                 scenarios,

@@ -52,6 +52,9 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     if (visible !== undefined) payload.u32(u32Value(visible, "color appearance"));
     if (tone === undefined) {
       payload.u8(0);
+    } else if (tone === "reference") {
+      if (referenceAppearance === undefined) invalid("reference tone requires a reference appearance occurrence");
+      payload.u8(5);
     } else {
       const from = inputProperty(tone, "from", "tone");
       if (from === undefined && visible === undefined) invalid("backdrop tone requires an appearance occurrence");
@@ -210,9 +213,9 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     return selection(this, targets, options, 5, "compose");
   }
 
-  composeReference(targets, reference, opacities) {
+  composeReference(targets, reference, opacities, selectedOpacities) {
     if (reference === undefined) invalid("composeReference requires a reference environment");
-    return selection(this, targets, { reference, opacities }, 6, "composeReference");
+    return selection(this, targets, { reference, opacities, selectedOpacities }, 6, "composeReference");
   }
 
   finish() {
@@ -248,8 +251,10 @@ function selection(builder, declaredTargets, options, tag, operation) {
     materials = indexedValues(ports, length, operation + " opacities").map(id => u32Value(id, "material port")).sort((a,b) => a-b);
     if (materials.some((id, i) => i > 0 && id === materials[i - 1])) invalid("duplicate material port");
   }
+  const selected = tag >= 5 ? inputProperty(options, "selectedOpacities", operation + " options") : undefined;
+  const choices = selectedOpacityRecords(selected, materials);
   const payload = new ByteSink();
-  payload.u8((reference === undefined ? tag : tag + 1) | (materials.length ? 0x10 : 0));
+  payload.u8((reference === undefined ? tag : tag + 1) | (materials.length ? 0x10 : 0) | (choices.length ? 0x20 : 0));
   payload.u8(0);
   payload.u32(targets.length);
   for (const target of targets) payload.u32(target);
@@ -264,11 +269,49 @@ function selection(builder, declaredTargets, options, tag, operation) {
     payload.u32(materials.length);
     for (const id of materials) payload.u32(id);
   }
+  if (choices.length) {
+    payload.u32(choices.length);
+    for (const [port, domain] of choices) {
+      payload.u32(port);
+      if (domain.throughByte !== undefined) {
+        payload.u8(2);
+        payload.u8(domain.throughByte);
+      } else {
+        payload.u8(1);
+        payload.u32(domain.alternatives.length);
+        for (const value of domain.alternatives) payload.f64Bits(value);
+      }
+    }
+  }
   // Getter мог принять вложенную selection; внешняя не заменяет её.
   if (builder.section("jointSelection").count !== 0) invalid(`${operation} is already declared`);
   const output = builder.entry("jointSelection");
   for (const byte of payload.bytes) output.u8(byte);
   return builder;
+}
+
+function selectedOpacityRecords(selected, observed) {
+  if (selected === undefined) return [];
+  const what = "selected opacities", count = inputArrayLength(selected, what);
+  if (count > MAX_SECTION_ENTRIES_V1) invalid("too many selected materials");
+  const ports = new Set(observed);
+  let remaining = MAX_SECTION_ENTRIES_V1;
+  return indexedValues(selected, count, what).map(entry => {
+    if (inputArrayLength(entry, what) !== 2) invalid("expected a port and opacity domain");
+    const [id, domain] = indexedValues(entry, 2, what), port = u32Value(id, what);
+    if (ports.has(port)) invalid("duplicate material port");
+    ports.add(port);
+    const through = inputProperty(domain, "throughByte", what);
+    const values = inputProperty(domain, "alternatives", what);
+    if (through !== undefined && values === undefined) return [port, { throughByte: byteValue(through, what) }];
+    if (through !== undefined || values === undefined) invalid("expected one opacity domain");
+    const n = inputArrayLength(values, what);
+    if (!n || n > remaining) invalid("invalid number of opacity alternatives");
+    remaining -= n;
+    const alternatives = indexedValues(values, n, what).map(value => bounded(value, 1, what));
+    if (new Set(alternatives).size !== n) invalid("opacity alternatives must be distinct");
+    return [port, { alternatives }];
+  }).sort(([left], [right]) => left - right);
 }
 
 function bounded(value, maximum, what) {

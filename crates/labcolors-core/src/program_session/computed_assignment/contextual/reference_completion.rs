@@ -115,7 +115,7 @@ impl PointMeasurementPrecisionV1 {
 }
 
 #[derive(Clone, Copy)]
-struct ReferenceFactsV1 {
+pub(in crate::program_session::computed_assignment) struct ReferenceFactsV1 {
     visible_lab: [CertifiedScalarV1; 3],
     backdrop_lab: [CertifiedScalarV1; 3],
     contrast: CertifiedScalarV1,
@@ -343,9 +343,20 @@ pub(in crate::program_session) struct CompiledPointAnchorsV1 {
     references: Box<[Option<ReferenceFactsV1>]>,
 }
 
+pub(in crate::program_session::computed_assignment) type RetainedPointV1 =
+    ([CertifiedScalarV1; 3], Option<ReferenceFactsV1>);
+
 impl CompiledPointAnchorsV1 {
+    pub(in crate::program_session::computed_assignment) fn point(
+        &self,
+        index: usize,
+    ) -> RetainedPointV1 {
+        (self.source_labs[index], self.references[index])
+    }
+
     pub(in crate::program_session) fn new<E: ProgramConstraintEvaluatorSetV1>(
         epoch: &ProgramEpochV1<E>,
+        previous: &std::collections::HashMap<usize, RetainedPointV1>,
     ) -> Result<Self, Error<E>> {
         let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection else {
             return Err(Error::<E>::RequiresComputedTargets);
@@ -354,11 +365,14 @@ impl CompiledPointAnchorsV1 {
         let bindings = &epoch.binding_template;
         let sources = bindings.paint_inputs_canonical();
         let mut source_labs = reserve::<_, E>(selection.targets.len())?;
-        for target in &selection.targets {
-            source_labs.push(
-                CertifiedRgbV1::from_encoded(target.declaration.anchor.bytes().map(f64::from))?
-                    .oklab()?,
-            );
+        for (index, target) in selection.targets.iter().enumerate() {
+            source_labs.push(match previous.get(&index) {
+                Some((source, _)) => *source,
+                None => {
+                    CertifiedRgbV1::from_encoded(target.declaration.anchor.bytes().map(f64::from))?
+                        .oklab()?
+                }
+            });
         }
         let mut references =
             buffer(selection.targets.len(), None).map_err(|_| Error::<E>::ResourceExhausted)?;
@@ -389,6 +403,10 @@ impl CompiledPointAnchorsV1 {
             });
             for (index, target) in selection.targets.iter().enumerate() {
                 if !target.declaration.reference_appearance {
+                    continue;
+                }
+                if let Some((_, Some(facts))) = previous.get(&index) {
+                    references[index] = Some(*facts);
                     continue;
                 }
                 let point = view
@@ -437,6 +455,16 @@ pub(in crate::program_session) struct PreparedObservationV1<
 pub(in crate::program_session) type PreparedPointSelectionV1<'p, 's, E> =
     PreparedObservationV1<'p, 's, E, false>;
 type PreparedReferenceCompletionV1<'p, 's, E> = PreparedObservationV1<'p, 's, E, true>;
+
+impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
+    pub(in crate::program_session::computed_assignment) fn bind_choice(
+        &mut self,
+        component: &ComputedComponentV1,
+        ranks: &[usize],
+    ) -> Result<(), BindingError> {
+        component.bind_choice(&mut self.scratch.bindings, ranks)
+    }
+}
 
 /// The caller passes the admitted incoming observation, before Session commit.
 /// This function never reads a Session head or derives a reference from a frame.
@@ -512,6 +540,7 @@ pub(in crate::program_session) fn realize_incoming<'program, E: ProgramConstrain
             ProgramSessionEvaluationError::InternalInvariant,
         ))?;
     let mut runtime = ProgramEvaluationRuntimeV1 {
+        goal: ProgramResolutionGoalV1::Quality,
         bindings: &mut plan.bindings,
         workspace: &mut plan.workspace,
         presentation_cache: &mut plan.presentation_cache,
@@ -540,7 +569,7 @@ impl ReferenceCompletionStorageV1 {
         let anchors = if let Some(anchors) = &selection.point_anchors {
             anchors.clone()
         } else {
-            Arc::new(CompiledPointAnchorsV1::new(epoch)?)
+            Arc::new(CompiledPointAnchorsV1::new(epoch, &Default::default())?)
         };
         let source_labs = anchors.source_labs.clone();
         let references = &anchors.references;
@@ -683,6 +712,33 @@ fn sort_profile<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
+    /// An opaque source under a fixed authored preference has one visible RGB
+    /// over every byte. Its certified objective needs one representative even
+    /// when its mandatory separation from the changing backdrop needs all rows.
+    pub(super) fn point_objective_cases<'a>(
+        &self,
+        component: &ComputedComponentV1,
+        cases: &'a [usize],
+    ) -> &'a [usize] {
+        let CompiledTargetSelectionV1::Computed(selection) = &self.epoch.target_selection else {
+            return cases;
+        };
+        if self
+            .observation
+            .materials()
+            .and_then(|materials| materials.byte_ports())
+            .is_some()
+            && component
+                .targets
+                .iter()
+                .all(|&index| selection.targets[index].has_fixed_source_preference())
+        {
+            &cases[..cases.len().min(1)]
+        } else {
+            cases
+        }
+    }
+
     pub(super) fn has_point_terms(&self, component: &ComputedComponentV1) -> bool {
         component
             .targets
@@ -695,6 +751,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         component: &ComputedComponentV1,
         cases: &[usize],
     ) -> Result<(), Error<E>> {
+        let cases = self.point_objective_cases(component, cases);
         let CompiledTargetSelectionV1::Computed(selection) = &self.epoch.target_selection else {
             return Err(Error::<E>::RequiresComputedTargets);
         };
@@ -837,6 +894,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         source_profile: &mut Vec<CertifiedScalarV1>,
         measurement: PointMeasurementV1,
     ) -> Result<(), Error<E>> {
+        let cases = self.point_objective_cases(component, cases);
         primary.clear();
         source_profile.clear();
         let CompiledTargetSelectionV1::Computed(selection) = &self.epoch.target_selection else {
@@ -903,9 +961,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                 .observation
                 .physical_values(case)
                 .ok_or(Error::<E>::MissingFiniteObservation)?;
-            let view = paints.evaluate_surface_inputs_canonical(|index| {
-                CertifiedRgbV1::from_encoded(inputs[index].srgb8().bytes().map(f64::from))
-            });
+            let view = paints.evaluate_physical_case(inputs);
             for variable in 0..component.point_variable_count() {
                 let local = component.point_variable(variable);
                 let target = component.targets[local];
@@ -947,9 +1003,10 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                     CertifiedRgbV1::from_encoded_bounds(lo, hi)?
                 };
                 let loss = match measurement {
-                    PointMeasurementV1::RegionWitness => {
-                        visible_rgb.region_loss_witness(preferred)?
-                    }
+                    PointMeasurementV1::RegionWitness => self
+                        .scratch
+                        .point_transforms
+                        .region_loss_witness(visible_rgb, preferred)?,
                     PointMeasurementV1::Profile(precision) => {
                         let visible =
                             precision.oklab(&mut self.scratch.point_transforms, visible_rgb)?;
@@ -1034,13 +1091,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedReferenceCompletionV1<'_, '_, E
                     let view = usage_indices
                         .iter()
                         .any(|&index| self.scratch.uses[index].slot.is_some())
-                        .then(|| {
-                            paints.evaluate_surface_inputs_canonical(|index| {
-                                CertifiedRgbV1::from_encoded(
-                                    inputs[index].srgb8().bytes().map(f64::from),
-                                )
-                            })
-                        });
+                        .then(|| paints.evaluate_physical_case(inputs));
                     for &usage_index in &usage_indices {
                         let usage = &self.scratch.uses[usage_index];
                         let (visible_lab, backdrop_lab) = if let Some(slot) = usage.slot {
@@ -1490,7 +1541,7 @@ impl<'program, E: ProgramConstraintEvaluatorSetV1> PreparedReferenceCompletionV1
         // The admission proof above makes this universal check equivalent to
         // checking their Cartesian product. It makes no rasterizer claim and
         // does not extend the point metric to unquantized field interpolation.
-        let context = ContextV1::new::<E>(selection, None, scenarios)?;
+        let context = ContextV1::new::<E>(selection, None, scenarios, &epoch.material_ports)?;
         let mut scores = buffer(values.len(), 0.0).map_err(|_| Error::<E>::ResourceExhausted)?;
         if assess(
             &context,
@@ -1546,7 +1597,8 @@ fn realize_component<E: ProgramConstraintEvaluatorSetV1>(
     arena: &mut ProgramEvaluationArenaV1<E>,
     request: FrozenRealizationRequestV1<'_>,
 ) -> Result<RealizationV1, Error<E>> {
-    let context = ContextV1::new::<E>(selection, Some(component), scenarios)?;
+    let context =
+        ContextV1::new::<E>(selection, Some(component), scenarios, &epoch.material_ports)?;
     let budget = request.budget.min(selection.budget);
     let mut search = empty_search(CompletionV1::BudgetExhausted);
     let mut local_ideal = reserve::<_, E>(component.targets.len())?;

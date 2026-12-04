@@ -18,6 +18,8 @@ sealed class ProgramWireDomainV3 {
 
 enum class ProgramWireColorDomainV3(internal val tag: Int) { SRGB(0), NEUTRAL(1) }
 typealias ProgramWireColorPreferenceV3 = ColorRolePreference
+/** Светлота видимого нанесения берётся из исходной композиции. */
+enum class ColorTone { REFERENCE }
 data class ProgramWireColorIdentityV3(
     val maxHueDeviation: Double? = null,
     val chroma: Pair<Double, Double>? = null,
@@ -62,6 +64,12 @@ data class ProgramWireAssignmentOptionsV3(
     /** null omits the reference; an empty list explicitly declares a reference without input ports. */
     val reference: List<ProgramWireReferenceInputV3>? = null,
 )
+
+/** Предпочтительная доля задана соответствующим opacityInput. */
+sealed class ProgramWireOpacityAlternativesV3 {
+    data class Values(val alternatives: List<Double>) : ProgramWireOpacityAlternativesV3()
+    data class ThroughByte(val byte: UByte) : ProgramWireOpacityAlternativesV3()
+}
 
 data class ProgramWireComposeOptionsV3(
     /** null omits the reference; an empty list explicitly declares a reference without input ports. */
@@ -271,7 +279,17 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
     internal fun colorTargetV3(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
                                backdropTone: List<Pair<Double, Double>>?,
                                coordinates: List<Pair<ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3>>? = null,
-                               from: UInt? = null, prefer: ProgramWireColorPreferenceV3? = null) = v3Entry(1) { out ->
+                               from: UInt? = null, prefer: ProgramWireColorPreferenceV3? = null) =
+        appendColorTarget(id, anchor, options, backdropTone, coordinates, from, prefer, null)
+
+    internal fun colorTargetV3(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                               tone: ColorTone, prefer: ProgramWireColorPreferenceV3?) =
+        appendColorTarget(id, anchor, options, null, null, null, prefer, tone)
+
+    private fun appendColorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                                  backdropTone: List<Pair<Double, Double>>?,
+                                  coordinates: List<Pair<ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3>>?,
+                                  from: UInt?, prefer: ProgramWireColorPreferenceV3?, toneMode: ColorTone?) = v3Entry(1) { out ->
         val identity = options.identity
         val hue = identity?.maxHueDeviation
         val chroma = identity?.chroma
@@ -296,6 +314,13 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         out.u8(appearanceTag + if (prefer == ProgramWireColorPreferenceV3.HUE_AND_CHROMA) 2 else 0)
         if (visible != null) out.u32(visible)
         val tone = options.tone
+        if (toneMode == ColorTone.REFERENCE) {
+            if (referenceAppearance == null || tone != null) {
+                throw ProgramWireException.InvalidDeclaration("reference tone requires a reference appearance and a single tone source")
+            }
+            out.u8(5)
+            return@v3Entry
+        }
         if (coordinates != null) {
             if (tone != null || (from == null && visible == null)) {
                 throw ProgramWireException.InvalidDeclaration("declare one tone source and an appearance for backdrop tone")
@@ -384,7 +409,8 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         selectionV3(targets, options.reference, 3, "assignment")
     }
     internal fun selectionV3(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>?,
-                             tag: Int, operation: String, opacities: List<UInt> = emptyList()) {
+                             tag: Int, operation: String, opacities: List<UInt> = emptyList(),
+                             selected: Map<UInt, ProgramWireOpacityAlternativesV3> = emptyMap()) {
         if (sections[3].count != 0) throw ProgramWireException.InvalidDeclaration("$operation is already declared")
         v3Entry(3) { out ->
             val size = targets.size
@@ -397,7 +423,9 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
                 if (materials[index] == materials[index - 1]) throw ProgramWireException.InvalidDeclaration("duplicate material port")
             }
             val selectionTag = if (reference != null) tag + 1 else tag
-            out.u8(if (materials.isEmpty()) selectionTag else selectionTag or 0x10)
+            if (selected.size !in 0..4096) throw ProgramWireException.TooManyEntries()
+            val choices = selected.toSortedMap()
+            out.u8(selectionTag or (if (materials.isEmpty()) 0 else 0x10) or (if (choices.isEmpty()) 0 else 0x20))
             out.u8(0); out.u32(size.toUInt())
             for (index in 0 until size) out.u32(targets[index])
             if (reference != null) {
@@ -415,6 +443,32 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             if (materials.isNotEmpty()) {
                 out.u32(materials.size.toUInt())
                 materials.forEach(out::u32)
+            }
+            if (choices.isNotEmpty()) {
+                var remaining = 4096
+                out.u32(choices.size.toUInt())
+                for ((port, domain) in choices) {
+                    if (materials.binarySearch(port) >= 0) throw ProgramWireException.InvalidDeclaration("duplicate material port")
+                    out.u32(port)
+                    when (domain) {
+                        is ProgramWireOpacityAlternativesV3.ThroughByte -> {
+                            out.u8(2); out.u8(domain.byte.toInt())
+                        }
+                        is ProgramWireOpacityAlternativesV3.Values -> {
+                            val count = domain.alternatives.size
+                            if (count !in 1..remaining) throw ProgramWireException.InvalidDeclaration("invalid number of opacity alternatives")
+                            remaining -= count
+                            out.u8(1); out.u32(count.toUInt())
+                            val seen = HashSet<Double>(count)
+                            for (i in 0 until count) {
+                                val raw = domain.alternatives[i]
+                                val value = if (raw == 0.0) 0.0 else raw
+                                if (value !in 0.0..1.0 || !seen.add(value)) throw ProgramWireException.InvalidDeclaration("invalid opacity alternatives")
+                                out.f64(value)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -443,6 +497,12 @@ class ProgramWireBuilderV2 : ProgramWireBuilderV1(2) {
 
 /** LCPW v3 передаёт Core характер цвета и контекст; выбор и композиция принадлежат Core. */
 class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
+    fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                    tone: ColorTone, prefer: ProgramWireColorPreferenceV3? = null): ProgramWireBuilderV3 {
+        colorTargetV3(id, anchor, options, tone, prefer)
+        return this
+    }
+
     fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
                     prefer: ProgramWireColorPreferenceV3, backdropTone: List<Pair<Double, Double>>? = null): ProgramWireBuilderV3 {
         colorTargetV3(id, anchor, options, backdropTone, prefer = prefer)
@@ -525,6 +585,18 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
     fun composeReference(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>,
                          opacities: List<UInt>): ProgramWireBuilderV3 {
         selectionV3(targets, reference, 6, "composeReference", opacities)
+        return this
+    }
+
+    fun compose(targets: List<UInt>, options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3(),
+                opacities: List<UInt> = emptyList(), selectedOpacities: Map<UInt, ProgramWireOpacityAlternativesV3>): ProgramWireBuilderV3 {
+        selectionV3(targets, options.reference, 5, "compose", opacities, selectedOpacities)
+        return this
+    }
+
+    fun composeReference(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>,
+                         opacities: List<UInt> = emptyList(), selectedOpacities: Map<UInt, ProgramWireOpacityAlternativesV3>): ProgramWireBuilderV3 {
+        selectionV3(targets, reference, 6, "composeReference", opacities, selectedOpacities)
         return this
     }
 }

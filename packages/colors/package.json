@@ -1,6 +1,6 @@
 {
   "name": "@labpics/colors",
-  "version": "1.19.1",
+  "version": "1.22.0",
   "packageManager": "npm@11.9.0",
   "description": "Библиотека адаптивных цветов для интерфейсов и дизайн-систем.",
   "type": "module",
@@ -45,6 +45,7 @@
     "authoring.js",
     "authoring.d.ts",
     "authoring-graph.js",
+    "authoring-material-field.js",
     "authoring-frame.js",
     "authoring-program.js",
     "authoring-css.js",

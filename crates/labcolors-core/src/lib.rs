@@ -163,7 +163,7 @@ mod program_relation_tests;
 mod program_category_relation_tests;
 
 #[cfg(test)]
-mod program_v5_exit_gate_tests;
+mod program_composed_constraints_tests;
 
 #[cfg(test)]
 mod program_family_tests;

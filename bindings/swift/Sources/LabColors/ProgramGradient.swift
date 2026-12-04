@@ -1,5 +1,33 @@
 import Foundation
 
+public extension ColorProgram {
+    /// Подбирает краски на всей номинальной области градиентов именованных поверхностей.
+    func resolve(gradients: [String: ColorGradient], surfaces: [String: ProgramRgb8] = [:],
+                 anchors: [String: ProgramRgb8] = [:], opacities: [String: Double]? = nil) throws -> ColorFrame {
+        try resolveColorGradients(program: self, surfaces: surfaces, gradients: gradients, anchors: anchors, opacities: opacities)
+    }
+
+    func resolveWith(gradients: [String: ColorGradient], surfaces: [String: ProgramRgb8] = [:],
+                     anchors: [String: ProgramRgb8] = [:], opacities: [String: Double]? = nil,
+                     host: ColorUpdateHost) throws -> ColorUpdate {
+        try resolveColorGradientsWith(program: self, surfaces: surfaces, gradients: gradients, anchors: anchors, opacities: opacities, host: host)
+    }
+
+    func resolve(gradients: [String: ColorGradient], surfaces: [String: ProgramRgb8] = [:],
+                 anchors: [String: ProgramRgb8] = [:], opacities: [String: Double]? = nil,
+                 priority: ColorResolutionPriority) throws -> ColorFrame {
+        try resolveGradientColorsWithPriority(program: self, surfaces: surfaces, gradients: gradients,
+                                              anchors: anchors, opacities: opacities, priority: priority)
+    }
+
+    func resolveWith(gradients: [String: ColorGradient], surfaces: [String: ProgramRgb8] = [:],
+                     anchors: [String: ProgramRgb8] = [:], opacities: [String: Double]? = nil,
+                     priority: ColorResolutionPriority, host: ColorUpdateHost) throws -> ColorUpdate {
+        try resolveGradientColorsWithHostAndPriority(program: self, surfaces: surfaces, gradients: gradients,
+                                                     anchors: anchors, opacities: opacities, priority: priority, host: host)
+    }
+}
+
 /// One independently varying input field in an atomic multi-field update.
 public struct ProgramIndependentGradient {
     public let inputIndex: UInt32

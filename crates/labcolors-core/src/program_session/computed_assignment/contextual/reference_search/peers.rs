@@ -229,10 +229,12 @@ impl<E: ProgramConstraintEvaluatorSetV1> ContinuousProfiles<'_, '_, '_, '_, E> {
                 let local = self.component.point_variable(variable);
                 let target = self.compiled_to_observed[local];
                 match context.targets[target].preferred_intent() {
-                    CompiledPreferredIntentV1::Point { tone: Some(_), .. } => {
+                    CompiledPreferredIntentV1::Point { .. }
+                        if context.targets[target].has_explicit_tone() =>
+                    {
                         profile[target] = self.point[variable];
                     }
-                    CompiledPreferredIntentV1::Point { tone: None, .. } => {
+                    CompiledPreferredIntentV1::Point { .. } => {
                         profile[2 * count + target] = self.point[variable];
                     }
                     CompiledPreferredIntentV1::ImplicitReference => {}
@@ -295,7 +297,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 pushed(&mut characters, (index, character.reference)).map_err(allocation)?;
             }
             let preference = match target.preferred_intent() {
-                CompiledPreferredIntentV1::Point { tone: None, .. } => Preference::Point,
+                CompiledPreferredIntentV1::Point { tone: None, .. }
+                    if !target.has_explicit_tone() =>
+                {
+                    Preference::Point
+                }
                 CompiledPreferredIntentV1::Point {
                     tone: Some((_, ToneSourceV1::Backdrop)),
                     ..
@@ -303,7 +309,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     pushed(&mut backdrop_tones, index).map_err(allocation)?;
                     Preference::BackdropTone
                 }
-                CompiledPreferredIntentV1::Point { tone: Some(_), .. } => Preference::Tone,
+                CompiledPreferredIntentV1::Point { .. } => Preference::Tone,
                 CompiledPreferredIntentV1::ImplicitReference => {
                     let case_start = case_slots;
                     case_slots = case_slots
@@ -866,8 +872,13 @@ fn traversal_ranks_the_visible_backdrop_ahead_of_the_authored_source() {
     };
     let scenarios =
         NonEmptyScenarioSetV1::from_admitted(observation).expect("observed scenario is present");
-    let context = ContextV1::new::<Wcag22Srgb8V1>(selection, Some(component), scenarios)
-        .expect("reference component admits the scenario");
+    let context = ContextV1::new::<Wcag22Srgb8V1>(
+        selection,
+        Some(component),
+        scenarios,
+        &epoch.material_ports,
+    )
+    .expect("reference component admits the scenario");
     let mut scratch = ReferenceCompletionScratchV1::empty(epoch);
     let mut prepared =
         prepare_selection(epoch, observation, &mut scratch).expect("reference selection prepares");

@@ -167,6 +167,7 @@ jobs:
           name: verification-evidence-arb
           path: evidence-out/
           if-no-files-found: error
+          retention-days: 5
 
       - name: remove disposable inputs and cgroup
         if: always()
@@ -333,6 +334,7 @@ jobs:
           name: verification-evidence-mpfi
           path: evidence-out/
           if-no-files-found: error
+          retention-days: 5
 
       - name: remove disposable inputs and cgroup
         if: always()

@@ -7,22 +7,38 @@ use crate::program_diagnostics::{
     ProgramDiagnosticSubjectV1, ProgramDiagnosticV1, ProgramDiagnosticsV1,
 };
 
-fn push_violation(
-    violations: &mut Vec<ProgramDiagnosticV1>,
-    violation: ProgramDiagnosticV1,
-) -> Result<(), ProgramPhysicalCaseObserverErrorV1> {
-    violations
-        .try_reserve(1)
-        .map_err(|_| ProgramPhysicalCaseObserverErrorV1::ResourceExhausted)?;
-    violations.push(violation);
-    Ok(())
+#[derive(Default)]
+struct Violations {
+    items: Vec<ProgramDiagnosticV1>,
+    phases: Vec<Option<u8>>,
+}
+
+impl Violations {
+    fn push(
+        &mut self,
+        origin: ProgramCaseOriginV1,
+        value: ProgramDiagnosticV1,
+    ) -> Result<(), ProgramPhysicalCaseObserverErrorV1> {
+        let exhausted = |_| ProgramPhysicalCaseObserverErrorV1::ResourceExhausted;
+        self.items.try_reserve(1).map_err(exhausted)?;
+        if let ProgramCaseOriginV1::Byte { phase, .. } = origin {
+            self.phases
+                .try_reserve(self.items.len() + 1 - self.phases.len())
+                .map_err(exhausted)?;
+            self.phases.resize(self.items.len(), None);
+            self.phases.push(Some(phase));
+        }
+        self.items.push(value);
+        Ok(())
+    }
 }
 
 struct IntentWitnessV1<'a> {
     selection: &'a ComputedSelectionV1,
-    field: Option<crate::field_context::DeclaredFieldViewV1<'a>>,
+    observation: &'a RevisionBoundObservationV1,
+    material_schema: &'a [OpacityInputId],
     values: &'a [Srgb8],
-    violations: &'a mut Vec<ProgramDiagnosticV1>,
+    violations: &'a mut Violations,
 }
 
 impl ProgramPhysicalCaseObserverV1 for IntentWitnessV1<'_> {
@@ -46,9 +62,13 @@ impl ProgramPhysicalCaseObserverV1 for IntentWitnessV1<'_> {
                 .effective_intent()
                 .and_then(|intent| intent.appearance)
                 .map(|id| id.value());
-            let visible_origin = self.origin(&target.appearance_inputs, case_index)?;
+            let visible_origin = self.origin(
+                &target.appearance_inputs,
+                &target.appearance_materials,
+                case_index,
+            )?;
             let identity_origin = if target.declaration.reference_appearance {
-                self.origin(&[], case_index)?
+                self.origin(&[], &[], case_index)?
             } else {
                 visible_origin
             };
@@ -59,8 +79,8 @@ impl ProgramPhysicalCaseObserverV1 for IntentWitnessV1<'_> {
                         .contains(target.identity_point(source, actual))
                 })
             {
-                push_violation(
-                    self.violations,
+                self.violations.push(
+                    identity_origin,
                     ProgramDiagnosticV1::ColorIdentity {
                         target_id: target.id.value(),
                         case_index,
@@ -79,8 +99,8 @@ impl ProgramPhysicalCaseObserverV1 for IntentWitnessV1<'_> {
             if visible_origin != ProgramCaseOriginV1::OtherMarginal
                 && distance_squared > maximum_distance * maximum_distance
             {
-                push_violation(
-                    self.violations,
+                self.violations.push(
+                    visible_origin,
                     ProgramDiagnosticV1::MaxChange {
                         target_id: target.id.value(),
                         case_index,
@@ -101,14 +121,16 @@ impl IntentWitnessV1<'_> {
     fn origin(
         &self,
         inputs: &[usize],
+        materials: &[usize],
         case_index: usize,
     ) -> Result<ProgramCaseOriginV1, ProgramPhysicalCaseObserverErrorV1> {
-        self.field
-            .map_or(Ok(ProgramCaseOriginV1::Observed), |field| {
-                field
-                    .case_origin(inputs, case_index)
-                    .map_err(|()| ProgramPhysicalCaseObserverErrorV1::InternalInvariant)
-            })
+        self.observation
+            .case_origin(
+                inputs,
+                self.observation.reads_byte(materials, self.material_schema),
+                case_index,
+            )
+            .map_err(|()| ProgramPhysicalCaseObserverErrorV1::InternalInvariant)
     }
 }
 
@@ -120,12 +142,18 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
     arena: &mut ProgramEvaluationArenaV1<E>,
     search: SearchEvidenceV1,
 ) -> Result<ProgramDiagnosticsV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-    if search.visited == 0
+    let initial_proposals_only = runtime.goal == ProgramResolutionGoalV1::FirstFrame
+        && search.completion == CompletionV1::BudgetExhausted;
+    let ambiguous_preference = search.completion == CompletionV1::AmbiguousPreference;
+    if ambiguous_preference
+        || search.visited == 0
         || selection.budget == 0 && search.completion == CompletionV1::BudgetExhausted
     {
         return Ok(ProgramDiagnosticsV1 {
             search_visited: search.visited,
             search_budget: selection.total_budget,
+            initial_proposals_only,
+            ambiguous_preference,
             witness: None,
         });
     }
@@ -136,10 +164,11 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
     }
     apply::<E>(selection, runtime, &values)?;
     arena.clear();
-    let mut violations = Vec::new();
+    let mut violations = Violations::default();
     let mut collector = IntentWitnessV1 {
         selection,
-        field: scenarios.observation().declared_field(),
+        observation: scenarios.observation(),
+        material_schema: &epoch.material_ports,
         values: &values,
         violations: &mut violations,
     };
@@ -160,7 +189,7 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
         },
         None,
     )?;
-    let intent_count = violations.len();
+    let intent_count = violations.items.len();
     for cell in &arena.cells {
         if cell.case_origin() == ProgramCaseOriginV1::OtherMarginal {
             continue;
@@ -182,23 +211,24 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
                     } = member
                     {
                         if !measurement.satisfied() {
-                            push_violation(
-                                &mut violations,
-                                ProgramDiagnosticV1::TonalHierarchy {
-                                    constraint_id: cell.constraint().value(),
-                                    case_index: cell.case_index(),
-                                    field_case: cell.case_origin().field_case(),
-                                    stronger_occurrence_id: stronger.occurrence.value(),
-                                    weaker_occurrence_id: weaker.occurrence.value(),
-                                    required_gap: measurement.required_gap(),
-                                    actual_gap: measurement.actual_gap(),
-                                    required_ratio: measurement.required_ratio(),
-                                    actual_ratio: measurement.actual_ratio(),
-                                    stronger_polarity: measurement.stronger_polarity(),
-                                    weaker_polarity: measurement.weaker_polarity(),
-                                },
-                            )
-                            .map_err(map_physical_case_error)?;
+                            violations
+                                .push(
+                                    cell.case_origin(),
+                                    ProgramDiagnosticV1::TonalHierarchy {
+                                        constraint_id: cell.constraint().value(),
+                                        case_index: cell.case_index(),
+                                        field_case: cell.case_origin().field_case(),
+                                        stronger_occurrence_id: stronger.occurrence.value(),
+                                        weaker_occurrence_id: weaker.occurrence.value(),
+                                        required_gap: measurement.required_gap(),
+                                        actual_gap: measurement.actual_gap(),
+                                        required_ratio: measurement.required_ratio(),
+                                        actual_ratio: measurement.actual_ratio(),
+                                        stronger_polarity: measurement.stronger_polarity(),
+                                        weaker_polarity: measurement.weaker_polarity(),
+                                    },
+                                )
+                                .map_err(map_physical_case_error)?;
                         }
                     }
                 }
@@ -210,16 +240,17 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
             ) {
                 continue;
             }
-            push_violation(
-                &mut violations,
-                ProgramDiagnosticV1::HardConstraint {
-                    constraint_id: cell.constraint().value(),
-                    case_index: cell.case_index(),
-                    field_case: cell.case_origin().field_case(),
-                    subject: subject(cell.subject()),
-                },
-            )
-            .map_err(map_physical_case_error)?;
+            violations
+                .push(
+                    cell.case_origin(),
+                    ProgramDiagnosticV1::HardConstraint {
+                        constraint_id: cell.constraint().value(),
+                        case_index: cell.case_index(),
+                        field_case: cell.case_origin().field_case(),
+                        subject: subject(cell.subject()),
+                    },
+                )
+                .map_err(map_physical_case_error)?;
         }
     }
     let mut targets = Vec::new();
@@ -232,19 +263,28 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
             source: value,
         });
         if !target.declaration.domain.contains(value) {
-            push_violation(
-                &mut violations,
-                ProgramDiagnosticV1::TargetDomain {
-                    target_id: target.id.value(),
-                    source: value,
-                },
-            )
-            .map_err(map_physical_case_error)?;
+            violations
+                .push(
+                    ProgramCaseOriginV1::Fixed,
+                    ProgramDiagnosticV1::TargetDomain {
+                        target_id: target.id.value(),
+                        source: value,
+                    },
+                )
+                .map_err(map_physical_case_error)?;
         }
     }
     // Keep the public witness order: hard conditions, domains, then per-case
     // intent violations. Rotation needs no second buffer or physical pass.
-    violations.rotate_left(intent_count);
+    violations.items.rotate_left(intent_count);
+    if !violations.phases.is_empty() && intent_count != 0 {
+        violations
+            .phases
+            .try_reserve(violations.items.len() - violations.phases.len())
+            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        violations.phases.resize(violations.items.len(), None);
+        violations.phases.rotate_left(intent_count);
+    }
 
     let mut case_scenario_ids = Vec::new();
     case_scenario_ids
@@ -263,7 +303,7 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
     }
     // Этот tuple уже отвергнут до остановки. Повторный законный успех означал
     // бы недетерминизм или ошибку поиска, а не новый fallback после бюджета.
-    if violations.is_empty() {
+    if violations.items.is_empty() {
         return Err(ProgramSessionEvaluationError::InternalInvariant);
     }
     // One immutable range per pair, independent of how many physical cases violated it.
@@ -283,10 +323,13 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
     Ok(ProgramDiagnosticsV1 {
         search_visited: search.visited,
         search_budget: selection.total_budget,
+        initial_proposals_only,
+        ambiguous_preference,
         witness: Some(ProgramAttemptWitnessV1 {
             case_scenario_ids,
             targets,
-            violations,
+            violations: violations.items,
+            material_phases: violations.phases,
             pair_separations,
         }),
     })

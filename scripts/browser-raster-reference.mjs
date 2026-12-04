@@ -1,5 +1,61 @@
 /** Exercises the consumer's actual Canvas 2D compositor and the published authoring API. */
 export async function verifyRasterRestoration(api) {
+  async function verifyPhysicalOpacity(api) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 3;
+    canvas.height = 1;
+    const ctx = canvas.getContext("2d", {willReadFrequently: true});
+    const sameView = {sameViewingContext: true};
+    for (const policy of ["allowed", "outside-domain", "requires-separation"]) {
+      const c = api.colors({reference: {base: "#ffffff"}}), base = c.surface("base");
+      const material = c.opacity({preferred: 0.5, alternatives: [policy === "outside-domain" ? 0.25 : 0]});
+      const mark = c.fixed("ink", "#000000").on(base, {opacity: material,
+        ...(policy === "requires-separation" ? {separation: [0.01, 1]} : {})});
+      const repeat = c.reapply(mark, base);
+      const neighbor = c.fixed("neighbor", "#0e0e0e").on(base, {opacity: c.opacity("neighborAlpha", 1)});
+      const program = await c.compile({mark, repeat, neighbor});
+      let reference, outside = false;
+      const draw = frame => {
+        const input = frame.context.base;
+        const backdrop = Array.isArray(input) ? input : input.from;
+        ctx.fillStyle = `rgb(${backdrop.join(" ")})`;
+        ctx.fillRect(0, 0, 3, 1);
+        for (const [x, paint] of [frame.values.mark, frame.values.repeat, frame.values.neighbor].entries()) {
+          ctx.fillStyle = x === 2 && outside ? "rgb(15 15 15)" : paint.css;
+          ctx.fillRect(x, 0, 1, 1);
+        }
+        return ctx.getImageData(0, 0, 3, 1);
+      };
+      try {
+        reference = program.captureRaster(draw);
+        const original = reference.resolve({base: "#ffffff", neighborAlpha: 1}, sameView);
+        const bytes = original.image.data;
+        const current = {base: [bytes[0], bytes[1], bytes[2]], neighborAlpha: 1};
+        const ordinary = program.resolve(current);
+        if (ordinary.state !== "ready" || draw(ordinary).data[0] === bytes[0]) throw Error("expected a changed ordinary bitmap");
+        const restored = reference.resolve(current, sameView);
+        if (policy !== "allowed") {
+          if (restored.relation !== "unavailable" || restored.fieldRelation !== "incomparable"
+              || restored.frame.values.mark.opacity !== ordinary.values.mark.opacity) throw Error("raster trial bypassed the declared domain or separation");
+          continue;
+        }
+        for (const answer of [restored, reference.resolve({...current, base: {kind: "affine-srgb8", from: current.base, to: current.base}}, sameView)]) {
+          if (answer.relation !== "restored" || answer.fieldRelation !== "not-dirtier"
+              || !bytes.every((value, i) => answer.image.data[i] === value)
+              || answer.frame.values.mark.opacity !== 0 || answer.frame.values.repeat.opacity !== 0
+              || Object.keys(answer.frame.opacities).join() !== "neighborAlpha"
+              || Object.keys(answer.frame.context).join() !== "base") throw Error("the fixed RGB and its shared opacity did not restore the full bitmap");
+        }
+        if (reference.resolve(current).fieldRelation !== "unavailable") throw Error("missing viewing context");
+        outside = true;
+        const changed = reference.resolve(current, sameView);
+        if (changed.relation !== "unavailable" || changed.fieldRelation !== "incomparable"
+            || changed.image.data[8] !== 15 || changed.frame.values.mark.opacity !== ordinary.values.mark.opacity) throw Error("changed neighbor was omitted");
+      } finally { reference?.dispose(); program.dispose(); }
+    }
+  }
+
+  await verifyPhysicalOpacity(api);
   const colors = api.colors({ reference: { base: "#a0a0a0" } });
   const base = colors.surface("base");
   const layer = colors.role("film", "#505050", { domain: "neutral", maxChange: 0.25 });
@@ -34,6 +90,7 @@ export async function verifyRasterRestoration(api) {
     return pixels;
   };
   let reference, limited, protectedReference, layered, layeredReference, placedProgram, placedReference;
+  let selectedProgram, selectedReference;
   const sameView = { sameViewingContext: true };
   try {
     reference = program.captureRaster(draw);
@@ -67,6 +124,18 @@ export async function verifyRasterRestoration(api) {
     const rounded = reference.resolve({ base: "#9f9f9f" });
     if (rounded.relation !== "restored" || rounded.frame.values.film.rgb[0] !== 81
       || count(originalBytes, rounded.image.data) !== 0) throw new Error("canvas quantization lost an exact material");
+
+    const chosen = api.colors({reference: {base: "#a0a0a0"}});
+    const substrate = chosen.surface("base");
+    const selected = chosen.role("layer", "#505050", {domain: "neutral", maxChange: 0.25}).on(substrate,
+      {opacity: chosen.opacity({preferred: 0.5, alternatives: [1]})});
+    // Only the repeat is exported. The adaptation evidence belongs to the original use.
+    selectedProgram = await chosen.compile({film: chosen.reapply(selected, substrate)});
+    selectedReference = selectedProgram.captureRaster(draw);
+    const selectedResult = selectedReference.resolve({base: "#8c8c8c"}, sameView);
+    if (selectedResult.relation !== "restored" || count(originalBytes, selectedResult.image.data) !== 0) {
+      throw new Error("raster restoration lost a selectable source material");
+    }
 
     const affine = reference.resolve({ base: { kind: "affine-srgb8", from: "#a0a0a0", to: "#a0a0a0" } });
     if (affine.relation !== "preserved" || affine.frame.state !== "modeled") {
@@ -163,6 +232,8 @@ export async function verifyRasterRestoration(api) {
       || result.opacity !== 0.5) throw new Error(JSON.stringify(result));
     return result;
   } finally {
+    selectedReference?.dispose();
+    selectedProgram?.dispose();
     placedReference?.dispose();
     placedProgram?.dispose();
     layeredReference?.dispose();

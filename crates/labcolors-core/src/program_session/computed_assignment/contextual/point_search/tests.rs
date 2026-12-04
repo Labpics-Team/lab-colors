@@ -134,7 +134,9 @@ fn unavailable_subnormal_witness_leaves_the_refined_region_comparable() -> Resul
     let preferred = CertifiedRgbV1::from_encoded([128.0; 3])
         .and_then(CertifiedRgbV1::oklab)
         .map_err(fixture_error)?;
-    let witness = tiny.region_loss_witness(preferred);
+    let witness = crate::certified_numeric::PointTransformCache::new()
+        .map_err(fixture_error)?
+        .region_loss_witness(tiny, preferred);
     assert!(witness.is_err());
     assert!(
         !measured::<Wcag22Srgb8V1>(witness.map(|_| ()).map_err(Into::into))
@@ -281,7 +283,7 @@ fn public_point_profile_keeps_every_unique_local_case() -> Result<(), String> {
             )
             .map_err(fixture_error)?,
             appearance: Some(OccurrenceId::new(5)),
-            tone: Some(curve.clone()),
+            tone: Some(ToneIntentV1::Curve(curve.clone())),
         });
     }
     let owner = compile(p, 256, false);
@@ -444,7 +446,9 @@ fn explicit_reference_point_preserves_ordinary_reference_reports() -> Result<(),
             )
             .map_err(fixture_error)?,
             appearance: Some(OccurrenceId::new(5)),
-            tone: Some(ToneCurveV1::new(2, vec![[0.0, 0.45], [1.0, 0.45]]).map_err(fixture_error)?),
+            tone: Some(ToneIntentV1::Curve(
+                ToneCurveV1::new(2, vec![[0.0, 0.45], [1.0, 0.45]]).map_err(fixture_error)?,
+            )),
         });
     }
     p.reference_inputs = Some(vec![(SurfaceInputPortId::new(2), Srgb8::new([255; 3]))]);
@@ -979,13 +983,13 @@ fn nested_tone_curves() -> Program<Wcag22Srgb8V1> {
             .intent
             .as_mut()
             .expect("both nested targets have a visible occurrence");
-        usage.tone = Some(
+        usage.tone = Some(ToneIntentV1::Curve(
             ToneCurveV1::with_source(
                 ToneSourceV1::Backdrop,
                 vec![[0.0, 0.89], [0.5, 0.15], [1.0, 0.80]],
             )
             .expect("normalized non-monotone curve"),
-        );
+        ));
     }
     p
 }
@@ -1065,10 +1069,10 @@ fn nested_backdrop_tones_reach_the_byte_minimum_within_one_axis_scan() -> Result
                 )
                 .map_err(fixture_error)?,
                 appearance: Some(OccurrenceId::new(occurrence)),
-                tone: Some(
+                tone: Some(ToneIntentV1::Curve(
                     ToneCurveV1::with_source(ToneSourceV1::Backdrop, knots.to_vec())
                         .map_err(fixture_error)?,
-                ),
+                )),
             });
         }
 
