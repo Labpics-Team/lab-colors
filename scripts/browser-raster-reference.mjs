@@ -17,8 +17,16 @@ export async function verifyRasterRestoration(api) {
     const ctx = canvas.getContext("2d", {colorSpace: "srgb", willReadFrequently: true});
     const draw = (frame, {byte, opacities}) => {
       ctx.globalAlpha = 1;
-      ctx.fillStyle = `rgb(${frame.context.base.join(" ")})`; ctx.fillRect(0, 0, 8, 4);
-      ctx.fillStyle = frame.values.coat.css; ctx.fillRect(0, 0, 6, 4);
+      const ground = frame.context.base;
+      if (Array.isArray(ground)) ctx.fillStyle = `rgb(${ground.join(" ")})`;
+      else {
+        const gradient = ctx.createLinearGradient(0.5, 0, 7.5, 0);
+        gradient.addColorStop(0, `rgb(${ground.from.join(" ")})`);
+        gradient.addColorStop(1, `rgb(${ground.to.join(" ")})`);
+        ctx.fillStyle = gradient;
+      }
+      ctx.fillRect(0, 0, 8, 4);
+      ctx.fillStyle = (frame.values.coat ?? frame.values.repeat).css; ctx.fillRect(0, 0, 6, 4);
       ctx.fillStyle = frame.values.repeat.css; ctx.fillRect(6, 0, 2, 4);
       ctx.globalAlpha = opacities.out; ctx.fillStyle = "#f1f5f9"; ctx.fillRect(0, 0, 8, 4);
       ctx.globalAlpha = opacities.in; ctx.fillStyle = "#aaa2eb"; ctx.fillRect(0, 0, 8, 4);
@@ -44,6 +52,16 @@ export async function verifyRasterRestoration(api) {
       if (good.relation !== "restored" || good.fieldRelation !== "not-dirtier" || reads !== 256 ||
           good.frame.values.coat.opacity !== 1 || good.frame.values.repeat.opacity !== 1 ||
           good.frame.values.mark.rgb.join() !== "56,56,56") throw Error("shared material and upper pigment did not restore the field together");
+      const hidden = await c.compile({repeat, mark}, {materialField});
+      try {
+        const spatial = {base: {kind: "affine-srgb8", coordinate: "x", from: update.base, to: [71, 67, 91]}};
+        const reduced = hidden.compareMaterialRaster(spatial, {draw, sameViewingContext: true});
+        if (reduced.relation !== "restored" || reduced.fieldRelation !== "not-dirtier" ||
+            reduced.frame.state !== "modeled" || reduced.frame.values.repeat.opacity !== 1 ||
+            reduced.frame.values.mark.rgb.join() !== "56,56,56" || reduced.frame.opacities !== undefined) {
+          throw Error("the exported reapplication must draw the same physical material as its hidden origin over the gradient");
+        }
+      } finally { hidden.dispose(); }
       // The actual display is this immutable background plus one opaque patch at
       // a fixed device-pixel origin. Outside pixels cannot depend on the paints.
       const screen = new OffscreenCanvas(72, 48).getContext("2d", {willReadFrequently: true});
