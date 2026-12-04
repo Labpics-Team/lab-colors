@@ -954,6 +954,8 @@ pub(crate) struct CompiledAppearanceGraph {
     execution_order: AppearanceExecutionOrderV1,
 }
 
+pub(crate) mod raster_paints;
+
 /// Borrowed runtime-представление уже проверенного compiled IR. Оно отделяет
 /// исполнение от compiler-а, а статическим внутренним adapter-ам — исполнять
 /// заранее доказанную топологию без повторной компиляции.

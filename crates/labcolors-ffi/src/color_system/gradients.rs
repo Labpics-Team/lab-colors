@@ -3,7 +3,7 @@ use super::*;
 use crate::{ProgramDiagnostic, ProgramGradientStop, ProgramGradientWitness};
 
 /// Stop positions run from zero through one. Equal coordinate names share a spatial position.
-#[derive(uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct ColorGradient {
     pub stops: Vec<ProgramGradientStop>,
     #[uniffi(default = None)]

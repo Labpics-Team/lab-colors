@@ -42,6 +42,7 @@ pub(super) struct CompiledApplications {
     pub(super) identity: Arc<()>,
     pub(super) anchor_targets: HashMap<String, Vec<u32>>,
     pub(super) slots: HashMap<usize, u32>,
+    pub(super) opacity_ports: HashMap<usize, u32>,
     occurrences: HashMap<usize, u32>,
     origins: HashMap<u32, Origin>,
     descriptions: HashMap<usize, Description>,
@@ -95,6 +96,15 @@ impl CompiledApplications {
         }
         Ok(Self {
             inputs,
+            opacity_ports: if material_coordinate.is_some() {
+                graph_encoding
+                    .opacity_ports
+                    .into_iter()
+                    .chain(graph_encoding.selected_opacity_ports)
+                    .collect()
+            } else {
+                HashMap::new()
+            },
             material_coordinate,
             identity,
             anchor_targets,

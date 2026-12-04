@@ -1,0 +1,126 @@
+//! Derive additional conditions from the admitted graph and its two ready reports.
+use super::*;
+use crate::program_wire::{
+    ProgramReferenceSelectionV1, ProgramRuntimeErrorV1 as Error, raster_paint_proposal,
+};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+pub(crate) struct RasterPaintConditions {
+    pub(crate) inverse: Vec<(u32, Srgb8)>,
+    pub(crate) visible: Vec<(u32, Srgb8)>,
+    pub(crate) first_constraint: Option<u32>,
+    pub(crate) capacity: usize,
+}
+
+impl CoreProgramDraftV1 {
+    pub(crate) fn raster_conditions(
+        &self,
+        reference: &[ProgramReferenceSelectionV1],
+        ordinary: &[ProgramReferenceSelectionV1],
+        observed: &[(u32, f64)],
+    ) -> Result<RasterPaintConditions, Error> {
+        let program = &self.program;
+        let expected: HashMap<_, _> = reference
+            .iter()
+            .filter_map(|s| Some((s.target_id(), s.cases().first()?.actual_visible())))
+            .collect();
+        let occurrences: HashMap<_, _> = program
+            .occurrences
+            .iter()
+            .map(|o| (o.id.value(), o))
+            .collect();
+        let nested: HashSet<_> = program
+            .surfaces
+            .iter()
+            .filter_map(|s| match s {
+                Surface::FromOccurrence { id, .. } => Some(id.value()),
+                Surface::Input { .. } => None,
+            })
+            .collect();
+        let inputs: HashMap<_, _> = program
+            .opacities
+            .iter()
+            .map(|p| (p.id.value(), p))
+            .collect();
+        let paints: HashMap<_, _> = program
+            .paints
+            .iter()
+            .map(|&p| match p {
+                Paint::Solid { id, .. } | Paint::Opacity { id, .. } => (id.value(), p),
+            })
+            .collect();
+        let mut constraints = RasterPaintConditions::default();
+        for selection in ordinary {
+            let Some(&desired) = expected.get(&selection.target_id()) else {
+                continue;
+            };
+            let occurrence = occurrences
+                .get(&selection.occurrence_id())
+                .ok_or(Error::InternalInvariant)?;
+            let mut paint = occurrence.subject;
+            let mut alpha = Some(1.0);
+            while let Paint::Opacity {
+                source, opacity, ..
+            } = paints.get(&paint.value()).ok_or(Error::InternalInvariant)?
+            {
+                let port = inputs
+                    .get(&opacity.value())
+                    .ok_or(Error::InternalInvariant)?;
+                let scalar = match port.source {
+                    OpacitySourceV1::Fixed => Some(port.value),
+                    OpacitySourceV1::Selected(_) => None,
+                    OpacitySourceV1::Observed => observed
+                        .iter()
+                        .find(|(id, _)| *id == opacity.value())
+                        .map(|&(_, value)| value),
+                };
+                alpha = alpha.zip(scalar).map(|(a, b)| a * b);
+                paint = *source;
+            }
+            let cases = selection.cases();
+            let inverse = |case: &crate::program_wire::ProgramReferenceCaseV1| {
+                raster_paint_proposal(desired.bytes(), case.actual_backdrop().bytes(), alpha?)
+            };
+            if let Some(source) = cases.first().and_then(inverse) {
+                constraints
+                    .inverse
+                    .push((selection.target_id(), Srgb8::new(source)));
+            }
+            if alpha.is_none()
+                || nested.contains(&occurrence.against.value())
+                || (!cases.is_empty() && cases.iter().all(|case| inverse(case).is_some()))
+            {
+                constraints
+                    .visible
+                    .push((selection.occurrence_id(), desired));
+            }
+        }
+        (constraints.first_constraint, constraints.capacity) = self.raster_constraint_space();
+        Ok(constraints)
+    }
+
+    pub(crate) fn observe_selected_opacities(&mut self) {
+        for input in &mut self.program.opacities {
+            if matches!(input.source, OpacitySourceV1::Selected(_)) {
+                input.source = OpacitySourceV1::Observed;
+            }
+        }
+    }
+
+    fn raster_constraint_space(&self) -> (Option<u32>, usize) {
+        let constraints = &self.program.constraints;
+        let start = constraints
+            .hard
+            .iter()
+            .map(|c| c.id.value())
+            .chain(constraints.report_only.iter().map(|c| c.id.value()))
+            .max()
+            .unwrap_or(0)
+            .checked_add(1);
+        (
+            start,
+            crate::program::wire::MAX_SECTION_ENTRIES_V1 as usize - constraints.hard.len(),
+        )
+    }
+}

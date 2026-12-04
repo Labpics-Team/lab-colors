@@ -34,6 +34,103 @@ export async function verifyRasterRestoration(api) {
     } finally {updated?.dispose(); original?.dispose(); program.dispose();}
   }
   await verifyCapturedMaterial();
+  async function verifyHiddenMaterialPaints() {
+    const paper = {paper: "#ffffff"};
+    const c = api.colors({reference: paper}), base = c.surface("paper");
+    const coat = c.fixed("coat", "#404040").on(base, {opacity: c.opacity("fade", 0)});
+    const repeat = c.reapply(coat, base);
+    const stain = c.fixed("stain", "#000000").on(repeat, {opacity: c.opacity({preferred: 0.5, alternatives: [1]})});
+    const label = c.fixed("label", "#090909").on(stain);
+    const materialField = {kind: "unorm8", coordinate: "phase", opacities: {fade: "direct"}};
+    const p = await c.compile({label}, {materialField});
+    const ctx = new OffscreenCanvas(2, 1).getContext("2d", {willReadFrequently: true});
+    function paintField(frame, phase, coverage) {
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = `rgb(${frame.context.paper.join(" ")})`;
+      ctx.fillRect(0, 0, 2, 1);
+      for (const [x, use] of [coat, repeat].entries()) {
+        const paint = phase.paint(use);
+        if (paint.rgb.join() !== "32,32,32" || paint.opacity !== phase.byte / 255 || phase.opacities.fade !== paint.opacity) {
+          throw Error("hidden pigment, reapplication or registered opacity differs from the accepted declaration");
+        }
+        ctx.fillStyle = paint.css;
+        ctx.fillRect(x, 0, 1, 1);
+      }
+      const layer = phase.paint(stain);
+      ctx.globalAlpha = coverage * layer.opacity;
+      ctx.fillStyle = `rgb(${layer.rgb.join(" ")})`;
+      ctx.fillRect(0, 0, 2, 1);
+      return ctx.getImageData(0, 0, 2, 1);
+    }
+    const expected = [], seen = new Set();
+    let selected;
+    try {
+      p.resolve(paper, {anchors: {coat: "#202020"}});
+      selected = p.compareMaterialRaster(paper, {sameViewingContext: true,
+        reference(frame, phase) {
+          const image = paintField(frame, phase, 1);
+          expected[phase.byte] = image.data;
+          return image;
+        },
+        draw(frame, phase) {
+          if (frame.values.label.rgb.join() !== "9,9,9") throw Error("scalar export changed");
+          seen.add(phase.paint(stain).opacity);
+          return paintField(frame, phase, 0.5);
+        }});
+      if (selected.relation !== "restored" || selected.fieldRelation !== "not-dirtier" ||
+          !seen.has(0.5) || !seen.has(1)) throw Error("identical scalar exports concealed different hidden paints");
+      p.resolve(paper, {anchors: {coat: "#bb7755"}});
+    } finally { p.dispose(); }
+    for (let byte = 0; byte < 256; byte++) {
+      const phase = selected.rendering.sample(byte);
+      if (phase.paint(stain).opacity !== 1 || paintField(selected.rendering, phase, 0.5).data.some((v, i) => v !== expected[byte][i])) {
+        throw Error("replaying the selected field changed its pixels after disposal");
+      }
+    }
+  }
+  await verifyHiddenMaterialPaints();
+
+  async function verifyUnavailableMaterialReference() {
+    const reference = {paper: "#e6e6e6"}, current = {paper: "#000000"};
+    const c = api.colors({reference});
+    const coat = c.fixed("coat", "#000000").on(c.surface("paper"), {opacity: c.opacity("fade", 0)});
+    const ink = c.fixed("ink", "#ffffff").on(coat, {contrast: "wcag22-text"});
+    const materialField = {kind: "unorm8", coordinate: "phase", opacities: {fade: "direct"}};
+    const p = await c.compile({ink}, {materialField});
+    const ctx = new OffscreenCanvas(2, 1).getContext("2d", {willReadFrequently: true});
+    try {
+      const authored = p.resolve(reference);
+      const result = p.compareMaterialRaster(current, {draw() { throw Error("the missing reference reached draw"); }});
+      if (result.reason !== "reference-unavailable" || result.referenceFrame.state !== authored.state ||
+          result.referenceFrame.reason !== authored.reason || result.frame.state !== "ready" ||
+          result.fieldRelation !== "unavailable") throw Error("a missing reference lost the usable ordinary frame");
+      const phase = result.rendering.sample(37);
+      if (phase.paint(coat).opacity !== 37 / 255 || phase.opacities.fade !== 37 / 255) throw Error("compact paint phase was lost");
+      ctx.fillStyle = `rgb(${result.rendering.context.paper.join(" ")})`;
+      ctx.fillRect(0, 0, 2, 1);
+      ctx.fillStyle = phase.paint(coat).css; ctx.fillRect(0, 0, 2, 1);
+      ctx.fillStyle = phase.paint(ink).css; ctx.fillRect(1, 0, 1, 1);
+      if (ctx.getImageData(0, 0, 2, 1).data.join() !== "0,0,0,255,255,255,255,255") throw Error("ordinary replay changed");
+      const unavailable = p.compareMaterialRaster({paper: null}, {draw() { throw Error("unknown input reached draw"); }});
+      if (unavailable.state !== "unavailable" || unavailable.rendering !== undefined) throw Error("unknown input exposed paints");
+      for (const byte of [-1, 0.5, 256]) {
+        try { result.rendering.sample(byte); throw Error("invalid material byte reached replay"); }
+        catch (error) { if (error.code !== "color_invalid_context") throw error; }
+      }
+      try { phase.paint(c.fixed("unused", "#0099cc").on(c.surface("detached"))); throw Error("unregistered paint"); }
+      catch (error) { if (error.code !== "color_foreign_reference") throw error; }
+    } finally { p.dispose(); }
+    const missing = api.colors(), backing = missing.surface("paper");
+    const hidden = missing.fixed("hidden", "#333333").on(backing, {opacity: missing.opacity("fade", 0.5)});
+    const malformed = await missing.compile({ink: missing.fixed("ink", "#dddddd").on(hidden)}, {materialField});
+    try {
+      try { malformed.compareMaterialRaster(current, {draw() { throw Error("missing declaration reached draw"); }}); }
+      catch (error) { if (error.code === "color_invalid_definition") return; throw error; }
+      throw Error("a missing authored declaration must report a definition error");
+    } finally { malformed.dispose(); }
+  }
+  await verifyUnavailableMaterialReference();
+
   async function verifyMaterialCoordinate() {
     const initial = [158, 172, 196], update = {base: [70, 66, 91]};
     const c = api.colors({reference: {base: initial}}), base = c.surface("base");
