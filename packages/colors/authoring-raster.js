@@ -1,4 +1,5 @@
-import { rasterPaintProposal, registerRasterPaintRows } from "./pkg/labcolors.js";
+import { rasterPaintProposal } from "./pkg/labcolors.js";
+import { acceptWithRasterRows } from "./program-transaction.js";
 import { ProgramWireError, PROGRAM_WIRE_TOO_MANY_ENTRIES } from "./program-wire/encoding.js";
 import { authoringError } from "./authoring.js";
 import { copyColorFrame, cssColor, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
@@ -190,26 +191,33 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
   });
 }
 
-// A compact declaration uses one occurrence at every phase. Expanded V3 can give the
-// same authored use a separate occurrence at each byte. Both register in authored order.
-function registerRasterPaints(graph, runtime) {
+// Each authored use has one physical pigment and at most one local opacity on
+// that pigment. All uses of a phase port share its 256 values. An expanded V3
+// document supplies separate occurrence ids for those same values.
+function rasterLayout(graph) {
   const phaseNames = new Map();
   for (const node of graph.materialPhaseUses.keys()) phaseNames.set(node.handle, node.policy.opacity.id);
   const uses = new Map(), phases = new Map(), rows = [];
   for (const [id, node] of graph.occurrences) {
     let use = uses.get(node.handle);
     if (!use) {
-      const phased = node.materialByte !== undefined || phaseNames.has(node.handle);
-      use = {offset: rows.length, phased};
-      uses.set(node.handle, use);
       const name = phaseNames.get(node.handle);
-      if (name !== undefined) phases.set(name, use.offset);
-      for (let byte = 0; byte < (phased ? 256 : 1); byte++) rows.push(id, byte);
+      const offset = rows.length;
+      rows.push(id, 0);
+      let phase = phases.get(name);
+      if (name !== undefined && phase === undefined) {
+        phase = {handle: node.handle, offset};
+        phases.set(name, phase);
+        for (let byte = 1; byte < 256; byte++) rows.push(id, byte);
+      }
+      use = {offset, phase};
+      uses.set(node.handle, use);
     }
-    if (node.materialByte !== undefined) rows[use.offset + 2 * node.materialByte] = id;
+    if (node.materialByte !== undefined && use.phase?.handle === node.handle) {
+      rows[use.phase.offset + 2 * node.materialByte] = id;
+    }
   }
-  registerRasterPaintRows(runtime, new Uint32Array(rows));
-  return {uses, phases};
+  return {uses, phases, rows: new Uint32Array(rows)};
 }
 
 function rasterRendering({uses, phases}, rows, values, {context, opacities}) {
@@ -218,12 +226,12 @@ function rasterRendering({uses, phases}, rows, values, {context, opacities}) {
       if (!Number.isInteger(byte) || byte < 0 || byte > 255) {
         authoringError("raster.sample", "expected a material byte from 0 through 255", "color_invalid_context");
       }
-      const opacities = Object.fromEntries([...phases].map(([name, offset]) => [name, rows[offset + 2 * byte + 1]]));
+      const opacities = Object.fromEntries([...phases].map(([name, phase]) => [name, rows[phase.offset + 2 * byte + 1]]));
       return Object.freeze({byte, opacities: Object.freeze(opacities), paint(handle) {
         const use = uses.get(handle);
         if (!use) authoringError("raster.paint", "expected a reachable use of this program", "color_foreign_reference");
-        const offset = use.offset + (use.phased ? 2 * byte : 0);
-        const packed = rows[offset], opacity = rows[offset + 1];
+        const packed = rows[use.offset];
+        const opacity = rows[(use.phase ? use.phase.offset + 2 * byte : use.offset) + 1];
         const rgb = Object.freeze([packed >>> 16, (packed >>> 8) & 255, packed & 255]);
         return Object.freeze({rgb, opacity, css: cssColor(rgb, opacity)});
       }});
@@ -234,12 +242,13 @@ function rasterRendering({uses, phases}, rows, values, {context, opacities}) {
 function rasterFrame(runtime, graph, registration, context, revision, commit, environment) {
   let snapshot, frame, rows;
   try {
-    const returned = updateColorSnapshot(runtime, graph, context, revision, (proposal, physical) => {
+    const accept = acceptWithRasterRows(registration.rows, (proposal, physical) => {
       snapshot = proposal;
       frame = copyColorFrame(proposal, graph, context);
       rows = physical;
       return commit;
     });
+    const returned = updateColorSnapshot(runtime, graph, context, revision, accept);
     // Unknown observations return a snapshot directly without host acceptance.
     if (!snapshot) {
       snapshot = returned;
@@ -257,7 +266,7 @@ export function compareMaterialRaster(values, renderers, authoredReference, grap
   if (typeof draw !== "function" || typeof reference !== "function" || typeof sameViewingContext !== "boolean") {
     authoringError("raster.material", "expected bitmap renderers and a boolean viewing context", "color_invalid_context");
   }
-  const registration = registerRasterPaints(graph, runtime);
+  const registration = rasterLayout(graph);
   const original = rasterFrame(runtime, graph, registration, authoredContext(authoredReference, graph), 1n, true);
   const current = parseColorContext(graph, values);
   const ordinary = rasterFrame(runtime, graph, registration, current, 2n, true);
@@ -285,7 +294,7 @@ export function compareMaterialRaster(values, renderers, authoredReference, grap
           throw error;
         }
         sessions.set(kind, session);
-        session.registration = registerRasterPaints(session.graph, session.runtime);
+        session.registration = rasterLayout(session.graph);
       }
       const placed = physical ? {...current, opacities: ports} : rebindColorContext(session.graph, current);
       const trial = rasterFrame(session.runtime, session.graph, session.registration, placed, 2n, false, ordinary.rendering);

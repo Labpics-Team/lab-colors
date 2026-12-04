@@ -311,7 +311,6 @@ impl RegisteredPixelInputs {
                 self.prepare(&mut runtime.inner, revision, op, opacities)?,
                 &accept,
                 op,
-                runtime.raster_rows.as_deref(),
             )
         } else {
             let prepared = self.prepare(
@@ -381,7 +380,7 @@ impl ProgramRuntime {
             opacities,
             op,
         )?;
-        accept_program_update(proposal, accept, op, self.raster_rows.as_deref())
+        accept_program_update(proposal, accept, op)
     }
 }
 
