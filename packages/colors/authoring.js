@@ -68,6 +68,8 @@ export function resolutionPriority(options, operation, allowAnchors = false) {
 }
 
 const roleTargetIndex = new WeakMap();
+const runtimeAnchors = new WeakMap();
+export function acceptedAnchors(runtime) { return runtimeAnchors.get(runtime); }
 
 export function prepareAnchorRuntime(runtime, graph, options, operation) {
   if (options === undefined) return undefined;
@@ -84,17 +86,20 @@ export function prepareAnchorRuntime(runtime, graph, options, operation) {
     }
     roleTargetIndex.set(graph, byRole);
   }
-  const targets = [], colors = [];
+  const targets = [], colors = [], edits = [];
   for (const name of keys(changes, path)) {
     const slots = byRole.get(name), at = path + "." + name;
     if (slots === undefined) authoringError(at, "unknown or unreachable role", "color_invalid_context");
     const rgb = authoredRgb(read(changes, name, at), at);
+    edits.push([name, rgb]);
     for (const target of slots) {
       targets.push(target);
       colors.push(...rgb);
     }
   }
-  return targets.length ? runtime.withAnchors(Uint32Array.from(targets), Uint8Array.from(colors)) : undefined;
+  const changed = targets.length ? runtime.withAnchors(Uint32Array.from(targets), Uint8Array.from(colors)) : undefined;
+  if (changed) runtimeAnchors.set(changed, new Map([...(acceptedAnchors(runtime) ?? []), ...edits]));
+  return changed;
 }
 
 function name(value, path) {

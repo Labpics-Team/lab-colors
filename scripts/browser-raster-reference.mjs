@@ -1,5 +1,164 @@
 /** Exercises the consumer's actual Canvas 2D compositor and the published authoring API. */
 export async function verifyRasterRestoration(api) {
+  async function verifyCapturedMaterial() {
+    const base = [132, 132, 132], surfaces = {base};
+    const c = api.colors({reference: surfaces});
+    const coat = c.fixed("coat", base).on(c.surface("base"), {opacity: c.opacity({preferred: 0.5, alternatives: [1]})});
+    const program = await c.compile({coat});
+    const ctx = new OffscreenCanvas(3, 1).getContext("2d", {willReadFrequently: true});
+    const draw = frame => {
+      ctx.fillStyle = `rgb(${frame.context.base.join(" ")})`;
+      ctx.fillRect(0, 0, 3, 1);
+      if (frame.context.base[0] !== base[0]) ctx.clearRect(1, 0, 1, 1);
+      ctx.fillStyle = frame.values.coat.css;
+      ctx.fillRect(0, 0, 3, 1);
+      return ctx.getImageData(0, 0, 3, 1);
+    };
+    let original, updated;
+    try {
+      original = program.captureRaster(draw);
+      const restored = original.resolve({base: [22, 52, 40]}, {sameViewingContext: true});
+      if (restored.fieldRelation !== "not-dirtier" || restored.relation !== "restored" ||
+          restored.frame.values.coat.opacity !== 1 ||
+          !restored.image.data.every((value, i) => value === (i % 4 === 3 ? 255 : 132))) {
+        throw Error("an allowed opaque coat must recover the whole captured backing");
+      }
+      program.resolve(surfaces, {anchors: {coat: "#ff0000"}});
+      updated = program.captureRaster(draw);
+      for (const [reference, expected] of [[original, "132,132,132"], [updated, "255,0,0"]]) {
+        const result = reference.resolve(surfaces, {sameViewingContext: true});
+        if (result.relation !== "preserved" || result.frame.values.coat.rgb.join() !== expected) {
+          throw Error("a captured raster must keep the accepted paints from its own capture");
+        }
+      }
+    } finally {updated?.dispose(); original?.dispose(); program.dispose();}
+  }
+  await verifyCapturedMaterial();
+  async function verifyMaterialCoordinate() {
+    const initial = [158, 172, 196], update = {base: [70, 66, 91]};
+    const c = api.colors({reference: {base: initial}}), base = c.surface("base");
+    const coat = c.fixed("undercoat", initial).on(base, {opacity: c.opacity({preferred: 0.5, alternatives: [1]})});
+    const repeat = c.reapply(coat, base);
+    const marker = c.role("marker", "#383838", {domain: "neutral"}).on(coat, {contrast: "wcag22-text"});
+    const outgoing = c.fixed("placeholder", "#f1f5f9").on(coat, {opacity: c.opacity("out", 1)});
+    const incoming = c.fixed("photo", "#aaa2eb").on(outgoing, {opacity: c.opacity("in", 0)});
+    const mark = c.reapply(marker, incoming);
+    c.orderByLightness([mark, incoming]);
+    c.separate(mark, incoming, [0.12, 2]);
+    const materialField = {kind: "unorm8", coordinate: "load", opacities: {out: "complement", in: "direct"}};
+    const p = await c.compile({coat, repeat, mark}, {materialField});
+    const canvas = new OffscreenCanvas(8, 4);
+    const ctx = canvas.getContext("2d", {colorSpace: "srgb", willReadFrequently: true});
+    const draw = (frame, {byte, opacities}) => {
+      ctx.globalAlpha = 1;
+      const ground = frame.context.base;
+      if (Array.isArray(ground)) ctx.fillStyle = `rgb(${ground.join(" ")})`;
+      else {
+        const gradient = ctx.createLinearGradient(0.5, 0, 7.5, 0);
+        gradient.addColorStop(0, `rgb(${ground.from.join(" ")})`);
+        gradient.addColorStop(1, `rgb(${ground.to.join(" ")})`);
+        ctx.fillStyle = gradient;
+      }
+      ctx.fillRect(0, 0, 8, 4);
+      ctx.fillStyle = (frame.values.coat ?? frame.values.repeat).css; ctx.fillRect(0, 0, 6, 4);
+      ctx.fillStyle = frame.values.repeat.css; ctx.fillRect(6, 0, 2, 4);
+      ctx.globalAlpha = opacities.out; ctx.fillStyle = "#f1f5f9"; ctx.fillRect(0, 0, 8, 4);
+      ctx.globalAlpha = opacities.in; ctx.fillStyle = "#aaa2eb"; ctx.fillRect(0, 0, 8, 4);
+      ctx.globalAlpha = 1;
+      if (byte > 0 && byte < 255) { ctx.fillStyle = frame.values.mark.css; ctx.fillRect(2, 1, 1, 2); }
+      return ctx.getImageData(0, 0, 8, 4);
+    };
+    try {
+      const normal = p.resolve(update), authored = p.resolve({base: initial});
+      const at = byte => ({byte, opacities: {in: byte / 255, out: (255 - byte) / 255}});
+      const differs = byte => {
+        const expected = draw(authored, at(byte)).data;
+        return draw(normal, at(byte)).data.some((v,i) => v !== expected[i]);
+      };
+      if (normal.values.coat.opacity !== 0.5 || normal.values.mark.rgb[0] !== 0 ||
+          differs(0) || differs(255) || !differs(37)) throw Error("material control must differ only inside its endpoints");
+      const referenceBytes = [];
+      const reference = (frame, phase) => {
+        referenceBytes.push(phase.byte);
+        return draw(frame, phase);
+      };
+      const good = p.compareMaterialRaster(update, {reference, draw, sameViewingContext: true});
+      if (good.relation !== "restored" || good.fieldRelation !== "not-dirtier" ||
+          referenceBytes.length < 256 || referenceBytes.slice(-256).some((byte,index) => byte !== index) ||
+          good.frame.values.coat.opacity !== 1 || good.frame.values.repeat.opacity !== 1 ||
+          good.frame.values.mark.rgb.join() !== "56,56,56") throw Error("shared material and upper pigment did not restore the field together");
+      const hidden = await c.compile({repeat, mark}, {materialField});
+      try {
+        const spatial = {base: {kind: "affine-srgb8", coordinate: "x", from: update.base, to: [71, 67, 91]}};
+        const reduced = hidden.compareMaterialRaster(spatial, {draw, sameViewingContext: true});
+        if (reduced.relation !== "restored" || reduced.fieldRelation !== "not-dirtier" ||
+            reduced.frame.state !== "modeled" || reduced.frame.values.repeat.opacity !== 1 ||
+            reduced.frame.values.mark.rgb.join() !== "56,56,56" || reduced.frame.opacities !== undefined) {
+          throw Error("the exported reapplication must draw the same physical material as its hidden origin over the gradient");
+        }
+      } finally { hidden.dispose(); }
+      const partial = p.compareMaterialRaster(update, {reference: draw, sameViewingContext: true, draw: (frame, phase) => {
+        const image = draw(frame, phase);
+        if (frame.values.coat.opacity === 0.5 && phase.byte === 255) image.data[3] = 0;
+        return image;
+      }});
+      if (partial.relation !== "restored" || partial.frame.values.coat.opacity !== 1) throw Error("partial ordinary concealed an exact alternative");
+      // The actual display is this immutable background plus one opaque patch at
+      // a fixed device-pixel origin. Outside pixels cannot depend on the paints.
+      const screen = new OffscreenCanvas(72, 48).getContext("2d", {willReadFrequently: true});
+      screen.fillStyle = "#20486a"; screen.fillRect(0, 0, 72, 48);
+      screen.fillStyle = "#996622"; screen.fillRect(5, 3, 13, 31);
+      const shell = await createImageBitmap(screen.canvas);
+      const present = (frame, phase, x = 40) => {
+        screen.drawImage(shell, 0, 0);
+        screen.putImageData(draw(frame, at(phase)), x, 13);
+        return screen.getImageData(0, 0, 72, 48).data;
+      };
+      try {
+        for (const byte of [0, 37, 119, 255]) {
+          const expected = present(authored, byte), actual = present(good.frame, byte);
+          if (actual.some((v, i) => v !== expected[i])) throw Error("displayed backing and patch differ");
+        }
+        const expected = present(authored, 37);
+        if (!present(good.frame, 37, 41).some((v,i) => v !== expected[i])) throw Error("registration control did not move");
+      } finally { shell.close(); }
+      for (const change of ["pixel", "clock", "coverage"]) {
+        const changed = (frame, phase) => {
+          const shifted = change === "clock" && phase.byte === 37;
+          const image = draw(frame, shifted ? at(119) : phase);
+          if (change === "pixel" && phase.byte === 37) image.data[4 * (8 + 4)] ^= 1;
+          if (change === "coverage" && phase.byte === 255) image.data[3] = 0;
+          return image;
+        };
+        const result = p.compareMaterialRaster(update, {draw: changed, reference: draw, sameViewingContext: true});
+        if (result.relation !== "unavailable" || result.fieldRelation !== (change === "coverage" ? "unavailable" : "incomparable") ||
+            result.frame.values.coat.opacity !== 0.5) throw Error("invalid material restoration with " + change);
+      }
+      if (p.compareMaterialRaster(update, {draw}).fieldRelation !== "unavailable") throw Error("missing common viewing context");
+      const fail = () => { throw Error("renderer stopped"); };
+      try { p.compareMaterialRaster(update, {draw: fail}); throw Error("renderer exception was lost"); }
+      catch (error) { if (error.message !== "renderer stopped") throw error; }
+      if (p.compareMaterialRaster({base: initial}, {draw, sameViewingContext: true}).relation !== "preserved") {
+        throw Error("a failed comparison changed the next transaction");
+      }
+      p.resolve({base: initial}, {anchors: {undercoat: "#a9b0c4"}});
+      p.resolve({base: initial}, {anchors: {marker: "#222222"}});
+      const rejected = p.resolve({base: null}, {anchors: {undercoat: "#ff0000"}});
+      if (rejected.state === "ready" || rejected.state === "modeled") throw Error("rejected anchor update required");
+      const accepted=p.resolve({base: initial});
+      let draws=0;
+      const anchored=p.compareMaterialRaster({base: initial}, {draw: (frame,phase) => {
+        draws++;
+        if (frame.values.coat.rgb.join() !== accepted.values.coat.rgb.join() ||
+            frame.values.mark.rgb.join() !== accepted.values.mark.rgb.join()) throw Error("lost an accepted anchor");
+        return draw(frame,phase);
+      }, sameViewingContext:true});
+      if (anchored.relation !== "preserved" || draws !== 512 || anchored.frame.values.coat.rgb.join() !== "169,176,196") {
+        throw Error("ordinary comparison did not use the accepted authored revision");
+      }
+    } finally { p.dispose(); }
+  }
+  await verifyMaterialCoordinate();
   async function verifyPhysicalOpacity(api) {
     const canvas = document.createElement("canvas");
     canvas.width = 3;
