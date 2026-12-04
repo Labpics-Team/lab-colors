@@ -3,8 +3,7 @@ import { ProgramWireError, PROGRAM_WIRE_TOO_MANY_ENTRIES } from "./program-wire/
 import { authoringError } from "./authoring.js";
 import { copyColorFrame, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
 
-function readBitmap(draw, frame) {
-  const image = draw(frame);
+function readBitmap(image) {
   const prototype = globalThis.ImageData?.prototype;
   const read = (key) => Object.getOwnPropertyDescriptor(prototype, key).get.call(image);
   let width, height, data, colorSpace;
@@ -65,26 +64,35 @@ function samePaints(left, right) {
   return true;
 }
 
-export function captureRasterReference(draw, authoredReference, graph, runtime, constrained) {
-  if (typeof draw !== "function") authoringError("raster.draw", "expected a renderer");
+function authoredFrame(authoredReference, graph, runtime) {
   if (authoredReference === undefined) {
     authoringError("raster.reference", "the program requires an authored reference", "color_invalid_definition");
   }
-  let revision = 1n;
   const inputs = Object.fromEntries([
     ...graph.inputs.map(({ name }) => [name, authoredReference.get(name)]),
     ...graph.materials.map(({ name, reference }) => [name, reference]),
   ]);
-  const original = resolveColorContext(runtime, graph, parseColorContext(graph, inputs), revision);
+  const original = resolveColorContext(runtime, graph, parseColorContext(graph, inputs), 1n);
   if (original.state !== "ready") {
     authoringError("raster.reference", "the authored reference has no ready composition", "color_invalid_context");
   }
+  return original;
+}
+
+function paintExpectations(graph, original) {
   const declarations = new Map([...graph.targets.values()].map((node) => [node.handle, node]));
-  const expectations = new Map(original.reference.map(({ use, cases }) => {
+  return new Map(original.reference.map(({ use, cases }) => {
     const node = declarations.get(use);
     return [use, { rgb: cases[0].actualVisible, material: node.policy.opacity, variableBackdrop: node.against.kind === "use" }];
   }));
-  const reference = readBitmap(draw, original);
+}
+
+export function captureRasterReference(draw, authoredReference, graph, runtime, constrained) {
+  if (typeof draw !== "function") authoringError("raster.draw", "expected a renderer");
+  let revision = 1n;
+  const original = authoredFrame(authoredReference, graph, runtime);
+  const expectations = paintExpectations(graph, original);
+  const reference = readBitmap(draw(original));
   const field = runtime.captureRasterReference(reference.width, reference.height, reference.data);
   if (field === undefined) {
     authoringError("raster.reference", "the reference requires its full opaque backdrop", "color_unsupported_context");
@@ -124,7 +132,7 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
         if (ordinary.state !== "ready" && ordinary.state !== "modeled") {
           return Object.freeze({ state: "unavailable", proposed: ordinary, fieldRelation: "unavailable" });
         }
-        const normal = readBitmap(draw, ordinary);
+        const normal = readBitmap(draw(ordinary));
         choice = field.start(normal.width, normal.height, normal.data, expectations.size !== 0);
         let plans, retainedNormal, candidate, image;
         for (let action = choice.action(); ; action = choice.action()) {
@@ -159,7 +167,7 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
               } else {
                 candidate = copyColorFrame(proposal, session.graph, placed);
                 retainedNormal ??= retain(normal);
-                image = readBitmap(draw, candidate);
+                image = readBitmap(draw(candidate));
                 choice.inspect(image.width, image.height, image.data);
               }
               return false;
@@ -181,4 +189,80 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
       }
     },
   });
+}
+
+/** Compare the two renderer inputs now, at each common physical material byte. */
+export function compareMaterialRaster(values, renderers, authoredReference, graph, runtime, constrained) {
+  const { draw, reference = draw, sameViewingContext = false } = renderers ?? {};
+  if (typeof draw !== "function" || typeof reference !== "function" || typeof sameViewingContext !== "boolean") {
+    authoringError("raster.material", "expected bitmap renderers and a boolean viewing context", "color_invalid_context");
+  }
+  const original = authoredFrame(authoredReference, graph, runtime);
+  const current = parseColorContext(graph, values);
+  const ordinary = resolveColorContext(runtime, graph, current, 2n);
+  if (ordinary.state !== "ready" && ordinary.state !== "modeled") {
+    return Object.freeze({state: "unavailable", proposed: ordinary, fieldRelation: "unavailable"});
+  }
+  const expectations = paintExpectations(graph, original);
+  const frames = [ordinary], sessions = new Map();
+  // A renderer sees the actual surface context and paints. Proposal diagnostics
+  // stay in the selected result and cannot distinguish equal renderer inputs.
+  const renderInput = frame => Object.freeze({context: frame.context, values: frame.values,
+    ...(frame.opacities === undefined ? {} : {opacities: frame.opacities})});
+  const paintKey = frame => JSON.stringify(Object.values(frame.values).map(({rgb, opacity}) => [rgb, opacity]));
+  const keys = new Map([[paintKey(ordinary), 0]]);
+  const inputs = [renderInput(ordinary)], originalInput = renderInput(original);
+  let plans, phase;
+  try {
+    const prepare = (kind, ports, slot) => {
+      const physical = kind === "try-opacity";
+      const paints = physical ? new Map() : (plans ??= paintProposals(expectations, ordinary))[kind];
+      if (!physical && !paints.size) return "not-ready";
+      let session = sessions.get(kind);
+      if (!session) {
+        try { session = constrained({kind, paints}); }
+        catch (error) {
+          if (error instanceof ProgramWireError && error.code === PROGRAM_WIRE_TOO_MANY_ENTRIES) return "proposal-limit";
+          throw error;
+        }
+        sessions.set(kind, session);
+      }
+      const placed = physical ? {...current, opacities: ports} : rebindColorContext(session.graph, current);
+      let snapshot, status;
+      try {
+        updateColorSnapshot(session.runtime, session.graph, placed, 2n, proposal => {
+          snapshot = proposal;
+          if (proposal.state === "ready") {
+            frames[slot] = copyColorFrame(proposal, session.graph, placed);
+            const key = paintKey(frames[slot]);
+            status = keys.get(key);
+            if (status === undefined) {
+              status = slot;
+              keys.set(key, slot);
+              inputs[slot] = renderInput(frames[slot]);
+            }
+          } else status = proposal.reason === "limit" ? "search-limit" : "not-ready";
+          return false;
+        });
+        return status;
+      } finally { snapshot?.free(); }
+    };
+    const render = (slot, byte) => {
+      if (phase?.byte !== byte) {
+        const opacities = Object.fromEntries(Object.entries(graph.materialField.opacities).map(([name, direction]) =>
+          [name, (direction === "direct" ? byte : 255 - byte) / 255]));
+        phase = Object.freeze({byte, opacities: Object.freeze(opacities)});
+      }
+      const {width, height, data} = readBitmap(slot < 0 ? reference(originalInput, phase) : draw(inputs[slot], phase));
+      return [width, height, data];
+    };
+    const [action, fieldRelation, slot] = runtime.compareMaterialRasters(expectations.size !== 0,
+      sameViewingContext, current.opacities, prepare, render);
+    const result = {state: "ready", scope: "renderer-material-coordinate", fieldRelation, frame: frames[slot]};
+    return Object.freeze(action === "preserved" || action === "restored"
+      ? {...result, relation: action, basis: "exact-bitmap-identity"}
+      : {...result, relation: "unavailable", reason: action});
+  } finally {
+    for (const session of sessions.values()) session.runtime.free();
+  }
 }

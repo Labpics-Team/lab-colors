@@ -596,7 +596,8 @@ mod observed_pixels;
 mod scene_session;
 pub use crate::cleanliness::raster_reference::{
     OpaqueRasterReference, RasterAction, RasterFieldRelation, RasterOpacityDomains,
-    RasterReferenceError, RasterSelection, RasterTrial, raster_paint_proposal,
+    RasterPreparation, RasterReferenceError, RasterSelection, RasterTrial, raster_paint_proposal,
+    select_material_rasters,
 };
 
 pub use crate::field_context::{

@@ -348,6 +348,108 @@ impl RasterTrial {
     }
 }
 
+/// Result of preparing a proposal under the original graph's hard conditions.
+pub enum RasterPreparation {
+    /// Key for the ready renderer input. Equal keys denote one immutable set of inputs.
+    Ready(usize),
+    /// The constrained program did not produce a ready assignment.
+    NotReady,
+    /// The program search stopped at its budget.
+    SearchLimit,
+    /// The additional conditions exceeded the program's structural bounds.
+    ProposalLimit,
+}
+
+/// Compare complete opaque renderer readbacks at every registered UNORM8 byte.
+/// Reference pixels are acquired once per byte and shared by every ready trial.
+/// The ordinary field is checked to completion even after its first difference:
+/// missing coverage at a later byte makes that field unavailable.
+/// `draw` writes registered RGBA8/sRGB pixels and returns their extent.
+/// Its key is `None` for the author's field and `Some(0)` for the ordinary field.
+/// The selected index refers to the order of proposals supplied to `prepare`.
+pub fn select_material_rasters<E>(
+    opacities: RasterOpacityDomains,
+    has_paints: bool,
+    mut prepare: impl FnMut(&RasterSelection, usize) -> Result<RasterPreparation, E>,
+    mut draw: impl FnMut(Option<usize>, u8, &mut Vec<u8>) -> Result<Option<(u32, u32)>, E>,
+) -> Result<(RasterSelection, usize), E> {
+    let mut plan = RasterSelection::with_opacities(Some(false), has_paints, opacities.clone());
+    // Render key zero is the ordinary frame. Proposals may refer to the same
+    // immutable renderer input, so a single readback serves them all.
+    let mut renders = vec![(0, RasterTrial::SameField)];
+    let mut proposals = Vec::new();
+    while matches!(
+        plan.action(),
+        RasterAction::TryInverse | RasterAction::TryVisible | RasterAction::TryOpacity
+    ) {
+        let prepared = match prepare(&plan, proposals.len() + 1)? {
+            RasterPreparation::Ready(key) => Ok(key),
+            RasterPreparation::NotReady => Err(RasterTrial::NotReady),
+            RasterPreparation::SearchLimit => Err(RasterTrial::SearchLimit),
+            RasterPreparation::ProposalLimit => Err(RasterTrial::ProposalLimit),
+        };
+        let measured = prepared.map(|key| {
+            if let Some(index) = renders.iter().position(|&(k, _)| k == key) {
+                return index;
+            }
+            renders.push((key, RasterTrial::SameField));
+            renders.len() - 1
+        });
+        proposals.push(measured);
+        // Request every remaining alternative that can still win. The ordered
+        // decision below uses only the observations from this comparison.
+        plan.observe(prepared.err().unwrap_or(RasterTrial::NotReady));
+    }
+    let mut reference_storage = Vec::new();
+    let mut scratch = Vec::new();
+    for byte in u8::MIN..=u8::MAX {
+        let extent = draw(None, byte, &mut reference_storage)?;
+        let Some(original) =
+            extent.and_then(|(w, h)| OpaqueRasterReference::capture(w, h, reference_storage).ok())
+        else {
+            renders[0].1 = RasterTrial::Incomparable;
+            break;
+        };
+        for (slot, report) in &mut renders {
+            if *report != RasterTrial::SameField && *slot != 0 {
+                continue;
+            }
+            let extent = draw(Some(*slot), byte, &mut scratch)?;
+            match extent.and_then(|(w, h)| original.same_field(w, h, &scratch)) {
+                None => *report = RasterTrial::Incomparable,
+                Some(false) if *report == RasterTrial::SameField => {
+                    *report = RasterTrial::DifferentField
+                }
+                _ => {}
+            }
+        }
+        if renders[0].1 == RasterTrial::Incomparable {
+            break;
+        }
+        reference_storage = original.rgba;
+    }
+    let ordinary = match renders[0].1 {
+        RasterTrial::SameField => Some(true),
+        RasterTrial::DifferentField => Some(false),
+        _ => None,
+    };
+    let mut selection = RasterSelection::with_opacities(ordinary, has_paints, opacities);
+    let mut selected = 0;
+    if ordinary == Some(false) {
+        for (i, prepared) in proposals.into_iter().enumerate() {
+            let report = prepared
+                .map(|index| renders[index].1)
+                .unwrap_or_else(|failure| failure);
+            selection.observe(report);
+            if selection.action() == RasterAction::Restored {
+                selected = i + 1;
+                break;
+            }
+        }
+    }
+    Ok((selection, selected))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4,7 +4,7 @@ import { authoringError, prepareAnchorRuntime, resolutionPriority } from "./auth
 import { lowerColorSystem } from "./authoring-graph.js";
 import { parseColorContext, resolveColorContext } from "./authoring-frame.js";
 import { attachColorView } from "./authoring-view.js";
-import { captureRasterReference } from "./authoring-raster.js";
+import { captureRasterReference, compareMaterialRaster } from "./authoring-raster.js";
 
 const programs = new WeakMap();
 
@@ -20,13 +20,15 @@ export async function compileColorSystem(entries, options) {
   await init();
   // Compilation validates Core once. The first independent owner consumes this session.
   let open = compileColorProgram;
+  let lowering = options;
   const instantiate = () => open(graph.wire, 1);
   let reserved, headless;
   try {
     reserved = instantiate();
   } catch (error) {
     if (!graph.materialField || error?.code !== "program_unsupported_material_field") throw error;
-    graph = lowerColorSystem(entries, { ...options, portableMaterialField: true });
+    lowering = { ...options, portableMaterialField: true };
+    graph = lowerColorSystem(entries, lowering);
     open = compileExpandedMaterialProgram;
     reserved = instantiate();
   }
@@ -44,6 +46,10 @@ export async function compileColorSystem(entries, options) {
       }
       return instantiate();
     } });
+  function constrained(proposal) {
+    const graph = lowerColorSystem(entries, lowering, proposal);
+    return {graph, runtime: open(graph.wire, 1)};
+  }
   const program = Object.freeze({
     inputs: graph.inputNames,
     ...(graph.materialField ? {materialField: graph.materialField} : {}),
@@ -75,14 +81,20 @@ export async function compileColorSystem(entries, options) {
       if (graph.materialField) authoringError("raster.reference", "one bitmap cannot represent a material coordinate", "color_unsupported_context");
       const ordinary = source.createRuntime();
       try {
-        return captureRasterReference(draw, options.reference, graph, ordinary, (proposal) => {
-          const constrained = lowerColorSystem(entries, options, proposal);
-          return { graph: constrained, runtime: compileColorProgram(constrained.wire, 1) };
-        });
+        return captureRasterReference(draw, options.reference, graph, ordinary, constrained);
       } catch (error) {
         ordinary.free();
         throw error;
       }
+    },
+    compareMaterialRaster(values, renderers) {
+      ensureLive();
+      if (!graph.materialField) authoringError("raster.material", "expected a material coordinate", "color_unsupported_context");
+      if (busy) authoringError("raster.material", "program is already updating", "color_busy");
+      const runtime = source.createRuntime();
+      busy = true;
+      try { return compareMaterialRaster(values, renderers, options.reference, graph, runtime, constrained); }
+      finally { runtime.free(); busy = false; }
     },
     attach(element, values, options) {
       ensureLive();
