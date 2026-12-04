@@ -389,6 +389,31 @@ impl ProgramRuntime {
         ))
     }
 
+    /// Compare the registered UNORM8 states through the platform's own renderer.
+    /// The runtime lock is released before foreign code prepares or draws a frame.
+    pub fn compare_material_rasters(
+        &self,
+        has_paints: bool,
+        same_view: bool,
+        observed: HashMap<u32, f64>,
+        prepare: Box<dyn crate::MaterialRasterProposals>,
+        draw: Box<dyn crate::MaterialRasterRenderer>,
+    ) -> Result<crate::MaterialRasterResult, LabColorsError> {
+        let op = "compareMaterialRasters";
+        let domains = enter(&self.inner, op, "program_busy")?.raster_opacities();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::raster_reference::compare_material(
+                domains,
+                has_paints,
+                same_view,
+                observed,
+                prepare.as_ref(),
+                draw.as_ref(),
+            )
+        }))
+        .map_err(|_| LabColorsError::new("program_host_protocol", op))?
+    }
+
     /// Prepare a model result using the same atomic acceptance protocol as points.
     pub fn update_declared_field_with(
         &self,
