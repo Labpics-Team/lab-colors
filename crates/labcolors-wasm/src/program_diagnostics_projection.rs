@@ -39,8 +39,11 @@ pub(super) fn project(value: Option<&ProgramDiagnosticsV1>) -> Result<JsValue, J
             report_array_push(&targets, &diagnostic_target(target.target_id(), r, g, b)?)?;
         }
         let violations = report_array()?;
-        for violation in witness.violations() {
-            report_array_push(&violations, &project_violation(*violation, witness)?)?;
+        for (index, violation) in witness.violations().iter().enumerate() {
+            report_array_push(
+                &violations,
+                &project_violation(*violation, witness, witness.material_phase(index))?,
+            )?;
         }
         diagnostic_witness(&cases, &targets, &violations)?
     } else {
@@ -57,6 +60,7 @@ pub(super) fn project(value: Option<&ProgramDiagnosticsV1>) -> Result<JsValue, J
 fn project_violation(
     value: ProgramDiagnosticV1,
     witness: &ProgramAttemptWitnessV1,
+    phase: Option<u8>,
 ) -> Result<JsValue, JsValue> {
     match value {
         ProgramDiagnosticV1::HardConstraint {
@@ -90,6 +94,7 @@ fn project_violation(
                 constraint_id,
                 case_index,
                 &project_field_case(field_case)?,
+                phase,
                 &diagnostic_subject(kind, a, b, c)?,
                 range.map(|bounds| bounds[0]),
                 range.map(|bounds| bounds[1]),
@@ -112,6 +117,7 @@ fn project_violation(
                 target_id,
                 case_index,
                 &project_field_case(field_case)?,
+                phase,
                 occurrence_id,
                 r,
                 g,
@@ -135,6 +141,7 @@ fn project_violation(
                 target_id,
                 case_index,
                 &project_field_case(field_case)?,
+                phase,
                 occurrence_id,
                 r,
                 g,
@@ -159,6 +166,7 @@ fn project_violation(
             constraint_id,
             case_index,
             &project_field_case(field_case)?,
+            phase,
             stronger_occurrence_id,
             weaker_occurrence_id,
             required_ratio,

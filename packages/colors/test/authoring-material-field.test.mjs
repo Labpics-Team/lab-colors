@@ -492,3 +492,77 @@ test("17 unrelated checks admit a whole gradient and all material levels using t
     } finally { snap.free(); }
   } finally { runtime.free(); program.dispose(); }
 });
+
+test("stationary visible cleanliness gets one phase-free witness in compact and portable authoring", async () => {
+  for (const fallback of [false, true]) {
+    const c = colors({cleanliness:"nominal-srgb8-v2"}), matte = c.surface("matte");
+    const scrim = c.fixed("scrim", "#ffffff").on(matte, {opacity:c.opacity("fade", 0)});
+    const mark = c.fixed("mark", [0,199,64]).on(scrim, {separation:[0,2]});
+    const outputs = {mark};
+    if (fallback) outputs.extra = c.fixed("extra", "#000000").on(c.surface("base"),
+      {opacity:c.opacity({preferred:1, alternatives:[0.5]})});
+    const options = {materialField:{kind:"unorm8",coordinate:"k",opacities:{fade:"direct"}}};
+    const program = await c.compile(outputs,options), encoded = c.encode(outputs, options);
+    const unfolded = compileProgramWire(encoded.bytes, 1);
+    try {
+      for (const bg of ["#ffffff",{kind:"affine-srgb8",coordinate:"x",from:"#ffffff",to:"#fefefe"}]) {
+        const frame = program.resolve(fallback ? {matte:bg,base:"#ffffff"} : {matte:bg});
+        const rows = frame.diagnostics.filter(d => d.use === mark && d.requirement === "cleanliness");
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].materialWitness, undefined);
+        assert.equal(rows[0].fieldWitness, undefined);
+      }
+      const snapshot = unfolded.updateObserved(1n,Uint32Array.of(1),new Uint8Array(encoded.inputs.length*3).fill(255),encoded.inputs.length);
+      try {
+        const failures = snapshot.diagnostics().witness.violations;
+        assert.equal(failures.length,1);
+        assert.ok(!new Map(encoded.materialConstraintBytes).has(failures[0].constraintId));
+      } finally {snapshot.free();}
+    } finally {unfolded.free();program.dispose();}
+  }
+});
+
+test("a joint factor does not duplicate unrelated spatial, material or fixed failures", async () => {
+  const c = colors(), matte = c.surface("matte"), base = c.surface("base"), fade = c.opacity("fade",0);
+  const pigment = c.fixed("pigment","#ffffff");
+  const both = pigment.on(pigment.on(matte,{opacity:fade}), {separation:[0,2]});
+  const space = pigment.on(matte,{opacity:0,separation:[0.1,2]});
+  const time = pigment.on(pigment.on(base,{opacity:fade}),{separation:[0.1,2]});
+  const fixed = pigment.on(base,{opacity:0,separation:[0.1,2]});
+  const p = await c.compile({both,space,time,fixed},{materialField:{kind:"unorm8",coordinate:"k",opacities:{fade:"direct"}}});
+  try {
+    const f = p.resolve({base:"#ffffff",matte:{kind:"affine-srgb8",from:"#ffffff",to:"#fefefe"}});
+    const rows = use => f.diagnostics.filter(d=>d.use===use);
+    assert.equal(rows(fixed).length,1);
+    assert.equal(rows(fixed)[0].fieldWitness,undefined);
+    assert.equal(rows(fixed)[0].materialWitness,undefined);
+    assert.deepEqual(rows(space).map(d=>d.fieldWitness.nominal[0]).sort(),[254,255]);
+    assert.ok(rows(space).every(d=>d.materialWitness===undefined));
+    assert.deepEqual(rows(time).map(d=>d.materialWitness.byte),Array.from({length:256},(_,i)=>i));
+    assert.ok(rows(time).every(d=>d.fieldWitness===undefined));
+  } finally {p.dispose();}
+});
+
+test("a spatial component retains its observed scalar independently of another byte material", async () => {
+  const c = colors(), matte = c.surface("matte"), base = c.surface("base");
+  const shade = c.fixed("shade","#000000").on(matte,{opacity:c.opacity("shadeAlpha",0)});
+  const label = c.role("label","#333333",{domain:"neutral"}).on(shade,{contrast:"wcag22-text"});
+  const progress = c.fixed("progress","#efefef").on(base,{opacity:c.opacity("fade",0)});
+  const end = c.fixed("end","#000000").on(progress,{contrast:"wcag22-text"});
+  const graph = {label,end};
+  const p = await c.compile(graph,{materialField:{kind:"unorm8",coordinate:"k",opacities:{fade:"direct"}}});
+  const scalar = await c.compile(graph);
+  const matteField = {kind:"affine-srgb8",coordinate:"x",from:"#fefefe",to:"#ffffff"};
+  try {
+    const choose = (shadeAlpha) => {
+      const context = {matte:matteField,base:"#ffffff",shadeAlpha};
+      const frame = p.resolve(context);
+      assert.equal(frame.state,"modeled");
+      assert.deepEqual(frame.values.label,scalar.resolve({...context,fade:0}).values.label);
+      return frame.values.label.rgb;
+    };
+    const dark = choose(0), bright = choose(1);
+    assert.notDeepEqual(dark,bright);
+    assert.deepEqual(choose(0),dark);
+  } finally {p.dispose();scalar.dispose();}
+});

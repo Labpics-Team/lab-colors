@@ -154,11 +154,14 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
     pub(super) fn prepare<E: ProgramConstraintEvaluatorSetV1>(
         component: &'a ComputedComponentV1,
         scenarios: NonEmptyScenarioSetV1<'s>,
+        material_ports: &[OpacityInputId],
     ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         Self::prepare_for_materials::<E>(
             component,
             scenarios,
-            !component.material_inputs.is_empty(),
+            scenarios
+                .observation()
+                .reads_byte(&component.material_inputs, material_ports),
         )
     }
 
@@ -478,11 +481,12 @@ impl<'a> ContextV1<'a> {
         selection: &'a ComputedSelectionV1,
         component: Option<&'a ComputedComponentV1>,
         scenarios: NonEmptyScenarioSetV1<'_>,
+        material_ports: &[OpacityInputId],
     ) -> Result<Self, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         if let Some(component) = component {
             Self::for_observation::<E>(
                 selection,
-                LocalObservationV1::prepare::<E>(component, scenarios)?,
+                LocalObservationV1::prepare::<E>(component, scenarios, material_ports)?,
                 None,
             )
         } else {
@@ -1225,7 +1229,7 @@ pub(super) fn recheck_intents<E: ProgramConstraintEvaluatorSetV1>(
     scenarios: NonEmptyScenarioSetV1<'_>,
     values: &[Srgb8],
 ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-    let context = ContextV1::new::<E>(selection, None, scenarios)?;
+    let context = ContextV1::new::<E>(selection, None, scenarios, &epoch.material_ports)?;
     let mut scores =
         buffer(values.len(), 0.0).map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
     if context

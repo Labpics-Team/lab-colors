@@ -461,6 +461,7 @@ struct CompiledComputedTargetV1 {
     shared_paint: SharedPaintExposureV1,
     appearance: Option<CompiledOccurrenceSlotV1>,
     appearance_inputs: Box<[usize]>,
+    appearance_materials: Box<[usize]>,
     tone_input: Option<ToneSourceV1<usize>>,
     opaque: bool,
 }
@@ -754,20 +755,6 @@ impl ComputedSelectionV1 {
                 .all(|f| separate(&f.inputs, &f.material_inputs))
     }
 
-    pub(super) fn visit_material_constraints(
-        &self,
-        varies: impl Fn(usize) -> bool,
-        mut visit: impl FnMut(usize),
-    ) {
-        for factor in self.factors.iter().chain(&*self.report_only_factors) {
-            if let Some(index) = factor.constraint() {
-                if factor.material_inputs.iter().copied().any(&varies) {
-                    visit(index);
-                }
-            }
-        }
-    }
-
     pub(super) fn largest_component(&self) -> usize {
         self.components
             .iter()
@@ -791,13 +778,13 @@ impl ComputedSelectionV1 {
     }
     /// Constraint factors retain compiled constraint order in both phases.
     /// Objectives occupy the tail of the hard-factor array.
-    pub(super) fn constraint_inputs(&self, constraint: usize) -> Option<&[usize]> {
+    pub(super) fn constraint_inputs(&self, constraint: usize) -> Option<(&[usize], &[usize])> {
         let count = self.factors.len().checked_sub(self.targets.len())?;
         for factors in [&self.factors[..count], self.report_only_factors.as_ref()] {
             if let Ok(index) =
                 factors.binary_search_by_key(&Some(constraint), |factor| factor.constraint())
             {
-                return Some(&factors[index].inputs);
+                return Some((&factors[index].inputs, &factors[index].material_inputs));
             }
         }
         None
@@ -1348,6 +1335,7 @@ pub(super) fn compile_selection(
             independent_backdrop: false,
             shared_paint: SharedPaintExposureV1::Observed(Vec::new()),
             appearance_inputs: Box::new([]),
+            appearance_materials: Box::new([]),
             source_anchor_lab,
             character,
             anchor_lab: source_anchor_lab,

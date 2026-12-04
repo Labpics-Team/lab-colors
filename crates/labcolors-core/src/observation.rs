@@ -626,20 +626,43 @@ impl RevisionBoundObservationV1 {
         })
     }
 
-    pub(crate) fn field_origin(
+    pub(crate) fn reads_byte(
         &self,
-        field: DeclaredFieldViewV1<'_>,
+        slots: &[usize],
+        schema: &[crate::appearance::OpacityInputId],
+    ) -> bool {
+        self.materials()
+            .and_then(ObservedOpacitiesV1::byte_ports)
+            .is_some_and(|ports| {
+                slots
+                    .iter()
+                    .any(|&slot| ports.binary_search_by_key(&schema[slot], |p| p.0).is_ok())
+            })
+    }
+
+    /// One witness per physical position of this factor, including fields
+    /// whose global report had to enumerate both axes for another constraint.
+    pub(crate) fn case_origin(
+        &self,
         inputs: &[usize],
+        reads_byte: bool,
         row: usize,
     ) -> Result<crate::program_diagnostics::ProgramCaseOriginV1, ()> {
         use crate::program_diagnostics::ProgramCaseOriginV1 as Origin;
+        let field = self.declared_field();
         let Some(layout) = self.material_cases() else {
-            return field.case_origin(inputs, row);
+            return field.map_or(Ok(Origin::Observed), |f| f.case_origin(inputs, row));
         };
-        let (x, k) = layout.coordinates(row).ok_or(())?;
-        let origin = field.case_origin(inputs, x)?;
-        if layout.separate && k != 0 && matches!(origin, Origin::Field(_)) {
+        let (x, phase) = layout.coordinates(row).ok_or(())?;
+        if !reads_byte && phase != 0 {
             return Ok(Origin::OtherMarginal);
+        }
+        let origin = field.map_or(Ok(Origin::Fixed), |f| f.case_origin(inputs, x))?;
+        if reads_byte && origin != Origin::OtherMarginal {
+            return Ok(Origin::Byte {
+                phase,
+                field: origin.field_case(),
+            });
         }
         Ok(origin)
     }

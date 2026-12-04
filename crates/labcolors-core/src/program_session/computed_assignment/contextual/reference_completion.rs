@@ -1541,7 +1541,7 @@ impl<'program, E: ProgramConstraintEvaluatorSetV1> PreparedReferenceCompletionV1
         // The admission proof above makes this universal check equivalent to
         // checking their Cartesian product. It makes no rasterizer claim and
         // does not extend the point metric to unquantized field interpolation.
-        let context = ContextV1::new::<E>(selection, None, scenarios)?;
+        let context = ContextV1::new::<E>(selection, None, scenarios, &epoch.material_ports)?;
         let mut scores = buffer(values.len(), 0.0).map_err(|_| Error::<E>::ResourceExhausted)?;
         if assess(
             &context,
@@ -1597,7 +1597,8 @@ fn realize_component<E: ProgramConstraintEvaluatorSetV1>(
     arena: &mut ProgramEvaluationArenaV1<E>,
     request: FrozenRealizationRequestV1<'_>,
 ) -> Result<RealizationV1, Error<E>> {
-    let context = ContextV1::new::<E>(selection, Some(component), scenarios)?;
+    let context =
+        ContextV1::new::<E>(selection, Some(component), scenarios, &epoch.material_ports)?;
     let budget = request.budget.min(selection.budget);
     let mut search = empty_search(CompletionV1::BudgetExhausted);
     let mut local_ideal = reserve::<_, E>(component.targets.len())?;

@@ -481,7 +481,7 @@ impl ColorSystem {
         if !directions.is_empty() {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
-        let mut applications = CompiledApplications::new(
+        let applications = CompiledApplications::new(
             self.identity.clone(),
             &draft.graph,
             encoded,
@@ -495,9 +495,6 @@ impl ColorSystem {
             core::compile_color_program_with_byte_material(&bytes, &bindings)
         }
         .map_err(|e| runtime_error(e, op))?;
-        owner.visit_byte_material_constraints(|id| {
-            applications.material_constraints.insert(id);
-        });
         let session = owner.instantiate(1).map_err(|e| runtime_error(e, op))?;
         Ok(Arc::new(ColorProgram {
             session: Mutex::new((session, 0)),

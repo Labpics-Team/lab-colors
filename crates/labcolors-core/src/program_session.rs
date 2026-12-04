@@ -2619,20 +2619,6 @@ where
                 .all(|output| !epoch.graph.paint_reads_opacity(output.paint, &varies))
     }
 
-    pub(crate) fn visit_material_constraints(
-        &self,
-        varies: impl Fn(OpacityInputId) -> bool,
-        mut visit: impl FnMut(u32),
-    ) {
-        let epoch = &self.owner_generation;
-        if let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection {
-            selection.visit_material_constraints(
-                |slot| varies(epoch.material_ports[slot]),
-                |index| visit(epoch.constraints[index].id.value()),
-            );
-        }
-    }
-
     pub(crate) fn independent_material_surfaces(
         &self,
         spatial: impl Fn(usize) -> bool,
@@ -4710,7 +4696,8 @@ where
             (
                 rows,
                 size_of::<Vec<u32>>()
-                    + size_of::<crate::program_wire::ProgramScenarioProvenanceV1>(),
+                    + size_of::<crate::program_wire::ProgramScenarioProvenanceV1>()
+                    + 2 * size_of::<usize>(),
             ),
             (
                 rows.saturating_mul(targets_per_component),
@@ -5540,6 +5527,7 @@ where
                 .constraint_phases
                 .contains(ProgramEvaluationPhaseV1::ReportOnly)
             && observation.shares_schema_backing_with(schema)
+            && observation.materials() == scenario_set.observation().materials()
             && (observation.physical_case_count() == case_count
                 || scenario_set
                     .observation()
@@ -6199,16 +6187,22 @@ where
             }
             if let ProgramConstraintEvidenceCaptureV1::Report { cells, .. } = &mut evidence {
                 let result = result.ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-                let case_origin = if let Some(field) = observation.declared_field() {
+                let case_origin = if observation.declared_field().is_some()
+                    || observation.material_cases().is_some()
+                {
                     let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection
                     else {
                         return Err(ProgramSessionEvaluationError::InternalInvariant);
                     };
-                    let inputs = selection
+                    let (inputs, materials) = selection
                         .constraint_inputs(index)
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
                     observation
-                        .field_origin(field, inputs, case_index)
+                        .case_origin(
+                            inputs,
+                            observation.reads_byte(materials, &epoch.material_ports),
+                            case_index,
+                        )
                         .map_err(|()| ProgramSessionEvaluationError::InternalInvariant)?
                 } else {
                     crate::program_diagnostics::ProgramCaseOriginV1::Observed

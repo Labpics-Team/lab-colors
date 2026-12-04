@@ -109,34 +109,16 @@ impl ColorFrame {
         &self,
         application: Option<Arc<ColorUse>>,
     ) -> Result<Vec<ColorFieldViolation>> {
-        self.applications.violations(
-            self.snapshot.inner.diagnostics(),
-            application.as_deref(),
-            |_, violation| {
-                let (material_row, spatial) = match &violation.detail {
-                    ProgramDiagnostic::HardConstraint {
-                        constraint_id,
-                        case_index,
-                        field_case,
-                        ..
-                    }
-                    | ProgramDiagnostic::TonalHierarchy {
-                        case_index,
-                        field_case,
-                        constraint_id,
-                        ..
-                    } => (
-                        self.applications
-                            .material_constraints
-                            .contains(constraint_id)
-                            .then_some(*case_index),
-                        field_case.as_ref(),
-                    ),
-                    ProgramDiagnostic::ColorIdentity { field_case, .. }
-                    | ProgramDiagnostic::MaxChange { field_case, .. } => {
-                        (None, field_case.as_ref())
-                    }
-                    ProgramDiagnostic::TargetDomain { .. } => (None, None),
+        let report = self.snapshot.inner.diagnostics();
+        let witness = report.and_then(|report| report.witness());
+        self.applications
+            .violations(report, application.as_deref(), |index, violation| {
+                let spatial = match &violation.detail {
+                    ProgramDiagnostic::HardConstraint { field_case, .. }
+                    | ProgramDiagnostic::TonalHierarchy { field_case, .. }
+                    | ProgramDiagnostic::ColorIdentity { field_case, .. }
+                    | ProgramDiagnostic::MaxChange { field_case, .. } => field_case.as_ref(),
+                    ProgramDiagnostic::TargetDomain { .. } => None,
                 };
                 let mut gradients = HashMap::new();
                 let mut shared_region = None;
@@ -176,13 +158,11 @@ impl ColorFrame {
                     }
                 }
                 Ok(ColorFieldViolation {
-                    material_byte: material_row
-                        .and_then(|i| self.snapshot.inner.material_byte_at(i as usize)),
+                    material_byte: witness.and_then(|w| w.material_phase(index)),
                     gradients,
                     shared_region,
                     violation,
                 })
-            },
-        )
+            })
     }
 }

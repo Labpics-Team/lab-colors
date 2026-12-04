@@ -2,7 +2,7 @@
 use super::{ColorUse, Result};
 use crate::{LabColorsError, ProgramDiagnostic};
 use labcolors_core::program_wire::{self as core, AuthoredColorOrigin as Origin};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -37,7 +37,6 @@ struct Description {
 }
 
 pub(super) struct CompiledApplications {
-    pub(super) material_constraints: HashSet<u32>,
     pub(super) inputs: Vec<String>,
     pub(super) material_coordinate: Option<String>,
     pub(super) identity: Arc<()>,
@@ -95,7 +94,6 @@ impl CompiledApplications {
                 .push(target);
         }
         Ok(Self {
-            material_constraints: HashSet::new(),
             inputs,
             material_coordinate,
             identity,

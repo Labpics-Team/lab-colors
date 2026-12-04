@@ -437,7 +437,7 @@ export function colors(options = {}) {
         ...(options.materialField ? {materialField: options.materialField} : {}),
         ...(options.materialField && !compact ? {materialConstraintBytes:
           Object.freeze([...graph.constraints].flatMap(([id, constraint]) => {
-            const byte = constraint.materialByte ?? constraint.node?.materialByte;
+            const byte = constraint.materialByte;
             return byte === undefined ? [] : [Object.freeze([id, byte])];
           }))} : {}),
         inputs: Object.freeze(graph.inputs.map(({ name, port }) => Object.freeze({ name, port }))),

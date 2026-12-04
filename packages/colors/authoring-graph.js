@@ -45,6 +45,11 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   const declaredOrder = (a, b) => a.ordinal - b.ordinal;
   let declaredNodes = [...reachable].sort(declaredOrder);
   let relations = [...reachableRelations].sort(declaredOrder);
+  if (options.materialField && options.portableMaterialField) {
+    // Each neighbouring pair is a distinct V3 condition. Keep its own phase support.
+    relations = relations.flatMap(r => r.requirement === "visible-lightness-order" && r.nodes.length > 2
+      ? r.nodes.slice(1).map((node, i) => ({...r, nodes: [r.nodes[i], node]})) : [r]);
+  }
   const field = options.materialField && analyzeMaterialField(declaredNodes, relations, entries, options.materialField, options);
   const compact = field && !options.portableMaterialField;
   if (field && !compact) {
@@ -137,20 +142,20 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     if (policy.contrast !== undefined) {
       const constraint = id();
       builder.wcag22VisibleUnary(true, constraint, occurrence, criteria[policy.contrast]);
-      constraints.set(constraint, { node, requirement: "contrast" });
+      constraints.set(constraint, { node, requirement: "contrast", materialByte: node.materialByte });
     }
     if (policy.separation !== undefined) {
       const constraint = id();
       builder.visibleSeparationHard(constraint, occurrence, ...policy.separation);
-      constraints.set(constraint, { node, requirement: "separation" });
+      constraints.set(constraint, { node, requirement: "separation", materialByte: node.materialByte });
     }
-    if (options.cleanliness !== undefined) {
+    if (options.cleanliness !== undefined && (node.materialByte === undefined || node.materialByte === 0 || node.visibleMaterialByte !== undefined)) {
       // Each declared use is an observable point on its actual backdrop. The
       // appearance may equal its backdrop; conformance does not require a
       // causal change to that pixel or terminal materialization authority.
       const constraint = id();
       builder.nominalSrgb8Visible(true, constraint, occurrence);
-      constraints.set(constraint, { node, requirement: "cleanliness" });
+      constraints.set(constraint, { node, requirement: "cleanliness", materialByte: node.visibleMaterialByte });
     }
   }
   for (const relation of relations) {
@@ -217,8 +222,6 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   const wire = builder.finish();
   return {
     wire: compact ? encodeMaterialField(wire, observed, field.directions) : wire, materialField: options.materialField,
-    varyingUses: compact ? field.varying : undefined,
-    varyingVisibleUses: compact ? field.visible : undefined,
     inputs: Object.freeze(inputs.map(Object.freeze)),
     materials: materialInputs,
     inputNames: Object.freeze([...inputs, ...materialInputs].map(input => input.name)),

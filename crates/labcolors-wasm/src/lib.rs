@@ -52,17 +52,17 @@ export type ProgramDiagnosticSubjectV1 =
 export type ProgramFieldCaseV1 = Readonly<{inputIndex: number; caseIndex: number}>;
 export type ProgramDiagnosticV1 =
   | Readonly<{kind: "tonal-hierarchy"; constraintId: number; caseIndex: number;
-      fieldCase: ProgramFieldCaseV1 | null;
+      fieldCase: ProgramFieldCaseV1 | null; materialByte?: number;
       strongerOccurrenceId: number; weakerOccurrenceId: number; requiredRatio: number; actualRatio: number;
       requiredGap: number; actualGap: number;
       strongerPolarity: "darker" | "equal" | "lighter"; weakerPolarity: "darker" | "equal" | "lighter"}>
-  | Readonly<{kind: "hard-constraint"; constraintId: number; caseIndex: number; fieldCase: ProgramFieldCaseV1 | null; subject: ProgramDiagnosticSubjectV1; separationRange?: readonly [number, number]}>
+  | Readonly<{kind: "hard-constraint"; constraintId: number; caseIndex: number; fieldCase: ProgramFieldCaseV1 | null; materialByte?: number; subject: ProgramDiagnosticSubjectV1; separationRange?: readonly [number, number]}>
   | Readonly<{kind: "target-domain"; targetId: number; source: readonly [number, number, number]}>
   | Readonly<{kind: "color-identity"; targetId: number; caseIndex: number; occurrenceId: number | null;
-      fieldCase: ProgramFieldCaseV1 | null;
+      fieldCase: ProgramFieldCaseV1 | null; materialByte?: number;
       actual: readonly [number, number, number]}>
   | Readonly<{kind: "max-change"; targetId: number; caseIndex: number; occurrenceId: number | null;
-      fieldCase: ProgramFieldCaseV1 | null;
+      fieldCase: ProgramFieldCaseV1 | null; materialByte?: number;
       actual: readonly [number, number, number]; distanceSquared: number; maximumDistance: number}>;
 export interface ProgramAttemptWitnessV1 {
   readonly kind: "authored-tuple";
@@ -402,26 +402,30 @@ export function diagnosticSubject(kind, first, second, third) {
   if (kind === "computed-visible-relation") return reportFreeze({kind});
   return reportFreeze({kind, rootId: first, occurrenceId: second, terminalId: third});
 }
+function freezeDiagnostic(value, materialByte) {
+  if (materialByte !== undefined) value.materialByte = materialByte;
+  return reportFreeze(value);
+}
 export function diagnosticFieldCase(inputIndex, caseIndex) {
   return reportFreeze({inputIndex, caseIndex});
 }
-export function diagnosticConstraint(constraintId, caseIndex, fieldCase, subject, minimum, maximum) {
+export function diagnosticConstraint(constraintId, caseIndex, fieldCase, materialByte, subject, minimum, maximum) {
   const detail = {kind: "hard-constraint", constraintId, caseIndex, fieldCase, subject};
   if (minimum !== undefined) detail.separationRange = reportFreeze([minimum, maximum]);
-  return reportFreeze(detail);
+  return freezeDiagnostic(detail, materialByte);
 }
-export function diagnosticTonalHierarchy(constraintId, caseIndex, fieldCase, strongerOccurrenceId, weakerOccurrenceId,
+export function diagnosticTonalHierarchy(constraintId, caseIndex, fieldCase, materialByte, strongerOccurrenceId, weakerOccurrenceId,
     requiredRatio, actualRatio, requiredGap, actualGap, strongerPolarity, weakerPolarity) {
-  return reportFreeze({kind: "tonal-hierarchy", constraintId, caseIndex, fieldCase, strongerOccurrenceId, weakerOccurrenceId,
-    requiredRatio, actualRatio, requiredGap, actualGap, strongerPolarity, weakerPolarity});
+  return freezeDiagnostic({kind: "tonal-hierarchy", constraintId, caseIndex, fieldCase, strongerOccurrenceId, weakerOccurrenceId,
+    requiredRatio, actualRatio, requiredGap, actualGap, strongerPolarity, weakerPolarity}, materialByte);
 }
 export function diagnosticDomain(targetId, red, green, blue) {
   return reportFreeze({kind: "target-domain", targetId, source: reportFreeze([red, green, blue])});
 }
-export function diagnosticColor(kind, targetId, caseIndex, fieldCase, occurrenceId, red, green, blue, distanceSquared, maximumDistance) {
+export function diagnosticColor(kind, targetId, caseIndex, fieldCase, materialByte, occurrenceId, red, green, blue, distanceSquared, maximumDistance) {
   const base = {kind, targetId, caseIndex, fieldCase, occurrenceId: occurrenceId ?? null, actual: reportFreeze([red, green, blue])};
   if (kind === "max-change") { base.distanceSquared = distanceSquared; base.maximumDistance = maximumDistance; }
-  return reportFreeze(base);
+  return freezeDiagnostic(base, materialByte);
 }
 export function diagnosticTarget(targetId, red, green, blue) {
   return reportFreeze({targetId, source: reportFreeze([red, green, blue])});
@@ -641,6 +645,7 @@ extern "C" {
         constraint: u32,
         case: usize,
         field_case: &JsValue,
+        material_byte: Option<u8>,
         subject: &JsValue,
         minimum: Option<f64>,
         maximum: Option<f64>,
@@ -650,6 +655,7 @@ extern "C" {
         constraint: u32,
         case: usize,
         field_case: &JsValue,
+        material_byte: Option<u8>,
         stronger_occurrence: u32,
         weaker_occurrence: u32,
         required_ratio: f64,
@@ -667,6 +673,7 @@ extern "C" {
         target: u32,
         case: usize,
         field_case: &JsValue,
+        material_byte: Option<u8>,
         occurrence: Option<u32>,
         red: u8,
         green: u8,
