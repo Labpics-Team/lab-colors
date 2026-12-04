@@ -1,7 +1,7 @@
 use super::ProgramRuntime;
 use labcolors_core::program_wire::{
-    OpaqueRasterReference, RasterOpacityDomains, RasterSelection, RasterTrial,
-    raster_paint_proposal,
+    OpaqueRasterReference, RasterOpacityDomains, RasterPreparation, RasterSelection, RasterTrial,
+    raster_paint_proposal, select_material_rasters,
 };
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
@@ -42,6 +42,73 @@ impl ProgramRuntime {
         field.opacities = self.inner.raster_opacities();
         Some(field)
     }
+
+    /// Stream one author's readback and all still-possible frames at the same byte.
+    #[wasm_bindgen(js_name = compareMaterialRasters)]
+    pub fn compare_material_rasters(
+        &self,
+        has_paints: bool,
+        same_view: bool,
+        observed: Option<Vec<f64>>,
+        prepare: &js_sys::Function,
+        draw: &js_sys::Function,
+    ) -> Result<js_sys::Array, JsValue> {
+        let observed = super::material_inputs(observed, super::ProgramOperation::OpacityTrial)?;
+        let read = |slot: Option<&usize>, byte: u8, storage: &mut Vec<u8>| -> Result<_, JsValue> {
+            let key = slot.map_or(-1, |&key| key as i32);
+            let row = draw
+                .call2(&JsValue::UNDEFINED, &key.into(), &byte.into())?
+                .dyn_into::<js_sys::Array>()?;
+            let dimensions = extent(row.get(0), row.get(1));
+            let pixels = row.get(2).dyn_into::<js_sys::Uint8ClampedArray>()?;
+            let len = pixels.length() as usize;
+            storage
+                .try_reserve_exact(len.saturating_sub(storage.len()))
+                .map_err(|_| JsValue::from_str("raster readback exceeds available memory"))?;
+            storage.resize(len, 0);
+            pixels.copy_to(storage);
+            Ok(dimensions)
+        };
+        let (selection, index) = select_material_rasters(
+            self.inner.raster_opacities(),
+            has_paints,
+            0,
+            |plan, slot| {
+                let action = plan.action();
+                let ports = if action == labcolors_core::program_wire::RasterAction::TryOpacity {
+                    js_sys::Float64Array::from(opacity_values(plan, observed.clone())?.as_slice())
+                        .into()
+                } else {
+                    JsValue::UNDEFINED
+                };
+                let status = prepare.call3(
+                    &JsValue::UNDEFINED,
+                    &JsValue::from_str(action.as_str()),
+                    &ports,
+                    &JsValue::from(slot as u32),
+                )?;
+                if let Some(key) =
+                    super::checked_u32(status.clone()).filter(|&key| key as usize <= slot)
+                {
+                    return Ok(RasterPreparation::Ready(key as usize));
+                }
+                Ok(match status.as_string().as_deref() {
+                    Some("not-ready") => RasterPreparation::NotReady,
+                    Some("search-limit") => RasterPreparation::SearchLimit,
+                    Some("proposal-limit") => RasterPreparation::ProposalLimit,
+                    _ => return Err(JsValue::from_str("invalid raster proposal status")),
+                })
+            },
+            read,
+        )?;
+        let result = js_sys::Array::new();
+        result.push(&JsValue::from_str(selection.action().as_str()));
+        result.push(&JsValue::from_str(
+            selection.field_relation(same_view).as_str(),
+        ));
+        result.push(&JsValue::from(index as u32));
+        Ok(result)
+    }
 }
 
 #[wasm_bindgen]
@@ -53,10 +120,16 @@ impl RasterReference {
         rgba: &[u8],
         has_paints: bool,
     ) -> RasterChoice {
-        let same = extent(width, height).and_then(|(w, h)| self.bitmap.same_field(w, h, rgba));
+        let selection = match extent(width, height) {
+            Some((w, h)) => {
+                self.bitmap
+                    .start_selection(w, h, rgba, has_paints, self.opacities.clone())
+            }
+            None => RasterSelection::start(None, has_paints),
+        };
         RasterChoice {
             reference: Rc::clone(&self.bitmap),
-            selection: RasterSelection::with_opacities(same, has_paints, self.opacities.clone()),
+            selection,
         }
     }
 }
@@ -73,25 +146,10 @@ impl RasterChoice {
     /// Merge original external observations with one Core-selected tuple for the trial runtime.
     #[wasm_bindgen(js_name = opacityTrial)]
     pub fn opacity_trial(&self, observed: Option<Vec<f64>>) -> Result<Vec<f64>, JsValue> {
-        let op = super::ProgramOperation::OpacityTrial;
-        let observed = super::material_inputs(observed, op)?;
-        let ports = self
-            .selection
-            .bind_opacity_trial(observed)
-            .map_err(|error| super::to_program_js_error(error, op))?;
-        let mut values = Vec::new();
-        values.try_reserve_exact(ports.len()).map_err(|_| {
-            super::to_program_js_error(
-                labcolors_core::program_wire::ProgramRuntimeErrorV1::ResourceExhausted,
-                op,
-            )
-        })?;
-        values.extend(
-            ports
-                .into_iter()
-                .map(|(port, alpha)| [f64::from(port), alpha]),
-        );
-        Ok(values.into_flattened())
+        opacity_values(
+            &self.selection,
+            super::material_inputs(observed, super::ProgramOperation::OpacityTrial)?,
+        )
     }
 
     pub fn action(&self) -> String {
@@ -123,6 +181,29 @@ impl RasterChoice {
             RasterTrial::NotReady
         });
     }
+}
+
+fn opacity_values(
+    selection: &RasterSelection,
+    observed: Vec<(u32, f64)>,
+) -> Result<Vec<f64>, JsValue> {
+    let op = super::ProgramOperation::OpacityTrial;
+    let ports = selection
+        .bind_opacity_trial(observed)
+        .map_err(|error| super::to_program_js_error(error, op))?;
+    let mut values = Vec::new();
+    values.try_reserve_exact(ports.len()).map_err(|_| {
+        super::to_program_js_error(
+            labcolors_core::program_wire::ProgramRuntimeErrorV1::ResourceExhausted,
+            op,
+        )
+    })?;
+    values.extend(
+        ports
+            .into_iter()
+            .map(|(port, alpha)| [f64::from(port), alpha]),
+    );
+    Ok(values.into_flattened())
 }
 
 /// Wire projection of one opaque/alpha proposal, packed as RGB24. Absence is kept distinct from black.

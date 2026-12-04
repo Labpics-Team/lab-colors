@@ -527,3 +527,56 @@ test("a proposed anchor can invalidate strict order and can change the reference
     } finally { v.dispose(); initial.dispose(); next.dispose(); }
   }
 });
+
+test("a preview rechecks an accepted contour over both field axes before installing and refining it", async () => {
+  function program(anchor = "#8dbbce") {
+    const c = colors(), out = c.opacity("out",1), incoming = c.opacity("incoming",0);
+    const placeholder = c.fixed("placeholder","#f1f5f9").on(c.surface("matte"),{opacity:out});
+    const image = c.fixed("image","#fff7ed").on(placeholder,{opacity:incoming});
+    const stroke = c.role("stroke",anchor,{prefer:"hue-and-chroma",identity:{maxHueDeviation:6,chroma:[0.045,0.07]}}).on(image);
+    c.separate(stroke,image,[0.09,2]);
+    return c.compile({stroke},{materialField:{kind:"unorm8",coordinate:"load",opacities:{out:"complement",incoming:"direct"}}});
+  }
+  const shade = n => [n,n,n];
+  const context = lo => ({matte:{kind:"affine-srgb8",coordinate:"space",from:shade(lo),to:shade(lo+2)}});
+  const fast = {priority:"first-frame"}, c = await program(), reference = await program(), h = host();
+  const v = c.preview(h.root,context(18));
+  try {
+    const original = v.current;
+    assert.deepEqual(original.values.stroke.rgb,[121,166,185]);
+    const incoming = context(60);
+    const accepted = v.set(incoming,fast);
+    assert.equal(accepted.state,"committed");
+    assert.equal(accepted.frame.state,"modeled");
+    assert.equal(accepted.frame.optimality,"unfinished");
+    assert.deepEqual(accepted.frame.values.stroke,original.values.stroke);
+    assert.notDeepEqual(accepted.frame.field.witnesses,original.field.witnesses);
+    assert.deepEqual(accepted.frame.field.witnesses.map(w=>w.nominal[0]).sort(),[60,61,62]);
+    assert.equal(accepted.frame.materialField.stateCount,256);
+    assert.equal(accepted.frame.coverage.rendering,"unknown");
+    assert.ok(h.sheet.includes("--stroke:"+accepted.frame.values.stroke.css));
+    incoming.matte.from[0]=0;
+    const refined = v.refine();
+    assert.deepEqual(refined.frame.values,reference.resolve(context(60)).values);
+    assert.deepEqual(refined.frame.values.stroke.rgb,[131,177,196]);
+    assert.equal(v.refine(),null);
+
+    const reset = v.set(context(18)).frame, css = h.sheet;
+    const refused = v.set(context(15),fast);
+    assert.equal(refused.state,"rejected");
+    assert.equal(refused.proposed.state,"unresolved");
+    assert.equal(refused.proposed.diagnostics[0].stoppedAfter,"initial-proposals");
+    assert.equal("values" in refused.proposed,false);
+    assert.equal(v.current,reset);
+    assert.equal(h.sheet,css);
+    assert.deepEqual(v.set(context(15)).frame.values,reference.resolve(context(15)).values);
+
+    const fresh = await program("#b291b9");
+    try {
+      const changed = v.set(context(18),{...fast,anchors:{stroke:"#b291b9"}});
+      if (changed.state === "committed") assert.notDeepEqual(changed.frame.values,reset.values);
+      const normal = v.set(context(18),{anchors:{stroke:"#b291b9"}});
+      assert.deepEqual(normal.frame.values,fresh.resolve(context(18)).values);
+    } finally {fresh.dispose();}
+  } finally {v.dispose();c.dispose();reference.dispose();}
+});

@@ -740,6 +740,7 @@ enum ColorObservation<'a> {
     Points(ColorResolutionPriority),
     AnchoredPoints(ColorResolutionPriority, &'a HashMap<String, ProgramRgb8>),
     Gradients(
+        ColorResolutionPriority,
         HashMap<String, ColorGradient>,
         &'a HashMap<String, ProgramRgb8>,
     ),
@@ -808,8 +809,8 @@ impl ColorProgram {
             ColorObservation::AnchoredPoints(priority, anchors) => {
                 (None, priority, Some(anchors), None)
             }
-            ColorObservation::Gradients(gradients, anchors) => {
-                (None, quality, Some(anchors), Some(gradients))
+            ColorObservation::Gradients(priority, gradients, anchors) => {
+                (None, priority, Some(anchors), Some(gradients))
             }
             ColorObservation::Pixels(pixels) => (Some(pixels), quality, None, None),
         };
@@ -905,7 +906,12 @@ impl ColorProgram {
                 "color_invalid_context",
                 |field| {
                     if missing.is_empty() {
-                        runtime.prepare_declared_field_with_opacities(revision, field, &fractions)
+                        runtime.prepare_declared_field_with_goal(
+                            revision,
+                            field,
+                            &fractions,
+                            priority.into(),
+                        )
                     } else {
                         runtime.prepare_unknown(revision, 1)
                     }

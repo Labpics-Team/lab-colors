@@ -431,9 +431,9 @@ export type ColorViewUpdate<Name extends string = string, State extends Displaya
 
 /** Каждая выбираемая компонента и каждое условие могут читать несколько полей на одной координате с общими позициями остановок. */
 export type ColorContext = Readonly<Record<string, number | AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | ColorPixelSurface | null | undefined>>;
-type PointColorContext = Readonly<Record<string, number | AuthoredColor | null | undefined>>;
+type GradientColorContext = Readonly<Record<string, number | AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | null | undefined>>;
 
-/** Приложение выбирает объём поиска для одной наблюдаемой сцены с точечными цветами. */
+/** Приложение выбирает объём поиска для точечных цветов и объявленных полей. */
 export interface ColorResolveOptions {
   /** Новые опоры достижимых ролей. После принятия кадра они действуют для следующих обновлений той же сессии. */
   readonly anchors?: Readonly<Record<string, AuthoredColor>>;
@@ -458,14 +458,14 @@ export interface ColorView<Name extends string = string, State extends Displayab
   /** При отклонённом replace имена proposed.values принадлежат новой программе. */
   readonly lastUpdate: ColorViewUpdate<Name, State> | Extract<ColorViewReplacement<string>, { state: "rejected" }> | null;
   /** Предлагает полный контекст. Способ подключения определяет, может ли view отобразить modeled. */
-  set(surfaces: PointColorContext, options?: ColorResolveOptions): ColorViewUpdate<Name, State>;
+  set(surfaces: GradientColorContext, options?: ColorResolveOptions): ColorViewUpdate<Name, State>;
   set(surfaces: ColorContext, options?: ColorResolveOptions & { readonly priority?: "quality" }): ColorViewUpdate<Name, State>;
   /** Уточняет текущий принятый ранний кадр. Возвращает null, если уточнять нечего. */
   refine(): ColorViewUpdate<Name, State> | null;
   /** Новая authored revision; успешный полный frame заменяет прежние variables в том же sink. */
   replace<NextName extends string>(
     program: ColorProgram<NextName>,
-    surfaces: PointColorContext,
+    surfaces: GradientColorContext,
     options?: Pick<ColorResolveOptions, "priority">,
   ): ColorViewReplacement<NextName, State>;
   replace<NextName extends string>(
@@ -494,16 +494,32 @@ export interface ColorRasterReference<Name extends string = string> {
   dispose(): void;
 }
 
+export type ColorMaterialRasterRenderer<Name extends string = string> = (
+  frame: Pick<Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>, "context" | "values" | "opacities">,
+  phase: Readonly<{byte: number; opacities: Readonly<Record<string, number>>}>,
+) => ImageData;
+
+type MaterialRasterResult<Result> = Result extends {state: "ready"}
+  ? Omit<Result, "scope" | "image"> & {readonly scope: "renderer-material-coordinate"} : Result;
+
+export type ColorMaterialRasterResult<Name extends string = string> = MaterialRasterResult<ColorRasterResult<Name>>;
+
 export interface ColorProgram<Name extends string = string> {
   /** Capture the authored reference using the application's complete opaque bitmap renderer.
    * Reuse only in the same viewing context. Each returned frame has passed its own V3 graph.
    */
   captureRaster(draw: (frame: Extract<ColorResolution<Name>, { state: "ready" | "modeled" }>) => ImageData): ColorRasterReference<Name>;
+  /** Сравнивает сразу оба полных поля при каждом общем байте объявленного материала. */
+  compareMaterialRaster(surfaces: ColorContext, renderers: {
+    readonly draw: ColorMaterialRasterRenderer<Name>;
+    readonly reference?: ColorMaterialRasterRenderer<Name>;
+    readonly sameViewingContext?: boolean;
+  }): ColorMaterialRasterResult<Name>;
   readonly inputs: readonly string[];
   readonly outputs: readonly Name[];
   readonly materialField?: ColorMaterialFieldAssessment;
   /** Явные данные контекста; поле возвращает modeled, недоступный результат не выдаёт старые outputs за свежие. */
-  resolve(surfaces: PointColorContext, options?: ColorResolveOptions): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
+  resolve(surfaces: GradientColorContext, options?: ColorResolveOptions): Exclude<ColorResolution<Name>, ObservedPixelColorFrame<Name>>;
   resolve(surfaces: ColorContext, options?: ColorResolveOptions & { readonly priority?: "quality" }): ColorResolution<Name>;
   /** Владеет CSS custom properties; modeled остаётся lastUpdate.proposed, автоматически не применяется. */
   attach(element: HTMLElement, surfaces?: ColorContext, options?: ColorAttachOptions): ColorView<Name>;

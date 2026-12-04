@@ -1513,6 +1513,8 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
         opacities: Option<Vec<f64>>,
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
+        priority: Option<String>,
     ) -> Result<JsValue, JsValue> {
         use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
         let operation = ProgramOperation::UpdateDeclaredFieldWith;
@@ -1521,10 +1523,11 @@ impl ProgramRuntime {
         let field = checked_declared_field(surfaces, varying_input, from, to, operation)?;
         let prepared = self
             .inner
-            .prepare_declared_field_with_opacities(
+            .prepare_declared_field_with_goal(
                 revision,
                 field,
                 &material_inputs(opacities, operation)?,
+                resolution_goal(priority.as_deref(), operation)?,
             )
             .map_err(|error| to_program_js_error(error, operation))?;
         accept_program_update(prepared, accept, operation)
@@ -1532,6 +1535,7 @@ impl ProgramRuntime {
     /// One opaque affine source over the complete normalized interval.
     /// Core derives coverage; no support samples are supplied by JavaScript.
     #[wasm_bindgen(js_name = updateDeclaredField)]
+    #[allow(clippy::too_many_arguments)]
     pub fn update_declared_field(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
@@ -1540,6 +1544,8 @@ impl ProgramRuntime {
         from: &[u8],
         to: &[u8],
         opacities: Option<Vec<f64>>,
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
+        priority: Option<String>,
     ) -> Result<ProgramSnapshot, JsValue> {
         use labcolors_core::program_wire::ProgramRuntimeErrorV1 as E;
         let operation = ProgramOperation::UpdateDeclaredField;
@@ -1547,10 +1553,11 @@ impl ProgramRuntime {
             u64::try_from(revision).map_err(|_| to_program_js_error(E::Update, operation))?;
         let field = checked_declared_field(surfaces, varying_input, from, to, operation)?;
         self.inner
-            .prepare_declared_field_with_opacities(
+            .prepare_declared_field_with_goal(
                 revision,
                 field,
                 &material_inputs(opacities, operation)?,
+                resolution_goal(priority.as_deref(), operation)?,
             )
             .map(core_wire::PreparedProgramUpdateV1::commit)
             .map(|inner| ProgramSnapshot { inner })
@@ -1558,6 +1565,7 @@ impl ProgramRuntime {
     }
     /// One continuous opaque gradient with strictly increasing authored positions.
     #[wasm_bindgen(js_name = updateGradient)]
+    #[allow(clippy::too_many_arguments)]
     pub fn update_gradient(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
@@ -1566,6 +1574,8 @@ impl ProgramRuntime {
         positions: &[f64],
         colors: &[u8],
         opacities: Option<Vec<f64>>,
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
+        priority: Option<String>,
     ) -> Result<ProgramSnapshot, JsValue> {
         let operation = ProgramOperation::UpdateGradient;
         let (revision, field) = checked_gradient(
@@ -1577,10 +1587,11 @@ impl ProgramRuntime {
             operation,
         )?;
         self.inner
-            .prepare_declared_field_with_opacities(
+            .prepare_declared_field_with_goal(
                 revision,
                 field,
                 &material_inputs(opacities, operation)?,
+                resolution_goal(priority.as_deref(), operation)?,
             )
             .map(core_wire::PreparedProgramUpdateV1::commit)
             .map(|inner| ProgramSnapshot { inner })
@@ -1600,6 +1611,8 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
         opacities: Option<Vec<f64>>,
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
+        priority: Option<String>,
     ) -> Result<JsValue, JsValue> {
         let operation = ProgramOperation::UpdateGradientWith;
         let (revision, field) = checked_gradient(
@@ -1612,10 +1625,11 @@ impl ProgramRuntime {
         )?;
         let prepared = self
             .inner
-            .prepare_declared_field_with_opacities(
+            .prepare_declared_field_with_goal(
                 revision,
                 field,
                 &material_inputs(opacities, operation)?,
+                resolution_goal(priority.as_deref(), operation)?,
             )
             .map_err(|e| to_program_js_error(e, operation))?;
         accept_program_update(prepared, accept, operation)
@@ -1633,16 +1647,19 @@ impl ProgramRuntime {
         positions: &[f64],
         colors: &[u8],
         opacities: Option<Vec<f64>>,
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
+        priority: Option<String>,
     ) -> Result<ProgramSnapshot, JsValue> {
         let op = ProgramOperation::UpdateIndependentGradients;
         let (revision, field) = checked_coordinate_gradients(
             revision, surfaces, inputs, inputs, offsets, positions, colors, op,
         )?;
         self.inner
-            .prepare_declared_field_with_opacities(
+            .prepare_declared_field_with_goal(
                 revision,
                 field,
                 &material_inputs(opacities, op)?,
+                resolution_goal(priority.as_deref(), op)?,
             )
             .map(core_wire::PreparedProgramUpdateV1::commit)
             .map(|inner| ProgramSnapshot { inner })
@@ -1663,6 +1680,8 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
         opacities: Option<Vec<f64>>,
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
+        priority: Option<String>,
     ) -> Result<JsValue, JsValue> {
         let op = ProgramOperation::UpdateIndependentGradientsWith;
         let (revision, field) = checked_coordinate_gradients(
@@ -1670,10 +1689,11 @@ impl ProgramRuntime {
         )?;
         let prepared = self
             .inner
-            .prepare_declared_field_with_opacities(
+            .prepare_declared_field_with_goal(
                 revision,
                 field,
                 &material_inputs(opacities, op)?,
+                resolution_goal(priority.as_deref(), op)?,
             )
             .map_err(|err| to_program_js_error(err, op))?;
         accept_program_update(prepared, accept, op)
@@ -1692,6 +1712,8 @@ impl ProgramRuntime {
         positions: &[f64],
         colors: &[u8],
         opacities: Option<Vec<f64>>,
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
+        priority: Option<String>,
     ) -> Result<ProgramSnapshot, JsValue> {
         let op = ProgramOperation::UpdateCoordinateGradients;
         let (revision, field) = checked_coordinate_gradients(
@@ -1705,10 +1727,11 @@ impl ProgramRuntime {
             op,
         )?;
         self.inner
-            .prepare_declared_field_with_opacities(
+            .prepare_declared_field_with_goal(
                 revision,
                 field,
                 &material_inputs(opacities, op)?,
+                resolution_goal(priority.as_deref(), op)?,
             )
             .map(core_wire::PreparedProgramUpdateV1::commit)
             .map(|inner| ProgramSnapshot { inner })
@@ -1730,6 +1753,8 @@ impl ProgramRuntime {
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
         accept: &js_sys::Function,
         opacities: Option<Vec<f64>>,
+        #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
+        priority: Option<String>,
     ) -> Result<JsValue, JsValue> {
         let op = ProgramOperation::UpdateCoordinateGradientsWith;
         let (revision, field) = checked_coordinate_gradients(
@@ -1744,10 +1769,11 @@ impl ProgramRuntime {
         )?;
         let prepared = self
             .inner
-            .prepare_declared_field_with_opacities(
+            .prepare_declared_field_with_goal(
                 revision,
                 field,
                 &material_inputs(opacities, op)?,
+                resolution_goal(priority.as_deref(), op)?,
             )
             .map_err(|err| to_program_js_error(err, op))?;
         accept_program_update(prepared, accept, op)

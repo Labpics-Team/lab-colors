@@ -52,8 +52,9 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   const outputName: "fill" | "label" | "pane" = encoded.outputs[0].name;
   void outputName;
   program.resolve({ canvas: "#e6ddd0" }, { priority: "first-frame" });
-  // @ts-expect-error first-frame accepts point observations only.
   program.resolve({ canvas: { kind: "affine-srgb8", from: "#000000", to: "#ffffff" } }, { priority: "first-frame" });
+  // @ts-expect-error renderer pixel grids use the normal quality search.
+  program.resolve({canvas: pixelGrid({x: 0, width: 1, height: 1}).surface(new Uint8Array(4))}, {priority: "first-frame"});
   const frame = program.resolve({ canvas: "#e6ddd0" });
   if (frame.state === "ready") {
     const solid: number = frame.context.canvas[0];
@@ -146,7 +147,6 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   view.set({ canvas: "#707070" }, { priority: "first-frame" });
   view.replace(program, { canvas: "#707070" }, { priority: "first-frame" });
   view.refine();
-  // @ts-expect-error Early selection is defined only on point observations.
   view.set({ canvas: { kind: "affine-srgb8", from: "#000000", to: "#ffffff" } }, { priority: "first-frame" });
   const next = await c.compile({ primary: fill });
   const previewReplacement = preview.replace(next, { canvas: "#ffffff" });

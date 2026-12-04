@@ -54,6 +54,24 @@ impl OpaqueRasterReference {
             .all(|pixel| pixel[3] == 255)
             .then_some(false)
     }
+
+    /// Compare an ordinary readback to this retained field. A partial readback
+    /// leaves the reference available for fully rendered alternatives.
+    #[must_use]
+    pub fn start_selection(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        has_paints: bool,
+        opacities: RasterOpacityDomains,
+    ) -> RasterSelection {
+        RasterSelection::against_reference(
+            self.same_field(width, height, rgba),
+            has_paints,
+            opacities,
+        )
+    }
 }
 
 /// Inverts source-over on this specific opaque backdrop at this opacity in encoded sRGB8.
@@ -211,7 +229,7 @@ const MAX_RASTER_OPACITY_TRIALS: usize = 32;
 #[derive(Debug)]
 pub struct RasterSelection {
     action: RasterAction,
-    ordinary_differs: bool,
+    ordinary: Option<bool>,
     failure: RasterTrial,
     opacities: RasterOpacityDomains,
     tuple: usize,
@@ -232,21 +250,33 @@ impl RasterSelection {
         has_paints: bool,
         opacities: RasterOpacityDomains,
     ) -> Self {
-        let tuple_count = if ordinary == Some(false) {
-            opacities.tuple_count()
-        } else {
+        // Without a retained reference, a missing comparison cannot start a trial.
+        if ordinary.is_none() {
+            return Self::against_reference(None, false, RasterOpacityDomains::default());
+        }
+        Self::against_reference(ordinary, has_paints, opacities)
+    }
+
+    fn against_reference(
+        ordinary: Option<bool>,
+        has_paints: bool,
+        opacities: RasterOpacityDomains,
+    ) -> Self {
+        let tuple_count = if ordinary == Some(true) {
             0
+        } else {
+            opacities.tuple_count()
         };
         let action = match ordinary {
             Some(true) => RasterAction::Preserved,
+            _ if has_paints => RasterAction::TryInverse,
+            _ if tuple_count > 0 => RasterAction::TryOpacity,
             None => RasterAction::IncomparableBitmap,
-            Some(false) if has_paints => RasterAction::TryInverse,
-            Some(false) if tuple_count > 0 => RasterAction::TryOpacity,
             Some(false) => RasterAction::NoReferencePaints,
         };
         Self {
             action,
-            ordinary_differs: ordinary == Some(false),
+            ordinary,
             failure: RasterTrial::NotReady,
             opacities,
             tuple: 0,
@@ -292,7 +322,7 @@ impl RasterSelection {
                 RasterFieldRelation::Unavailable
             }
             RasterAction::Preserved | RasterAction::Restored => RasterFieldRelation::NotDirtier,
-            _ if self.ordinary_differs => RasterFieldRelation::Incomparable,
+            _ if self.ordinary == Some(false) => RasterFieldRelation::Incomparable,
             _ => RasterFieldRelation::Unavailable,
         }
     }
@@ -325,6 +355,7 @@ impl RasterSelection {
                 self.failure = self.failure.combine(RasterTrial::ProposalLimit);
             }
             self.action = match self.failure {
+                _ if self.ordinary.is_none() => RasterAction::IncomparableBitmap,
                 RasterTrial::DifferentField => RasterAction::DifferentBitmap,
                 RasterTrial::Incomparable => RasterAction::IncomparableBitmap,
                 RasterTrial::SearchLimit => RasterAction::SearchLimit,
@@ -346,6 +377,129 @@ impl RasterTrial {
             _ => NotReady,
         }
     }
+}
+
+/// Result of preparing a proposal under the original graph's hard conditions.
+pub enum RasterPreparation<Frame> {
+    /// The immutable input to draw and, if selected, to display.
+    Ready(Frame),
+    /// The constrained program did not produce a ready assignment.
+    NotReady,
+    /// The program search stopped at its budget.
+    SearchLimit,
+    /// The additional conditions exceeded the program's structural bounds.
+    ProposalLimit,
+}
+
+/// Compare complete opaque renderer readbacks at every registered UNORM8 byte.
+/// First compare just the ordinary field. After a mismatch, restart with a fresh
+/// complete reference and admit the ordinary and all other ready inputs against it.
+/// `draw` writes registered RGBA8/sRGB pixels and returns their extent.
+/// `None` requests the author's field. The return value is the actual input used
+/// by the renderer for the selected field. Equality of frames must cover every
+/// input to that renderer except the common material byte.
+pub fn select_material_rasters<Frame: Eq, E>(
+    opacities: RasterOpacityDomains,
+    has_paints: bool,
+    ordinary_frame: Frame,
+    mut prepare: impl FnMut(&RasterSelection, usize) -> Result<RasterPreparation<Frame>, E>,
+    mut draw: impl FnMut(Option<&Frame>, u8, &mut Vec<u8>) -> Result<Option<(u32, u32)>, E>,
+) -> Result<(RasterSelection, Frame), E> {
+    let mut renders = vec![(ordinary_frame, RasterTrial::SameField)];
+    let mut reference_storage = Vec::new();
+    let mut scratch = Vec::new();
+    let mut inspect = |renders: &mut [(Frame, RasterTrial)], preflight: bool| -> Result<bool, E> {
+        for byte in u8::MIN..=u8::MAX {
+            let extent = draw(None, byte, &mut reference_storage)?;
+            let Some(original) = extent.and_then(|(w, h)| {
+                OpaqueRasterReference::capture(w, h, std::mem::take(&mut reference_storage)).ok()
+            }) else {
+                return Ok(false);
+            };
+            for (index, (frame, report)) in renders.iter_mut().enumerate() {
+                // One different pixel excludes an alternative. A different
+                // ordinary field also needs full coverage before it can be ordered.
+                if *report != RasterTrial::SameField
+                    && (index != 0 || *report == RasterTrial::Incomparable)
+                {
+                    continue;
+                }
+                let extent = draw(Some(frame), byte, &mut scratch)?;
+                match extent.and_then(|(w, h)| original.same_field(w, h, &scratch)) {
+                    None => *report = RasterTrial::Incomparable,
+                    Some(false) if *report == RasterTrial::SameField => {
+                        *report = RasterTrial::DifferentField
+                    }
+                    _ => {}
+                }
+            }
+            reference_storage = original.rgba;
+            if preflight && renders[0].1 != RasterTrial::SameField {
+                break;
+            }
+        }
+        Ok(true)
+    };
+    let reference_valid = inspect(&mut renders, true)?;
+    if !reference_valid || renders[0].1 == RasterTrial::SameField {
+        return Ok((
+            RasterSelection::with_opacities(reference_valid.then_some(true), has_paints, opacities),
+            renders.swap_remove(0).0,
+        ));
+    }
+    renders[0].1 = RasterTrial::SameField;
+    let mut plan = RasterSelection::with_opacities(Some(false), has_paints, opacities.clone());
+    let mut proposals = Vec::new();
+    while matches!(
+        plan.action(),
+        RasterAction::TryInverse | RasterAction::TryVisible | RasterAction::TryOpacity
+    ) {
+        let prepared = match prepare(&plan, proposals.len() + 1)? {
+            RasterPreparation::Ready(key) => Ok(key),
+            RasterPreparation::NotReady => Err(RasterTrial::NotReady),
+            RasterPreparation::SearchLimit => Err(RasterTrial::SearchLimit),
+            RasterPreparation::ProposalLimit => Err(RasterTrial::ProposalLimit),
+        };
+        let measured = prepared.map(|key| {
+            if let Some(index) = renders.iter().position(|(frame, _)| *frame == key) {
+                return index;
+            }
+            renders.push((key, RasterTrial::SameField));
+            renders.len() - 1
+        });
+        proposals.push(measured);
+        // Request every remaining alternative that can still win. The ordered
+        // decision below uses only the observations from this comparison.
+        plan.observe(measured.err().unwrap_or(RasterTrial::NotReady));
+    }
+    if !inspect(&mut renders, false)? {
+        return Ok((
+            RasterSelection::with_opacities(None, has_paints, opacities),
+            renders.swap_remove(0).0,
+        ));
+    }
+    let ordinary = match renders[0].1 {
+        RasterTrial::SameField => Some(true),
+        RasterTrial::DifferentField => Some(false),
+        _ => None,
+    };
+    // A partial ordinary readback cannot certify that input. An independently
+    // ready alternative may still restore the complete reference.
+    let mut selection = RasterSelection::against_reference(ordinary, has_paints, opacities);
+    let mut selected = 0;
+    if ordinary != Some(true) {
+        for prepared in proposals {
+            let report = prepared
+                .map(|index| renders[index].1)
+                .unwrap_or_else(|failure| failure);
+            selection.observe(report);
+            if selection.action() == RasterAction::Restored {
+                selected = prepared.expect("only a rendered frame can be restored");
+                break;
+            }
+        }
+    }
+    Ok((selection, renders.swap_remove(selected).0))
 }
 
 #[cfg(test)]

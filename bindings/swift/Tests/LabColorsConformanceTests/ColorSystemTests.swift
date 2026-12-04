@@ -72,6 +72,33 @@ final class ColorSystemTests: XCTestCase {
         XCTAssertEqual(try program.resolve(gradients: fields).paint(application: outline)?.rgb, rgb(8, 32, 56))
     }
 
+    func testEarlyGradientRechecksTheAcceptedPigmentBeforeUpdating() throws {
+        func rgb(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> ProgramRgb8 { ProgramRgb8(red: r, green: g, blue: b) }
+        func band(_ low: UInt8) -> [String: ColorGradient] {
+            let high = low + 2
+            return ["matte": ColorGradient(stops: [.init(at: 0, color: rgb(low,low,low)),
+                                                    .init(at: 1, color: rgb(high,high,high))], coordinate: "x")]
+        }
+        let c = colors(), out = try c.opacity(name: "out", reference: 1), incoming = try c.opacity(name: "in", reference: 0)
+        let bottom = try c.fixed(name: "placeholder", anchor: rgb(241,245,249)).on(surface: c.surface(name: "matte"), opacity: out)
+        let top = try c.fixed(name: "photo", anchor: rgb(255,247,237)).on(surface: bottom.surface(), opacity: incoming)
+        let paint = try c.role(name: "stroke", anchor: rgb(141,187,206), options: .init(maxHueDeviation: 6,
+            chroma: .init(minimum: 0.045, maximum: 0.07), prefer: .hueAndChroma))
+        let mark = try paint.on(surface: top.surface())
+        try c.separate(left: mark, right: top, minimum: 0.09, maximum: 2)
+        let program = try c.compile(outputs: [mark], materialField: .init(coordinate: "load", direct: [incoming], complement: [out]))
+        let original = try program.resolve(gradients: band(18))
+        let early = try program.resolve(gradients: band(60), priority: .firstFrame)
+        XCTAssertEqual(early.state(), "modeled")
+        XCTAssertEqual(try early.paint(application: mark), try original.paint(application: mark))
+        XCTAssertEqual(try program.resolve(gradients: band(60)).paint(application: mark)?.rgb, rgb(131,177,196))
+        _ = try program.resolve(gradients: band(18))
+        let declined = try program.resolveWith(gradients: band(15), priority: .firstFrame, host: UnexpectedColorInstall())
+        XCTAssertFalse(declined.accepted)
+        XCTAssertEqual(declined.frame.state(), "incomplete")
+        XCTAssertNil(try declined.frame.paint(application: mark))
+    }
+
     func testChangedAnchorsAreRetainedOnlyAfterTheWholeFrameIsAccepted() throws {
         func gray(_ value: UInt8) -> ProgramRgb8 { ProgramRgb8(red: value, green: value, blue: value) }
         let c = colors(), page = try c.surface(name: "page"), context = ["page": gray(255)]
