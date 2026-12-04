@@ -7,6 +7,7 @@ use super::reference_completion::PreparedPointSelectionV1;
 use super::*;
 
 mod peers;
+mod separation;
 use crate::color_intent::reference_transport::{
     ReferenceTransportV1, contrast_ratio, luminance, polarity,
 };
@@ -1915,6 +1916,11 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         {
             search.assess_tuple(runtime, epoch, scenarios, &mut working, arena)?;
         }
+        if search.best.is_none()
+            && let Some(mut proposal) = separation::propose(&search, epoch).map_err(allocation)?
+        {
+            search.assess_tuple(runtime, epoch, scenarios, &mut proposal, arena)?;
+        }
         return finish(
             search,
             component,
@@ -1934,6 +1940,12 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let mut seed_values = cloned(&authored).map_err(allocation)?;
         let mut source_tones = buffer(count, Vec::new()).map_err(allocation)?;
         let mut proposal = cloned(&working).map_err(allocation)?;
+        if search.best.is_none()
+            && search.evidence.visited < seed_limit
+            && let Some(mut sources) = separation::propose(&search, epoch).map_err(allocation)?
+        {
+            search.assess_tuple(runtime, epoch, scenarios, &mut sources, arena)?;
+        }
         if search.best.is_none()
             && search.evidence.visited < seed_limit
             && search
