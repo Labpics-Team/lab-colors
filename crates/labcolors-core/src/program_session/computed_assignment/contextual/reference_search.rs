@@ -2009,9 +2009,12 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         }
         repair_order.sort_unstable();
         let mut opposite_siblings = cloned(&repair_order).map_err(allocation)?;
+        let coordinates = repair_order.len();
+        let multiple_depths = repair_order[0].0 != repair_order[coordinates - 1].0;
         let dependent_preference = search.context.targets.iter().any(|target| {
             target.backdrop_curve().is_some()
-                || (component.mode == ProgramSelectionModeV1::JointReferencePeersV1
+                || (multiple_depths
+                    && component.mode == ProgramSelectionModeV1::JointReferencePeersV1
                     && search.evidence.visited < seed_limit
                     && !target.independent_backdrop
                     && matches!(
@@ -2070,8 +2073,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             siblings.reverse();
         }
         let sibling_orders = 1 + usize::from(opposite_siblings != repair_order);
-        let coordinates = repair_order.len();
-        let depth_orders = 1 + usize::from(repair_order[0].0 != repair_order[coordinates - 1].0);
+        let depth_orders = 1 + usize::from(multiple_depths);
         let trajectories = sibling_orders * depth_orders;
         let starts = search
             .context
