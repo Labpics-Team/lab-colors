@@ -26,7 +26,7 @@ SINGLE = re.compile(r"^(Rectangle|shape\([a-e]\))\s+Single\s+(.+?)\s+-\s+1\.000\
 PENALTY = 1.0
 
 
-def read_shape_singles(document):
+def read_shape_singles(document, *, scale_index=3):
     rows = {}
     group = None
     for page in document[82:91]:
@@ -44,7 +44,7 @@ def read_shape_singles(document):
             key = shape, group, label
             if key in rows:
                 raise ValueError(f"Duplicate single row {key}")
-            rows[key] = int(Decimal(values.split()[3]) * 10_000)
+            rows[key] = int(Decimal(values.split()[scale_index]) * 10_000)
     colors = {k[2] for k in rows}
     if len(colors) != 10 or set(rows) != {(s, g, c) for s in STUDY_SHAPES for g in GROUPS for c in colors}:
         raise ValueError("Incomplete single-colour shape table")

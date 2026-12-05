@@ -34,7 +34,7 @@ ROW = re.compile(r"^(Rectangle|shape\([a-e]\))\s+Pair\s+(.+?)\s+([01]\.\d{3})\s+
 PAINT = re.compile(r"N\d+|\d+(?:YR|BG|PB|R|Y|P)\s*\d+/\d+")
 
 
-def read_observations(document):
+def read_observations(document, *, scale_index=3):
     rows = {}
     group = None
     for page in document[82:91]:
@@ -53,9 +53,9 @@ def read_observations(document):
             key = shape, group, tuple(labels)
             if key in rows:
                 raise ValueError(f"Repeated source row {key}")
-            # The published 11-scale order places Clean–Dirty fourth (zero-based index 3).
+            # Appendix column 3 (zero-based) is Clean–Dirty, column 5 is Hard–Soft.
             # Keep the four printed decimals as integer units so rounding is explicit.
-            rows[key] = ratio, int(Decimal(values[3]) * 10_000)
+            rows[key] = ratio, int(Decimal(values[scale_index]) * 10_000)
     palettes = sorted({pair for _, _, pair in rows})
     if len(palettes) != 20 or len(rows) != len(palettes) * len(STUDY_SHAPES) * len(GROUPS):
         raise ValueError("The 20 printed pairs were not recovered for every shape and group")
