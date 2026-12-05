@@ -540,7 +540,26 @@ export type ColorCompositionMatch<Name extends string = string> =
         | {relation: "unavailable"; reason: "reference-unavailable"; referenceFrame: UnresolvedColorFrame}
       )>;
 
+/** Physical paints of one candidate under the same registered rendering operation. */
+export type ColorFieldRenderInput<Name extends string = string> = MaterialRendererFrame<Name> &
+  Readonly<{paint(use: ColorUse): ResolvedColor}>;
+
+export type ColorFieldPresentation = "scene" | "isolated-swatch";
+export type ColorCleanlinessChoice<Name extends string = string> =
+  | Readonly<{state:"ready"; model:string | null;
+      decision:"improved" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
+        "no-alternative" | "ambiguous-material" | "search-limit" | "proposal-limit";
+      frame:Extract<ColorResolution<Name>, {state:"ready" | "modeled"}>; image:ImageData;
+      ordinaryRgb:readonly [number,number,number] | null; selectedRgb:readonly [number,number,number] | null}>
+  | Readonly<{state:"unavailable"; decision:"unavailable"; model:string | null; frame:UnresolvedColorFrame;
+      image:null; ordinaryRgb:null; selectedRgb:null}>;
+
 export interface ColorProgram<Name extends string = string> {
+  /** Prefer a verified improvement in the applicable empirical model for the entire rendered field. */
+  preferCleaner(current: GradientColorContext, observation: {
+    readonly presentation?: ColorFieldPresentation;
+    readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
+  }): ColorCleanlinessChoice<Name>;
   /** Подбирает краски для повторения объявленных source-over нанесений во всех позициях исходного поля. */
   matchComposition(reference: GradientColorContext, current: GradientColorContext): ColorCompositionMatch<Name>;
   /** Capture the authored reference using the application's complete opaque bitmap renderer.

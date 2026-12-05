@@ -3,6 +3,36 @@ import XCTest
 import LabColors
 
 final class RasterReferenceTests: XCTestCase {
+    func testSelectsTheSameWhiteFieldAtOppositeMaterialCoverages() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let brown = ProgramRgb8(red: 185, green: 122, blue: 87)
+        for (pigment, backdrop, preferred) in [(white, brown, 0.0), (brown, white, 1.0)] {
+            let system = colors()
+            let ink = try system.fixed(name: "pigment", anchor: pigment)
+                .on(surface: system.surface(name: "paper"),
+                    opacity: system.opacity(preferred: preferred, alternatives: [1 - preferred]))
+            let program = try system.compile(outputs: [ink])
+            let context = ColorCompositionContext(surfaces: ["paper": backdrop], gradients: [:], opacities: [:])
+            let draw: @Sendable (ColorMaterialRenderInput) throws -> MaterialRasterImage = { input in
+                let paint = try input.paint(application: ink)
+                let surface = try XCTUnwrap(input.surface(name: "paper"))
+                let rgb = paint.opacity == 0 ? surface : paint.rgb
+                return MaterialRasterImage(width: 1, height: 1, rgba: Data([rgb.red, rgb.green, rgb.blue, 255]))
+            }
+            let scene = try program.preferCleaner(current: context, draw: draw)
+            XCTAssertEqual(scene.decision, "outside-model")
+            XCTAssertNil(scene.model)
+            XCTAssertEqual(try scene.frame.paint(application: ink)?.opacity, preferred)
+            let result = try program.preferCleaner(current: context, presentation: .isolatedSwatch, draw: draw)
+            XCTAssertEqual(result.decision, "improved")
+            XCTAssertEqual(result.model, "skilters-2023-ordinal-srgb8-v1")
+            XCTAssertEqual(result.ordinaryRgb, brown)
+            XCTAssertEqual(result.selectedRgb, white)
+            XCTAssertEqual(result.image?.rgba, Data(repeating: 255, count: 4))
+            XCTAssertEqual(try result.frame.paint(application: ink)?.opacity, 1 - preferred)
+        }
+    }
+
     func testReplayableMaterialOnAContinuousGradient() throws {
         let c = colors(), alpha = 1.0 / 1024
         let black = ProgramRgb8(red: 0, green: 0, blue: 0)

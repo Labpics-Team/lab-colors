@@ -1,0 +1,128 @@
+// From an external installation: node /path/to/this/script.mjs [local SDK directory].
+import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+import {dirname, join, resolve, sep} from "node:path";
+
+const consumer = createRequire(join(process.cwd(), "package.json"));
+const {chromium} = consumer("playwright-core");
+const sdk = process.argv[2] ? resolve(process.argv[2]) : dirname(consumer.resolve("@labpics/colors/package.json"));
+const browser = await chromium.launch({channel:"chrome", executablePath:process.env.CHROME_PATH,
+  args:["--force-color-profile=srgb"]});
+try {
+  const page = await browser.newPage();
+  await page.route("http://swatch.test/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/") return route.fulfill({contentType:"text/html", body:"<!doctype html>"});
+    const file = resolve(sdk, "." + path);
+    if (!file.startsWith(sdk + sep)) return route.abort();
+    return route.fulfill({path:file, contentType:path.endsWith(".wasm") ? "application/wasm" : "text/javascript"});
+  });
+  await page.goto("http://swatch.test/");
+  const report = await page.evaluate(async () => {
+    const {colors} = await import("/index.js");
+    const rgb = a => "rgb(" + a.join(" ") + ")";
+    const swatch = "isolated-swatch", brown = [185,122,87], white = [255,255,255];
+    const canvas = new OffscreenCanvas(37,29);
+    const ctx = canvas.getContext("2d", {alpha:false, colorSpace:"srgb", willReadFrequently:true});
+    async function run(ink, base, from, through, {presentation = swatch, defect, hard = false, endpoints = false} = {}) {
+      const c = colors(), surface = c.surface("base");
+      const opacity = c.opacity(endpoints ? {preferred: from/255, alternatives:[through/255]} : {fromByte:from, throughByte:through});
+      const field = c.fixed("paint", ink).on(surface, {opacity});
+      const outputs = {field};
+      if (hard) outputs.label = c.fixed("label", white).on(field, {contrast:"wcag22-large-text"});
+      const p = await c.compile(outputs);
+      try {
+        let draws = 0;
+        const before = p.resolve({base});
+        const start = performance.now();
+        const result = p.preferCleaner({base}, {presentation, draw(input) {
+          const paint = input.paint(field);
+          draws++;
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = rgb(input.context.base);
+          ctx.fillRect(0,0,canvas.width,canvas.height);
+          ctx.globalAlpha = paint.opacity;
+          ctx.fillStyle = rgb(paint.rgb);
+          ctx.fillRect(0,0,canvas.width,canvas.height);
+          if (defect && paint.opacity !== before.values.field.opacity) {
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = "#000";
+            ctx.fillRect(0,0,1,1);
+          }
+          return ctx.getImageData(0,0,canvas.width,canvas.height);
+        }});
+        const elapsedMs = performance.now()-start;
+        if (result.state !== "ready") throw Error(result.decision);
+        const sample = [...result.image.data.slice(0,4)];
+        const uniform = result.image.data.every((v,i) => v === sample[i%4]);
+        return {decision:result.decision, model:result.model, ordinaryRgb:result.ordinaryRgb,
+          selectedRgb:result.selectedRgb, opacity:result.frame.values.field.opacity, sample, uniform, draws, elapsedMs};
+      } finally { p.dispose(); }
+    }
+    async function layers(shared) {
+      const c = colors(), base = c.surface("base");
+      const first = c.opacity({preferred:0, alternatives:[1]});
+      const second = shared ? first : c.opacity({preferred:0, alternatives:[1]});
+      const wash = c.fixed("paper",white).on(base,{opacity:first});
+      const top = c.fixed("ink",[0,163,232]).on(wash,{opacity:second});
+      const p = await c.compile({wash,top});
+      try {
+        const result = p.preferCleaner({base:brown},{presentation:swatch,draw(input) {
+          ctx.globalAlpha=1;
+          ctx.fillStyle=rgb(input.context.base);
+          ctx.fillRect(0,0,canvas.width,canvas.height);
+          for(const use of [wash,top]) {
+            const value=input.paint(use);
+            ctx.fillStyle=rgb(value.rgb);
+            ctx.globalAlpha=value.opacity;
+            ctx.fillRect(0,0,canvas.width,canvas.height);
+          }
+          return ctx.getImageData(0,0,canvas.width,canvas.height);
+        }});
+        return {decision:result.decision, selected:result.selectedRgb,
+          values:[result.frame.values.wash.opacity,result.frame.values.top.opacity]};
+      } finally {p.dispose()}
+    }
+    return {
+      up:await run(white,brown,0,255), down:await run(brown,white,255,0),
+      mixture:await run([254,243,0],[181,115,93],16,255),
+      scene:await run(white,brown,0,255,{presentation:"scene"}),
+      incompleteField:await run(white,brown,0,255,{defect:true}),
+      protected:await run(white,brown,0,255,{hard:true,endpoints:true}),
+      unregistered:await run(white,[185,122,86],0,255),
+      incomparable:await run([254,242,0],white,0,255,{endpoints:true}),
+      identical:await run(white,white,0,255,{endpoints:true}),
+      separate:await layers(false), shared:await layers(true),
+    };
+  });
+  for (const [key,opacity] of [["up",1],["down",0]]) {
+    const result = report[key];
+    assert.equal(result.decision, "improved");
+    assert.deepEqual(result.ordinaryRgb, [185,122,87]);
+    assert.deepEqual(result.selectedRgb, [255,255,255]);
+    assert.equal(result.opacity, opacity);
+    assert.deepEqual(result.sample, [255,255,255,255]);
+    assert.equal(result.uniform, true);
+  }
+  assert.equal(report.scene.model,null);
+  assert.equal(report.mixture.decision,"improved");
+  assert.deepEqual(report.mixture.ordinaryRgb,[185,122,87]);
+  assert.deepEqual(report.mixture.selectedRgb,[254,242,0]);
+  assert.ok(report.mixture.opacity > 16/255 && report.mixture.opacity < 1);
+  assert.equal(report.scene.decision,"outside-model");
+  assert.equal(report.scene.draws,1);
+  assert.equal(report.incompleteField.decision,"outside-model");
+  assert.equal(report.incompleteField.opacity,0);
+  assert.equal(report.protected.opacity,0);
+  assert.equal(report.protected.decision,"no-alternative");
+  assert.equal(report.protected.draws,1);
+  assert.equal(report.unregistered.decision,"outside-model");
+  assert.equal(report.incomparable.decision,"incomparable");
+  assert.equal(report.identical.decision,"identical");
+  assert.equal(report.separate.decision,"ambiguous-material");
+  assert.deepEqual(report.separate.values,[0,0]);
+  assert.equal(report.shared.decision,"improved");
+  assert.deepEqual(report.shared.selected,[0,163,232]);
+  assert.deepEqual(report.shared.values,[1,1]);
+  console.log(JSON.stringify({browser:browser.version(),pixels:37*29, ...report},null,2));
+} finally {await browser.close();}

@@ -220,3 +220,24 @@ async function authoredHierarchy(): Promise<void> {
   program.dispose();
 }
 void authoredHierarchy;
+
+async function empiricallyRatedField() {
+  const c = colors(), page = c.surface("page");
+  const paint = c.fixed("wash", "#ffffff").on(page, {opacity: c.opacity({fromByte: 0, throughByte: 255})});
+  const program = await c.compile({paint});
+  const result = program.preferCleaner({page: "#b97a57"}, {
+    presentation: "isolated-swatch",
+    draw(input) {
+      const opacity: number = input.paint(paint).opacity;
+      const source = input.values.paint.rgb;
+      void opacity; void source;
+      return new ImageData(1, 1);
+    },
+  });
+  if (result.state === "ready") {
+    const image: ImageData = result.image;
+    void image;
+  }
+  program.dispose();
+}
+void empiricallyRatedField;

@@ -1996,7 +1996,7 @@ fn accept_program_update(
         };
         let request = accept
             .dyn_ref::<js_sys::Array>()
-            .filter(|a| a.length() == 2)
+            .filter(|a| a.length() == 2 || (a.length() == 3 && a.get(2).as_bool() == Some(true)))
             .ok_or_else(invalid)?;
         let host = request
             .get(0)
@@ -2011,6 +2011,7 @@ fn accept_program_update(
             Some(raster_reference::paint_rows(
                 &prepared,
                 &pairs.to_vec(),
+                request.length() == 3,
                 operation,
             )?),
         )

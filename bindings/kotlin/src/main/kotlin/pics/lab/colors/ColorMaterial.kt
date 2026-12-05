@@ -1,5 +1,18 @@
 package pics.lab.colors
 
+/** Рисует полное поле из подготовленных красок в текущем окружении. */
+fun ColorProgram.preferCleaner(
+    current: ColorCompositionContext,
+    presentation: ColorFieldPresentation = ColorFieldPresentation.SCENE,
+    draw: (ColorMaterialRenderInput) -> MaterialRasterImage
+): ColorCleanlinessChoice {
+    val render = draw
+    return preferCleaner(current, presentation, object : ColorFieldRenderer {
+        override fun draw(input: ColorMaterialRenderInput): MaterialRasterImage =
+            input.use { render(it) }
+    })
+}
+
 /** Draw each full registered field. The input handle is valid for this invocation. */
 fun ColorProgram.compareMaterialRaster(
     surfaces: Map<String, ProgramRgb8>,

@@ -25,8 +25,8 @@ export function withRuntimeOperation(runtime, operation, run) {
 
 // Each renderer requests a physical projection of this proposal, in its own
 // authored order. Other callers of the same runtime receive ordinary snapshots.
-export function acceptWithRasterRows(rows, accept) {
-  rasterRows.set(accept, rows);
+export function acceptWithRasterRows(rows, accept, includeOpacities = false) {
+  rasterRows.set(accept, includeOpacities ? [rows, true] : [rows]);
   return accept;
 }
 
@@ -37,7 +37,7 @@ export function borrowForAcceptance(accept) {
     finally { borrowed.delete(snapshot); }
   };
   const rows = rasterRows.get(accept);
-  return rows === undefined ? receive : [receive, rows];
+  return rows === undefined ? receive : [receive, ...rows];
 }
 
 export function checkSnapshotFree(snapshot) {

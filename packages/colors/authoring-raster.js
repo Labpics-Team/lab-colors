@@ -1,4 +1,4 @@
-import { rasterPaintProposal } from "./pkg/labcolors.js";
+import { cleanlinessPresentationModel, rasterPaintProposal } from "./pkg/labcolors.js";
 import { acceptWithRasterRows } from "./program-transaction.js";
 import { ProgramWireError, PROGRAM_WIRE_TOO_MANY_ENTRIES } from "./program-wire/encoding.js";
 import { authoringError } from "./authoring.js";
@@ -251,7 +251,7 @@ function rasterFrame(runtime, graph, registration, context, revision, commit, en
       frame = copyColorFrame(proposal, graph, context);
       rows = physical;
       return commit;
-    });
+    }, registration.includeOpacities);
     const returned = updateColorSnapshot(runtime, graph, context, revision, accept);
     if (failure) return {failure};
     // Unknown observations return a snapshot directly without host acceptance.
@@ -263,6 +263,44 @@ function rasterFrame(runtime, graph, registration, context, revision, commit, en
     if (!rows) authoringError("raster.paint", "Core omitted the verified physical paints", "color_core_contract");
     return {frame, rows, rendering: rasterRendering(registration, rows, frame.values, environment ?? frame)};
   } finally { snapshot?.free(); }
+}
+
+export function preferCleaner(values, observation, graph, runtime) {
+  const {presentation = "scene", draw} = observation ?? {};
+  if (typeof draw !== "function" || (presentation !== "scene" && presentation !== "isolated-swatch")) {
+    authoringError("preferCleaner", "expected a renderer and a registered presentation", "color_invalid_context");
+  }
+  const model = cleanlinessPresentationModel(presentation) ?? null;
+  const registration = rasterLayout(graph), current = parseColorContext(graph, values);
+  // Include raw material ports in physical equality: a shared port can be
+  // hidden in every occurrence while remaining a distinct material choice.
+  registration.includeOpacities = true;
+  const ordinary = rasterFrame(runtime, graph, registration, current, 1n, true);
+  if (!ordinary.rendering) {
+    return Object.freeze({state:"unavailable", decision:"unavailable", model, frame:ordinary.frame,
+      ordinaryRgb:null, selectedRgb:null, image:null});
+  }
+  let session;
+  const prepare = ports => {
+    session ??= runtime.compositionTrial(new Uint32Array());
+    if (!session) return "proposal-limit";
+    const trial = rasterFrame(session, graph, registration, {...current, opacities:ports}, 1n, false, ordinary.rendering, true);
+    if (!trial.rendering) return trial.failure ?? "not-ready";
+    // Every physical paint the draw callback can read is present in these rows.
+    return trial.rows.every((v,i) => v === ordinary.rows[i]) ? ordinary : trial;
+  };
+  const render = ({rendering}) => {
+    const {context, values, opacities} = rendering;
+    const image = readBitmap(draw(Object.freeze({context, values, opacities, paint:rendering.sample(0).paint})));
+    return [image.width, image.height, image.data];
+  };
+  try {
+    const [selected,decision,original,chosen,width,height,data] =
+      runtime.preferCleanerMaterial(presentation, ordinary, current.opacities, prepare, render);
+    const rgb = value => value === null ? null : Object.freeze(Array.from(value));
+    return Object.freeze({state:"ready", model, decision, frame:selected.frame,
+      ordinaryRgb:rgb(original), selectedRgb:rgb(chosen), image:new ImageData(data,width,height,{colorSpace:"srgb"})});
+  } finally { session?.free(); }
 }
 
 /** Compare the two renderer inputs now, at each common physical material byte. */

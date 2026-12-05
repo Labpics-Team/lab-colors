@@ -31,6 +31,7 @@ pub struct ColorMaterialRendering {
     pub(super) frame: Arc<ColorFrame>,
     environment: Arc<ColorCompositionContext>,
     pub(super) paints: Option<core::ProgramRasterPaints>,
+    operation: &'static str,
 }
 
 #[derive(uniffi::Object)]
@@ -54,13 +55,15 @@ impl ColorMaterialRenderInput {
             .render
             .frame
             .applications
-            .occurrence(&application, OP)?;
+            .occurrence(&application, self.render.operation)?;
         let (rgb, opacity) = self
             .render
             .paints
             .as_ref()
             .and_then(|p| p.paint(occurrence, self.byte))
-            .ok_or_else(|| LabColorsError::new("program_internal_invariant", OP))?;
+            .ok_or_else(|| {
+                LabColorsError::new("program_internal_invariant", self.render.operation)
+            })?;
         Ok(ColorPaint {
             rgb: rgb.into(),
             opacity,
@@ -76,8 +79,9 @@ impl ColorMaterialRenderInput {
     }
 
     pub fn opacity(&self, handle: Arc<ColorOpacity>) -> Result<f64> {
+        let operation = self.render.operation;
         if !Arc::ptr_eq(&self.render.frame.applications.identity, &handle.identity) {
-            return Err(LabColorsError::new("color_foreign_reference", OP));
+            return Err(LabColorsError::new("color_foreign_reference", operation));
         }
         let id = self
             .render
@@ -85,12 +89,12 @@ impl ColorMaterialRenderInput {
             .applications
             .opacity_ports
             .get(&handle.port)
-            .ok_or_else(|| LabColorsError::new("color_invalid_context", OP))?;
+            .ok_or_else(|| LabColorsError::new("color_invalid_context", operation))?;
         self.render
             .paints
             .as_ref()
             .and_then(|p| p.opacity(*id, self.byte))
-            .ok_or_else(|| LabColorsError::new("program_internal_invariant", OP))
+            .ok_or_else(|| LabColorsError::new("program_internal_invariant", operation))
     }
 }
 
@@ -128,7 +132,7 @@ impl ColorProgram {
         session: &mut (core::ProgramSessionV1, u64),
         environment: &Arc<ColorCompositionContext>,
         trial_ports: Option<&[(u32, f64)]>,
-        operation: &str,
+        operation: &'static str,
     ) -> Result<Arc<ColorMaterialRendering>> {
         self.with_session_proposal(
             session,
@@ -151,6 +155,7 @@ impl ColorProgram {
                             frame: self.frame(snapshot, missing),
                             environment: environment.clone(),
                             paints,
+                            operation,
                         }),
                         false,
                     ))

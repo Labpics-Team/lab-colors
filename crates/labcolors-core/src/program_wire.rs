@@ -10,6 +10,10 @@
 
 use crate::Srgb8;
 pub use crate::appearance::raster_paints::ProgramRasterPaints;
+pub use crate::cleanliness::ordinal_swatch::{
+    CleanlinessPresentation, ORDINAL_SWATCH_MODEL, SwatchDecision, SwatchRaster, SwatchSelection,
+    prefer_cleaner,
+};
 pub use crate::constraints::{
     ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
 };

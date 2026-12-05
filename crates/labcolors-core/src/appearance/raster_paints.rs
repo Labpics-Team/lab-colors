@@ -51,6 +51,13 @@ pub struct ProgramRasterPaints {
 }
 
 impl ProgramRasterPaints {
+    /// All lowered material inputs in wire order, including hidden applications.
+    pub fn opacities_at(&self, byte: u8) -> impl ExactSizeIterator<Item = f64> + '_ {
+        self.ports
+            .iter()
+            .map(move |(_, port)| port.at(byte).value())
+    }
+
     /// Read the actual pigment and local straight opacity at one registered phase.
     pub fn paint(&self, occurrence: u32, byte: u8) -> Option<(Srgb8, f64)> {
         let i = self
