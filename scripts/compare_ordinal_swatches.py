@@ -146,14 +146,11 @@ def bounds_for_n(name, n, cdf, definition):
 def summary(n_values, pixels, definition=7):
     per_color = {}
     for color in DATA:
+        constraints = fraction_constraints(color, pixels)
         bounds = [
             (n, pair)
             for n in n_values
-            if (
-                pair := bounds_for_n(
-                    color, n, fraction_constraints(color, pixels), definition
-                )
-            )
+            if (pair := bounds_for_n(color, n, constraints, definition))
         ]
         if not bounds:
             raise ValueError(f"No feasible margins for {color}")
@@ -181,7 +178,8 @@ def check_figure(document):
     # 0% and 75% tick coordinates of the native image, on a row without lettering.
     (fig,) = document[14].get_images()
     pix = pymupdf.Pixmap(document, fig[0])
-    assert (pix.width, pix.height, pix.n) == (991, 359, 3)
+    if (pix.width, pix.height, pix.n) != (991, 359, 3):
+        raise ValueError("Unexpected Figure 3 raster")
     samples = pix.samples
 
     def luminance_at(x, y):
@@ -259,10 +257,15 @@ def main():
     if args.pixels < 0:
         parser.error("--pixels must be nonnegative")
     data = args.pdf.read_bytes()
-    assert sha256(data).hexdigest() == HASH
+    if sha256(data).hexdigest() != HASH:
+        raise ValueError(
+            "Expected the verified BJMC publisher PDF for DOI 10.22364/bjmc.2023.11.3.01"
+        )
     with pymupdf.open(stream=data, filetype="pdf") as d:
-        assert all(d[7].search_for(row[0]) for row in DATA.values())
-        assert "In total 304 subjects" in d[7].get_text(sort=True)
+        if not all(
+            d[7].search_for(row[0]) for row in DATA.values()
+        ) or "In total 304 subjects" not in d[7].get_text(sort=True):
+            raise ValueError("Unexpected Table 1 nominal or participant count")
         print(
             "Fig. 3, bar widths as percentages:",
             {k: round(v, 2) for k, v in check_figure(d).items()},
