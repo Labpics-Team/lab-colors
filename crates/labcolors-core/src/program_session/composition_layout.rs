@@ -1,7 +1,7 @@
 //! The same accepted V3 paint and backdrop graph supplies every adapter's
 //! source-over pass. Only registered surface identities belong to the caller.
 
-use super::{CoreProgramDraftV1, OpacitySourceV1, Paint, Surface};
+use super::{CoreProgramDraftV1, OpacitySourceV1, Paint, Surface, TargetIntentV1};
 use crate::Srgb8;
 use crate::composition::AdmittedOpacityV1 as Alpha;
 use crate::program_wire::{
@@ -10,6 +10,7 @@ use crate::program_wire::{
 use std::collections::HashMap;
 
 mod material_dependencies;
+mod stack_alignment;
 
 #[derive(Clone, Copy)]
 enum Base {
@@ -28,7 +29,7 @@ struct Layer {
     paint: usize,
 }
 enum Subject {
-    Pigment(u32),
+    Pigment(u32, Option<Srgb8>),
     Coated { parent: usize, local: Factor },
 }
 
@@ -77,6 +78,21 @@ impl CoreProgramDraftV1 {
             .iter()
             .map(|input| (input.id.value(), input))
             .collect();
+        let sources: HashMap<_, _> = graph
+            .sources
+            .iter()
+            .map(|s| (s.id, s.signal.srgb8()))
+            .collect();
+        let fixed_pigments: HashMap<_, _> = graph
+            .targets
+            .iter()
+            .filter_map(|target| {
+                let TargetIntentV1::FixedSource(id) = target.intent else {
+                    return None;
+                };
+                sources.get(&id).map(|rgb| (target.id, *rgb))
+            })
+            .collect();
         let mut surfaces = HashMap::new();
         for surface in &graph.surfaces {
             let (id, base) = match *surface {
@@ -103,7 +119,10 @@ impl CoreProgramDraftV1 {
                 match *paints.get(&next).ok_or(Error::Update)? {
                     Paint::Solid { target, .. } => {
                         let i = subjects.len();
-                        subjects.push(Subject::Pigment(target.value()));
+                        subjects.push(Subject::Pigment(
+                            target.value(),
+                            fixed_pigments.get(&target).copied(),
+                        ));
                         by_paint.insert(next, i);
                         break i;
                     }
@@ -227,7 +246,7 @@ impl ProgramCompositionLayout {
         let mut subjects: Vec<(u32, Alpha)> = Vec::with_capacity(self.subjects.len());
         for subject in &self.subjects {
             let pair = match *subject {
-                Subject::Pigment(target) => (target, Alpha::OPAQUE),
+                Subject::Pigment(target, _) => (target, Alpha::OPAQUE),
                 Subject::Coated { parent, local } => {
                     let local = match local {
                         Factor::Fixed(value) => value,
@@ -312,7 +331,7 @@ mod tests {
                 })
                 .collect(),
         );
-        let mut subjects = vec![Subject::Pigment(9)];
+        let mut subjects = vec![Subject::Pigment(9, None)];
         let mut layers = Vec::new();
         for first in 0..2 {
             let mut paint = 0;
