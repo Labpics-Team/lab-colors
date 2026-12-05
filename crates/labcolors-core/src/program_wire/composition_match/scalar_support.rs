@@ -146,7 +146,7 @@ mod tests {
             if use_full { a * a } else { 0.0 },
             a * f64::from_bits(2),
         ] {
-            stack.push(CompositionCoat::new(paint, alpha).unwrap());
+            stack.push(CompositionCoat::new(paint, alpha).expect("unit-interval product"));
         }
         stack
     }
@@ -159,7 +159,7 @@ mod tests {
             .collect();
         let alternatives = choices[1..]
             .iter()
-            .map(|&a| Alpha::new(a).unwrap())
+            .map(|&a| Alpha::new(a).expect("byte opacity"))
             .collect();
         let domains = RasterOpacityDomains::new(vec![OpacityInput::selected(
             OpacityInputId::new(1),
@@ -181,10 +181,10 @@ mod tests {
                         .collect();
                     let found =
                         compatible(&domains, &[0], &[Some(0)], &[reference], &mut |trial| {
-                            let (_, a) = trial.ports().next().unwrap();
+                            let (_, a) = trial.ports().next().expect("one declared material");
                             Ok::<_, ()>(vec![draw(7, 1, a, use_full)])
                         })
-                        .unwrap();
+                        .expect("infallible reference renderer");
                     assert_eq!(
                         found[&0], expected,
                         "alpha={target}, full={use_full}, ground={same_ground}"
