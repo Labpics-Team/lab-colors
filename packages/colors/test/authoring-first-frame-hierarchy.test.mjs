@@ -92,7 +92,10 @@ test("a gradient first frame moves the translucent panel far enough to fit its r
   const panel = c.role("panel", "#f4f4f4").on(c.surface("page"), {tone, opacity});
   const anchors = [22, 57, 82];
   const keys = ["title", "label", "caption"];
-  const inks = keys.map((key, i) => c.role(key, gray(anchors[i])).on(panel, {contrast: "wcag22-text"}));
+  // A fixed transparent application has no influence on the picture. Its
+  // presence cannot prevent selection of the material below the three inks.
+  const veil = c.fixed("overlay", gray(128)).on(panel, {opacity: 0});
+  const inks = keys.map((key, i) => c.role(key, gray(anchors[i])).on(veil, {contrast: "wcag22-text"}));
   c.preserveTonalHierarchy(inks);
   const program = await c.compile({panel, ...Object.fromEntries(keys.map((key, i) => [key, inks[i]]))});
   try {

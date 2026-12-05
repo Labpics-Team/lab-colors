@@ -198,13 +198,18 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         // A clipped strongest ink and the weakest ink's required readability
         // may not fit together on the preferred panel. Try nearby panel tones,
         // rebuilding all its dependents and their actual material at each step.
-        let Some(parent) = epoch
-            .graph
-            .backdrop_sources(parent_slot)
-            .next()
-            .and_then(|port| sources.binary_search_by_key(&port, |&(id, _)| id).ok())
-            .map(|i| sources[i].1)
-        else {
+        let mut parent = None;
+        for port in epoch.graph.backdrop_sources(parent_slot) {
+            let Some(left) = work.checked_sub(1) else {
+                return Ok(false);
+            };
+            *work = left;
+            if let Ok(i) = sources.binary_search_by_key(&port, |&(id, _)| id) {
+                parent = Some(sources[i].1);
+                break;
+            }
+        }
+        let Some(parent) = parent else {
             return Ok(false);
         };
         let initial =
@@ -280,6 +285,13 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let targets = self.context.targets;
         let rows = &self.context.local_cases.order;
+        let slots = batch
+            .iter()
+            .map(|&(_, local)| placements[local].len())
+            .sum();
+        if !self.reserve_projection(work, runtime, epoch, rows.len(), slots) {
+            return Ok(false);
+        }
         self.context.expand_sources(values);
         apply_targets::<E>(targets, runtime, values)?;
         let mut paints = prepare_candidate_paints(
@@ -290,19 +302,6 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             runtime.workspace,
         )
         .map_err(map_program_execution_binding_error)?;
-        let slots = batch
-            .iter()
-            .map(|&(_, local)| placements[local].len())
-            .sum::<usize>();
-        let charge = targets.len().saturating_add(
-            rows.len()
-                .saturating_mul(paints.case_node_count().saturating_add(slots)),
-        );
-        let Some(left) = work.checked_sub(charge as u64) else {
-            *work = 0;
-            return Ok(false);
-        };
-        *work = left;
         let mut samples = buffer(batch.len(), (Srgb8::new([0; 3]), Uses::new()))
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
         for &case in rows {

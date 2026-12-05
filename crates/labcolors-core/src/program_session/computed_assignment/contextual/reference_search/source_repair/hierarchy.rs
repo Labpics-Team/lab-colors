@@ -134,6 +134,13 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 pushed(&mut edges[local], i).map_err(allocation)?;
             }
         }
+        let rows = &self.context.local_cases.order;
+        let slots = locals.iter().fold(endpoints.len(), |count, &local| {
+            count.saturating_add(placements[local].len())
+        });
+        if !self.reserve_projection(work, runtime, epoch, rows.len(), slots) {
+            return Ok(None);
+        }
         self.context.expand_sources(values);
         apply_targets::<E>(self.context.targets, runtime, values)?;
         let mut paints = prepare_candidate_paints(
@@ -144,15 +151,6 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             runtime.workspace,
         )
         .map_err(map_program_execution_binding_error)?;
-        let rows = &self.context.local_cases.order;
-        let per_case = locals.iter().fold(
-            paints.case_node_count().saturating_add(endpoints.len()),
-            |count, &local| count.saturating_add(placements[local].len()),
-        );
-        let Some(left) = work.checked_sub(rows.len().saturating_mul(per_case) as u64) else {
-            return Ok(None);
-        };
-        *work = left;
         let mut uses = buffer(n, Uses::new()).map_err(allocation)?;
         let mut attainable = true;
         for &case in rows {

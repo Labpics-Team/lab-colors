@@ -1969,22 +1969,6 @@ pub(crate) struct PreparedAppearancePaints<'program, 'bindings, 'workspace> {
 }
 
 impl<'program> PreparedAppearancePaints<'program, '_, '_> {
-    /// Upper bound on the paint and render nodes in one evaluation of this scope.
-    pub(crate) fn case_node_count(&self) -> usize {
-        if self.scope.is_some() {
-            self.workspace
-                .cone
-                .paints
-                .len()
-                .saturating_add(self.workspace.cone.render.len())
-        } else {
-            self.program
-                .paints
-                .len()
-                .saturating_add(self.program.render_topo.len())
-        }
-    }
-
     /// Read the physical material before evaluating any backdrop or raster case.
     pub(crate) fn paint_opacity(
         &self,

@@ -974,6 +974,28 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         inverse_hint(desired, backdrop.bytes(), alpha)
     }
 
+    fn reserve_projection(
+        &self,
+        work: &mut u64,
+        runtime: &ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        cases: usize,
+        uses_per_case: usize,
+    ) -> bool {
+        let nodes = epoch
+            .graph
+            .case_node_bound(self.context.physical, runtime.workspace);
+        let charge = self
+            .context
+            .targets
+            .len()
+            .saturating_add(cases.saturating_mul(nodes.saturating_add(uses_per_case)))
+            as u64;
+        let enough = *work >= charge;
+        *work = work.saturating_sub(charge);
+        enough
+    }
+
     // Siblings at one known dependency level cannot change each other's
     // preferred source. Compute their local backdrops in one physical pass.
     #[allow(clippy::too_many_arguments)]
@@ -992,7 +1014,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             .physical_values(case)
             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
         for batch in dependency_batches(order, self.mode) {
-            if runtime.goal == ProgramResolutionGoalV1::FirstFrame && *work < proposal.len() as u64
+            if runtime.goal == ProgramResolutionGoalV1::FirstFrame
+                && !self.reserve_projection(work, runtime, epoch, 1, batch.len())
             {
                 return Ok(());
             }
@@ -1006,14 +1029,6 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 runtime.workspace,
             )
             .map_err(map_program_execution_binding_error)?;
-            if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
-                let charge = paints.case_node_count().saturating_add(proposal.len());
-                let Some(left) = work.checked_sub(charge as u64) else {
-                    *work = 0;
-                    return Ok(());
-                };
-                *work = left;
-            }
             let view = paints.evaluate_physical_case(inputs);
             for &(_, target) in batch {
                 let (backdrop, alpha) = context_of(&self.context.targets[target], &view)
