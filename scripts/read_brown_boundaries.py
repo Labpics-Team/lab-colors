@@ -44,8 +44,10 @@ def classify(value, interval, error):
     low, high = interval
     if low + error <= value <= high - error:
         return "inside"
-    if value < low - error or value > high + error:
-        return "outside"
+    if value < low - error:
+        return "below"
+    if value > high + error:
+        return "above"
     return "within_reading_error"
 
 
@@ -74,6 +76,7 @@ def compare(pdf):
     relative_cap = lightest_level(ratio_low * reference_upper)
     settings = {
         "unchanged": reference,
+        "one_step_darker": reference - STEP,
         "absolute_cap": min(reference, absolute_cap),
         "reference_scaled_cap": min(reference, relative_cap),
         "reference_midpoint": STEP * round((reference_low + reference_high) / (2 * STEP)),
@@ -86,12 +89,14 @@ def compare(pdf):
             }
             closest = min(reference, lightest_level(interval[1] - second_error))
             if classify(closest, interval, second_error) == "inside":
-                held_out[diameter]["closest_after_reading_destination_cd_m2"] = closest
+                held_out[diameter]["closest_unambiguous_destination_level_cd_m2"] = closest
+            held_out[diameter]["one_step_darker_nominal"] = classify(reference - STEP, interval, 0)
     return {
         "experiment_1_mean_bounds": initial,
         "experiment_3_mean_bounds": transfer,
         "edge_reading_errors_cd_m2": [first_error, second_error],
         "probe_24_cd_m2": {key: classify(24, bounds, first_error) for key, bounds in initial.items()},
+        "probe_7_84_cd_m2": {key: classify(8 * STEP, bounds, first_error) for key, bounds in initial.items()},
         "experiment_1_ring_upper_ratio": ratio,
         "experiment_1_ring_cap_cd_m2": absolute_cap,
         "experiment_3_settings_cd_m2": settings,
