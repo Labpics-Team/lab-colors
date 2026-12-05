@@ -57,7 +57,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
           cache: false
           rustflags: ""
@@ -68,18 +68,18 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: '. -> ${{ runner.temp }}/desktop-native/target'
           key: ${{ matrix.platform }}-ubuntu20
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '24.14.0'
           package-manager-cache: false
       - name: build native library and matching Kotlin API
         shell: bash
         run: python3 bindings/kotlin/desktop/ci/build_native.py "$RUNNER_TEMP/desktop-native"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: desktop-native-${{ matrix.platform }}-${{ github.sha }}
           path: ${{ runner.temp }}/desktop-native/LabColors.*.zip
@@ -97,7 +97,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: '17'
@@ -105,7 +105,7 @@ jobs:
           cache-dependency-path: |
             bindings/kotlin/ci/gradle_distribution.py
             bindings/kotlin/desktop/**/*.gradle.kts
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: desktop-native-*-${{ github.sha }}
           path: ${{ runner.temp }}/desktop-parts
@@ -117,7 +117,7 @@ jobs:
           echo "consumer_sha256=$(sha256sum "$RUNNER_TEMP/desktop-consumer/desktop-consumer.zip" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: retain the tested desktop SDK for native release
         if: inputs.retain_release_sdk
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: desktop-sdk-${{ github.sha }}
           path: |
@@ -127,7 +127,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: desktop-consumer-${{ github.sha }}
           path: ${{ runner.temp }}/desktop-consumer/desktop-consumer.zip
@@ -169,11 +169,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: ${{ matrix.java }}
           java-version: '17'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: desktop-consumer-${{ github.sha }}
           path: ${{ runner.temp }}/desktop-consumer
