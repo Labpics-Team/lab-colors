@@ -2508,6 +2508,23 @@ impl<E: ProgramConstraintEvaluatorSetV1> ProgramEpochV1<E> {
             .map_or(origin, |index| self.projected_origins[index].1)
     }
 
+    fn relation_radii(
+        &self,
+        same_pixel: bool,
+        a: &crate::appearance::ResolvedOccurrence,
+        b: &crate::appearance::ResolvedOccurrence,
+    ) -> [u8; 2] {
+        if same_pixel
+            && (self.projected_origins.is_empty()
+                || self.original_emission(a.emission_origin())
+                    == self.original_emission(b.emission_origin()))
+        {
+            [0; 2]
+        } else {
+            a.comparison_radii(b)
+        }
+    }
+
     fn bind_materials(
         &self,
         bindings: &mut AdmittedAppearanceBindings,
@@ -6018,20 +6035,13 @@ where
                             .assess(
                                 Srgb8::new(reference_pixel.visible()),
                                 Srgb8::new(candidate_pixel.visible()),
-                                if constraint
-                                    .same_pixel_input
-                                    .is_some_and(|slot| values[slot].srgb8() == Srgb8::new([1; 3]))
-                                    && (epoch.projected_origins.is_empty()
-                                        || epoch
-                                            .original_emission(reference_pixel.emission_origin())
-                                            == epoch.original_emission(
-                                                candidate_pixel.emission_origin(),
-                                            ))
-                                {
-                                    [0; 2]
-                                } else {
-                                    reference_pixel.comparison_radii(candidate_pixel)
-                                },
+                                epoch.relation_radii(
+                                    constraint.same_pixel_input.is_some_and(|slot| {
+                                        values[slot].srgb8() == Srgb8::new([1; 3])
+                                    }),
+                                    reference_pixel,
+                                    candidate_pixel,
+                                ),
                                 runtime.family_artifacts,
                             )
                             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;

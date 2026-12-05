@@ -7,6 +7,110 @@ import { oklab, oklabDistance } from "./helpers/oklab.mjs";
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
 
 const firstFrame = { priority: "first-frame" };
+
+test("a connected set of visible pairs gets a verified starting frame before refinement", async () => {
+  const hex = ["6929c4", "1192e8", "005d5d", "9f1853", "fa4d56", "570408", "198038",
+    "002d9c", "ee538b", "b28600", "009d9a", "012749", "8a3800", "a56eff"];
+  const anchors = hex.map(s => Array.from(Buffer.from(s, "hex")));
+  const white = [255, 255, 255], dark = [22, 22, 22];
+  const floor = Math.min(...anchors.map(rgb => oklabDistance(rgb, white))) - 1e-7;
+  const c = colors({ reference: { plot: white } }), plot = c.surface("plot");
+  const uses = anchors.map((rgb, i) => c.role(`ink${i}`, rgb).on(plot, { separation: [floor, 2] }));
+  for (let i = 1; i < uses.length; i++) c.separate(uses[i - 1], uses[i]);
+  const program = await c.compile(Object.fromEntries(uses.map((use, i) => [`ink${i}`, use])));
+  function check(frame) {
+    assert.equal(frame.state, "ready");
+    const values = uses.map((_, i) => frame.values[`ink${i}`].rgb);
+    for (const rgb of values) assert.ok(oklabDistance(rgb, dark) >= floor - 1e-7);
+    for (let i = 1; i < values.length; i++) {
+      assert.ok(oklabDistance(values[i - 1], values[i]) >= oklabDistance(anchors[i - 1], anchors[i]) - 1e-7);
+    }
+    const cases = frame.reference.flatMap(use => use.cases);
+    assert.ok(cases.every(c => c.polarity === "lighter"));
+    return Math.max(...cases.map(c => c.virtualDistanceSquared));
+  }
+  try {
+    const early = program.resolve({ plot: dark }, firstFrame);
+    const firstLoss = check(early);
+    assert.equal(early.optimality, "unfinished");
+    const refined = program.resolve({ plot: dark });
+    assert.ok(check(refined) <= firstLoss);
+    assert.deepEqual(program.resolve({ plot: dark }, firstFrame).values, refined.values);
+    const restored = program.resolve({ plot: white }, firstFrame);
+    assert.equal(restored.optimality, "exact");
+    assert.deepEqual(uses.map((_, i) => restored.values[`ink${i}`].rgb), anchors);
+  } finally { program.dispose(); }
+});
+
+test("a missing separation start leaves the full physical domain available", async () => {
+  const grays = [32, 33, 34, 35, 36], rgb = n => [n, n, n];
+  const lightness = n => oklab(rgb(n))[0];
+  for (const minimum of [0.007, 0.1]) {
+    const c = colors({ reference: { paper: "#ffffff" } }), paper = c.surface("paper");
+    const options = { domain: "neutral", identity: { lightness: [lightness(32) - 1e-6, lightness(36) + 1e-6] } };
+    const left = c.role("left", rgb(34), options).on(paper), right = c.role("right", rgb(34), options).on(paper);
+    c.separate(left, right, [minimum, 0.2]);
+    const program = await c.compile({ left, right });
+    try {
+      const early = program.resolve({ paper: "#ffffff" }, firstFrame);
+      if (early.state !== "ready") assert.equal(early.reason, "search-limit");
+      const result = program.resolve({ paper: "#ffffff" });
+      const pairs = grays.flatMap(a => grays.filter(b => oklabDistance(rgb(a), rgb(b)) >= minimum).map(b => [a, b]));
+      if (pairs.length === 0) {
+        assert.equal(result.state, "conflict");
+      } else {
+        // Source and reference are identical here. The two peers minimize their worst displacement first.
+        const worst = pair => Math.max(...pair.map(n => oklabDistance(rgb(n), rgb(34))));
+        assert.equal(result.state, "ready");
+        const selected = [result.values.left.rgb[0], result.values.right.rgb[0]];
+        assert.ok(pairs.some(([a, b]) => a === selected[0] && b === selected[1]));
+        assert.equal(worst(selected), Math.min(...pairs.map(worst)));
+      }
+    } finally { program.dispose(); }
+  }
+});
+
+test("a separation start respects emission uncertainty for two translucent marks", async () => {
+  const c = colors({ reference: { paper: "#ffffff" } }), paper = c.surface("paper");
+  const blue = c.role("blue", "#002d9c").on(paper, { opacity: 0.5 });
+  const rose = c.role("rose", "#ee538b").on(paper, { opacity: 0.5 });
+  c.separate(blue, rose, [0, 0.28]);
+  const p = await c.compile({ blue, rose });
+  try {
+    assert.equal(p.resolve({ paper: "#ffffff" }).optimality, "exact");
+    const early = p.resolve({ paper: "#202020" }, firstFrame);
+    assert.equal(early.state, "ready");
+    assert.equal(early.optimality, "unfinished");
+    const corners = mark => {
+      assert.equal(mark.opacity, 0.5);
+      const visible = mark.rgb.map(v => Math.round((v + 32) / 2));
+      return Array.from({ length: 8 }, (_, bits) =>
+        visible.map((v, channel) => Math.min(255, Math.max(0, v + (bits & (1 << channel) ? 3 : -3)))));
+    };
+    for (const a of corners(early.values.blue)) for (const b of corners(early.values.rose)) {
+      assert.ok(oklabDistance(a, b) <= 0.28);
+    }
+  } finally { p.dispose(); }
+});
+
+test("a fixed reference peer on its own surface still participates in a separation start", async () => {
+  const c = colors({ reference: { paper: "#ffffff", rail: "#ffffff" } });
+  const ink = c.role("ink", "#36367f").on(c.surface("paper"), { separation: [0.35, 2], contrast: "wcag22-text" });
+  const fixed = c.fixed("mark", "#b469a1").on(c.surface("rail"));
+  c.separate(ink, fixed, [0.1, 2]);
+  const p = await c.compile({ ink, fixed });
+  try {
+    assert.equal(p.resolve({ paper: "#ffffff", rail: "#ffffff" }).optimality, "exact");
+    const early = p.resolve({ paper: "#202020", rail: "#ffffff" }, firstFrame);
+    assert.equal(early.state, "ready");
+    assert.equal(early.optimality, "unfinished");
+    assert.deepEqual(early.values.fixed.rgb, [180, 105, 161]);
+    assert.ok(oklabDistance(early.values.ink.rgb, [32, 32, 32]) >= 0.35);
+    assert.ok(oklabDistance(early.values.ink.rgb, early.values.fixed.rgb) >= 0.1);
+    const hex = "#" + Buffer.from(early.values.ink.rgb).toString("hex");
+    assert.equal(evaluateWcag22(hex, "#202020", "sc-1.4.3-text-default").decision, "pass");
+  } finally { p.dispose(); }
+});
 const anchors = [[128, 0, 38], [252, 78, 42], [254, 178, 76]];
 const names = ["high", "middle", "low"];
 const context = { map: "#707070" };

@@ -7,6 +7,7 @@ use super::reference_completion::PreparedPointSelectionV1;
 use super::*;
 
 mod peers;
+mod separation;
 use crate::color_intent::reference_transport::{
     ReferenceTransportV1, contrast_ratio, luminance, polarity,
 };
@@ -16,6 +17,7 @@ use crate::program_wire::{
     ProgramReferenceSelectionV1,
 };
 use peers::PeerProfiles;
+pub(in crate::program_session::computed_assignment) use separation::is_peer as has_separation_start;
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::{Hash, Hasher};
 
@@ -895,6 +897,21 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         Ok(self
             .best
             .is_some_and(|index| self.pending[index].values == values))
+    }
+
+    fn try_separation_start(
+        &mut self,
+        initial: &[Srgb8],
+        limit: u64,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+        arena: &mut ProgramEvaluationArenaV1<E>,
+    ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        if self.best.is_some() {
+            return Ok(());
+        }
+        separation::start(self, initial, limit, runtime, epoch, scenarios, arena)
     }
 
     fn assess_tuple(
@@ -1902,8 +1919,8 @@ pub(in crate::program_session::computed_assignment) fn select_component<
     if let Some(peers) = &mut search.peers {
         peers.prepare(&search.context, &search.appearance);
     }
-    // This selector's next phase can enumerate a finite character domain. Stop
-    // at the authored tuple, which the quality path has also assessed and retained.
+    // First-frame returns after its fully checked starting tuples. Only quality
+    // enters finite character optimization and the unrestricted product search.
     if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
         if search.authored_exact() {
             search.evidence.completion = CompletionV1::AuthoredExact;
@@ -1915,6 +1932,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         {
             search.assess_tuple(runtime, epoch, scenarios, &mut working, arena)?;
         }
+        search.try_separation_start(&working, search.budget, runtime, epoch, scenarios, arena)?;
         return finish(
             search,
             component,
@@ -1941,6 +1959,10 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                 .propose_sources_in_authored_ranges(&mut proposal)
         {
             search.assess_tuple(runtime, epoch, scenarios, &mut proposal, arena)?;
+        }
+        // Only the remaining seed budget is available for combinations of physical tones.
+        if search.evidence.visited < seed_limit {
+            search.try_separation_start(&working, seed_limit, runtime, epoch, scenarios, arena)?;
         }
         if search.best.is_none() && count >= 2 {
             let targets = search.context.targets;
