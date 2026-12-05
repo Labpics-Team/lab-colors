@@ -8,16 +8,14 @@ permissions:
 
 jobs:
   consumer:
-    name: installed consumer (${{ matrix.label }})
+    name: installed consumer (${{ matrix.ram }}, boot ${{ matrix.boot }})
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {label: current, profile: '', ram: '4096M'}
-          - {label: megabytes, profile: '', ram: '4096'}
-          - {label: pixel-8, profile: pixel_8, ram: ''}
+        boot: [1, 2, 3]
+        ram: ['4096M', '8192M']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -49,7 +47,7 @@ jobs:
           adb shell cat /proc/meminfo | grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree'
           adb shell getprop dalvik.vm.heapsize
           adb shell getprop dalvik.vm.heapgrowthlimit
-          adb shell cat /proc/pressure/memory
+          free -m
           adb shell getconf PAGE_SIZE
           adb shell pm list packages --apex-only --show-versioncode | grep com.android.art || true
           adb logcat -d -b crash -v threadtime '*:V' > "$evidence/before-install-crash.txt"
@@ -64,6 +62,8 @@ jobs:
               failed=1
             fi
             echo "system_server after: $(adb shell pidof system_server)"
+            adb shell cat /proc/meminfo | grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree'
+            adb logcat -d -b main -b system -v threadtime 'lowmemorykiller:I' 'lmkd:I' '*:S' > "$evidence/trial-$trial-memory.txt" || true
             echo "trial $trial result $result"
             if test -d "$RUNNER_TEMP/android-consumer/runtime"; then
               mv "$RUNNER_TEMP/android-consumer/runtime" "$evidence/trial-$trial"
@@ -78,14 +78,13 @@ jobs:
           target: google_apis_ps16k
           arch: x86_64
           ram-size: ${{ matrix.ram }}
-          profile: ${{ matrix.profile }}
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: bash "$RUNNER_TEMP/compare.sh" 16384
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: android-comparison-${{ matrix.label }}
+          name: android-comparison-${{ matrix.ram }}-${{ matrix.boot }}
           path: ${{ runner.temp }}/observations
           if-no-files-found: error
           retention-days: 2
