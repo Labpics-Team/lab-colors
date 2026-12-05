@@ -1511,7 +1511,7 @@ impl ProgramRuntime {
         from: &[u8],
         to: &[u8],
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
-        accept: &js_sys::Function,
+        accept: &JsValue,
         opacities: Option<Vec<f64>>,
         #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
         priority: Option<String>,
@@ -1609,7 +1609,7 @@ impl ProgramRuntime {
         positions: &[f64],
         colors: &[u8],
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
-        accept: &js_sys::Function,
+        accept: &JsValue,
         opacities: Option<Vec<f64>>,
         #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
         priority: Option<String>,
@@ -1678,7 +1678,7 @@ impl ProgramRuntime {
         positions: &[f64],
         colors: &[u8],
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
-        accept: &js_sys::Function,
+        accept: &JsValue,
         opacities: Option<Vec<f64>>,
         #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
         priority: Option<String>,
@@ -1751,7 +1751,7 @@ impl ProgramRuntime {
         positions: &[f64],
         colors: &[u8],
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
-        accept: &js_sys::Function,
+        accept: &JsValue,
         opacities: Option<Vec<f64>>,
         #[wasm_bindgen(unchecked_optional_param_type = "\"quality\" | \"first-frame\"")]
         priority: Option<String>,
@@ -1820,7 +1820,7 @@ impl ProgramRuntime {
         surfaces: &[u8],
         #[wasm_bindgen(unchecked_param_type = "number")] surface_count: JsValue,
         #[wasm_bindgen(unchecked_param_type = "(snapshot: ProgramSnapshot) => boolean")]
-        accept: &js_sys::Function,
+        accept: &JsValue,
         #[wasm_bindgen(unchecked_optional_param_type = "Float64Array | null")] opacities: Option<
             Vec<f64>,
         >,
@@ -1978,25 +1978,60 @@ fn material_inputs(
 
 fn accept_program_update(
     prepared: labcolors_core::program_wire::PreparedProgramUpdateV1<'_>,
-    accept: &js_sys::Function,
+    accept: &JsValue,
     operation: ProgramOperation,
 ) -> Result<JsValue, JsValue> {
+    // The ordinary host takes a single snapshot. A raster host also requests
+    // physical paints for the same prepared proposal before it is released.
+    let (host, rows) = if let Some(host) = accept.dyn_ref::<js_sys::Function>() {
+        (host.clone(), None)
+    } else {
+        let invalid = || {
+            program_error(
+                "Invalid raster acceptance request",
+                "program_host_protocol",
+                operation.key(),
+            )
+        };
+        let request = accept
+            .dyn_ref::<js_sys::Array>()
+            .filter(|a| a.length() == 2)
+            .ok_or_else(invalid)?;
+        let host = request
+            .get(0)
+            .dyn_into::<js_sys::Function>()
+            .map_err(|_| invalid())?;
+        let pairs = request
+            .get(1)
+            .dyn_into::<js_sys::Uint32Array>()
+            .map_err(|_| invalid())?;
+        (
+            host,
+            Some(raster_reference::paint_rows(
+                &prepared,
+                &pairs.to_vec(),
+                operation,
+            )?),
+        )
+    };
     let mut snapshot = JsValue::UNDEFINED;
     let accepted = prepared.commit_with(|inner| -> Result<bool, JsValue> {
         // Allocate the JS wrapper before host acceptance. After true, only the
         // already prepared Core transition is published, without recomputation.
         snapshot = ProgramSnapshot { inner }.into();
-        accept
-            .call1(&JsValue::UNDEFINED, &snapshot)?
-            .as_bool()
-            .ok_or_else(|| {
-                program_error(
-                    "Program acceptance callback must return a boolean",
-                    "program_host_protocol",
-                    operation.key(),
-                )
-                .into()
-            })
+        match &rows {
+            Some(rows) => host.call2(&JsValue::UNDEFINED, &snapshot, rows),
+            None => host.call1(&JsValue::UNDEFINED, &snapshot),
+        }?
+        .as_bool()
+        .ok_or_else(|| {
+            program_error(
+                "Program acceptance callback must return a boolean",
+                "program_host_protocol",
+                operation.key(),
+            )
+            .into()
+        })
     })?;
     Ok(if accepted {
         snapshot

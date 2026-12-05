@@ -494,11 +494,46 @@ export interface ColorRasterReference<Name extends string = string> {
   dispose(): void;
 }
 
+export interface ColorMaterialRasterSample {
+  readonly byte: number;
+  readonly opacities: Readonly<Record<string, number>>;
+  /** Физический пигмент и локальная непрозрачность достижимого применения на этом байте. */
+  paint(use: ColorUse): ResolvedColor;
+}
+
+type MaterialRendererFrame<Name extends string> =
+  Pick<Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>, "context" | "values" | "opacities">;
+
+export type ColorMaterialRendering<Name extends string = string> = MaterialRendererFrame<Name> & {
+  /** Сохраняет краски выбранного решения после следующих обновлений и dispose(). */
+  sample(byte: number): ColorMaterialRasterSample;
+};
+
+export type ColorMaterialRasterRenderer<Name extends string = string> = (
+  frame: MaterialRendererFrame<Name>,
+  phase: ColorMaterialRasterSample,
+) => ImageData;
+
+type MaterialRasterResult<Name extends string, Result> = Result extends {state: "ready"}
+  ? Omit<Result, "scope" | "image"> & {readonly scope: "renderer-material-coordinate"; readonly rendering: ColorMaterialRendering<Name>} : Result;
+
+export type ColorMaterialRasterResult<Name extends string = string> = MaterialRasterResult<Name, ColorRasterResult<Name>>
+  | Readonly<{state: "ready"; scope: "renderer-material-coordinate"; relation: "unavailable";
+      reason: "reference-unavailable"; fieldRelation: "unavailable"; rendering: ColorMaterialRendering<Name>;
+      frame: Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>;
+      referenceFrame: Exclude<ColorResolution<Name>, {state: "ready" | "modeled"}>}>;
+
 export interface ColorProgram<Name extends string = string> {
   /** Capture the authored reference using the application's complete opaque bitmap renderer.
    * Reuse only in the same viewing context. Each returned frame has passed its own V3 graph.
    */
   captureRaster(draw: (frame: Extract<ColorResolution<Name>, { state: "ready" | "modeled" }>) => ImageData): ColorRasterReference<Name>;
+  /** Сравнивает сразу оба полных поля при каждом общем байте объявленного материала. */
+  compareMaterialRaster(surfaces: ColorContext, renderers: {
+    readonly draw: ColorMaterialRasterRenderer<Name>;
+    readonly reference?: ColorMaterialRasterRenderer<Name>;
+    readonly sameViewingContext?: boolean;
+  }): ColorMaterialRasterResult<Name>;
   readonly inputs: readonly string[];
   readonly outputs: readonly Name[];
   readonly materialField?: ColorMaterialFieldAssessment;

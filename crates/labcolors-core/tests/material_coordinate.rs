@@ -8,6 +8,131 @@ use labcolors_core::program_wire::{
 const ADAPTIVE: &[u8] = include_bytes!("fixtures/material-coordinate-adaptive.lcpw");
 const FIXED: &[u8] = include_bytes!("fixtures/material-coordinate-fixed.lcpw");
 const VARYING_OUTPUT: &[u8] = include_bytes!("fixtures/material-coordinate-varying-output.lcpw");
+
+#[test]
+fn native_material_renderer_compares_registered_bytes_once_per_immutable_input() -> Result<(), Error>
+{
+    use labcolors_core::program_wire::{
+        RasterAction, RasterFieldRelation, RasterPreparation, select_material_rasters,
+    };
+    let mut session =
+        compile_program_wire(&document(ADAPTIVE, &[(7, 2), (13, 1)]))?.instantiate(1)?;
+    let field = session.update_observed_view(1, matte(&[18; 3]))?;
+    let pigment = field.outputs()[0].source().bytes();
+    for missing_coverage in [false, true] {
+        let mut authored = Vec::new();
+        let mut ordinary = Vec::new();
+        let mut alternate = Vec::new();
+        let (selected, slot) = select_material_rasters(
+            session.raster_opacities(),
+            true,
+            0,
+            |choice, _| {
+                Ok::<_, Error>(RasterPreparation::Ready(
+                    if choice.action() == RasterAction::TryInverse {
+                        0
+                    } else {
+                        1
+                    },
+                ))
+            },
+            |key, byte, pixels| {
+                pixels.clear();
+                pixels.extend_from_slice(&[pigment[0], byte, pigment[2], 255]);
+                match key {
+                    None => authored.push(byte),
+                    Some(0) => {
+                        ordinary.push(byte);
+                        if byte == 37 {
+                            pixels[0] ^= 1;
+                        }
+                        if byte == 255 && missing_coverage {
+                            pixels[3] = 0;
+                        }
+                    }
+                    Some(1) => alternate.push(byte),
+                    _ => unreachable!(),
+                }
+                Ok(Some((1, 1)))
+            },
+        )?;
+        let all: Vec<_> = (u8::MIN..=u8::MAX).collect();
+        let reads: Vec<_> = (0..=37).chain(all.iter().copied()).collect();
+        assert_eq!(authored, reads);
+        assert_eq!(ordinary, reads);
+        assert_eq!(alternate, all);
+        assert_eq!(slot, 1);
+        assert_eq!(selected.action(), RasterAction::Restored);
+        assert_eq!(
+            selected.field_relation(true),
+            RasterFieldRelation::NotDirtier
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unchanged_ordinary_needs_no_proposals_and_a_restarted_comparison_owns_its_reference()
+-> Result<(), Error> {
+    use labcolors_core::program_wire::{RasterAction, RasterPreparation, select_material_rasters};
+    for first_difference in [None, Some(0u8), Some(255)] {
+        let mut preparations = 0;
+        let mut reference_pass = 0;
+        let mut draws = 0;
+        let (choice, frame) = select_material_rasters(
+            Default::default(),
+            true,
+            0,
+            |_, slot| {
+                preparations += 1;
+                Ok::<_, Error>(RasterPreparation::Ready(slot))
+            },
+            |frame, byte, pixels| {
+                draws += 1;
+                if frame.is_none() && byte == 0 {
+                    reference_pass += 1;
+                }
+                // The first pass differs once. The second pass sees one new
+                // registered field matching ordinary at every byte.
+                let changed =
+                    frame.is_none() && reference_pass == 1 && first_difference == Some(byte);
+                pixels.clear();
+                pixels.extend_from_slice(&[u8::from(changed), 9, byte, 255]);
+                Ok(Some((1, 1)))
+            },
+        )?;
+        assert_eq!((choice.action(), frame), (RasterAction::Preserved, 0));
+        assert_eq!(
+            reference_pass,
+            if first_difference.is_some() { 2 } else { 1 }
+        );
+        if first_difference.is_none() {
+            assert_eq!((preparations, draws), (0, 512));
+        }
+    }
+    let (choice, _) = select_material_rasters(
+        Default::default(),
+        false,
+        (),
+        |_, _| unreachable!(),
+        |input, byte, pixels| {
+            pixels.clear();
+            pixels.extend_from_slice(&[
+                1,
+                2,
+                3,
+                if input.is_some() && byte == 255 {
+                    126
+                } else {
+                    255
+                },
+            ]);
+            Ok::<_, Error>(Some((1, 1)))
+        },
+    )?;
+    assert_eq!(choice.action(), RasterAction::IncomparableBitmap);
+    Ok(())
+}
 const FIELD: &[(u32, Material)] = &[
     (7, Material::Byte(Byte::Complement)),
     (13, Material::Byte(Byte::Direct)),

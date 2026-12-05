@@ -1,5 +1,6 @@
 const active = new WeakSet();
 const borrowed = new WeakSet();
+const rasterRows = new WeakMap();
 
 export function programIngressError(operation, code) {
   const error = new Error("Program input was refused");
@@ -22,12 +23,21 @@ export function withRuntimeOperation(runtime, operation, run) {
   finally { active.delete(runtime); }
 }
 
+// Each renderer requests a physical projection of this proposal, in its own
+// authored order. Other callers of the same runtime receive ordinary snapshots.
+export function acceptWithRasterRows(rows, accept) {
+  rasterRows.set(accept, rows);
+  return accept;
+}
+
 export function borrowForAcceptance(accept) {
-  return snapshot => {
+  const receive = function (snapshot) {
     borrowed.add(snapshot);
-    try { return accept(snapshot); }
+    try { return Reflect.apply(accept, undefined, arguments); }
     finally { borrowed.delete(snapshot); }
   };
+  const rows = rasterRows.get(accept);
+  return rows === undefined ? receive : [receive, rows];
 }
 
 export function checkSnapshotFree(snapshot) {

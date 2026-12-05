@@ -1,10 +1,102 @@
 //! Native access to Core's comparison of a renderer's opaque sRGB8 readbacks.
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use labcolors_core::program_wire::{
     OpaqueRasterReference, RasterOpacityDomains, RasterSelection, RasterTrial,
     raster_paint_proposal,
 };
+
+/// A renderer input prepared by the graph, or an explicit inability to prepare it.
+#[derive(uniffi::Enum)]
+pub enum MaterialRasterPreparation {
+    Ready { input: u32 },
+    NotReady,
+    SearchLimit,
+    ProposalLimit,
+}
+
+#[uniffi::export(callback_interface)]
+pub trait MaterialRasterProposals: Send + Sync {
+    fn prepare(
+        &self,
+        action: String,
+        opacities: HashMap<u32, f64>,
+        slot: u32,
+    ) -> Result<MaterialRasterPreparation, crate::LabColorsError>;
+}
+
+/// Full registered sRGB8 RGBA image, in row-major order.
+#[derive(uniffi::Record)]
+pub struct MaterialRasterImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[uniffi::export(callback_interface)]
+pub trait MaterialRasterRenderer: Send + Sync {
+    /// None requests the reference. Zero denotes the ordinary input.
+    fn draw(
+        &self,
+        input: Option<u32>,
+        byte: u8,
+    ) -> Result<MaterialRasterImage, crate::LabColorsError>;
+}
+
+/// The selected input is the actual immutable key compared by the renderer.
+#[derive(uniffi::Record)]
+pub struct MaterialRasterResult {
+    pub action: String,
+    pub field_relation: String,
+    pub input: u32,
+}
+
+pub(crate) fn compare_material(
+    domains: RasterOpacityDomains,
+    has_paints: bool,
+    same_view: bool,
+    observed: HashMap<u32, f64>,
+    prepare: &dyn MaterialRasterProposals,
+    renderer: &dyn MaterialRasterRenderer,
+) -> Result<MaterialRasterResult, crate::LabColorsError> {
+    use labcolors_core::program_wire::{RasterAction, RasterPreparation, select_material_rasters};
+    let observed: Vec<_> = observed.into_iter().collect();
+    let (choice, input) = select_material_rasters(
+        domains,
+        has_paints,
+        0u32,
+        |choice, slot| {
+            let ports = if choice.action() == RasterAction::TryOpacity {
+                choice
+                    .bind_opacity_trial(observed.clone())
+                    .map_err(|e| crate::program::runtime_error(e, "compareMaterialRasters"))?
+                    .into_iter()
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+            Ok(
+                match prepare.prepare(choice.action().as_str().into(), ports, slot as u32)? {
+                    MaterialRasterPreparation::Ready { input } => RasterPreparation::Ready(input),
+                    MaterialRasterPreparation::NotReady => RasterPreparation::NotReady,
+                    MaterialRasterPreparation::SearchLimit => RasterPreparation::SearchLimit,
+                    MaterialRasterPreparation::ProposalLimit => RasterPreparation::ProposalLimit,
+                },
+            )
+        },
+        |key, byte, storage| {
+            let frame = renderer.draw(key.copied(), byte)?;
+            *storage = frame.rgba;
+            Ok::<_, crate::LabColorsError>(Some((frame.width, frame.height)))
+        },
+    )?;
+    Ok(MaterialRasterResult {
+        action: choice.action().as_str().into(),
+        field_relation: choice.field_relation(same_view).as_str().into(),
+        input,
+    })
+}
 
 #[derive(uniffi::Object)]
 pub struct RasterReference {
@@ -46,8 +138,9 @@ impl RasterReference {
         rgba: Vec<u8>,
         has_paints: bool,
     ) -> Arc<RasterChoice> {
-        let same = self.bitmap.same_field(width, height, &rgba);
-        let selection = RasterSelection::with_opacities(same, has_paints, self.opacities.clone());
+        let selection =
+            self.bitmap
+                .start_selection(width, height, &rgba, has_paints, self.opacities.clone());
         Arc::new(RasterChoice {
             reference: self,
             selection: Mutex::new(selection),

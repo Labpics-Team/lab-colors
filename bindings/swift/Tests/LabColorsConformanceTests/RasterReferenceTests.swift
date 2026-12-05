@@ -3,6 +3,78 @@ import XCTest
 import LabColors
 
 final class RasterReferenceTests: XCTestCase {
+    func testAuthoredMaterialNeedsOnlyTheRenderer() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let black = ProgramRgb8(red: 0, green: 0, blue: 0)
+        let system = colors(reference: ["paper": white])
+        let phase = try system.opacity(name: "fade", reference: 0)
+        let base = try system.fixed(name: "film", anchor: white)
+            .on(surface: system.surface(name: "paper"), opacity: phase)
+        let ink = try system.fixed(name: "ink", anchor: black)
+            .on(surface: base.surface(), opacity: system.opacity(preferred: 0.5, alternatives: [1]))
+        let program = try system.compile(outputs: [ink], materialField: ColorMaterialField(coordinate: "transition", direct: [phase]))
+        let result = try program.compareMaterialRaster(surfaces: ["paper": white], sameViewingContext: true) { sample, reference, byte in
+            let paint = try sample.paint(application: ink)
+            XCTAssertEqual(try sample.opacity(handle: phase), Double(byte) / 255)
+            let actualFilm = try sample.paint(application: base)
+            XCTAssertEqual(actualFilm.rgb, white)
+            XCTAssertEqual(actualFilm.opacity, Double(byte) / 255)
+            let alpha = paint.opacity * (reference ? 1 : 0.5)
+            let level = UInt8((255 * (1 - alpha)).rounded())
+            return MaterialRasterImage(width: 1, height: 1, rgba: Data([level, byte, 0, 255]))
+        }
+        XCTAssertEqual(result.action, "restored")
+        XCTAssertEqual(result.fieldRelation, "not-dirtier")
+        XCTAssertEqual(try result.frame.paint(application: ink)?.opacity, 1)
+        let sampled = try XCTUnwrap(result.rendering).sample(byte: 37)
+        XCTAssertEqual(try sampled.paint(application: base).opacity, 37.0 / 255)
+    }
+
+    private final class FieldRenderer: MaterialRasterRenderer, MaterialRasterProposals, @unchecked Sendable {
+        let trial: ProgramRuntime
+        var opacities: [UInt32: Double]
+        var referenceReads = [UInt8]()
+
+        init(trial: ProgramRuntime, ordinary: Double) {
+            self.trial = trial
+            opacities = [0: ordinary]
+        }
+
+        func prepare(action: String, opacities ports: [UInt32: Double], slot: UInt32) throws -> MaterialRasterPreparation {
+            XCTAssertEqual(action, "try-opacity")
+            let frame = try trial.updateObservedWithOpacities(revision: UInt64(slot), scenarioIds: [1],
+                surfaces: Data(repeating: 255, count: 3), surfaceCount: 1, opacities: ports)
+            XCTAssertEqual(frame.state(), "ready")
+            opacities[slot] = try frame.outputOpacity(index: 0)
+            return .ready(input: slot)
+        }
+
+        func draw(input: UInt32?, byte: UInt8) throws -> MaterialRasterImage {
+            if input == nil { referenceReads.append(byte) }
+            let alpha = try input.map { try XCTUnwrap(opacities[$0]) }
+            let channel = byte == 37 ? UInt8(255 * (1 - (alpha ?? 1))) : 0
+            return MaterialRasterImage(width: 1, height: 1, rgba: Data([channel, byte, 0, 255]))
+        }
+    }
+
+    func testMaterialCoordinateUsesOneRealReferencePerByte() throws {
+        func runtime(observed: Bool) throws -> ProgramRuntime {
+            let builder = try ProgramWireBuilderV3().source(1, rgb: [0, 0, 0]).fixedTarget(2, source: 1)
+                .opacityInput(3, value: 0.5).solidPaint(4, target: 2).opacityPaint(5, source: 4, opacity: 3)
+                .surfaceInputPort(6).inputSurface(8, input: 6).pointOccurrence(10, paint: 5, surface: 8).output(13, paint: 5)
+            if observed { try builder.compose([], opacities: [3]) }
+            else { try builder.compose([], selectedOpacities: [3: .values([1])]) }
+            return try compileProgramWire(bytes: builder.finish(), streamId: 1)
+        }
+        let program = try runtime(observed: false)
+        let ordinary = try program.updateObserved(revision: 1, scenarioIds: [1], surfaces: Data(repeating: 255, count: 3), surfaceCount: 1)
+        let host = try FieldRenderer(trial: runtime(observed: true), ordinary: ordinary.outputOpacity(index: 0))
+        let result = try program.compareMaterialRasters(hasPaints: false, sameView: true, observed: [:], prepare: host, draw: host)
+        XCTAssertEqual(result.action, "restored")
+        XCTAssertEqual(result.fieldRelation, "not-dirtier")
+        XCTAssertEqual(host.opacities[result.input], 1)
+        XCTAssertEqual(host.referenceReads, Array(UInt8.min...37) + Array(UInt8.min...UInt8.max))
+    }
     func testRestorationRequiresBothPixelsFromTheCapturedField() throws {
         let pixels = Data([20, 40, 60, 255, 1, 120, 200, 255])
         var changed = pixels

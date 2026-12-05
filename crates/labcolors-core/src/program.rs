@@ -2087,6 +2087,22 @@ impl DraftV1 {
         self.inner.place(placements, shared_emissions)
     }
 
+    pub(crate) fn raster_conditions(
+        &self,
+        reference: &[crate::program_wire::ProgramReferenceSelectionV1],
+        ordinary: &[crate::program_wire::ProgramReferenceSelectionV1],
+        observed: &[(u32, f64)],
+    ) -> Result<
+        crate::program_session::raster_proposals::RasterPaintConditions,
+        crate::program_wire::ProgramRuntimeErrorV1,
+    > {
+        self.inner.raster_conditions(reference, ordinary, observed)
+    }
+
+    pub(crate) fn observe_selected_opacities(&mut self) {
+        self.inner.observe_selected_opacities();
+    }
+
     // Caller has replaced only source RGB bytes of the previously accepted graph.
     pub(crate) fn compile_after_anchor_change(
         self,
@@ -2160,6 +2176,14 @@ pub(crate) enum EvidenceBoundsErrorV1 {
 }
 
 impl OwnerV1 {
+    pub(crate) fn raster_paints(
+        &self,
+        verified: VerifiedOutputV1<'_>,
+    ) -> Result<crate::program_wire::ProgramRasterPaints, crate::program_wire::ProgramRuntimeErrorV1>
+    {
+        self.compiled.raster_paints(verified.inner)
+    }
+
     pub(crate) fn raster_opacities(&self) -> crate::program_wire::RasterOpacityDomains {
         self.compiled.raster_opacities()
     }

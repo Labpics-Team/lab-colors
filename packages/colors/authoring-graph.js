@@ -77,11 +77,12 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     const { role, policy } = node;
     let basePaint, occurrence;
     if (node.source === undefined) {
+      const anchor = options.anchors?.get(role.id) ?? role.anchor;
       const target = id();
       basePaint = id();
       occurrence = id();
       if (role.adaptive) {
-        builder.colorTarget(target, role.anchor, {
+        builder.colorTarget(target, anchor, {
           ...role.options,
           ...(options.reference === undefined ? { appearance: occurrence } : { referenceAppearance: occurrence }),
           tone: typeof policy.tone === "object"
@@ -97,7 +98,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
         if (source === undefined) {
           source = id();
           sources.set(role, source);
-          builder.source(source, role.anchor);
+          builder.source(source, anchor);
         }
         builder.fixedTarget(target, source);
       }
@@ -226,6 +227,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     materials: materialInputs,
     inputNames: Object.freeze([...inputs, ...materialInputs].map(input => input.name)),
     outputs: Object.freeze(outputs),
+    materialPhaseUses: field?.direct,
     constraints,
     targets,
     occurrences,

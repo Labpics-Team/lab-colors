@@ -1,11 +1,18 @@
 package consumer
 
+import com.sun.jna.Platform
 import pics.lab.colors.*
 import pics.lab.colors.conformance.verifyProgramAuthoringV3
 
 private fun String.hex() = chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
-fun main() {
+fun main(args: Array<String>) {
+    if (args.isNotEmpty()) {
+        val expectedPlatform = args.single()
+        check(Platform.RESOURCE_PREFIX == expectedPlatform) {
+            "Expected $expectedPlatform, JNA reports ${Platform.RESOURCE_PREFIX}"
+        }
+    }
     // Only the installed Maven package is on this application's classpath.
     // No jna.library.path, Rust checkout, generated source or local native library.
     val held = mutableListOf<ProgramSnapshot>()
@@ -58,5 +65,5 @@ fun main() {
     afterClose.getOrNull()?.close()
     check(afterClose.exceptionOrNull() is IllegalStateException) { "disposed Program was usable" }
     verifyProgramAuthoringV3(authoringV3Wires)
-    println("Installed desktop Program: history, computed authoring, atomic callback, owned reports and outputs, disposal passed")
+    println("Installed desktop Program on ${Platform.RESOURCE_PREFIX}: history, computed authoring, atomic callback, owned reports and outputs, disposal passed")
 }
