@@ -8,14 +8,17 @@ permissions:
 
 jobs:
   consumer:
-    name: installed consumer (${{ matrix.target }}, cold boot ${{ matrix.boot }})
+    name: installed consumer (API ${{ matrix.api }}, ${{ matrix.page }}, cold boot ${{ matrix.boot }})
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         boot: [1, 2, 3]
-        target: [google_apis_ps16k, google_apis_playstore_ps16k]
+        api: [35, 36]
+        include:
+          - {api: 35, target: google_apis_playstore, page: 4096}
+          - {api: 36, target: google_apis_playstore_ps16k, page: 16384}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -67,17 +70,17 @@ jobs:
           SH
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 35
+          api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
           arch: x86_64
           ram-size: 4096M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
-          script: bash "$RUNNER_TEMP/compare.sh" 16384
+          script: bash "$RUNNER_TEMP/compare.sh" ${{ matrix.page }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: android-comparison-${{ matrix.target }}-${{ matrix.boot }}
+          name: android-comparison-${{ matrix.api }}-${{ matrix.page }}-${{ matrix.boot }}
           path: ${{ runner.temp }}/observations
           if-no-files-found: error
           retention-days: 2
