@@ -146,7 +146,8 @@ try {
   }
   console.log(JSON.stringify({version: consumer("@labpics/colors/package.json").version, browser: browser.version(),
     eligible: material.joint, incompatible: material.with_incompatible_use,
-    unknown: material.unknown_shape, intermediateSupport: material.intermediate_paint, ...report}, null, 2));
+    unknown: material.unknown_shape, intermediateSupport: material.intermediate_paint,
+    figureAreas: material.figure_areas, ...report}, null, 2));
 } finally {
   await browser.close();
 }

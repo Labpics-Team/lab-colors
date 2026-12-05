@@ -102,6 +102,23 @@ def svg_masks(page):
     return drawings
 
 
+def upper_fraction(svg, *, include_ink):
+    # Black background and black contours contribute zero. Count interiors
+    # and all nonzero edge samples separately, before an area is assigned to
+    # any mixed pixel. MuPDF returns the gray channel premultiplied by alpha.
+    counts = []
+    for white in ("UPPER", "LOWER"):
+        mask = svg.replace(white, "#ffffff").replace("UPPER", "#000000").replace("LOWER", "#000000")
+        stroke = 'stroke="#000000"' if include_ink else 'stroke="none"'
+        mask = re.sub(r'stroke="#[0-9a-fA-F]{6}"', stroke, mask)
+        with pymupdf.open(stream=mask.encode(), filetype="svg") as drawing:
+            pix = drawing[0].get_pixmap(matrix=pymupdf.Matrix(4, 4), colorspace=pymupdf.csGRAY, alpha=True)
+            gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(-1, 2)[:, 0]
+            counts.append((int(np.count_nonzero(gray == 255)), int(np.count_nonzero(gray))))
+    (upper_min, upper_max), (lower_min, lower_max) = counts
+    return [upper_min / (upper_min + lower_max), upper_max / (upper_max + lower_min)]
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("pdf", type=Path)
@@ -111,7 +128,7 @@ def main():
     if hashlib.sha256(raw).hexdigest() != PDF_SHA256:
         cli.error("unexpected You 2012 thesis PDF")
     with pymupdf.open(stream=raw, filetype="pdf") as doc:
-        clean, _, _ = read_observations(doc)
+        clean, _, ratios = read_observations(doc)
         hard, _, _ = read_observations(doc, scale_index=5)
         colors = display_proxies(doc[37])
         geometry = svg_masks(doc[39])
@@ -119,6 +136,10 @@ def main():
     targets = ("shape(a)", "shape(e)")
     result = {
         "source": SOURCE, "targets": targets, "figures": geometry, "colors": colors,
+        "figure_areas": {shape: {
+            "appendix_fraction_A": ratios[shape], "upper_with_ink": upper_fraction(svg, include_ink=True),
+            "upper_without_strokes": upper_fraction(svg, include_ink=False),
+        } for shape, svg in geometry.items()},
         "joint": supports(fields, SOURCE, targets, BEFORE, AFTER),
         "reversed_uses": supports(fields, SOURCE, tuple(reversed(targets)), BEFORE, AFTER),
         "with_incompatible_use": supports(fields, SOURCE, (*targets, "shape(b)"), BEFORE, AFTER),
