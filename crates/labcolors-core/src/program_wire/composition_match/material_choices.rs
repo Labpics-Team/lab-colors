@@ -11,6 +11,15 @@ struct Port {
     group: usize,
     stride: usize,
     count: usize,
+    compatible: Option<Vec<usize>>,
+}
+
+impl Port {
+    fn original_rank(&self, rank: usize) -> usize {
+        self.compatible
+            .as_ref()
+            .map_or(rank, |choices| choices[rank])
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -27,6 +36,7 @@ fn low_bits(count: usize) -> u32 {
     }
 }
 
+#[derive(Default)]
 pub(super) struct MatchingTrials {
     ports: Vec<Port>,
     allowed: Vec<u32>,
@@ -48,33 +58,46 @@ impl MatchingTrials {
     ) -> Result<Option<Self>, E> {
         let domains = &layout.domains;
         let (groups, roots) = layout.material_groups(observed);
-        if groups.iter().enumerate().filter(|&(i, &g)| i == g).count() < 2 {
+        if reference.len() != roots.len() {
+            return Ok(Some(Self::default()));
+        }
+        let mut scalar =
+            super::scalar_support::compatible(domains, &groups, &roots, reference, structure)?;
+        if scalar.values().any(Vec::is_empty) {
+            return Ok(Some(Self::default()));
+        }
+        if scalar.is_empty() && groups.iter().enumerate().filter(|&(i, &g)| i == g).count() < 2 {
             return Ok(None);
         }
         let mut counts = vec![1usize; groups.len()];
         let ports: Vec<_> = groups
             .into_iter()
             .zip(domains.inputs())
-            .map(|(group, input)| {
-                let count = RasterOpacityDomains::count(input);
+            .enumerate()
+            .map(|(index, (group, input))| {
+                let compatible = scalar.remove(&index);
+                let count = compatible
+                    .as_ref()
+                    .map_or_else(|| RasterOpacityDomains::count(input), Vec::len);
                 let stride = counts[group];
                 counts[group] = stride.saturating_mul(count).min(LIMIT + 1);
                 Port {
                     group,
                     stride,
                     count,
+                    compatible,
                 }
             })
             .collect();
         let mut allowed: Vec<_> = counts.iter().map(|&n| low_bits(n)).collect();
         let mut ranks = vec![0; ports.len()];
-        let mut impossible = reference.len() != roots.len();
+        let mut impossible = false;
         for row in 0..counts.iter().copied().max().unwrap_or(1).min(LIMIT) {
             for (rank, port) in ranks.iter_mut().zip(&ports) {
-                *rank = ((row % counts[port.group]) / port.stride) % port.count;
+                *rank = port.original_rank(((row % counts[port.group]) / port.stride) % port.count);
             }
             let passes = structure(domains.trial(&ranks))?;
-            if impossible || passes.len() != reference.len() {
+            if passes.len() != reference.len() {
                 impossible = true;
                 break;
             }
@@ -146,7 +169,7 @@ impl MatchingTrials {
             let block = low_bits(start + p.stride) & !low_bits(start);
             self.allowed[p.group] = prefix.remaining & block;
             prefix.remaining &= !block;
-            self.ranks[i] = digit % p.count;
+            self.ranks[i] = p.original_rank(digit % p.count);
             if i == 0 {
                 self.yielded += 1;
                 return Some(&self.ranks);

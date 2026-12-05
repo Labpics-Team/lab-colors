@@ -494,12 +494,12 @@ test("one assignment restores the pigment and an intermediate layer's opacity to
 });
 
 test("one changed panel restores its own material while shared ports and hidden relations still bind", async () => {
-  const alpha = 0.375;
+  const alpha = 96 / 255;
   const ramp = { kind: "affine-srgb8", coordinate: "scroll", from: "#19344b", to: "#19344e" };
   for (const mode of ["independent", "shared", "coupled"]) {
     const c = colors(), sheet = c.surface("sheet"), paint = c.fixed("pigment", "#e8f1ff");
     const cover = c.fixed("cover", "#ffffff");
-    const material = () => c.opacity({ preferred: alpha, alternatives: [0] });
+    const material = () => c.opacity({ fromByte: 96, throughByte: 0 });
     const shared = mode === "shared" ? material() : undefined;
     const outputs = {}, witnesses = [], reference = {sheet: ramp};
     for (let i = 0; i < 6; i++) {

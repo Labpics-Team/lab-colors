@@ -6,6 +6,7 @@ use super::{ProgramCompositionLayout, ProgramRuntimeErrorV1};
 use crate::Srgb8;
 use crate::composition::AdmittedOpacityV1;
 mod material_choices;
+mod scalar_support;
 use material_choices::MatchingTrials;
 
 /// One straight-alpha application. The paint can be a resolved pigment or
@@ -132,13 +133,7 @@ fn same_structure<Surface: Eq>(
     reference: &SourceOverStack<Surface>,
     trial: &SourceOverStack<Surface, u32>,
 ) -> bool {
-    reference.surface == trial.surface
-        && reference.coats.len() == trial.coats.len()
-        && reference
-            .coats
-            .iter()
-            .zip(&trial.coats)
-            .all(|(old, new)| old.opacity == new.opacity)
+    scalar_support::position(reference, trial).is_eq()
 }
 
 /// Determine the necessary observable pigments for this physical tuple. Hidden
