@@ -2009,12 +2009,17 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         }
         repair_order.sort_unstable();
         let mut opposite_siblings = cloned(&repair_order).map_err(allocation)?;
-        let moving_tone = search
-            .context
-            .targets
-            .iter()
-            .any(|target| target.backdrop_curve().is_some());
-        if moving_tone {
+        let dependent_preference = search.context.targets.iter().any(|target| {
+            target.backdrop_curve().is_some()
+                || (component.mode == ProgramSelectionModeV1::JointReferencePeersV1
+                    && search.evidence.visited < seed_limit
+                    && !target.independent_backdrop
+                    && matches!(
+                        target.preferred_intent(),
+                        CompiledPreferredIntentV1::ImplicitReference
+                    ))
+        });
+        if dependent_preference {
             // Build one proposal along the physical dependencies. When the
             // reference polarity clips, try its attainable opposite locally.
             // The candidate still goes through the joint objective and all constraints.

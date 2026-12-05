@@ -60,6 +60,24 @@ gamut mapping уничтожило бы сведения о направлени
 Обычная декларация использует [совместный выбор](color-system.md#совместный-выбор-связанных-применений),
 включая применения на адаптивных подложках.
 
+У переключателя фон бегунка — выбранная заливка дорожки. Когда дизайнер задаёт
+фирменную краску и нейтральный бегунок на белой странице, при переходе на тёмную
+обе краски могут поменяться одновременно. В совместном поиске Core пробует
+перенести исходную силу сначала на новую страницу, затем на получившуюся
+дорожку. Целиком допустимый набор участвует в обычном сравнении композиций.
+
+```js
+const c = colors({ reference: { page: "#ffffff" } });
+const track = c.role("brand", "#0f6cbd").on(c.surface("page"), { contrast: "wcag22-ui" });
+const thumb = c.role("thumb", "#ffffff", { domain: "neutral" }).on(track, { contrast: "wcag22-ui" });
+const program = await c.compile({ track, thumb });
+const dark = program.resolve({ page: "#292929" });
+```
+
+Топология и исходные краски в этом примере взяты из
+[Fluent Switch](https://github.com/microsoft/fluentui/blob/6f67915833ad9ddcf03655133dd8d9c9f4806579/packages/react-components/react-switch/library/src/components/Switch/useSwitchStyles.styles.ts)
+и [цветовых токенов Fluent 2](https://fluent2.microsoft.design/color-tokens).
+
 ## Объявленная иерархия
 
 `preserveTonalHierarchy` сохраняет исходные отношения `CRstrong / CRweak` соседних
