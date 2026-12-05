@@ -2408,22 +2408,24 @@ impl CompiledAppearanceGraph {
         Some(self.occurrences[occurrence].source_input)
     }
 
-    /// Source of the application immediately under this slot, if its backdrop
-    /// is another application. Input surfaces have no selectable pigment.
-    pub(crate) fn backdrop_source_input(
+    /// Pigments in the physical backdrop chain, from the nearest application
+    /// to its surface input. Compilation has already excluded render cycles.
+    pub(crate) fn backdrop_sources(
         &self,
         slot: CompiledOccurrenceSlotV1,
-    ) -> Option<PaintInputId> {
-        let layer = self.occurrences.get(slot.index)?;
-        if layer.id != slot.id {
-            return None;
-        }
-        match self.surfaces[layer.against] {
+    ) -> impl Iterator<Item = PaintInputId> + '_ {
+        let layer = self
+            .occurrences
+            .get(slot.index)
+            .filter(|layer| layer.id == slot.id);
+        std::iter::successors(layer, |layer| match self.surfaces[layer.against] {
             CompiledSurfaceSpec::Input { .. } => None,
             CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => {
-                Some(self.occurrences[occurrence].source_input)
+                Some(&self.occurrences[occurrence])
             }
-        }
+        })
+        .skip(1)
+        .map(|layer| layer.source_input)
     }
 
     /// Создаёт полномочие только для `Occurrence`, который не потребляется

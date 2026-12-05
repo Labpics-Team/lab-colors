@@ -12,6 +12,36 @@ function luminance(rgb) {
   }, 0);
 }
 
+test("text follows a changed hierarchy panel through its primary and repeated uses", async () => {
+  const c = colors({reference: {page: "#ffffff"}});
+  const page = c.surface("page");
+  const tone = {curve: [[0, 0.25], [1, 0.25]]};
+  const strong = c.role("strong panel", "#080808").on(page, {tone});
+  const weak = c.role("weak panel", "#505050").on(page, {tone});
+  c.preserveTonalHierarchy([strong, weak]);
+  const title = c.role("title", "#161616").on(strong, {contrast: "wcag22-text"});
+  const tint = c.role("brand", "#0043ce").on(page, {opacity: 0.02});
+  const veil = c.fixed("veil", "#808080").on(weak, {opacity: 0.03});
+  const link = c.reapply(tint, veil, {opacity: 1, contrast: "wcag22-text"});
+  const program = await c.compile({strong, weak, title, tint, veil, link});
+  try {
+    const frame = program.resolve({page: "#000000"}, {priority: "first-frame"});
+    assert.equal(frame.state, "ready");
+    const v = frame.values;
+    const ratio = (x, y) => (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+    const original = ratio(luminance(strong.role.anchor), luminance(weak.role.anchor));
+    assert.ok((luminance(v.strong.rgb) + 0.05) / (luminance(v.weak.rgb) + 0.05) >= original);
+    assert.ok(luminance(v.weak.rgb) > 0);
+    assert.ok(ratio(luminance(v.title.rgb), luminance(v.strong.rgb)) >= 4.5);
+    const underneath = v.weak.rgb.map((b, i) => Math.round(b + v.veil.opacity * (v.veil.rgb[i] - b)));
+    assert.ok(ratio(luminance(v.link.rgb), luminance(underneath)) >= 4.5);
+    assert.equal(v.tint.opacity, 0.02);
+    assert.equal(v.link.opacity, 1);
+    assert.deepEqual(v.link.rgb, v.tint.rgb);
+    assert.ok(v.link.rgb[2] > v.link.rgb[1] && v.link.rgb[1] > v.link.rgb[0]);
+  } finally { program.dispose(); }
+});
+
 test("a dark first frame preserves all contrast multipliers on the painted panel", async () => {
   const reference = {page: [255, 255, 255]}, current = {page: [21, 49, 66]};
   for (const opacity of [0.34, 1]) {

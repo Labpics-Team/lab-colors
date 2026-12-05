@@ -51,6 +51,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         relation: &CompiledTonalHierarchyV1,
         sources: &[(PaintInputId, usize)],
         placements: &[Vec<Placement<E::Invocation>>],
+        effects: &mut [SourceEffect],
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
@@ -80,6 +81,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 .map(|i| sources[i].1);
             let mut minimum_strength = 1.0_f64;
             if let Some(local) = local {
+                effects[local].hierarchy_member = true;
                 if !assigned[local] {
                     locals.push(local);
                     assigned[local] = true;
@@ -255,7 +257,10 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             if (0..relation.ratios().len())
                 .all(|edge| pair_passes(relation, edge, &members, |k| Some(trial[k])))
             {
-                values.copy_from_slice(&trial);
+                for &local in &locals {
+                    effects[local].changed |= trial[local] != values[local];
+                    values[local] = trial[local];
+                }
                 return Ok(Some(true));
             }
         }
