@@ -498,6 +498,12 @@ test("composition keeps the registered coordinate and reports missing context an
   const ramp = { kind: "affine-srgb8", coordinate: "clock", from: "#000000", to: "#ffffff" };
   const program = await c.compile({ film });
   try {
+    const twoStops = {kind: "linear-srgb8", coordinate: "clock",
+      stops: [{at: 0, color: ramp.from}, {at: 1, color: ramp.to}]};
+    const same = program.matchComposition({ramp}, {ramp: twoStops});
+    assert.equal(same.relation, "preserved");
+    assert.deepEqual(same.composition, program.matchComposition({ramp: twoStops}, {ramp}).composition);
+    assert.equal(same.composition.film.backdrop.value.kind, "affine-srgb8");
     const other = program.matchComposition({ ramp }, { ramp: { ...ramp, coordinate: "independent-clock" } });
     assert.equal(other.relation, "unavailable");
     assert.equal(other.reason, "different-composition");

@@ -345,6 +345,13 @@ export function matchComposition(reference, values, graph, runtime) {
 
   const grounds = [], ids = new Map();
   const register = context => new Map(context.colors.map(({name, value}) => {
+    // Two admitted endpoint stops describe exactly the affine command. Use
+    // that command for both comparison and playback, independent of API spelling.
+    if (!Array.isArray(value) && value.kind === "linear-srgb8" && value.stops.length === 2) {
+      value = Object.freeze({kind: "affine-srgb8",
+        ...(value.coordinate === undefined ? {} : {coordinate: value.coordinate}),
+        from: value.stops[0].color, to: value.stops[1].color});
+    }
     // The validated descriptor includes every stop and its coordinate.
     // Unnamed moving fields are registered by their own input port.
     const key = JSON.stringify([name, value]);
