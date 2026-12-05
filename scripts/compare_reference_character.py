@@ -19,13 +19,21 @@ from compare_cleanliness_shapes import (
 )
 
 
-def improve(clean_delta, ordinary_minus_reference, proposed_minus_reference):
+def reference_order(ordinary_minus_reference, proposed_minus_reference):
     # Each difference of independently rounded readings can be wrong by one
     # last printed unit. Strict separation also keeps an overshoot out.
     movement = ordinary_minus_reference - proposed_minus_reference
-    return (clean_delta > 1 and
-            ((proposed_minus_reference > 1 and movement > 1)
-             or (proposed_minus_reference < -1 and movement < -1)))
+    if ((proposed_minus_reference > 1 and movement > 1)
+            or (proposed_minus_reference < -1 and movement < -1)):
+        return "strictly_toward"
+    if ((proposed_minus_reference > 1 and movement < -1)
+            or (proposed_minus_reference < -1 and movement > 1)):
+        return "outside_interval"
+    return "unresolved"
+
+
+def improve(clean_delta, ordinary_minus_reference, proposed_minus_reference):
+    return clean_delta > 1 and reference_order(ordinary_minus_reference, proposed_minus_reference) == "strictly_toward"
 
 
 def accepts_transport(clean_delta, hard_delta, ordinary_minus_reference, weight=1):
@@ -36,12 +44,13 @@ def accepts_transport(clean_delta, hard_delta, ordinary_minus_reference, weight=
                                 or (hard_delta > 1 and remaining < -1 - weight))
 
 
-def compare(rows, palettes, singles, ratios):
+def compare(rows, palettes, singles, ratios, extra_traits):
     counts = {name: Counter() for name in (
         "keep", "clean_only_measured", "clean_and_soften_measured", "measured",
         "other_shapes", "other_shapes_with_measured_baseline", "single_paint_with_measured_baseline",
     )}
     reference_sensitive = Counter()
+    additional = {name: Counter() for name in extra_traits}
     details = []
     for a, b in combinations(palettes, 2):
         if sum(left != right for left, right in zip(a, b)) != 1:
@@ -57,10 +66,24 @@ def compare(rows, palettes, singles, ratios):
 
                 target_gaps = [gaps(target, g) for g in GROUPS]
                 eligible = all(improve(*values) for values in target_gaps)
+                extra = {}
                 if eligible:
                     sign = [h1 > h0 for _, h0, h1 in target_gaps]
                     reference_sensitive["both_harder" if all(sign) else
                                         "both_softer" if not any(sign) else "directions_differ"] += 1
+                    for name, scores in extra_traits.items():
+                        orders = [reference_order(
+                            scores[target, g, before][1] - scores[ref, g, before][1],
+                            scores[target, g, after][1] - scores[ref, g, before][1],
+                        ) for g in GROUPS]
+                        if "outside_interval" in orders:
+                            result = "outside_interval"
+                        elif all(order == "strictly_toward" for order in orders):
+                            result = "strictly_toward"
+                        else:
+                            result = "unresolved"
+                        extra[name] = result
+                        additional[name][result] += 1
 
                 # Fully blind: outside the target and the author's original
                 # shape, is this replacement desirable on every known shape?
@@ -93,16 +116,17 @@ def compare(rows, palettes, singles, ratios):
                     observed = "restored_toward_reference"
                 elif any(c < -1 for c, _, _ in target_gaps):
                     observed = "lower_clean_rating"
-                elif any((h1 > 1 and h1 - h0 > 1) or (h1 < -1 and h1 - h0 < -1)
-                         for _, h0, h1 in target_gaps):
+                elif any(reference_order(h0, h1) == "outside_interval" for _, h0, h1 in target_gaps):
                     observed = "outside_reference_interval"
                 else:
                     observed = "unresolved"
                 for name, choose in decisions.items():
                     counts[name][observed if choose else "kept"] += 1
                 details.append({"from": before, "to": after, "reference": ref, "shape": target,
-                                "clean_delta_hard_before_after_relative": target_gaps, "choices": decisions})
-    return {"methods": counts, "selected_movements": reference_sensitive, "cases": details}
+                                "clean_delta_hard_before_after_relative": target_gaps,
+                                "additional_traits_on_selected": extra, "choices": decisions})
+    return {"methods": counts, "selected_movements": reference_sensitive,
+            "additional_traits_on_selected": additional, "cases": details}
 
 
 def main():
@@ -116,6 +140,8 @@ def main():
     with pymupdf.open(stream=pdf, filetype="pdf") as doc:
         clean, palettes, ratios = read_observations(doc)
         hard, _, _ = read_observations(doc, scale_index=5)
+        extra_traits = {name: read_observations(doc, scale_index=index)[0]
+                       for name, index in (("warm_cool", 0), ("fresh_stale", 7))}
         single_clean = read_shape_singles(doc)
         single_hard = read_shape_singles(doc, scale_index=5)
     fields = {key: (value[1], hard[key][1]) for key, value in clean.items()}
@@ -124,7 +150,7 @@ def main():
     report = {}
     for label, selected in (("strict", strict),
                             ("without_disputed_beige", [p for p in strict if {"5YR6/4", "5YR9/2"}.isdisjoint(p)])):
-        report[label] = compare(fields, selected, singles, ratios)
+        report[label] = compare(fields, selected, singles, ratios, extra_traits)
         if not args.details:
             del report[label]["cases"]
     print(json.dumps(report, indent=2))

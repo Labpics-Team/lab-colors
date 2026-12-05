@@ -125,6 +125,7 @@ try {
     }
   }, material);
   assert.equal(material.joint, "select");
+  assert.equal(material.joint_with_warmth, "no-supported-change");
   assert.equal(material.reversed_uses, "select");
   assert.equal(material.with_incompatible_use, "no-supported-change");
   assert.equal(material.unknown_shape, "unavailable");
@@ -145,7 +146,7 @@ try {
     await writeFile(join(process.argv[3], name + ".png"), Buffer.from(data.split(",")[1], "base64"), {flag: "wx"});
   }
   console.log(JSON.stringify({version: consumer("@labpics/colors/package.json").version, browser: browser.version(),
-    eligible: material.joint, incompatible: material.with_incompatible_use,
+    eligible: material.joint, withWarmth: material.joint_with_warmth, incompatible: material.with_incompatible_use,
     unknown: material.unknown_shape, intermediateSupport: material.intermediate_paint,
     figureAreas: material.figure_areas, ...report}, null, 2));
 } finally {

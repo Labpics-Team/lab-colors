@@ -13,8 +13,8 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
-from compare_cleanliness_shapes import GROUPS, PDF_SHA256, read_observations
-from compare_reference_character import improve
+from compare_cleanliness_shapes import GROUPS, PDF_SHA256, direction, read_observations
+from compare_reference_character import reference_order
 
 
 # The official Figure 3.9 stores each garment as lower and upper vector regions,
@@ -38,10 +38,13 @@ def supports(rows, ref, targets, before, after):
         return "unavailable"
     for shape in targets:
         for group in GROUPS:
-            reference = rows[ref, group, before][1]
-            clean, hard = rows[shape, group, before]
-            revised_clean, revised_hard = rows[shape, group, after]
-            if not improve(revised_clean-clean, hard-reference, revised_hard-reference):
+            reference = rows[ref, group, before][1:]
+            clean, *ordinary = rows[shape, group, before]
+            revised_clean, *revised = rows[shape, group, after]
+            if direction(revised_clean-clean) <= 0 or any(
+                reference_order(old-anchor, new-anchor) != "strictly_toward"
+                for anchor, old, new in zip(reference, ordinary, revised, strict=True)
+            ):
                 return "no-supported-change"
     return "select"
 
@@ -130,9 +133,11 @@ def main():
     with pymupdf.open(stream=raw, filetype="pdf") as doc:
         clean, _, ratios = read_observations(doc)
         hard, _, _ = read_observations(doc, scale_index=5)
+        warm, _, _ = read_observations(doc, scale_index=0)
         colors = display_proxies(doc[37])
         geometry = svg_masks(doc[39])
     fields = {key: (value[1], hard[key][1]) for key, value in clean.items()}
+    with_warmth = {key: (*values, warm[key][1]) for key, values in fields.items()}
     targets = ("shape(a)", "shape(e)")
     result = {
         "source": SOURCE, "targets": targets, "figures": geometry, "colors": colors,
@@ -141,6 +146,7 @@ def main():
             "upper_without_strokes": upper_fraction(svg, include_ink=False),
         } for shape, svg in geometry.items()},
         "joint": supports(fields, SOURCE, targets, BEFORE, AFTER),
+        "joint_with_warmth": supports(with_warmth, SOURCE, targets, BEFORE, AFTER),
         "reversed_uses": supports(fields, SOURCE, tuple(reversed(targets)), BEFORE, AFTER),
         "with_incompatible_use": supports(fields, SOURCE, (*targets, "shape(b)"), BEFORE, AFTER),
         "unknown_shape": supports(fields, SOURCE, (*targets, "unmeasured"), BEFORE, AFTER),
