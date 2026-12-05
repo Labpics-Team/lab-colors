@@ -99,13 +99,16 @@ try {
         return {aligned: perRow[0], pixels: perRow.reduce((a,b) => a+b, 0)};
       };
       const ordinary = graph.matchComposition(current, current);
+      const exposed = {...current, exposure: 0.5};
+      const coverageControl = graph.matchComposition(exposed, exposed);
       const start = performance.now();
       const selected = graph.matchComposition(original, current);
       const selectionMs = performance.now() - start;
       const reverse = graph.matchComposition(original, {...current, base: {...ramp, coordinate: "reverse-clock"}});
       const debug = gl.getExtension("WEBGL_debug_renderer_info");
       return {renderer: debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL), width, height, selectionMs,
-        ordinary: differences(ordinary.composition.top), selected: differences(selected.composition.top),
+        ordinary: differences(ordinary.composition.top), coverageControl: differences(coverageControl.composition.top),
+        selected: differences(selected.composition.top),
         selectedOpacity: selected.frame.values.top.opacity, relation: selected.relation,
         fieldRelation: selected.fieldRelation, reverse: differences(reverse.composition.top), reverseRelation: reverse.relation};
     } finally {
@@ -116,6 +119,7 @@ try {
   assert.equal(result.selectedOpacity, 0);
   assert.equal(result.fieldRelation, "unavailable");
   assert.equal(result.selected.pixels, 0);
+  assert.ok(result.coverageControl.pixels > 0, "the WebGL pass must apply a visible coat");
   assert.equal(result.reverseRelation, "unavailable");
   assert.ok(result.reverse.pixels > 0);
   console.log(JSON.stringify({browser: browser.version(), ...result}, null, 2));

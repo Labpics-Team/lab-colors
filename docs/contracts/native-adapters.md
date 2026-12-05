@@ -349,6 +349,10 @@ Rust готовит эталон и все варианты из принято�
 все позиции общего объявленного поля. Оценка чистоты экрана остаётся
 `fieldRelation = "unavailable"`. Если доступен только обычный текущий кадр,
 его краски можно проиграть, а `action` сообщает причину отсутствия подтверждения.
+Низкоуровневая `ProgramRuntime.matchSourceOver` принимает вычисляемую V3-программу.
+У прежних конечных Target пигмент и его собственная alpha выбираются вместе.
+Запрос раскладки такого графа возвращает `program_unsupported_material_field`;
+обычный выбор по его исходным рангам остаётся доступен.
 [Область и численные условия](../reference/javascript-program.md#один-материал-для-непрерывной-композиции) ·
 [Swift](../../bindings/swift/Tests/LabColorsConformanceTests/RasterReferenceTests.swift) ·
 [Kotlin](../../bindings/kotlin/conformance/ProgramAuthoringV3.kt).

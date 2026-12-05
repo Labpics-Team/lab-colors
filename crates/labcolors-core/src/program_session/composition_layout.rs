@@ -43,6 +43,11 @@ impl CoreProgramDraftV1 {
         outputs: &[u32],
     ) -> Result<ProgramCompositionLayout, Error> {
         let graph = &self.program;
+        // Physical readouts and material trials use computed V3 assignments.
+        // Legacy finite targets select RGB and intrinsic alpha as one candidate.
+        if graph.assignment.is_none() {
+            return Err(Error::UnsupportedMaterialField);
+        }
         if outputs.is_empty()
             || outputs.len() > crate::program::wire::MAX_SECTION_ENTRIES_V1 as usize
         {
