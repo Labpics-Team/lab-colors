@@ -494,15 +494,34 @@ export interface ColorRasterReference<Name extends string = string> {
   dispose(): void;
 }
 
+export interface ColorMaterialRasterSample {
+  readonly byte: number;
+  readonly opacities: Readonly<Record<string, number>>;
+  /** Физический пигмент и локальная непрозрачность достижимого применения на этом байте. */
+  paint(use: ColorUse): ResolvedColor;
+}
+
+type MaterialRendererFrame<Name extends string> =
+  Pick<Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>, "context" | "values" | "opacities">;
+
+export type ColorMaterialRendering<Name extends string = string> = MaterialRendererFrame<Name> & {
+  /** Сохраняет краски выбранного решения после следующих обновлений и dispose(). */
+  sample(byte: number): ColorMaterialRasterSample;
+};
+
 export type ColorMaterialRasterRenderer<Name extends string = string> = (
-  frame: Pick<Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>, "context" | "values" | "opacities">,
-  phase: Readonly<{byte: number; opacities: Readonly<Record<string, number>>}>,
+  frame: MaterialRendererFrame<Name>,
+  phase: ColorMaterialRasterSample,
 ) => ImageData;
 
-type MaterialRasterResult<Result> = Result extends {state: "ready"}
-  ? Omit<Result, "scope" | "image"> & {readonly scope: "renderer-material-coordinate"} : Result;
+type MaterialRasterResult<Name extends string, Result> = Result extends {state: "ready"}
+  ? Omit<Result, "scope" | "image"> & {readonly scope: "renderer-material-coordinate"; readonly rendering: ColorMaterialRendering<Name>} : Result;
 
-export type ColorMaterialRasterResult<Name extends string = string> = MaterialRasterResult<ColorRasterResult<Name>>;
+export type ColorMaterialRasterResult<Name extends string = string> = MaterialRasterResult<Name, ColorRasterResult<Name>>
+  | Readonly<{state: "ready"; scope: "renderer-material-coordinate"; relation: "unavailable";
+      reason: "reference-unavailable"; fieldRelation: "unavailable"; rendering: ColorMaterialRendering<Name>;
+      frame: Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>;
+      referenceFrame: Exclude<ColorResolution<Name>, {state: "ready" | "modeled"}>}>;
 
 export interface ColorProgram<Name extends string = string> {
   /** Capture the authored reference using the application's complete opaque bitmap renderer.

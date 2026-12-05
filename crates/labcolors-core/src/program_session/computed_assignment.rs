@@ -734,7 +734,7 @@ impl ComputedSelectionV1 {
         &self,
         varies: &impl Fn(OpacityInputId) -> bool,
     ) -> bool {
-        !self.has_material_choices() && !self.single_state_materials.iter().copied().any(varies)
+        !self.single_state_materials.iter().copied().any(varies)
     }
 
     pub(super) fn independent_material_surfaces(
@@ -2320,6 +2320,22 @@ impl<E: ProgramConstraintEvaluatorSetV1> std::ops::Deref for ComputedVerifiedV1<
 }
 
 impl<Evaluation: ProgramConstraintEvaluatorSetV1> ComputedVerifiedV1<Evaluation> {
+    fn bind_raster_paints(
+        &self,
+        selection: &ComputedSelectionV1,
+        bindings: &mut AdmittedAppearanceBindings,
+    ) -> Result<(), BindingError> {
+        for (component, solved) in selection.components.iter().zip(self.components.iter()) {
+            component.bind_choice(bindings, solved.ranks.as_deref().unwrap_or_default())?;
+        }
+        for (target, &value) in selection.targets.iter().zip(&self.values) {
+            bindings.overwrite_paint_input_at(
+                target.binding,
+                EncodedPointPaintValueV1::opaque(value),
+            )?;
+        }
+        Ok(())
+    }
     pub(crate) fn pixel_report_cache(
         &self,
     ) -> Option<&std::sync::OnceLock<crate::program_wire::ProgramAssessmentReportV1>> {
@@ -2346,6 +2362,41 @@ impl<Evaluation: ProgramConstraintEvaluatorSetV1> ComputedVerifiedV1<Evaluation>
         } else {
             ComputedOptimalityV1::Unfinished
         }
+    }
+}
+
+impl CompiledCoreProgramV1 {
+    pub(crate) fn raster_paints(
+        &self,
+        state: &ProgramVerifiedOutcomeV1<CoreProgramEvaluatorsV1>,
+    ) -> Result<crate::program_wire::ProgramRasterPaints, crate::program_wire::ProgramRuntimeErrorV1>
+    {
+        use crate::program_wire::ProgramRuntimeErrorV1 as Error;
+        let epoch = &self.owner_generation;
+        let (
+            CompiledTargetSelectionV1::Computed(selection),
+            ProgramVerifiedOutcomeV1::Computed(verified),
+        ) = (&epoch.target_selection, state)
+        else {
+            return Err(Error::Update);
+        };
+        let error = |e| match e {
+            BindingError::ResourceExhausted => Error::ResourceExhausted,
+            _ => Error::InternalInvariant,
+        };
+        let mut bindings = epoch.binding_template.try_clone_v1().map_err(error)?;
+        epoch
+            .bind_materials(&mut bindings, &verified.observation)
+            .map_err(error)?;
+        verified
+            .bind_raster_paints(selection, &mut bindings)
+            .map_err(error)?;
+        let phases = verified
+            .observation
+            .materials()
+            .and_then(|m| m.byte_ports())
+            .unwrap_or_default();
+        epoch.graph.raster_paints(&bindings, phases).map_err(error)
     }
 }
 

@@ -190,6 +190,16 @@ mod tests {
     }
 
     #[test]
+    fn singleton_hex_sample_renders_the_base_anchor() {
+        let vc = ViewingConditions::dim_surround();
+        let curve = NeutralCurve::with_vc("#F5F5F5", "#6C6C6C", "#191919", &vc)
+            .expect("dim-surround anchors are valid");
+        let curve: &dyn ColorCurve = &curve;
+
+        assert_eq!(curve.sample_hex(1), ["#6C6C6C"]);
+    }
+
+    #[test]
     fn dyn_curve_renders_through_own_vc() {
         let vc = ViewingConditions::dim_surround();
         let curve = NeutralCurve::with_vc("#FFFFFF", "#787880", "#101012", &vc)

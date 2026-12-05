@@ -27,11 +27,11 @@
       "sha256": "d8df444e5fdcbe94c5b8704ed550199dbf4cf78362561a61c5ab89c733a3c21a"
     },
     {
-      "bytes": 107167,
+      "bytes": 107198,
       "license": "MIT",
       "path": "crates/labcolors-core/src/appearance.rs",
       "role": "appearance_executor_source",
-      "sha256": "43e3f708d160aeb51c39ff36f253fe763fb0d828c1cbb865138f03926a9bd4bb"
+      "sha256": "851b2a420f6773434a9634031361d80f4923b08b2ee0a35c2381cf28b1eca5ae"
     },
     {
       "bytes": 7878,
@@ -223,11 +223,11 @@
       "sha256": "8015e89ecaf8ce454c2db5cd6eceb5d0d5df9b86ae9beb8100010da60bb0fb94"
     },
     {
-      "bytes": 97662,
+      "bytes": 99548,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment.rs",
       "role": "program_computed_assignment_source",
-      "sha256": "084c19088a6f320e2e7228eca520f3da647847466f40d126690c1849e7079675"
+      "sha256": "df50b7d93782bcc85c5ec4c54020366e9c6a07a11c4236716527635001ba781b"
     },
     {
       "bytes": 92614,
@@ -279,11 +279,11 @@
       "sha256": "eb47e246055c37f72f681c722d2540a92bda511dd7d73a093a9335106016d790"
     },
     {
-      "bytes": 239741,
+      "bytes": 240563,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program.rs",
       "role": "program_facade_source",
-      "sha256": "241b2d1de83abc836c3448d7c872a94b29167568ca4d7d0d9ef03c6e901ebfa2"
+      "sha256": "bff840a87045d04e75de7e2fa018906e9b44f3bcabc60b760700512a0bccd782"
     },
     {
       "bytes": 98541,
@@ -314,11 +314,11 @@
       "sha256": "9890963e2bd8eb1d104fa3364dbb569af37f7a0964e76d35bc3f8052199d772e"
     },
     {
-      "bytes": 8961,
+      "bytes": 8966,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_wire/scene_session.rs",
       "role": "program_pixel_scene_session_source",
-      "sha256": "81b6f323b9b77dcba15abeea49f602693e3ccc6d83884e5b2be2c45be0cbe4b8"
+      "sha256": "3a33fb15e0e314803a50e9d0dab97a22b0c765a79d049e5eba094517c795424a"
     },
     {
       "bytes": 16181,
@@ -384,11 +384,11 @@
       "sha256": "70ef64619879f2184c27a8e6ba237c41452c9411ac20634449b9e3b7166d2cac"
     },
     {
-      "bytes": 305735,
+      "bytes": 305768,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session.rs",
       "role": "program_source",
-      "sha256": "ed97aac3dffbe9978f17976027d5284d95970c940e993d48b742d3cf07c3eda1"
+      "sha256": "c5d3a8a32c70ca01c79b2b16ff31b1da18083ad77ca28175b2582374520e51b1"
     },
     {
       "bytes": 21892,
@@ -412,18 +412,18 @@
       "sha256": "ba19fa1d1c250e0be235b4f7b99eaa94e3f628e1d0f99c00031b3495c8532f8e"
     },
     {
-      "bytes": 122891,
+      "bytes": 123713,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_wire.rs",
       "role": "program_wire_facade_source",
-      "sha256": "1fcb37b7b6e3d1d5adab8cb164f79577457abe463065899e0c3a92af694274d5"
+      "sha256": "d7afaefa5de1da577c703397b3bc5116540ebb46b494e6495db44a205dcb8697"
     },
     {
-      "bytes": 24377,
+      "bytes": 24409,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_wire/field.rs",
       "role": "program_wire_field_source",
-      "sha256": "0122198ab62cb87e79b966840aad8193e0fad9f5a2249322f0dc2795f932685f"
+      "sha256": "08f80f4a99a76c2d8180be1169c3ba9b94f686cab5efdc40d51d4c320e87513d"
     },
     {
       "bytes": 27253,

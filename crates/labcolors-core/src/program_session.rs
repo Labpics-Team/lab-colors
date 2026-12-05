@@ -89,6 +89,7 @@ pub(crate) mod computed_assignment;
 mod search_probe;
 use search_probe::{SearchCell, SearchProbe};
 mod placement;
+pub(crate) mod raster_proposals;
 mod reference;
 
 #[path = "program_identity.rs"]

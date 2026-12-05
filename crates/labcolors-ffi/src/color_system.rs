@@ -9,6 +9,7 @@ mod diagnostics;
 mod gradients;
 mod opacity;
 mod pixels;
+mod raster;
 mod role;
 use diagnostics::CompiledApplications;
 pub use diagnostics::{ColorRequirement, ColorViolation, ColorViolationUse};
@@ -19,6 +20,7 @@ pub use pixels::{
     ColorPixelPlacement, ColorPixelPlane, ColorPixelScene, ColorPixelViolation,
     ColorPlacedViolation, ColorUsePixel,
 };
+pub use raster::*;
 use role::RoleKind;
 pub use role::{ColorRange, ColorRoleOptions};
 
@@ -36,7 +38,7 @@ struct Declaration {
     options: core::AuthoredColorOptions,
     roles: HashSet<String>,
     inputs: HashSet<String>,
-    opacity_names: HashMap<usize, String>,
+    opacity_names: HashMap<usize, (String, f64)>,
     next_material: usize,
 }
 
@@ -470,17 +472,35 @@ impl ColorSystem {
             .transpose()?
             .unwrap_or_default();
         let mut bindings = Vec::with_capacity(directions.len());
+        let mut reference_opacities = HashMap::new();
         let mut opacity_inputs = Vec::new();
         for &(port, id) in &encoded.opacity_ports {
             if let Some(direction) = directions.remove(&port) {
                 bindings.push((id, direction));
             } else {
-                opacity_inputs.push((draft.opacity_names[&port].clone(), id));
+                let (name, alpha) = &draft.opacity_names[&port];
+                opacity_inputs.push((name.clone(), id));
+                if material_field.is_some() && self.reference.is_some() {
+                    reference_opacities.insert(name.clone(), *alpha);
+                }
             }
         }
         if !directions.is_empty() {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
+        let raster = self
+            .reference
+            .as_ref()
+            .filter(|_| material_field.is_some())
+            .map(|source| {
+                raster::RenderEnvironment::reference(
+                    inputs
+                        .iter()
+                        .map(|name| (name.clone(), source[name]))
+                        .collect(),
+                    reference_opacities,
+                )
+            });
         let applications = CompiledApplications::new(
             self.identity.clone(),
             &draft.graph,
@@ -498,6 +518,7 @@ impl ColorSystem {
         let session = owner.instantiate(1).map_err(|e| runtime_error(e, op))?;
         Ok(Arc::new(ColorProgram {
             session: Mutex::new((session, 0)),
+            raster,
             opacity_inputs,
             applications: Arc::new(applications),
         }))
@@ -618,6 +639,7 @@ impl ColorUse {
 #[derive(uniffi::Object)]
 pub struct ColorProgram {
     session: Mutex<(core::ProgramSessionV1, u64)>,
+    raster: Option<Arc<raster::RenderEnvironment>>,
     opacity_inputs: Vec<(String, u32)>,
     applications: Arc<CompiledApplications>,
 }
@@ -797,7 +819,29 @@ impl ColorProgram {
         complete: impl FnOnce(core::PreparedProgramUpdateV1<'_>, Vec<String>) -> Result<(T, bool)>,
     ) -> Result<T> {
         let mut session = enter(&self.session, op, "color_busy")?;
-        let (current, accepted_revision) = &mut *session;
+        self.with_session_proposal(
+            &mut session,
+            values,
+            observation,
+            opacities,
+            None,
+            op,
+            complete,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_session_proposal<T>(
+        &self,
+        session: &mut (core::ProgramSessionV1, u64),
+        values: &HashMap<String, ProgramRgb8>,
+        observation: ColorObservation<'_>,
+        opacities: Option<&HashMap<String, f64>>,
+        trial_ports: Option<&[(u32, f64)]>,
+        op: &str,
+        complete: impl FnOnce(core::PreparedProgramUpdateV1<'_>, Vec<String>) -> Result<(T, bool)>,
+    ) -> Result<T> {
+        let (current, accepted_revision) = session;
         let revision = accepted_revision
             .checked_add(1)
             .ok_or_else(|| LabColorsError::new("program_resource_exhausted", op))?;
@@ -897,6 +941,7 @@ impl ColorProgram {
         if fractions.len() != opacities.map_or(0, HashMap::len) {
             return Err(invalid());
         }
+        let fractions = trial_ports.unwrap_or(&fractions);
         let runtime = replacement.as_mut().unwrap_or(current);
         let proposed = if !fields.is_empty() {
             crate::program_gradients::with_coordinate_gradients(
@@ -909,7 +954,7 @@ impl ColorProgram {
                         runtime.prepare_declared_field_with_goal(
                             revision,
                             field,
-                            &fractions,
+                            fractions,
                             priority.into(),
                         )
                     } else {
@@ -923,17 +968,17 @@ impl ColorProgram {
                 runtime.prepare_unknown(revision, 1)
             } else if let (Some(grid), Some(placements)) = (grid, placed.as_deref()) {
                 runtime.prepare_placed_pixels_with_opacities(
-                    revision, grid, &sampled, placements, &fractions,
+                    revision, grid, &sampled, placements, fractions,
                 )
             } else if let Some(grid) = grid {
-                runtime.prepare_observed_pixels_with_opacities(revision, grid, &sampled, &fractions)
+                runtime.prepare_observed_pixels_with_opacities(revision, grid, &sampled, fractions)
             } else {
                 let context = core::ProgramObservationV1::from_rgb8(&[1], &rgb, inputs.len())
                     .map_err(|_| invalid())?;
                 runtime.prepare_observed_view_with_goal(
                     revision,
                     context,
-                    &fractions,
+                    fractions,
                     priority.into(),
                 )
             })

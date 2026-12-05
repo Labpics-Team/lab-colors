@@ -234,6 +234,8 @@ pub struct EncodedColorGraph {
     pub anchor_targets: Vec<(usize, u32)>,
     /// Идентификатор авторского входа непрозрачности и его адрес в этой программе.
     pub opacity_ports: Vec<(usize, u32)>,
+    /// Reachable authored opacity choices and their physical port IDs.
+    pub selected_opacity_ports: Vec<(usize, u32)>,
 }
 
 /// Исходное применение или правило, для которого компилятор назначил адрес.
