@@ -2058,8 +2058,9 @@ pub(in crate::program_session::computed_assignment) fn select_component<
     // First-frame returns after its fully checked starting tuples. Only quality
     // enters finite character optimization and the unrestricted product search.
     if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
-        if search.authored_exact() {
+        let retained_ready = if search.authored_exact() {
             search.evidence.completion = CompletionV1::AuthoredExact;
+            false
         } else if search.best.is_none()
             && search
                 .context
@@ -2067,7 +2068,10 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                 .propose_retained(retained, &mut working)
         {
             search.assess_tuple(runtime, epoch, scenarios, &mut working, arena)?;
-        }
+            search.best.is_some()
+        } else {
+            false
+        };
         let limit = search.budget;
         separation::start(
             &mut search,
@@ -2079,7 +2083,10 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             scenarios,
             arena,
         )?;
-        if *work != 0
+        // On a changing field a retained assignment has already been checked
+        // over the entire new observation. Keep it for this early frame.
+        if !retained_ready
+            && *work != 0
             && !search.authored_exact()
             && search.evidence.visited < search.budget
             && search
