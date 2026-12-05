@@ -6,6 +6,7 @@ use super::{
     same_structure,
 };
 use crate::cleanliness::raster_reference::MAX_RASTER_OPACITY_TRIALS as LIMIT;
+use crate::program_session::composition_layout::MaterialGroups;
 
 struct Port {
     group: usize,
@@ -50,23 +51,31 @@ pub(super) struct MatchingTrials {
 impl MatchingTrials {
     pub(super) fn new<Surface: Eq, E>(
         layout: &ProgramCompositionLayout,
-        observed: &[(u32, f64)],
+        routes: MaterialGroups,
         reference: &[SourceOverStack<Surface>],
         structure: &mut impl FnMut(
             MaterialOpacityTrial<'_>,
         ) -> Result<Vec<SourceOverStack<Surface, u32>>, E>,
     ) -> Result<Option<Self>, E> {
         let domains = &layout.domains;
-        let (groups, roots) = layout.material_groups(observed);
-        if reference.len() != roots.len() {
+        if reference.len() != routes.roots.len() {
             return Ok(Some(Self::default()));
         }
-        let mut scalar =
-            super::scalar_support::compatible(domains, &groups, &roots, reference, structure)?;
-        if scalar.values().any(Vec::is_empty) {
+        let mut supported = super::scalar_support::compatible(
+            domains,
+            &routes.ports,
+            &routes.roots,
+            reference,
+            structure,
+        )?;
+        if supported.values().any(Vec::is_empty)
+            || !routes.align_stacks(layout, reference, &mut supported)
+        {
             return Ok(Some(Self::default()));
         }
-        if scalar.is_empty() && groups.iter().enumerate().filter(|&(i, &g)| i == g).count() < 2 {
+        let groups = routes.ports;
+        let roots = routes.roots;
+        if supported.is_empty() && groups.iter().enumerate().filter(|&(i, &g)| i == g).count() < 2 {
             return Ok(None);
         }
         let mut counts = vec![1usize; groups.len()];
@@ -75,7 +84,7 @@ impl MatchingTrials {
             .zip(domains.inputs())
             .enumerate()
             .map(|(index, (group, input))| {
-                let compatible = scalar.remove(&index);
+                let compatible = supported.remove(&index);
                 let count = compatible
                     .as_ref()
                     .map_or_else(|| RasterOpacityDomains::count(input), Vec::len);

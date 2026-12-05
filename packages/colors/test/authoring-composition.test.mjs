@@ -535,6 +535,64 @@ test("one changed panel restores its own material while shared ports and hidden 
   }
 });
 
+test("matching a single rendered stack respects fixed pigments and shared material controls", async () => {
+  const alpha = 0.375;
+  const ramp = {kind: "affine-srgb8", coordinate: "scroll", from: "#19344b", to: "#28447c"};
+  for (const reuse of [false, true]) {
+    const c = colors(), input = c.surface("field"), reference = {field: ramp};
+    const material = () => c.opacity({preferred: alpha, alternatives: [0]});
+    const first = material();
+    let top = input;
+    for (let i = 0; i < 12; i++) {
+      const role = c.fixed("coat" + i, [16 * i, 40, 100]);
+      const name = "exposure" + i;
+      reference[name] = 0;
+      const lower = role.on(top, {opacity: c.opacity(name, 0)});
+      const opacity = i === 0 || (reuse && i === 11) ? first : material();
+      top = c.reapply(lower, lower, {opacity});
+    }
+    const program = await c.compile({top});
+    try {
+      const original = program.matchComposition(reference, reference);
+      assert.equal(original.composition.top.coats.length, 12);
+      const current = {...reference, exposure11: alpha};
+      const last = program.matchComposition(reference, current);
+      if (reuse) {
+        assert.equal(last.reason, "different-composition");
+        assert.deepEqual(last.composition, program.matchComposition(current, current).composition);
+      } else {
+        assert.equal(last.relation, "restored");
+        assert.deepEqual(last.composition, original.composition);
+      }
+      for (let i = 0; i < 12; i++) current["exposure" + i] = alpha;
+      const full = program.matchComposition(reference, current);
+      assert.equal(full.relation, "restored");
+      assert.deepEqual(full.composition, original.composition);
+    } finally { program.dispose(); }
+  }
+});
+
+test("one control must account for all six appearances in the visible coat count", async () => {
+  const c = colors(), ink = c.fixed("pigment", "#334455"), extra = c.opacity("extra", 0);
+  const ramp = {kind:"affine-srgb8", coordinate:"scroll", from:"#19344b", to:"#28447c"};
+  let top = c.surface("sheet");
+  for (let i = 0; i < 6; i++) {
+    const opacity = c.opacity({preferred:0.5, alternatives:[0]});
+    for (let k = 0; k < (i === 5 ? 6 : 1); k++) top = ink.on(top, {opacity});
+  }
+  for (let k = 0; k < 6; k++) top = ink.on(top, {opacity:extra});
+  const program = await c.compile({top});
+  try {
+    const before = {sheet:ramp, extra:0}, current = {sheet:ramp, extra:0.5};
+    const original = program.matchComposition(before, before);
+    assert.equal(original.composition.top.coats.length, 11);
+    assert.equal(program.matchComposition(current, current).composition.top.coats.length, 17);
+    const selected = program.matchComposition(before, current);
+    assert.equal(selected.relation, "restored");
+    assert.deepEqual(selected.composition, original.composition);
+  } finally { program.dispose(); }
+});
+
 test("composition keeps the registered coordinate and reports missing context and observed pixels", async () => {
   const c = colors(), film = c.fixed("white", "#ffffff").on(c.surface("ramp"), { opacity: 0.5 });
   const ramp = { kind: "affine-srgb8", coordinate: "clock", from: "#000000", to: "#ffffff" };
