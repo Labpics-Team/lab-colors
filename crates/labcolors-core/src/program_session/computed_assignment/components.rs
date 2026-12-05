@@ -1332,7 +1332,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
-            b"labcolors.visible-pair-separation.tonal-start.v1\0",
+            b"labcolors.visible-pair-separation.authored-range-first.tonal-start.v2\0",
         );
     }
     if selection.has_material_choices() {

@@ -1952,9 +1952,6 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let mut seed_values = cloned(&authored).map_err(allocation)?;
         let mut source_tones = buffer(count, Vec::new()).map_err(allocation)?;
         let mut proposal = cloned(&working).map_err(allocation)?;
-        if search.evidence.visited < seed_limit {
-            search.try_separation_start(&working, seed_limit, runtime, epoch, scenarios, arena)?;
-        }
         if search.best.is_none()
             && search.evidence.visited < seed_limit
             && search
@@ -1962,6 +1959,10 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                 .propose_sources_in_authored_ranges(&mut proposal)
         {
             search.assess_tuple(runtime, epoch, scenarios, &mut proposal, arena)?;
+        }
+        // Only the remaining seed budget is available for combinations of physical tones.
+        if search.evidence.visited < seed_limit {
+            search.try_separation_start(&working, seed_limit, runtime, epoch, scenarios, arena)?;
         }
         if search.best.is_none() && count >= 2 {
             let targets = search.context.targets;
