@@ -3,6 +3,7 @@
 //! Greedy walks over finite pigment rays can miss feasible combinations.
 use super::*;
 use crate::appearance::ModeledSrgb8PointOccurrence;
+use crate::color_intent::reference_transport::{next_down, next_up};
 
 struct Member<'g> {
     local: Option<usize>,
@@ -88,10 +89,14 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 };
                 *work = left;
                 for &(slot, condition) in &placements[local] {
-                    if slot == endpoint.slot
-                        && let Condition::Visible(rule) = condition
-                        && let ProgramConstraintContentV1::Wcag22Srgb8 { criterion, .. } =
-                            epoch.evaluator.constraint_content(rule)
+                    let Condition::Visible(rule) = condition else {
+                        continue;
+                    };
+                    if slot != endpoint.slot {
+                        continue;
+                    }
+                    if let ProgramConstraintContentV1::Wcag22Srgb8 { criterion, .. } =
+                        epoch.evaluator.constraint_content(rule)
                     {
                         let twice = crate::wcag22::twice_minimum_contrast(criterion);
                         minimum_strength = minimum_strength.max(f64::from(twice) / 2.0);
@@ -116,7 +121,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             .skip(1)
             .zip(relation.ratios().iter().rev())
         {
-            needed = member.minimum_strength.max((needed * ratio).next_down());
+            needed = member.minimum_strength.max(next_down(needed * ratio));
             member.minimum_strength = needed;
         }
         for (i, pair) in members.windows(2).enumerate() {
@@ -175,8 +180,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     point.subject_opacity().value(),
                     [Srgb8::new(point.backdrop_rgb()); 2],
                 );
-                darker &= low.next_up() >= member.minimum_strength;
-                lighter &= high.next_up() >= member.minimum_strength;
+                darker &= next_up(low) >= member.minimum_strength;
+                lighter &= next_up(high) >= member.minimum_strength;
                 pushed(&mut member.cases, (paint, observed.modeled_srgb8_point()))
                     .map_err(allocation)?;
             }

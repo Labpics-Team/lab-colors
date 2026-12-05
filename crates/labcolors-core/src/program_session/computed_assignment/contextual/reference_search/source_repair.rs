@@ -114,7 +114,6 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         &self,
         values: &mut [Srgb8],
         order: &[(usize, usize)],
-        mode: ProgramSelectionModeV1,
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
@@ -175,7 +174,6 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             self.repair_on_backdrops(
                 values,
                 order,
-                mode,
                 pin,
                 &sources,
                 &placements,
@@ -263,7 +261,6 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         &self,
         values: &mut [Srgb8],
         order: &[(usize, usize)],
-        mode: ProgramSelectionModeV1,
         pin: Option<(usize, Srgb8)>,
         sources: &[(PaintInputId, usize)],
         placements: &[Vec<Placement<E::Invocation>>],
@@ -276,7 +273,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let targets = self.context.targets;
         let rows = &self.context.local_cases.order;
         let mut changed = false;
-        for batch in dependency_batches(order, mode) {
+        for batch in dependency_batches(order, self.mode) {
             self.context.expand_sources(values);
             apply_targets::<E>(targets, runtime, values)?;
             let mut paints = prepare_candidate_paints(

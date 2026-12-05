@@ -72,6 +72,7 @@ pub(in crate::program_session::computed_assignment) fn is_peer<Invocation>(
         )
 }
 
+#[allow(clippy::too_many_arguments)] // Full V3 visits and physical proposal work have separate budgets.
 pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
     search: &mut ReferenceRuntimeV1<'_, '_, '_, '_, E>,
     initial: &[Srgb8],
@@ -82,6 +83,9 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
     scenarios: NonEmptyScenarioSetV1<'_>,
     arena: &mut ProgramEvaluationArenaV1<E>,
 ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    if search.best.is_some() || *work == 0 {
+        return Ok(());
+    }
     let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
     let context = &search.context;
     let n = context.targets.len();

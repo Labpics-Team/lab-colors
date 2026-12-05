@@ -134,6 +134,7 @@ fn dependency_batches(
 }
 
 struct ReferenceRuntimeV1<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1> {
+    mode: ProgramSelectionModeV1,
     peers: Option<PeerProfiles<'a, 'p, 'program, 'scratch, E>>,
     context: ContextV1<'a>,
     models: Vec<Option<ReferenceTransportV1>>,
@@ -342,6 +343,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             _ => None,
         };
         Ok(Self {
+            mode: component.mode,
             peers,
             context,
             models,
@@ -914,7 +916,6 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
 
     fn repair_order(
         &self,
-        mode: ProgramSelectionModeV1,
         epoch: &ProgramEpochV1<E>,
     ) -> Result<Vec<(usize, usize)>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let mut order = Vec::new();
@@ -925,7 +926,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             if !self.context.represents_target(target) {
                 continue;
             }
-            let depth = if mode == ProgramSelectionModeV1::JointReferencePeersV1 {
+            let depth = if self.mode == ProgramSelectionModeV1::JointReferencePeersV1 {
                 compiled.backdrop_level
             } else {
                 compiled
@@ -980,7 +981,6 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         &mut self,
         proposal: &mut [Srgb8],
         order: &[(usize, usize)],
-        mode: ProgramSelectionModeV1,
         work: &mut u64,
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
@@ -991,7 +991,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let inputs = scenarios
             .physical_values(case)
             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-        for batch in dependency_batches(order, mode) {
+        for batch in dependency_batches(order, self.mode) {
             if runtime.goal == ProgramResolutionGoalV1::FirstFrame && *work < proposal.len() as u64
             {
                 return Ok(());
@@ -1023,27 +1023,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         }
         let failures = self.assess_tuple(runtime, epoch, scenarios, proposal, arena)?;
         if failures.is_some_and(|count| count != 0)
-            && self.repair_sources(proposal, order, mode, runtime, epoch, scenarios, work)?
+            && self.repair_sources(proposal, order, runtime, epoch, scenarios, work)?
         {
             self.assess_tuple(runtime, epoch, scenarios, proposal, arena)?;
         }
         Ok(())
-    }
-
-    fn try_separation_start(
-        &mut self,
-        initial: &[Srgb8],
-        limit: u64,
-        work: &mut u64,
-        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
-        epoch: &ProgramEpochV1<E>,
-        scenarios: NonEmptyScenarioSetV1<'_>,
-        arena: &mut ProgramEvaluationArenaV1<E>,
-    ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-        if self.best.is_some() || *work == 0 {
-            return Ok(());
-        }
-        separation::start(self, initial, limit, work, runtime, epoch, scenarios, arena)
     }
 
     fn assess_tuple(
@@ -2069,9 +2053,11 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         {
             search.assess_tuple(runtime, epoch, scenarios, &mut working, arena)?;
         }
-        search.try_separation_start(
+        let limit = search.budget;
+        separation::start(
+            &mut search,
             &working,
-            search.budget,
+            limit,
             work,
             runtime,
             epoch,
@@ -2087,18 +2073,9 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                 .iter()
                 .all(|target| target.backdrop_level.is_some())
         {
-            let order = search.repair_order(component.mode, epoch)?;
+            let order = search.repair_order(epoch)?;
             working.copy_from_slice(&authored);
-            search.compose_start(
-                &mut working,
-                &order,
-                component.mode,
-                work,
-                runtime,
-                epoch,
-                scenarios,
-                arena,
-            )?;
+            search.compose_start(&mut working, &order, work, runtime, epoch, scenarios, arena)?;
         }
         return finish(
             search,
@@ -2129,8 +2106,15 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         }
         // Only the remaining seed budget is available for combinations of physical tones.
         if search.evidence.visited < seed_limit {
-            search.try_separation_start(
-                &working, seed_limit, work, runtime, epoch, scenarios, arena,
+            separation::start(
+                &mut search,
+                &working,
+                seed_limit,
+                work,
+                runtime,
+                epoch,
+                scenarios,
+                arena,
             )?;
         }
         if search.best.is_none() && count >= 2 {
@@ -2156,7 +2140,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let mut proposal_hard_failures =
             buffer(search.context.probe.borrow().cells.len(), false).map_err(allocation)?;
         let mut proposal_scores = buffer(count, 0.0).map_err(allocation)?;
-        let repair_order = search.repair_order(component.mode, epoch)?;
+        let repair_order = search.repair_order(epoch)?;
         let mut opposite_siblings = cloned(&repair_order).map_err(allocation)?;
         let coordinates = repair_order.len();
         let multiple_depths = repair_order[0].0 != repair_order[coordinates - 1].0;
@@ -2178,7 +2162,6 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             search.compose_start(
                 &mut proposal,
                 &repair_order,
-                component.mode,
                 work,
                 runtime,
                 epoch,

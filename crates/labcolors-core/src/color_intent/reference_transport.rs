@@ -411,7 +411,7 @@ impl UpperLuminanceCurveV1 {
 
 // Outward IEEE-754 basic operations. This is a numerical enclosure, not an
 // acceptance epsilon. next_up/down were stabilized after this crate's MSRV.
-fn next_up(value: f64) -> f64 {
+pub(crate) fn next_up(value: f64) -> f64 {
     if value.is_nan() || value == f64::INFINITY {
         value
     } else if value == 0.0 {
@@ -423,7 +423,7 @@ fn next_up(value: f64) -> f64 {
     }
 }
 
-fn next_down(value: f64) -> f64 {
+pub(crate) fn next_down(value: f64) -> f64 {
     -next_up(-value)
 }
 
