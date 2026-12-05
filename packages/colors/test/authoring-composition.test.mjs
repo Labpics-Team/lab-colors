@@ -572,6 +572,27 @@ test("matching a single rendered stack respects fixed pigments and shared materi
   }
 });
 
+test("one control must account for all six appearances in the visible coat count", async () => {
+  const c = colors(), ink = c.fixed("pigment", "#334455"), extra = c.opacity("extra", 0);
+  const ramp = {kind:"affine-srgb8", coordinate:"scroll", from:"#19344b", to:"#28447c"};
+  let top = c.surface("sheet");
+  for (let i = 0; i < 6; i++) {
+    const opacity = c.opacity({preferred:0.5, alternatives:[0]});
+    for (let k = 0; k < (i === 5 ? 6 : 1); k++) top = ink.on(top, {opacity});
+  }
+  for (let k = 0; k < 6; k++) top = ink.on(top, {opacity:extra});
+  const program = await c.compile({top});
+  try {
+    const before = {sheet:ramp, extra:0}, current = {sheet:ramp, extra:0.5};
+    const original = program.matchComposition(before, before);
+    assert.equal(original.composition.top.coats.length, 11);
+    assert.equal(program.matchComposition(current, current).composition.top.coats.length, 17);
+    const selected = program.matchComposition(before, current);
+    assert.equal(selected.relation, "restored");
+    assert.deepEqual(selected.composition, original.composition);
+  } finally { program.dispose(); }
+});
+
 test("composition keeps the registered coordinate and reports missing context and observed pixels", async () => {
   const c = colors(), film = c.fixed("white", "#ffffff").on(c.surface("ramp"), { opacity: 0.5 });
   const ramp = { kind: "affine-srgb8", coordinate: "clock", from: "#000000", to: "#ffffff" };

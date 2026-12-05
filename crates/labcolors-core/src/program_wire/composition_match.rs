@@ -175,7 +175,14 @@ pub fn select_source_over<Frame, Surface: Eq, E>(
         &[(u32, Srgb8)],
     ) -> Result<RasterPreparation<CompositionFrame<Frame, Surface>>, E>,
 ) -> Result<(CompositionMatch, Option<CompositionFrame<Frame, Surface>>), E> {
-    select_materials(reference, ordinary, &opacities, None, structure, prepare)
+    select_materials(
+        reference,
+        ordinary,
+        &opacities,
+        structure,
+        |_, _| Ok(None),
+        prepare,
+    )
 }
 
 impl ProgramCompositionLayout {
@@ -198,27 +205,36 @@ impl ProgramCompositionLayout {
             reference,
             ordinary,
             &self.domains,
-            Some((self, observed)),
             |trial| {
                 let ports = trial.bind_observed(observed.to_vec()).map_err(&error)?;
                 self.structure(&surface, &ports).map_err(&error)
+            },
+            |reference, structure| {
+                let routes = self.material_groups(observed).map_err(&error)?;
+                MatchingTrials::new(self, routes, reference, structure)
             },
             prepare,
         )
     }
 }
 
-fn select_materials<Frame, Surface: Eq, E>(
+fn select_materials<Frame, Surface: Eq, E, Structure>(
     reference: Option<&[SourceOverStack<Surface>]>,
     ordinary: Option<CompositionFrame<Frame, Surface>>,
     opacities: &RasterOpacityDomains,
-    registered: Option<(&ProgramCompositionLayout, &[(u32, f64)])>,
-    mut structure: impl FnMut(MaterialOpacityTrial<'_>) -> Result<Vec<SourceOverStack<Surface, u32>>, E>,
+    mut structure: Structure,
+    refine: impl FnOnce(
+        &[SourceOverStack<Surface>],
+        &mut Structure,
+    ) -> Result<Option<MatchingTrials>, E>,
     mut prepare: impl FnMut(
         MaterialOpacityTrial<'_>,
         &[(u32, Srgb8)],
     ) -> Result<RasterPreparation<CompositionFrame<Frame, Surface>>, E>,
-) -> Result<(CompositionMatch, Option<CompositionFrame<Frame, Surface>>), E> {
+) -> Result<(CompositionMatch, Option<CompositionFrame<Frame, Surface>>), E>
+where
+    Structure: FnMut(MaterialOpacityTrial<'_>) -> Result<Vec<SourceOverStack<Surface, u32>>, E>,
+{
     let Some(reference) = reference else {
         return Ok((CompositionMatch::ReferenceUnavailable, ordinary));
     };
@@ -229,8 +245,8 @@ fn select_materials<Frame, Surface: Eq, E>(
         return Ok((CompositionMatch::Preserved, ordinary));
     }
     let (mut trials, mut limited) = opacities.physical_trials();
-    let mut independent = if let Some((layout, observed)) = registered.filter(|_| limited) {
-        MatchingTrials::new(layout, observed, reference, &mut structure)?
+    let mut independent = if limited {
+        refine(reference, &mut structure)?
     } else {
         None
     };

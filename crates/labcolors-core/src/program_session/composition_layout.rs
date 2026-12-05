@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 mod material_dependencies;
 mod stack_alignment;
+pub(crate) use material_dependencies::MaterialGroups;
 
 #[derive(Clone, Copy)]
 enum Base {

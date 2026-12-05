@@ -6,6 +6,7 @@ use super::{
     same_structure,
 };
 use crate::cleanliness::raster_reference::MAX_RASTER_OPACITY_TRIALS as LIMIT;
+use crate::program_session::composition_layout::MaterialGroups;
 
 struct Port {
     group: usize,
@@ -50,14 +51,13 @@ pub(super) struct MatchingTrials {
 impl MatchingTrials {
     pub(super) fn new<Surface: Eq, E>(
         layout: &ProgramCompositionLayout,
-        observed: &[(u32, f64)],
+        routes: MaterialGroups,
         reference: &[SourceOverStack<Surface>],
         structure: &mut impl FnMut(
             MaterialOpacityTrial<'_>,
         ) -> Result<Vec<SourceOverStack<Surface, u32>>, E>,
     ) -> Result<Option<Self>, E> {
         let domains = &layout.domains;
-        let routes = layout.material_groups(observed);
         if reference.len() != routes.roots.len() {
             return Ok(Some(Self::default()));
         }

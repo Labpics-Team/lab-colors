@@ -1,4 +1,4 @@
-use super::{Alpha, Base, Factor, ProgramCompositionLayout, Subject};
+use super::{Alpha, Base, Error, Factor, ProgramCompositionLayout, Subject};
 use crate::program_session::{component_root, join_component_members};
 use std::collections::HashMap;
 
@@ -49,7 +49,7 @@ impl ProgramCompositionLayout {
     /// Partition selectable ports by the drawing instructions they can affect.
     /// Fixed pigments and shared observed substrates create no choice dependency.
     /// V3 still checks the complete assignment, including relations outside these paths.
-    pub(crate) fn material_groups(&self, observed: &[(u32, f64)]) -> MaterialGroups {
+    pub(crate) fn material_groups(&self, observed: &[(u32, f64)]) -> Result<MaterialGroups, Error> {
         let variables: HashMap<_, _> = self
             .domains
             .inputs()
@@ -57,7 +57,16 @@ impl ProgramCompositionLayout {
             .enumerate()
             .map(|(index, port)| (port.id().value(), index))
             .collect();
-        let observation: HashMap<_, _> = observed.iter().copied().collect();
+        // Structural deductions use the same admitted binding as an actual
+        // trial. A duplicate or missing observation cannot become proof of
+        // an impossible stack before the first V3 preparation.
+        let bound = self
+            .domains
+            .physical_trials()
+            .0
+            .next()
+            .expect("the preferred material exists even for an empty domain list")
+            .bind_observed(observed.to_vec())?;
         let mut parents: Vec<_> = (0..variables.len()).collect();
         let mut paints: Vec<PaintPattern> = Vec::with_capacity(self.subjects.len());
         for subject in &self.subjects {
@@ -72,10 +81,14 @@ impl ProgramCompositionLayout {
                         Factor::Fixed(alpha) => Opacity::Known(alpha),
                         Factor::Port(port) => match variables.get(&port) {
                             Some(&index) => Opacity::Port(index),
-                            None => observation
-                                .get(&port)
-                                .and_then(|&v| Alpha::new(v).ok())
-                                .map_or(Opacity::Product, Opacity::Known),
+                            None => {
+                                let index = bound
+                                    .binary_search_by_key(&port, |entry| entry.0)
+                                    .map_err(|_| Error::Update)?;
+                                Opacity::Known(
+                                    Alpha::new(bound[index].1).map_err(|_| Error::Update)?,
+                                )
+                            }
                         },
                     };
                     PaintPattern {
@@ -149,10 +162,10 @@ impl ProgramCompositionLayout {
         for i in 0..parents.len() {
             parents[i] = component_root(&mut parents, i);
         }
-        MaterialGroups {
+        Ok(MaterialGroups {
             ports: parents,
             roots,
             paints,
-        }
+        })
     }
 }

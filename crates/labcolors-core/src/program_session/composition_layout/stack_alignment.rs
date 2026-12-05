@@ -7,6 +7,7 @@ use super::{Alpha, Base, ProgramCompositionLayout, Subject};
 use crate::cleanliness::raster_reference::MAX_RASTER_OPACITY_TRIALS as LIMIT;
 use crate::program_wire::{CompositionCoat, RasterOpacityDomains, SourceOverStack};
 use std::collections::HashMap;
+mod cardinality;
 
 #[derive(Default)]
 struct Ranks(Vec<(u64, usize)>);
@@ -69,7 +70,7 @@ fn align(
     reference: &[CompositionCoat],
     hidden_prefix: bool,
     ranks: &[Ranks],
-    support: &mut HashMap<usize, Vec<usize>>,
+    by_subject: &mut HashMap<usize, Vec<u64>>,
     budget: &mut usize,
 ) -> bool {
     let mandatory = |layer: &Layer| usize::from(!hidden_prefix && !layer.admits(0., ranks));
@@ -133,7 +134,6 @@ fn align(
     // in a complete alignment. An occurrence behind the opaque start of a
     // successful pass can take any value, including a nonzero one.
     let mut allowed = Vec::new();
-    let mut choices = Vec::new();
     for (i, &layer) in layers.iter().enumerate().rev() {
         let row = rows[i];
         let next = rows[i + 1];
@@ -164,27 +164,18 @@ fn align(
                 }
             }
         }
-        if let Opacity::Port(port) = layer.paint.opacity {
+        if matches!(layer.paint.opacity, Opacity::Port(_)) {
             if hidden {
                 continue;
             }
             allowed.sort_unstable();
             allowed.dedup();
-            let domain = &ranks[layer.subject];
-            choices.clear();
-            for &bits in &allowed {
-                choices.extend(domain.original(bits));
-            }
-            if choices.len() == domain.0.len() {
-                continue;
-            }
-            choices.sort_unstable();
-            let shared = support
-                .entry(port)
+            let shared = by_subject
+                .entry(layer.subject)
                 .and_modify(|prior| {
-                    prior.retain(|rank| choices.binary_search(rank).is_ok());
+                    prior.retain(|bits| allowed.binary_search(bits).is_ok());
                 })
-                .or_insert_with(|| choices.clone());
+                .or_insert_with(|| allowed.clone());
             if shared.is_empty() {
                 return false;
             }
@@ -257,7 +248,8 @@ impl MaterialGroups {
         // comparison, even for many overlapping roots of the longest wire.
         let mut budget = crate::program::wire::MAX_SECTION_ENTRIES_V1 as usize * LIMIT;
         let mut path = Vec::new();
-        for ((&root, group), pass) in layout.roots.iter().zip(&self.roots).zip(reference) {
+        let mut by_subject = HashMap::new();
+        'roots: for ((&root, group), pass) in layout.roots.iter().zip(&self.roots).zip(reference) {
             let Some(group) = *group else { continue };
             if sizes[group].0 < 2 || sizes[group].1 <= LIMIT {
                 continue;
@@ -266,7 +258,7 @@ impl MaterialGroups {
             let mut at = root;
             loop {
                 let Some(left) = budget.checked_sub(1) else {
-                    return true;
+                    break 'roots;
                 };
                 budget = left;
                 let layer = &layout.layers[at];
@@ -275,7 +267,7 @@ impl MaterialGroups {
                     if ranks[layer.paint].0.is_empty() {
                         let Some(options) = self.index_subject(layout, layer.paint, i, &mut budget)
                         else {
-                            return true;
+                            break 'roots;
                         };
                         ranks[layer.paint] = options;
                     }
@@ -300,9 +292,41 @@ impl MaterialGroups {
                 pass.coats(),
                 pass.surface().is_none(),
                 &ranks,
-                support,
+                &mut by_subject,
                 &mut budget,
             ) {
+                return false;
+            }
+            if pass.surface().is_some()
+                && !cardinality::restrict(&path, pass.coats().len(), &ranks, support, &mut budget)
+            {
+                return false;
+            }
+        }
+        // A heavily rounded paint can have thousands of ranks for one alpha.
+        // Intersect effective alphas across all its occurrences first, then
+        // expand its (budgeted) index once, irrespective of the number of roots.
+        let mut choices = Vec::new();
+        for (subject, alphas) in by_subject {
+            let Opacity::Port(port) = self.paints[subject].opacity else {
+                unreachable!("only selectable paint contributes a rank restriction")
+            };
+            let domain = &ranks[subject];
+            choices.clear();
+            for bits in alphas {
+                choices.extend(domain.original(bits));
+            }
+            if choices.len() == domain.0.len() {
+                continue;
+            }
+            choices.sort_unstable();
+            let shared = support
+                .entry(port)
+                .and_modify(|prior| {
+                    prior.retain(|rank| choices.binary_search(rank).is_ok());
+                })
+                .or_insert_with(|| choices.clone());
+            if shared.is_empty() {
                 return false;
             }
         }
@@ -372,7 +396,9 @@ mod tests {
                 layers,
                 subjects,
             };
-            let groups = layout.material_groups(&[]);
+            let groups = layout
+                .material_groups(&[])
+                .expect("complete material inputs");
             let mut renders = Vec::new();
             for mut ordinal in 0..3usize.pow(ports as u32) {
                 let ranks: Vec<_> = (0..ports)
@@ -423,5 +449,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn impossible_coat_count_still_requires_valid_observations() {
+        use crate::program_wire::{
+            CompositionFrame, CompositionMatch, ProgramRuntimeErrorV1 as Error, RasterPreparation,
+        };
+        let domains = RasterOpacityDomains::new(
+            (0..6)
+                .map(|i| {
+                    OpacityInput::selected(
+                        OpacityInputId::new(i),
+                        0.0,
+                        OpacityAlternativesV1::Values([Alpha::OPAQUE].into()),
+                    )
+                })
+                .collect(),
+        );
+        let mut subjects = vec![Subject::Pigment(1, None)];
+        let mut layers = Vec::new();
+        for i in 0..7 {
+            subjects.push(Subject::Coated {
+                parent: 0,
+                local: Factor::Port(i as u32),
+            });
+            layers.push(SourceLayer {
+                id: i as u32,
+                paint: i + 1,
+                backdrop: i.checked_sub(1).map_or(Base::Input(15), Base::Layer),
+            });
+        }
+        let layout = ProgramCompositionLayout {
+            domains,
+            roots: vec![6],
+            surface_ports: vec![15],
+            layers,
+            subjects,
+        };
+        let mut reference = SourceOverStack::new(15);
+        for _ in 0..8 {
+            reference.push(CompositionCoat::new(Srgb8::new([20; 3]), 0.5).expect("valid alpha"));
+        }
+        let check = |observed: &[(u32, f64)]| {
+            layout
+                .match_source_over(
+                    Some(std::slice::from_ref(&reference)),
+                    None,
+                    observed,
+                    Some,
+                    |e| e,
+                    |_, _| -> Result<RasterPreparation<CompositionFrame<(), u32>>, Error> {
+                        panic!("eight visible coats cannot be drawn with seven layers")
+                    },
+                )
+                .map(|(action, _)| action)
+        };
+        for observed in [
+            &[(6, 0.5), (6, 0.0)][..],
+            &[(6, f64::NAN)],
+            &[],
+            &[(0, 0.25), (6, 0.)],
+        ] {
+            assert_eq!(check(observed), Err(Error::Update));
+        }
+        assert_eq!(check(&[(6, 0.)]), Ok(CompositionMatch::Unconfirmed));
     }
 }
