@@ -304,6 +304,10 @@ function authoredUse(node, graph) {
   return Object.freeze({ role: node.role.id, use: node.handle, outputs: graph.outputNames.get(node) });
 }
 
+// Private readout for replaying the declared graph. Intermediate paints stay
+// available even when only the final visible surface is a public output.
+export const compositionPaints = new WeakMap();
+
 export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldAssessment(snapshot, context)) {
   const optimality = snapshot.optimality;
   if (optimality !== "exact" && optimality !== "unfinished") {
@@ -351,13 +355,18 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
     if (value === undefined) authoringError(`resolution.${name}`, "Core omitted a declared output", "color_core_contract");
     return [name, value];
   });
-  return Object.freeze({ state: field === undefined ? "ready" : "modeled", revision: snapshot.revision,
+  const frame = Object.freeze({ state: field === undefined ? "ready" : "modeled", revision: snapshot.revision,
     optimality, cleanliness, reference, selection, ...(graph.materialField ? {materialField: graph.materialField} : {}), ...fieldScope(field, "complete"), ...observedPixelScope(snapshot, context),
     ...(field === undefined ? {} : {
       contextCss: Object.freeze(Object.fromEntries(context.colors.filter(input => input.css !== undefined).map(({ name, css }) => [name, css]))),
     }),
     ...copiedContext(context),
     values: Object.freeze(Object.fromEntries(pairs)) });
+  if (graph.compositionSlots) {
+    compositionPaints.set(frame, new Map([...graph.compositionSlots].map(([node, output]) =>
+      [node.handle, bySlot.get(output.slot)])));
+  }
+  return frame;
 }
 
 const scenario = new Uint32Array([1]);

@@ -40,6 +40,15 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   placeRole(accent); placeRole(fixed);
   pane.role.on(fill, { tone: { curve: [[0, 0.2], [1, 0.95]] } });
   const program: ColorProgram<"fill" | "label" | "pane"> = await c.compile({ fill, label, pane });
+  const composition = program.matchComposition({ canvas: "#ffffff" }, { canvas: "#e6ddd0" });
+  if (composition.state === "ready" && composition.relation === "restored") {
+    const basis: "identical-composition-inputs" = composition.basis;
+    const unobserved: "unavailable" = composition.fieldRelation;
+    const layers = composition.composition.fill.coats;
+    void basis; void unobserved; void layers;
+    // @ts-expect-error the draw instructions use only the program's declared output names.
+    composition.composition.canvas;
+  }
   const encoded = c.encode({ fill, label, pane });
   const wash = fixed.on(canvas, {opacity: c.opacity("fade", 0)});
   const edge = fixed.on(wash, {separation: [0, 2]});

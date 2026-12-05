@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import init, { colors, compileProgramWire, evaluateWcag22 } from "../index.js";
+import init, { colors, compileProgramWire, evaluateWcag22, pixelGrid } from "../index.js";
 import { ProgramWireBuilderV3 } from "../program-wire/abi-v3.js";
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
@@ -422,4 +422,94 @@ test("observed backgrounds distinguish structurally interchangeable ports before
   const original = correlated(false, rows);
   assert.equal(original.state, "ready");
   assert.deepEqual(correlated(true, rows.toReversed()), original);
+});
+
+test("the reference composition resolves an ambiguous pair of admissible materials", async () => {
+  const c = colors(), sheet = c.surface("sheet"), card = c.surface("card");
+  const ink = c.fixed("ink", "#000000"), choices = { preferred: 0.5, alternatives: [1] };
+  const mark = ink.on(sheet, { opacity: c.opacity(choices) });
+  const peer = ink.on(card, { opacity: c.opacity(choices) });
+  c.separate(mark, peer, [0.05, 2]);
+  const ramp = { kind: "linear-srgb8", coordinate: "clock", stops: [
+    { at: 0, color: "#fafafa" }, { at: 0.4, color: "#ffffff" }, { at: 1, color: "#efefef" },
+  ] };
+  const reference = { sheet: ramp, card: "#777777" }, current = { sheet: ramp, card: ramp };
+  const program = await c.compile({ mark });
+  try {
+    assert.equal(program.resolve(current).reason, "ambiguous-preference");
+    const result = program.matchComposition(reference, current);
+    assert.equal(result.relation, "restored");
+    assert.equal(result.frame.values.mark.opacity, 0.5);
+    assert.deepEqual(result.composition.mark.coats, [{ rgb: [0, 0, 0], opacity: 0.5 }]);
+    assert.equal(result.composition.mark.backdrop.value.coordinate, "clock");
+    assert.equal(result.frame.coverage.model, "complete");
+    assert.equal(result.frame.coverage.rendering, "unknown");
+  } finally { program.dispose(); }
+});
+
+test("an opaque output leaves its hidden paint free to meet the original contrast condition", async () => {
+  const reference = { base: "#ffffff" }, current = { base: "#000000" };
+  const c = colors({ reference }), base = c.surface("base");
+  const under = c.role("under", "#222222", { domain: "neutral" }).on(base, { contrast: "wcag22-text" });
+  const face = c.role("face", "#aaaaaa", { domain: "neutral" }).on(under, {
+    tone: { from: base, curve: [[0, "#444444"], [1, "#aaaaaa"]] },
+  });
+  const program = await c.compile({ face });
+  try {
+    assert.deepEqual(program.resolve(current).values.face.rgb, [68, 68, 68]);
+    const result = program.matchComposition(reference, current);
+    assert.equal(result.relation, "restored");
+    const gray = [170, 170, 170];
+    assert.deepEqual(result.composition.face, { backdrop: null, coats: [{ rgb: gray, opacity: 1 }] });
+    assert.deepEqual(result.frame.values.face.rgb, gray);
+    const lower = result.frame.reference.find(({use}) => use === under);
+    assert.ok(textPasses(lower.cases[0].actualVisible, [0, 0, 0]));
+  } finally { program.dispose(); }
+});
+
+test("one assignment restores the pigment and an intermediate layer's opacity together over the whole gradient", async () => {
+  const c = colors(), light = c.surface("light"), white = c.fixed("white", "#ffffff");
+  const alpha = 1 / 1024;
+  const glaze = white.on(c.surface("ramp"), { opacity: c.opacity({ preferred: alpha, alternatives: [0] }) });
+  const finish = c.reapply(glaze, glaze, { opacity: c.opacity("exposed", 0) });
+  const title = c.role("title", "#aaaaaa", { domain: "neutral" }).on(light, {
+    tone: { from: light, curve: [[0, "#444444"], [1, "#aaaaaa"]] },
+  });
+  const ramp = { kind: "affine-srgb8", coordinate: "clock", from: "#000000", to: "#ffffff" };
+  const reference = { ramp, light: "#ffffff", exposed: 0 }, current = { ramp, light: "#000000", exposed: alpha };
+  const program = await c.compile({ title, finish });
+  try {
+    const ordinary = program.matchComposition(current, current);
+    assert.equal(ordinary.relation, "preserved");
+    assert.deepEqual(ordinary.frame.values.title.rgb, [68, 68, 68]);
+    assert.deepEqual(ordinary.composition.finish.coats.map(paint => paint.opacity), [alpha, alpha]);
+    const result = program.matchComposition(reference, current);
+    assert.equal(result.relation, "restored");
+    assert.equal(result.basis, "identical-composition-inputs");
+    assert.equal(result.fieldRelation, "unavailable");
+    assert.deepEqual(result.frame.values.title.rgb, [170, 170, 170]);
+    assert.deepEqual(result.composition.finish.coats, [{ rgb: [255, 255, 255], opacity: alpha }]);
+    assert.deepEqual(result.composition, program.matchComposition(reference, reference).composition);
+  } finally { program.dispose(); }
+});
+
+test("composition keeps the registered coordinate and reports missing context and observed pixels", async () => {
+  const c = colors(), film = c.fixed("white", "#ffffff").on(c.surface("ramp"), { opacity: 0.5 });
+  const ramp = { kind: "affine-srgb8", coordinate: "clock", from: "#000000", to: "#ffffff" };
+  const program = await c.compile({ film });
+  try {
+    const other = program.matchComposition({ ramp }, { ramp: { ...ramp, coordinate: "independent-clock" } });
+    assert.equal(other.relation, "unavailable");
+    assert.equal(other.reason, "different-composition");
+    assert.equal(other.fieldRelation, "unavailable");
+    for (const [reference, current, source] of [[{}, { ramp }, "reference"], [{ ramp }, {}, "current"]]) {
+      const missing = program.matchComposition(reference, current);
+      assert.equal(missing.state, "unavailable");
+      assert.equal(missing.source, source);
+      assert.ok(missing.proposed.diagnostics.some(item => item.kind === "unknown-input" && item.input === "ramp"));
+      assert.equal("composition" in missing, false);
+    }
+    const pixel = pixelGrid({ width: 1, height: 1 }).surface(Uint8Array.of(0, 0, 0, 255));
+    assert.throws(() => program.matchComposition({ ramp }, { ramp: pixel }), { code: "color_unsupported_context" });
+  } finally { program.dispose(); }
 });

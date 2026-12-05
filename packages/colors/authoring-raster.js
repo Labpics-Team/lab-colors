@@ -2,7 +2,7 @@ import { rasterPaintProposal } from "./pkg/labcolors.js";
 import { acceptWithRasterRows } from "./program-transaction.js";
 import { ProgramWireError, PROGRAM_WIRE_TOO_MANY_ENTRIES } from "./program-wire/encoding.js";
 import { authoringError } from "./authoring.js";
-import { copyColorFrame, cssColor, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
+import { compositionPaints, copyColorFrame, cssColor, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
 
 function readBitmap(image) {
   const prototype = globalThis.ImageData?.prototype;
@@ -323,4 +323,119 @@ export function compareMaterialRaster(values, renderers, authoredReference, grap
   } finally {
     for (const session of sessions.values()) session.runtime.free();
   }
+}
+
+/** Compare registered, replayable source-over passes derived from the program itself. */
+export function matchComposition(reference, values, graph, runtime, constrained) {
+  const before = parseColorContext(graph, reference), current = parseColorContext(graph, values);
+  if (before.scene || before.pixels.length || current.scene || current.pixels.length) {
+    authoringError("composition", "use a registered raster comparison for observed pixels", "color_unsupported_context");
+  }
+  const original = resolveColorContext(runtime, graph, before, 1n);
+  const usable = frame => frame.state === "ready" || frame.state === "modeled";
+  const unavailable = (source, proposed) => Object.freeze({state: "unavailable", source, proposed, fieldRelation: "unavailable"});
+  if (!usable(original)) return unavailable("reference", original);
+  const ordinary = resolveColorContext(runtime, graph, current, 2n);
+  if (!usable(ordinary) && ordinary.state !== "unresolved") return unavailable("current", ordinary);
+
+  const grounds = [], ids = new Map();
+  const register = context => new Map(context.colors.map(({name, value}) => {
+    // The validated descriptor includes every stop and its coordinate.
+    // Unnamed moving fields are registered by their own input port.
+    const key = JSON.stringify([name, value]);
+    if (!ids.has(key)) {
+      ids.set(key, grounds.length);
+      grounds.push(Object.freeze({input: name, value}));
+    }
+    return [name, ids.get(key)];
+  }));
+  const referenceGrounds = register(before), currentGrounds = register(current);
+  const handles = [...graph.compositionSlots.keys()];
+  const slots = new Map(handles.map((node, slot) => [node, slot]));
+  const roots = [...new Set(graph.outputs.map(({node}) => node))];
+  const rootIndices = new Map(roots.map((node,i) => [node,i]));
+  const usePaths = roots.map(node => {
+    const path = [];
+    while (node.kind === "use") {
+      path.push(node);
+      node = node.against;
+    }
+    return {path: path.reverse(), input: node.id};
+  });
+  const passes = (registered, paint) => usePaths.map(({path, input}) => {
+    const row = [registered.get(input)];
+    for (const node of path) {
+      const [value, alpha] = paint(node);
+      row.push(value, alpha);
+    }
+    return row;
+  });
+  let candidate, previous;
+  const read = slot => {
+    const frame = slot === -1 ? original : slot === 0 ? ordinary : candidate;
+    const paints = compositionPaints.get(frame);
+    return passes(slot === -1 ? referenceGrounds : currentGrounds, node => {
+      const {rgb, opacity} = paints.get(node.handle);
+      return [(rgb[0] << 16) | (rgb[1] << 8) | rgb[2], opacity];
+    });
+  };
+  const structure = ports => {
+    const byPort = new Map();
+    for (let i = 0; i < ports.length; i += 2) byPort.set(ports[i], ports[i + 1]);
+    return passes(currentGrounds, node => {
+      const material = node.policy.opacity;
+      const alpha = typeof material === "number" ? material : byPort.get(graph.compositionMaterials.get(material).port);
+      return [slots.get(node), alpha];
+    });
+  };
+  const prepare = (ports, pins) => {
+    const paints = new Map();
+    for (let i = 0; i < pins.length; i += 2) paints.set(handles[pins[i]].handle, pins[i + 1]);
+    if (!previous || !samePaints(previous.paints, paints)) {
+      let session;
+      try { session = constrained({kind: "composition", paints}); }
+      catch (error) {
+        if (error instanceof ProgramWireError && error.code === PROGRAM_WIRE_TOO_MANY_ENTRIES) return "proposal-limit";
+        throw error;
+      }
+      previous?.runtime.free();
+      const portIds = new Map([...graph.compositionMaterials].map(([material,{port}]) =>
+        [port, session.graph.compositionMaterials.get(material).port]));
+      previous = {...session, paints, portIds};
+    }
+    const opacities = ports.slice();
+    for (let i = 0; i < opacities.length; i += 2) opacities[i] = previous.portIds.get(opacities[i]);
+    const placed = {...current, opacities};
+    let snapshot, status;
+    try {
+      updateColorSnapshot(previous.runtime, previous.graph, placed, 2n, proposal => {
+        snapshot = proposal;
+        if (proposal.state === "ready") {
+          candidate = copyColorFrame(proposal, previous.graph, placed);
+          status = "ready";
+        } else status = proposal.reason === "limit" ? "search-limit" : "not-ready";
+        return false;
+      });
+      return status;
+    } finally { snapshot?.free(); }
+  };
+  try {
+    const [action, slot, selected] = runtime.matchSourceOver(usable(ordinary), current.opacities, read, structure, prepare);
+    if (selected === undefined) return unavailable("current", ordinary);
+    const selectedPasses = selected.map(([base, ...steps]) => {
+      const coats = [];
+      for (let j = 0; j < steps.length; j += 2) {
+        const packed = steps[j];
+        const rgb = Object.freeze([packed >>> 16, (packed >>> 8) & 255, packed & 255]);
+        coats.push(Object.freeze({rgb, opacity: steps[j + 1]}));
+      }
+      return Object.freeze({backdrop: base === null ? null : grounds[base], coats: Object.freeze(coats) });
+    });
+    const composition = Object.freeze(Object.fromEntries(graph.outputs.map(({name, node}) => [name, selectedPasses[rootIndices.get(node)]])));
+    const result = {state: "ready", scope: "declared-source-over", frame: slot === 0 ? ordinary : candidate,
+      composition, fieldRelation: "unavailable"};
+    return Object.freeze(action === "preserved" || action === "restored"
+      ? {...result, relation: action, basis: "identical-composition-inputs"}
+      : {...result, relation: "unavailable", reason: action});
+  } finally { previous?.runtime.free(); }
 }

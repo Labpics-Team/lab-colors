@@ -4,7 +4,7 @@ import { acceptedAnchors, authoringError, prepareAnchorRuntime, resolutionPriori
 import { lowerColorSystem } from "./authoring-graph.js";
 import { parseColorContext, resolveColorContext } from "./authoring-frame.js";
 import { attachColorView } from "./authoring-view.js";
-import { captureRasterReference, compareMaterialRaster } from "./authoring-raster.js";
+import { captureRasterReference, compareMaterialRaster, matchComposition } from "./authoring-raster.js";
 
 const programs = new WeakMap();
 
@@ -46,14 +46,14 @@ export async function compileColorSystem(entries, options) {
       }
       return instantiate();
     } });
-  function rasterSession() {
+  function rasterSession(composition = false) {
     const anchors = acceptedAnchors(headless);
-    const definition = anchors ? {...lowering, anchors} : lowering;
+    const definition = anchors || composition ? {...lowering, anchors, composition} : lowering;
     const constrained = proposal => {
       const graph = lowerColorSystem(entries, definition, proposal);
       return {graph, runtime: open(graph.wire, 1)};
     };
-    const current = anchors ? constrained() : {graph, runtime: source.createRuntime()};
+    const current = anchors || composition ? constrained() : {graph, runtime: source.createRuntime()};
     return {...current, constrained};
   }
   const program = Object.freeze({
@@ -102,6 +102,17 @@ export async function compileColorSystem(entries, options) {
       try {
         session = rasterSession();
         return compareMaterialRaster(values, renderers, options.reference, session.graph, session.runtime, session.constrained);
+      } finally { session?.runtime.free(); busy = false; }
+    },
+    matchComposition(reference, values) {
+      ensureLive();
+      if (graph.materialField) authoringError("composition", "a byte material field requires its registered renderer", "color_unsupported_context");
+      if (busy) authoringError("composition", "program is already updating", "color_busy");
+      busy = true;
+      let session;
+      try {
+        session = rasterSession(true);
+        return matchComposition(reference, values, session.graph, session.runtime, session.constrained);
       } finally { session?.runtime.free(); busy = false; }
     },
     attach(element, values, options) {

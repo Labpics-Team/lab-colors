@@ -132,7 +132,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       // An opaque occurrence of the same base paint pins the actual source,
       // including when the declared use subsequently applies material opacity.
       let checked = occurrence;
-      if (rasterProposal.kind === "try-inverse" && paint !== basePaint) {
+      if ((rasterProposal.kind === "try-inverse" || rasterProposal.kind === "composition") && paint !== basePaint) {
         checked = id();
         builder.pointOccurrence(checked, basePaint, asSurface(node.against));
       }
@@ -192,14 +192,16 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   }
   // A renderer trial supplies the selected tuple through the same actual-input
   // transport. Every port retains its original reference for derived conditions.
-  const trial = rasterProposal?.kind === "try-opacity";
+  const trial = rasterProposal?.kind === "try-opacity" || rasterProposal?.kind === "composition";
   const ports = (trial ? [...materials.values()] : observed).map(input => input.port);
   const choices = trial ? [] : selected;
   if (reference === undefined) builder.compose(adaptive, { opacities: ports, selectedOpacities: choices });
   else builder.composeReference(adaptive, reference, ports, choices);
 
   const outputNodes = new Map();
-  for (const node of [...new Set(entries.map((entry) => entry.node))].sort(declaredOrder)) {
+  const exposedNodes = options.composition ? declaredNodes.filter(node => node.kind === "use")
+    : [...new Set(entries.map((entry) => entry.node))].sort(declaredOrder);
+  for (const node of exposedNodes) {
     const use = nodes.get(node), slot = id();
     // Intermediate paints are legitimate values. This path does not request terminal sink authority.
     builder.output(slot, use.paint);
@@ -223,6 +225,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   const wire = builder.finish();
   return {
     wire: compact ? encodeMaterialField(wire, observed, field.directions) : wire, materialField: options.materialField,
+    ...(options.composition ? {compositionSlots: outputNodes, compositionMaterials: materials} : {}),
     inputs: Object.freeze(inputs.map(Object.freeze)),
     materials: materialInputs,
     inputNames: Object.freeze([...inputs, ...materialInputs].map(input => input.name)),
