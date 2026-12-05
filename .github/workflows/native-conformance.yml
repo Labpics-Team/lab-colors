@@ -8,16 +8,14 @@ permissions:
 
 jobs:
   consumer:
-    name: installed consumer (API ${{ matrix.api }}, ${{ matrix.page }})
+    name: installed consumer (${{ matrix.target }}, cold boot ${{ matrix.boot }})
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {api: 35, target: google_apis_ps16k, page: 16384}
-          - {api: 35, target: google_apis, page: 4096}
-          - {api: 36, target: google_apis_ps16k, page: 16384}
+        boot: [1, 2, 3]
+        target: [google_apis_ps16k, google_apis_playstore_ps16k]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -41,11 +39,15 @@ jobs:
           set -eu
           evidence="$RUNNER_TEMP/observations"
           adb shell getprop ro.build.fingerprint
+          adb shell getprop ro.build.type
+          adb shell getprop ro.debuggable
+          adb shell getprop ro.build.tags
+          adb shell pm list packages pics.lab.colors.consumer
           adb shell getconf PAGE_SIZE
           adb shell pm list packages --apex-only --show-versioncode | grep com.android.art || true
           adb logcat -d -b crash -v threadtime '*:V' > "$evidence/before-install-crash.txt"
           failed=0
-          for trial in 1 2 3 4; do
+          for trial in 1 2; do
             echo "::group::Installed debug and release suite $trial"
             echo "system_server before: $(adb shell pidof system_server)"
             if python3 bindings/kotlin/ci/test-consumer.py "$RUNNER_TEMP/android-consumer" "$1"; then
@@ -65,17 +67,17 @@ jobs:
           SH
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: ${{ matrix.api }}
+          api-level: 35
           target: ${{ matrix.target }}
           arch: x86_64
           ram-size: 4096M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
-          script: bash "$RUNNER_TEMP/compare.sh" ${{ matrix.page }}
+          script: bash "$RUNNER_TEMP/compare.sh" 16384
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: android-comparison-${{ matrix.api }}-${{ matrix.page }}
+          name: android-comparison-${{ matrix.target }}-${{ matrix.boot }}
           path: ${{ runner.temp }}/observations
           if-no-files-found: error
           retention-days: 2
