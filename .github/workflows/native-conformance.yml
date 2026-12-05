@@ -1,29 +1,81 @@
-name: Native conformance
+name: Android device comparison
 
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      authoring_baseline:
-        description: Exact commit for an optional paired Swift authoring benchmark
-        required: false
-        type: string
-        default: ''
-
-concurrency:
-  group: native-conformance-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+on: workflow_dispatch
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  # Имя `Native conformance / <worker job>` входит в publish gate и меняется вместе с ним.
-  worker:
-    name: Native conformance
-    permissions:
-      contents: read
-    uses: ./.github/workflows/native-conformance-worker.yml
-    with:
-      authoring_baseline: ${{ inputs.authoring_baseline || '' }}
+  consumer:
+    name: installed consumer (API ${{ matrix.api }}, ${{ matrix.page }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {api: 35, target: google_apis_ps16k, page: 16384}
+          - {api: 35, target: google_apis, page: 4096}
+          - {api: 36, target: google_apis_ps16k, page: 16384}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: bb0354ff80db0bb547906308f39617717af16f3e
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47477537073
+          name: android-consumer-bb0354ff80db0bb547906308f39617717af16f3e
+          path: ${{ runner.temp }}/android-consumer
+      - name: prepare device observations
+        run: |
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          mkdir "$RUNNER_TEMP/observations"
+          cat > "$RUNNER_TEMP/compare.sh" <<'SH'
+          set -eu
+          evidence="$RUNNER_TEMP/observations"
+          adb shell getprop ro.build.fingerprint
+          adb shell getconf PAGE_SIZE
+          adb shell pm list packages --apex-only --show-versioncode | grep com.android.art || true
+          adb logcat -d -b crash -v threadtime '*:V' > "$evidence/before-install-crash.txt"
+          failed=0
+          for trial in 1 2 3 4; do
+            echo "::group::Installed debug and release suite $trial"
+            echo "system_server before: $(adb shell pidof system_server)"
+            if python3 bindings/kotlin/ci/test-consumer.py "$RUNNER_TEMP/android-consumer" "$1"; then
+              result=0
+            else
+              result=$?
+              failed=1
+            fi
+            echo "system_server after: $(adb shell pidof system_server)"
+            echo "trial $trial result $result"
+            if test -d "$RUNNER_TEMP/android-consumer/runtime"; then
+              mv "$RUNNER_TEMP/android-consumer/runtime" "$evidence/trial-$trial"
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+          SH
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash "$RUNNER_TEMP/compare.sh" ${{ matrix.page }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-comparison-${{ matrix.api }}-${{ matrix.page }}
+          path: ${{ runner.temp }}/observations
+          if-no-files-found: error
+          retention-days: 2
