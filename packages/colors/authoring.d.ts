@@ -523,7 +523,26 @@ export type ColorMaterialRasterResult<Name extends string = string> = MaterialRa
       frame: Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>;
       referenceFrame: Exclude<ColorResolution<Name>, {state: "ready" | "modeled"}>}>;
 
+/** Готовый порядок нанесения красок на общей координате от подложки к наблюдателю. */
+export interface ColorSourceOverPass {
+  readonly backdrop: Readonly<{input: string; value: readonly [number, number, number] | ResolvedColorAffineSrgb8Field | ResolvedColorLinearSrgb8Field}> | null;
+  readonly coats: readonly Readonly<{rgb: readonly [number, number, number]; opacity: number}>[];
+}
+
+export type ColorCompositionMatch<Name extends string = string> =
+  | Readonly<{state: "unavailable"; proposed: UnresolvedColorFrame; fieldRelation: "unavailable";
+      reason?: "different-composition" | "search-limit" | "proposal-limit"}>
+  | Readonly<{state: "ready"; scope: "declared-source-over"; fieldRelation: "unavailable";
+      frame: Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>;
+      composition: Readonly<Record<Name, ColorSourceOverPass>>} & (
+        | {relation: "preserved" | "restored"; basis: "identical-composition-inputs"}
+        | {relation: "unavailable"; reason: "different-composition" | "search-limit" | "proposal-limit"}
+        | {relation: "unavailable"; reason: "reference-unavailable"; referenceFrame: UnresolvedColorFrame}
+      )>;
+
 export interface ColorProgram<Name extends string = string> {
+  /** Подбирает краски для повторения объявленных source-over нанесений во всех позициях исходного поля. */
+  matchComposition(reference: GradientColorContext, current: GradientColorContext): ColorCompositionMatch<Name>;
   /** Capture the authored reference using the application's complete opaque bitmap renderer.
    * Reuse only in the same viewing context. Each returned frame has passed its own V3 graph.
    */

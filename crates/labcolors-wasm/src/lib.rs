@@ -4,6 +4,7 @@
 //! Legacy recipe engine (`LabColors.resolveTheme/loadConfig`) удалён. DOM/CSS
 //! effects принадлежат npm-приложению, не WASM.
 
+mod composition_input;
 mod error;
 mod observed_pixels;
 mod program_diagnostics_projection;

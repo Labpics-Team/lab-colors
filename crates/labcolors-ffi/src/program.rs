@@ -375,6 +375,64 @@ impl ProgramRuntime {
         }))
     }
 
+    /// Pin intrinsic target pigments on the accepted graph. Selected opacity ports become observed.
+    pub fn composition_trial(
+        &self,
+        pigments: HashMap<u32, crate::ProgramRgb8>,
+    ) -> Result<Option<Arc<ProgramRuntime>>, LabColorsError> {
+        let op = "compositionTrial";
+        let definition = enter(&self.inner, op, "program_busy")?
+            .raster_definition()
+            .map_err(|e| runtime_error(e, op))?;
+        let pins = pigments
+            .into_iter()
+            .map(|(target, rgb)| (target, rgb.into()))
+            .collect::<Vec<_>>();
+        definition
+            .composition_trial(&pins)
+            .map(|trial| {
+                trial.map(|inner| {
+                    Arc::new(Self {
+                        inner: Mutex::new(inner),
+                    })
+                })
+            })
+            .map_err(|e| runtime_error(e, op))
+    }
+
+    /// Compare the physical instructions of each ready frame on the same registered surfaces.
+    pub fn match_source_over(
+        &self,
+        reference_ready: bool,
+        ordinary_ready: bool,
+        observed: HashMap<u32, f64>,
+        read: Box<dyn crate::ProgramCompositionReader>,
+        registration: crate::ProgramCompositionRegistration,
+        prepare: Box<dyn crate::ProgramCompositionPreparer>,
+    ) -> Result<crate::ProgramCompositionResult, LabColorsError> {
+        let op = crate::composition::MATCH;
+        let session = enter(&self.inner, op, "program_busy")?;
+        let definition = session
+            .raster_definition()
+            .map_err(|e| runtime_error(e, op))?;
+        let domains = session.raster_opacities();
+        drop(session);
+        // A host can prepare its trial through this same ProgramRuntime.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::composition::match_passes(
+                definition,
+                domains,
+                reference_ready,
+                ordinary_ready,
+                observed,
+                read.as_ref(),
+                registration,
+                prepare.as_ref(),
+            )
+        }))
+        .map_err(|_| LabColorsError::new("program_host_protocol", op))?
+    }
+
     /// Capture the renderer's pixels together with this graph's selectable material domains.
     pub fn capture_raster(
         &self,

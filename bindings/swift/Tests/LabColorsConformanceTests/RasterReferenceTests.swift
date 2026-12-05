@@ -3,6 +3,27 @@ import XCTest
 import LabColors
 
 final class RasterReferenceTests: XCTestCase {
+    func testReplayableMaterialOnAContinuousGradient() throws {
+        let c = colors(), alpha = 1.0 / 1024
+        let black = ProgramRgb8(red: 0, green: 0, blue: 0)
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let lower = try c.fixed(name: "white", anchor: white)
+            .on(surface: c.surface(name: "ramp"), opacity: c.opacity(name: "exposure", reference: 0))
+        let top = try c.reapply(application: lower, surface: lower.surface(),
+                                opacity: c.opacity(preferred: alpha, alternatives: [0]))
+        let program = try c.compile(outputs: [top])
+        let gradient = ColorGradient(stops: [.init(at: 0, color: black), .init(at: 1, color: white)], coordinate: "clock")
+        func context(_ exposure: Double) -> ColorCompositionContext {
+            .init(surfaces: [:], gradients: ["ramp": gradient], opacities: ["exposure": exposure])
+        }
+        let result = try program.matchComposition(reference: context(0), current: context(alpha))
+        XCTAssertEqual(result.action, "restored")
+        XCTAssertEqual(result.fieldRelation, "unavailable")
+        XCTAssertEqual(try result.frame.paint(application: top)?.opacity, 0)
+        let pass = try XCTUnwrap(result.composition?.first)
+        XCTAssertEqual(pass.coats, [.init(rgb: white, opacity: alpha)])
+    }
+
     func testAuthoredMaterialNeedsOnlyTheRenderer() throws {
         let white = ProgramRgb8(red: 255, green: 255, blue: 255)
         let black = ProgramRgb8(red: 0, green: 0, blue: 0)

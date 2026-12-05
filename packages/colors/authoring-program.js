@@ -4,7 +4,7 @@ import { acceptedAnchors, authoringError, prepareAnchorRuntime, resolutionPriori
 import { lowerColorSystem } from "./authoring-graph.js";
 import { parseColorContext, resolveColorContext } from "./authoring-frame.js";
 import { attachColorView } from "./authoring-view.js";
-import { captureRasterReference, compareMaterialRaster } from "./authoring-raster.js";
+import { captureRasterReference, compareMaterialRaster, matchComposition } from "./authoring-raster.js";
 
 const programs = new WeakMap();
 
@@ -102,6 +102,17 @@ export async function compileColorSystem(entries, options) {
       try {
         session = rasterSession();
         return compareMaterialRaster(values, renderers, options.reference, session.graph, session.runtime, session.constrained);
+      } finally { session?.runtime.free(); busy = false; }
+    },
+    matchComposition(reference, values) {
+      ensureLive();
+      if (graph.materialField) authoringError("composition", "a byte material field requires its registered renderer", "color_unsupported_context");
+      if (busy) authoringError("composition", "program is already updating", "color_busy");
+      busy = true;
+      let session;
+      try {
+        session = rasterSession();
+        return matchComposition(reference, values, session.graph, session.runtime);
       } finally { session?.runtime.free(); busy = false; }
     },
     attach(element, values, options) {

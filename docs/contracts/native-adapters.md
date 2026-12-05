@@ -332,6 +332,31 @@ Rust готовит эталон и все варианты из принято�
 [Swift](../../bindings/swift/Tests/LabColorsConformanceTests/RasterReferenceTests.swift)
 и [Kotlin](../../bindings/kotlin/conformance/ProgramAuthoringV3.kt).
 
+### Повторение слоёв над непрерывным градиентом
+
+В Swift и Kotlin `ColorProgram.matchComposition(reference, current)` принимает
+два `ColorCompositionContext`. В каждом укажите именованные `surfaces`,
+`gradients` и наблюдаемые `opacities`. Экспортированные `ColorUse` определяют
+видимые корни. По сохранённой V3-программе Rust восстанавливает для них
+подложки, порядок нанесений, общие пигменты и материальные порты.
+
+`result.composition` возвращает по одному `ColorCompositionPass` для каждого
+выхода в порядке экспорта. `application` связывает проход с его `ColorUse`.
+`backdrop` содержит исходный цвет или градиент с остановками и координатой.
+Значение `nil` / `null` означает, что первое непрозрачное нанесение само
+задаёт подложку. Наносите `coats` в возвращённом порядке. При `restored`
+и `preserved` основание равно `identical-composition-inputs`, область охватывает
+все позиции общего объявленного поля. Оценка чистоты экрана остаётся
+`fieldRelation = "unavailable"`. Если доступен только обычный текущий кадр,
+его краски можно проиграть, а `action` сообщает причину отсутствия подтверждения.
+Низкоуровневая `ProgramRuntime.matchSourceOver` принимает вычисляемую V3-программу.
+У прежних конечных Target пигмент и его собственная alpha выбираются вместе.
+Запрос раскладки такого графа возвращает `program_unsupported_material_field`;
+обычный выбор по его исходным рангам остаётся доступен.
+[Область и численные условия](../reference/javascript-program.md#один-материал-для-непрерывной-композиции) ·
+[Swift](../../bindings/swift/Tests/LabColorsConformanceTests/RasterReferenceTests.swift) ·
+[Kotlin](../../bindings/kotlin/conformance/ProgramAuthoringV3.kt).
+
 ## Условие поддержки
 
 Для новой платформы необходимы готовый устанавливаемый пакет, полный публичный

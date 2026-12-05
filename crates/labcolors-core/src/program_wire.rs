@@ -14,6 +14,7 @@ pub use crate::constraints::{
     ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
 };
 use crate::observation::{ScenarioId, SchemaOrderedScenarioSourceV1};
+pub use crate::program_session::composition_layout::ProgramCompositionLayout;
 mod authoring;
 mod material_document;
 mod raster_proposals;
@@ -592,15 +593,19 @@ mod assessment_report;
 pub use crate::cleanliness::assessment::{
     ProgramCleanlinessAssessmentV1, ProgramCleanlinessStatusV1,
 };
+mod composition_match;
 use assessment_report::ProgramAssessmentReportScratchV1;
+pub use composition_match::{
+    CompositionCoat, CompositionFrame, CompositionMatch, SourceOverStack, select_source_over,
+};
 mod field;
 mod located_pixels;
 mod observed_pixels;
 mod scene_session;
 pub use crate::cleanliness::raster_reference::{
-    OpaqueRasterReference, RasterAction, RasterFieldRelation, RasterOpacityDomains,
-    RasterPreparation, RasterReferenceError, RasterSelection, RasterTrial, raster_paint_proposal,
-    select_material_rasters,
+    MaterialOpacityTrial, OpaqueRasterReference, RasterAction, RasterFieldRelation,
+    RasterOpacityDomains, RasterPreparation, RasterReferenceError, RasterSelection, RasterTrial,
+    raster_paint_proposal, select_material_rasters,
 };
 
 pub use crate::field_context::{
@@ -626,25 +631,41 @@ impl RasterSelection {
     /// Combine the trial with independently observed ports into one unambiguous update.
     pub fn bind_opacity_trial(
         &self,
-        mut observed: Vec<(u32, f64)>,
+        observed: Vec<(u32, f64)>,
     ) -> Result<Vec<(u32, f64)>, ProgramRuntimeErrorV1> {
-        if observed
-            .iter()
-            .any(|&(_, alpha)| crate::composition::AdmittedOpacityV1::new(alpha).is_err())
-        {
-            return Err(ProgramRuntimeErrorV1::Update);
-        }
-        let selected = self.opacity_trial_ports();
-        observed
-            .try_reserve_exact(selected.len())
-            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
-        observed.extend(selected);
-        observed.sort_unstable_by_key(|&(port, _)| port);
-        if observed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return Err(ProgramRuntimeErrorV1::Update);
-        }
-        Ok(observed)
+        bind_selected_opacities(self.opacity_trial_ports(), observed)
     }
+}
+
+impl MaterialOpacityTrial<'_> {
+    /// Combine the original observation and one admitted tuple for V3.
+    pub fn bind_observed(
+        self,
+        observed: Vec<(u32, f64)>,
+    ) -> Result<Vec<(u32, f64)>, ProgramRuntimeErrorV1> {
+        bind_selected_opacities(self.ports(), observed)
+    }
+}
+
+fn bind_selected_opacities(
+    selected: impl ExactSizeIterator<Item = (u32, f64)>,
+    mut observed: Vec<(u32, f64)>,
+) -> Result<Vec<(u32, f64)>, ProgramRuntimeErrorV1> {
+    if observed
+        .iter()
+        .any(|&(_, alpha)| crate::composition::AdmittedOpacityV1::new(alpha).is_err())
+    {
+        return Err(ProgramRuntimeErrorV1::Update);
+    }
+    observed
+        .try_reserve_exact(selected.len())
+        .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+    observed.extend(selected);
+    observed.sort_unstable_by_key(|&(port, _)| port);
+    if observed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(ProgramRuntimeErrorV1::Update);
+    }
+    Ok(observed)
 }
 
 /// The caller may request the first verified composition available from the
