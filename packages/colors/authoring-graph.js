@@ -225,7 +225,6 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     wire: compact ? encodeMaterialField(wire, observed, field.directions) : wire, materialField: options.materialField,
     inputs: Object.freeze(inputs.map(Object.freeze)),
     materials: materialInputs,
-    materialPorts: materials,
     inputNames: Object.freeze([...inputs, ...materialInputs].map(input => input.name)),
     outputs: Object.freeze(outputs),
     materialPhaseUses: field?.direct,

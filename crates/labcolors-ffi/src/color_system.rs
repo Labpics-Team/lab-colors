@@ -5,12 +5,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::program::{enter, runtime_error};
 use crate::{LabColorsError, ProgramRgb8, ProgramSnapshot, Wcag22Criterion};
 use labcolors_core::{Srgb8, program_wire as core};
+mod composition;
 mod diagnostics;
 mod gradients;
 mod opacity;
 mod pixels;
 mod raster;
 mod role;
+pub use composition::*;
 use diagnostics::CompiledApplications;
 pub use diagnostics::{ColorRequirement, ColorViolation, ColorViolationUse};
 pub use gradients::*;
@@ -493,7 +495,7 @@ impl ColorSystem {
             .as_ref()
             .filter(|_| material_field.is_some())
             .map(|source| {
-                raster::RenderEnvironment::reference(
+                ColorCompositionContext::reference(
                     inputs
                         .iter()
                         .map(|name| (name.clone(), source[name]))
@@ -518,6 +520,7 @@ impl ColorSystem {
         let session = owner.instantiate(1).map_err(|e| runtime_error(e, op))?;
         Ok(Arc::new(ColorProgram {
             session: Mutex::new((session, 0)),
+            outputs,
             raster,
             opacity_inputs,
             applications: Arc::new(applications),
@@ -639,7 +642,8 @@ impl ColorUse {
 #[derive(uniffi::Object)]
 pub struct ColorProgram {
     session: Mutex<(core::ProgramSessionV1, u64)>,
-    raster: Option<Arc<raster::RenderEnvironment>>,
+    outputs: Vec<Arc<ColorUse>>,
+    raster: Option<Arc<ColorCompositionContext>>,
     opacity_inputs: Vec<(String, u32)>,
     applications: Arc<CompiledApplications>,
 }

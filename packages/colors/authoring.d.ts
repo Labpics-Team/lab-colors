@@ -530,7 +530,8 @@ export interface ColorSourceOverPass {
 }
 
 export type ColorCompositionMatch<Name extends string = string> =
-  | Readonly<{state: "unavailable"; source: "current"; proposed: UnresolvedColorFrame; fieldRelation: "unavailable"}>
+  | Readonly<{state: "unavailable"; proposed: UnresolvedColorFrame; fieldRelation: "unavailable";
+      reason?: "different-composition" | "search-limit" | "proposal-limit"}>
   | Readonly<{state: "ready"; scope: "declared-source-over"; fieldRelation: "unavailable";
       frame: Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>;
       composition: Readonly<Record<Name, ColorSourceOverPass>>} & (

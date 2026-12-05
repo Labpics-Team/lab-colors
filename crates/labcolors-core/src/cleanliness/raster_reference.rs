@@ -223,7 +223,7 @@ impl RasterOpacityDomains {
 
     /// The original domain order and bounded physical trials also serve exact
     /// declared compositions. With no selectable port there is one empty tuple.
-    pub(super) fn physical_trials(&self) -> (impl Iterator<Item = MaterialOpacityTrial<'_>>, bool) {
+    pub(crate) fn physical_trials(&self) -> (impl Iterator<Item = MaterialOpacityTrial<'_>>, bool) {
         let count = self.tuple_count().max(1);
         (
             (0..count.min(MAX_RASTER_OPACITY_TRIALS)).map(|index| MaterialOpacityTrial {

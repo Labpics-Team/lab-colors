@@ -338,9 +338,10 @@ export function matchComposition(reference, values, graph, runtime) {
   }
   const registration = rasterLayout(graph);
   const original = rasterFrame(runtime, graph, registration, before, 1n, true);
-  const unavailable = (source, proposed) => Object.freeze({state: "unavailable", source, proposed, fieldRelation: "unavailable"});
   const ordinary = rasterFrame(runtime, graph, registration, current, 2n, true);
-  if (!ordinary.rendering && (!original.rendering || ordinary.frame.state !== "unresolved")) return unavailable("current", ordinary.frame);
+  const unavailable = reason => Object.freeze({state: "unavailable", proposed: ordinary.frame, fieldRelation: "unavailable",
+    ...(reason ? {reason} : {})});
+  if (!ordinary.rendering && (!original.rendering || ordinary.frame.state !== "unresolved")) return unavailable();
 
   const grounds = [], ids = new Map();
   const register = context => new Map(context.colors.map(({name, value}) => {
@@ -354,45 +355,19 @@ export function matchComposition(reference, values, graph, runtime) {
     return [name, ids.get(key)];
   }));
   const referenceGrounds = register(before), currentGrounds = register(current);
-  const targets = new Map([...graph.targets].map(([id,node]) => [node,id]));
-  for (const node of graph.occurrences.values()) {
-    if (node.source) targets.set(node, targets.get(node.source));
-  }
   const roots = [...new Set(graph.outputs.map(({node}) => node))];
   const rootIndices = new Map(roots.map((node,i) => [node,i]));
-  const usePaths = roots.map(node => {
-    const path = [];
-    while (node.kind === "use") {
-      path.push(node);
-      node = node.against;
-    }
-    return {path: path.reverse(), input: node.id};
-  });
-  const passes = (registered, paint) => usePaths.map(({path, input}) => {
-    const row = [registered.get(input)];
-    for (const node of path) {
-      const [value, alpha] = paint(node);
-      row.push(value, alpha);
-    }
-    return row;
-  });
+  // Only registration crosses the transport. Core recovers backdrop edges,
+  // shared pigments and composed opacity factors from its accepted V3 graph.
+  const layout = [
+    Uint32Array.from(roots, node => graph.occurrenceByUse.get(node.handle)),
+    registration.rows.filter((_, i) => i % 2 === 0),
+    Uint32Array.from(graph.inputs, ({port}) => port),
+    Uint32Array.from(graph.inputs, ({name}) => referenceGrounds.get(name) ?? 0),
+    Uint32Array.from(graph.inputs, ({name}) => currentGrounds.get(name) ?? 0),
+  ];
   let candidate, previous;
-  const read = slot => {
-    const {rows} = slot === -1 ? original : slot === 0 ? ordinary : candidate;
-    return passes(slot === -1 ? referenceGrounds : currentGrounds, node => {
-      const offset = registration.uses.get(node.handle).offset;
-      return [rows[offset], rows[offset + 1]];
-    });
-  };
-  const structure = ports => {
-    const byPort = new Map();
-    for (let i = 0; i < ports.length; i += 2) byPort.set(ports[i], ports[i + 1]);
-    return passes(currentGrounds, node => {
-      const material = node.policy.opacity;
-      const alpha = typeof material === "number" ? material : byPort.get(graph.materialPorts.get(material).port);
-      return [targets.get(node), alpha];
-    });
-  };
+  const read = slot => (slot === -1 ? original : slot === 0 ? ordinary : candidate).rows;
   const prepare = (ports, pins) => {
     if (!previous || pins.length !== previous.pins.length || !pins.every((value,i) => value === previous.pins[i])) {
       const trial = runtime.compositionTrial(pins);
@@ -405,8 +380,8 @@ export function matchComposition(reference, values, graph, runtime) {
   };
   try {
     const [action, slot, selected] = runtime.matchSourceOver(Boolean(original.rendering), Boolean(ordinary.rendering),
-      current.opacities, read, structure, prepare);
-    if (selected === undefined) return unavailable("current", ordinary.frame);
+      current.opacities, read, layout, prepare);
+    if (selected === undefined) return unavailable(action);
     const selectedPasses = selected.map(([base, ...steps]) => {
       const coats = [];
       for (let j = 0; j < steps.length; j += 2) {

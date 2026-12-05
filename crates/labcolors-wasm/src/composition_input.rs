@@ -1,37 +1,11 @@
 use super::{ProgramOperation, ProgramRuntime};
-use js_sys::{Array, Float64Array, Function};
+use js_sys::{Array, Float64Array, Function, Uint32Array};
 use labcolors_core::Srgb8;
 use labcolors_core::program_wire::{
-    CompositionCoat, CompositionFrame, MaterialOpacityTrial, RasterPreparation, SourceOverStack,
-    select_source_over,
+    CompositionFrame, MaterialOpacityTrial, RasterPreparation, select_source_over,
 };
+use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
-
-fn passes<Paint: Copy>(
-    rows: JsValue,
-    pigment: impl Fn(u32) -> Option<Paint>,
-) -> Result<Vec<SourceOverStack<u32, Paint>>, JsValue> {
-    let invalid = || JsValue::from_str("invalid declared source-over stack");
-    rows.dyn_into::<Array>()?
-        .iter()
-        .map(|row| {
-            let row = row.dyn_into::<Array>()?;
-            if row.length() % 2 != 1 {
-                return Err(invalid());
-            }
-            let mut pass =
-                SourceOverStack::new(super::checked_u32(row.get(0)).ok_or_else(invalid)?);
-            for i in (1..row.length()).step_by(2) {
-                let paint = super::checked_u32(row.get(i))
-                    .and_then(&pigment)
-                    .ok_or_else(invalid)?;
-                let alpha = row.get(i + 1).as_f64().ok_or_else(invalid)?;
-                pass.push(CompositionCoat::new(paint, alpha).ok_or_else(invalid)?);
-            }
-            Ok(pass)
-        })
-        .collect()
-}
 
 fn ports(trial: MaterialOpacityTrial<'_>, observed: &[(u32, f64)]) -> Result<JsValue, JsValue> {
     let bound = trial
@@ -60,17 +34,70 @@ impl ProgramRuntime {
         ordinary_ready: bool,
         observed: Option<Vec<f64>>,
         read: &Function,
-        structure: &Function,
+        registration: &Array,
         prepare: &Function,
     ) -> Result<Array, JsValue> {
         let observed = super::material_inputs(observed, ProgramOperation::OpacityTrial)?;
+        let op = |error| super::to_program_js_error(error, ProgramOperation::OpacityTrial);
+        let invalid = || JsValue::from_str("invalid registered source-over inputs");
+        let column = |i| -> Result<Vec<u32>, JsValue> {
+            Ok(registration.get(i).dyn_into::<Uint32Array>()?.to_vec())
+        };
+        let roots = column(0)?;
+        let layout = self
+            .inner
+            .raster_definition()
+            .map_err(op)?
+            .composition_layout(&roots)
+            .map_err(op)?;
+        let occurrences = column(1)?;
+        let positions: HashMap<_, _> = occurrences
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, id)| (id, 2 * i))
+            .collect();
+        let surface_ports = column(2)?;
+        let grounds = |ids: Vec<u32>| -> Result<HashMap<u32, u32>, JsValue> {
+            if ids.len() != surface_ports.len() {
+                return Err(invalid());
+            }
+            let registered: HashMap<_, _> = surface_ports.iter().copied().zip(ids).collect();
+            if registered.len() != surface_ports.len() {
+                return Err(invalid());
+            }
+            Ok(registered)
+        };
+        let before = grounds(column(3)?)?;
+        let current = grounds(column(4)?)?;
+        if positions.len() != occurrences.len() {
+            return Err(invalid());
+        }
         let resolved = |slot: i32| {
-            passes(read.call1(&JsValue::UNDEFINED, &slot.into())?, |packed| {
-                let [0, r, g, b] = packed.to_be_bytes() else {
-                    return None;
-                };
-                Some(Srgb8::new([r, g, b]))
-            })
+            let rows = read
+                .call1(&JsValue::UNDEFINED, &slot.into())?
+                .dyn_into::<Float64Array>()?
+                .to_vec();
+            if rows.len() != occurrences.len() * 2 {
+                return Err(invalid());
+            }
+            let surfaces = if slot < 0 { &before } else { &current };
+            layout
+                .resolved(
+                    |id| surfaces.get(&id).copied(),
+                    |id| {
+                        let i = *positions.get(&id)?;
+                        let packed = rows[i] as u32;
+                        if rows[i] != f64::from(packed) {
+                            return None;
+                        }
+                        let [0, r, g, b] = packed.to_be_bytes() else {
+                            return None;
+                        };
+                        Some((Srgb8::new([r, g, b]), rows[i + 1]))
+                    },
+                )
+                .map_err(op)
         };
         let reference = reference_ready.then(|| resolved(-1)).transpose()?;
         let ordinary = if ordinary_ready {
@@ -86,10 +113,12 @@ impl ProgramRuntime {
             ordinary,
             self.inner.raster_opacities(),
             |trial| {
-                passes(
-                    structure.call1(&JsValue::UNDEFINED, &ports(trial, &observed)?)?,
-                    Some,
-                )
+                layout
+                    .structure(
+                        |id| current.get(&id).copied(),
+                        &trial.bind_observed(observed.clone()).map_err(op)?,
+                    )
+                    .map_err(op)
             },
             |trial, paints| -> Result<_, JsValue> {
                 let values: Vec<_> = paints

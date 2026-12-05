@@ -1,7 +1,7 @@
 //! Replayable source-over inputs over registered surfaces.
 //! Equality is scoped to this drawing operation over the whole common coordinate.
 
-use super::raster_reference::{MaterialOpacityTrial, RasterOpacityDomains, RasterPreparation};
+use super::{MaterialOpacityTrial, RasterOpacityDomains, RasterPreparation};
 use crate::Srgb8;
 use crate::composition::AdmittedOpacityV1;
 
@@ -20,6 +20,13 @@ impl<Paint: Copy> CompositionCoat<Paint> {
             paint,
             opacity: AdmittedOpacityV1::new(opacity).ok()?,
         })
+    }
+
+    pub(crate) fn from_admitted(paint: Paint, opacity: AdmittedOpacityV1) -> Self {
+        Self { paint, opacity }
+    }
+    pub(crate) fn opaque(self) -> bool {
+        self.opacity == AdmittedOpacityV1::OPAQUE
     }
     /// The pigment or pigment slot for this source-over operation.
     pub fn paint(self) -> Paint {
@@ -40,6 +47,15 @@ pub struct SourceOverStack<Surface, Paint = Srgb8> {
 }
 
 impl<Surface, Paint> SourceOverStack<Surface, Paint> {
+    pub(crate) fn from_opaque(paint: Paint) -> Self {
+        Self {
+            surface: None,
+            coats: vec![CompositionCoat {
+                paint,
+                opacity: AdmittedOpacityV1::OPAQUE,
+            }],
+        }
+    }
     /// Start from a complete opaque substrate.
     pub fn new(surface: Surface) -> Self {
         Self {
@@ -188,27 +204,32 @@ pub fn select_source_over<Frame, Surface: Eq, E>(
 mod tests {
     use super::*;
 
+    fn coat<Paint: Copy>(paint: Paint, alpha: f64) -> CompositionCoat<Paint> {
+        CompositionCoat::new(paint, alpha)
+            .expect("fixture alpha must be finite and in the unit interval")
+    }
+
     #[test]
     fn required_pigments_follow_the_surviving_operations_at_full_alpha_precision() {
         let white = Srgb8::new([255; 3]);
         let mut original = SourceOverStack::new("clock");
         let tiny = f64::from_bits(1);
-        original.push(CompositionCoat::new(white, tiny).unwrap());
+        original.push(coat(white, tiny));
         let mut trial = SourceOverStack::new("clock");
-        trial.push(CompositionCoat::new(12, 0.0).unwrap());
-        trial.push(CompositionCoat::new(7, tiny).unwrap());
+        trial.push(coat(12, 0.0));
+        trial.push(coat(7, tiny));
         let required =
             |trial| required_pigments(std::slice::from_ref(&original), std::slice::from_ref(trial));
         assert_eq!(required(&trial), Some(vec![(7, white)]));
         let mut other_clock = SourceOverStack::new("other clock");
-        other_clock.push(CompositionCoat::new(7, tiny).unwrap());
+        other_clock.push(coat(7, tiny));
         assert_eq!(required(&other_clock), None);
         let mut other_alpha = SourceOverStack::new("clock");
-        other_alpha.push(CompositionCoat::new(7, f64::from_bits(2)).unwrap());
+        other_alpha.push(coat(7, f64::from_bits(2)));
         assert_eq!(required(&other_alpha), None);
 
-        original.push(CompositionCoat::new(white, 1.0).unwrap());
-        other_clock.push(CompositionCoat::new(9, 1.0).unwrap());
+        original.push(coat(white, 1.0));
+        other_clock.push(coat(9, 1.0));
         assert_eq!(
             required_pigments(&[original], &[other_clock]),
             Some(vec![(9, white)])

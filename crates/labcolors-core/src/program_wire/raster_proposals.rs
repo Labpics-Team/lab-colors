@@ -31,6 +31,15 @@ impl ProgramSessionV1 {
 }
 
 impl ProgramRasterDefinition {
+    /// Derive registered output routes from the retained scalar-material graph.
+    pub fn composition_layout(&self, roots: &[u32]) -> Result<ProgramCompositionLayout, Error> {
+        if self.graph_start != 0 {
+            return Err(Error::UnsupportedMaterialField);
+        }
+        decode_program_wire(&self.bytes)
+            .map_err(runtime_wire_error)?
+            .composition_layout(roots)
+    }
     /// Open the accepted program with every selectable opacity supplied through its
     /// original port and the given intrinsic target pigments fixed. Equal repeated
     /// pins on a shared target have one condition. None means the conditions exceed
@@ -181,30 +190,31 @@ mod tests {
     fn composition_trial_preserves_original_constraints_and_shared_target_ids() -> Result<(), Error>
     {
         let definition = compile_color_program(include_bytes!(
-            "../../tests/fixtures/contextual-material.lcpw"
+            "../../tests/fixtures/visible-separation.lcpw"
         ))?
         .instantiate(8)?
         .raster_definition()?;
         let black = Srgb8::new([0; 3]);
-        let blue = Srgb8::new([0, 108, 248]);
+        let gray = Srgb8::new([48; 3]);
         let scene = [ProgramScenarioV1::new(9, vec![black])];
         let mut trial = definition
-            .composition_trial(&[(30, blue), (20, Srgb8::new([255; 3])), (30, blue)])?
-            .expect("capacity for two pigments");
+            .composition_trial(&[(10, gray), (10, gray)])?
+            .expect("capacity for one pigment");
         let frame = trial.update_observed(1, &scene)?;
         assert_eq!(frame.state(), ProgramSnapshotStateV1::Ready);
-        assert_eq!(frame.outputs()[2].slot(), 102);
-        assert_eq!(frame.outputs()[2].source(), blue);
+        assert_eq!(frame.outputs()[0].slot(), 7);
+        assert_eq!(frame.outputs()[0].source(), gray);
+        assert_eq!(frame.outputs()[0].opacity(), 0.5);
 
         let mut unreadable = definition
-            .composition_trial(&[(30, black)])?
+            .composition_trial(&[(10, black)])?
             .expect("capacity for one pigment");
         assert_eq!(
             unreadable.update_observed(1, &scene)?.state(),
             ProgramSnapshotStateV1::Unsatisfied
         );
         assert!(matches!(
-            definition.composition_trial(&[(30, black), (30, blue)]),
+            definition.composition_trial(&[(10, black), (10, gray)]),
             Err(Error::Update)
         ));
         Ok(())

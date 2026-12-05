@@ -2091,6 +2091,16 @@ impl DraftV1 {
         self.inner.raster_constraint_space()
     }
 
+    pub(crate) fn composition_layout(
+        &self,
+        roots: &[u32],
+    ) -> Result<
+        crate::program_wire::ProgramCompositionLayout,
+        crate::program_wire::ProgramRuntimeErrorV1,
+    > {
+        self.inner.composition_layout(roots)
+    }
+
     pub(crate) fn raster_conditions(
         &self,
         reference: &[crate::program_wire::ProgramReferenceSelectionV1],

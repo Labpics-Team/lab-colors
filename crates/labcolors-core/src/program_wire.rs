@@ -14,6 +14,7 @@ pub use crate::constraints::{
     ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
 };
 use crate::observation::{ScenarioId, SchemaOrderedScenarioSourceV1};
+pub use crate::program_session::composition_layout::ProgramCompositionLayout;
 mod authoring;
 mod material_document;
 mod raster_proposals;
@@ -592,10 +593,11 @@ mod assessment_report;
 pub use crate::cleanliness::assessment::{
     ProgramCleanlinessAssessmentV1, ProgramCleanlinessStatusV1,
 };
-pub use crate::cleanliness::composition_input::{
+mod composition_match;
+use assessment_report::ProgramAssessmentReportScratchV1;
+pub use composition_match::{
     CompositionCoat, CompositionFrame, CompositionMatch, SourceOverStack, select_source_over,
 };
-use assessment_report::ProgramAssessmentReportScratchV1;
 mod field;
 mod located_pixels;
 mod observed_pixels;

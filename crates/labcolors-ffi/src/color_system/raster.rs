@@ -5,13 +5,14 @@ use crate::MaterialRasterImage;
 
 const OP: &str = "compareMaterialRaster";
 
-pub(super) struct RenderEnvironment {
-    surfaces: HashMap<String, ProgramRgb8>,
-    gradients: HashMap<String, ColorGradient>,
-    opacities: HashMap<String, f64>,
+#[derive(Default, Clone, uniffi::Record)]
+pub struct ColorCompositionContext {
+    pub surfaces: HashMap<String, ProgramRgb8>,
+    pub gradients: HashMap<String, ColorGradient>,
+    pub opacities: HashMap<String, f64>,
 }
 
-impl RenderEnvironment {
+impl ColorCompositionContext {
     pub(super) fn reference(
         surfaces: HashMap<String, ProgramRgb8>,
         opacities: HashMap<String, f64>,
@@ -27,9 +28,9 @@ impl RenderEnvironment {
 /// The renderer can read only its physical inputs. Trial diagnostics cannot change a draw.
 #[derive(uniffi::Object)]
 pub struct ColorMaterialRendering {
-    frame: Arc<ColorFrame>,
-    environment: Arc<RenderEnvironment>,
-    paints: Option<core::ProgramRasterPaints>,
+    pub(super) frame: Arc<ColorFrame>,
+    environment: Arc<ColorCompositionContext>,
+    pub(super) paints: Option<core::ProgramRasterPaints>,
 }
 
 #[derive(uniffi::Object)]
@@ -122,11 +123,12 @@ pub struct ColorMaterialRasterResult {
 }
 
 impl ColorProgram {
-    fn render_frame(
+    pub(super) fn render_frame(
         &self,
         session: &mut (core::ProgramSessionV1, u64),
-        environment: &Arc<RenderEnvironment>,
+        environment: &Arc<ColorCompositionContext>,
         trial_ports: Option<&[(u32, f64)]>,
+        operation: &str,
     ) -> Result<Arc<ColorMaterialRendering>> {
         self.with_session_proposal(
             session,
@@ -138,9 +140,11 @@ impl ColorProgram {
             ),
             Some(&environment.opacities),
             trial_ports,
-            OP,
+            operation,
             |prepared, missing| {
-                let paints = prepared.raster_paints().map_err(|e| runtime_error(e, OP))?;
+                let paints = prepared
+                    .raster_paints()
+                    .map_err(|e| runtime_error(e, operation))?;
                 prepared.commit_with_result(|snapshot| {
                     Ok((
                         Arc::new(ColorMaterialRendering {
@@ -172,13 +176,13 @@ impl ColorProgram {
             .raster
             .as_ref()
             .ok_or_else(|| LabColorsError::new("color_invalid_definition", OP))?;
-        let current = Arc::new(RenderEnvironment {
+        let current = Arc::new(ColorCompositionContext {
             surfaces,
             gradients: gradients.unwrap_or_default(),
             opacities: opacities.unwrap_or_default(),
         });
         let mut session = enter(&self.session, OP, "color_busy")?;
-        let ordinary = self.render_frame(&mut session, &current, None)?;
+        let ordinary = self.render_frame(&mut session, &current, None, OP)?;
         if ordinary.paints.is_none() {
             return Ok(ColorMaterialRasterResult {
                 action: "unavailable".into(),
@@ -188,7 +192,7 @@ impl ColorProgram {
                 rendering: None,
             });
         }
-        let reference = self.render_frame(&mut session, source, None)?;
+        let reference = self.render_frame(&mut session, source, None, OP)?;
         if reference.paints.is_none() {
             return Ok(ColorMaterialRasterResult {
                 action: "reference-unavailable".into(),
@@ -268,6 +272,7 @@ impl ColorProgram {
                     trial.as_mut().expect("initialized above"),
                     &current,
                     ports.as_deref(),
+                    OP,
                 )?;
                 Ok(match frame.frame.snapshot.inner.state() {
                     core::ProgramSnapshotStateV1::Ready => RasterPreparation::Ready(frame),
