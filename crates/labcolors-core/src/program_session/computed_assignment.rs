@@ -458,6 +458,9 @@ struct CompiledComputedTargetV1 {
     effective_anchor: Srgb8,
     reference_backdrop: Option<Srgb8>,
     independent_backdrop: bool,
+    // Longest path of selected paints read by this preference. A cycle has no
+    // dependency-first position, even though each appearance renders in order.
+    backdrop_level: Option<usize>,
     shared_paint: SharedPaintExposureV1,
     appearance: Option<CompiledOccurrenceSlotV1>,
     appearance_inputs: Box<[usize]>,
@@ -1355,6 +1358,7 @@ pub(super) fn compile_selection(
             effective_anchor: declaration.anchor,
             reference_backdrop: None,
             independent_backdrop: false,
+            backdrop_level: Some(0),
             shared_paint: SharedPaintExposureV1::Observed(Vec::new()),
             appearance_inputs: Box::new([]),
             appearance_materials: Box::new([]),

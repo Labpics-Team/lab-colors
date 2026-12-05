@@ -1995,17 +1995,20 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             if !search.context.represents_target(target) {
                 continue;
             }
-            let depth = compiled
-                .appearance
-                .map(|slot| {
-                    epoch
-                        .graph
-                        .occurrence_dependency_depth(slot)
-                        .ok_or(ProgramSessionEvaluationError::InternalInvariant)
-                })
-                .transpose()?
-                .unwrap_or(usize::MAX);
-            repair_order.push((depth, target));
+            let depth = if component.mode == ProgramSelectionModeV1::JointReferencePeersV1 {
+                compiled.backdrop_level
+            } else {
+                compiled
+                    .appearance
+                    .map(|slot| {
+                        epoch
+                            .graph
+                            .occurrence_dependency_depth(slot)
+                            .ok_or(ProgramSessionEvaluationError::InternalInvariant)
+                    })
+                    .transpose()?
+            };
+            repair_order.push((depth.unwrap_or(usize::MAX), target));
         }
         repair_order.sort_unstable();
         let mut opposite_siblings = cloned(&repair_order).map_err(allocation)?;
@@ -2013,10 +2016,9 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let multiple_depths = repair_order[0].0 != repair_order[coordinates - 1].0;
         let dependent_preference = search.context.targets.iter().any(|target| {
             target.backdrop_curve().is_some()
-                || (multiple_depths
-                    && component.mode == ProgramSelectionModeV1::JointReferencePeersV1
+                || (component.mode == ProgramSelectionModeV1::JointReferencePeersV1
                     && search.evidence.visited < seed_limit
-                    && !target.independent_backdrop
+                    && target.backdrop_level.is_some_and(|level| level > 0)
                     && matches!(
                         target.preferred_intent(),
                         CompiledPreferredIntentV1::ImplicitReference
