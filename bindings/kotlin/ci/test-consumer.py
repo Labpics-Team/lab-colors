@@ -368,44 +368,52 @@ def wait_for_package_manager(adb: Path, timeout: float = 30) -> None:
         time.sleep(min(0.5, remaining))
 
 
-def capture_device_failure(adb: Path, evidence: Path) -> None:
-    """Read the guest before teardown; app-scoped Java capture misses native/system deaths."""
+def capture_logcat(adb: Path, evidence: Path, probe: str, options: list[str], byte_limit: int | None) -> None:
     evidence.mkdir(parents=True, exist_ok=True)
-    record = {"probe": "device-logcat"}
+    record = {"probe": probe}
     with TemporaryFile() as output:
         try:
             result = subprocess.run(
-                [str(adb), "logcat", "-d", "-b", "crash", "-b", "main", "-b", "system",
-                 "-v", "threadtime", "-t", "200", "*:V"],
+                [str(adb), "logcat", "-d", *options, "-v", "threadtime", "*:V"],
                 stdout=output, stderr=subprocess.STDOUT, timeout=10, check=False)
             record.update({"status": "completed", "returncode": result.returncode})
         except (OSError, subprocess.SubprocessError) as error:
             record.update({"status": "probe-error", "error": type(error).__name__})
         size = output.seek(0, os.SEEK_END)
-        output.seek(max(0, size - 65536))
-        content = output.read(65536)
-    record.update({"truncated": size > 65536, "bytesObserved": size})
-    (evidence / "device-logcat.txt").write_bytes(content)
-    (evidence / "device-logcat.json").write_text(json.dumps(record) + "\n")
+        offset = max(0, size - byte_limit) if byte_limit is not None else 0
+        output.seek(offset)
+        with (evidence / (probe + ".txt")).open("wb") as artifact:
+            shutil.copyfileobj(output, artifact)
+        output.seek(max(0, size - 4096))
+        tail = output.read()
+    record.update({"truncated": offset > 0, "bytesObserved": size})
+    (evidence / (probe + ".json")).write_text(json.dumps(record) + "\n")
     print("ANDROID_DEVICE_FAILURE " + json.dumps(record | {
-        "output": content[-4096:].decode("utf-8", errors="replace"),
-        "logTruncated": len(content) > 4096}), file=sys.stderr, flush=True)
+        "output": tail.decode("utf-8", errors="replace"),
+        "logTruncated": size > len(tail)}), file=sys.stderr, flush=True)
 
 
 def main(consumer: Path, expected_page: int) -> None:
     try:
         run_consumer(consumer, expected_page)
     except Exception:
-        try:
-            capture_device_failure(Path(os.environ["ANDROID_HOME"]) / "platform-tools/adb",
-                                   consumer / "runtime")
-        except BaseException as error:
+        # Keep debuggerd's process, signal and first frame together even when
+        # unrelated services fill the general log after the process dies.
+        probes = (
+            ("device-crash", ["-b", "crash"], None),
+            ("device-logcat", ["-b", "crash", "-b", "main", "-b", "system", "-t", "200"], 65536),
+        )
+        for name, options, byte_limit in probes:
             try:
-                print("ANDROID_DEVICE_FAILURE " + json.dumps({
-                    "probe": "device-logcat", "status": "probe-error", "error": type(error).__name__}),
-                    file=sys.stderr, flush=True)
-            except BaseException:
-                pass
+                capture_logcat(Path(os.environ["ANDROID_HOME"]) / "platform-tools/adb",
+                               consumer / "runtime", name, options, byte_limit)
+            except Exception as error:
+                try:
+                    print("ANDROID_DEVICE_FAILURE " + json.dumps({
+                        "probe": name, "status": "probe-error", "error": type(error).__name__}),
+                        file=sys.stderr, flush=True)
+                except Exception:
+                    pass
         raise
 
 
@@ -421,7 +429,8 @@ def run_consumer(consumer: Path, expected_page: int) -> None:
     expected_tests = {
         "debug": {"runtimeHistoryAndThreadMigration", "outputTablesPreserveExactValuesAndOutliveTheirOwners", "authoringIsCanonicalAndTransactional", "hostFailureReentryRevocationAndRecovery",
                   "numericalVectors", "sourceIdentityAndUntrustedEnvelope", "compiledApiIncludesEveryNativeAndAuthoringOperation",
-                  "allCapabilityFieldsMatchTheCanonicalManifest", "applicationUsesTheRequestedMemoryPageSize"},
+                  "allCapabilityFieldsMatchTheCanonicalManifest", "applicationUsesTheRequestedMemoryPageSize",
+                  "installedPackageAuthorsAndExecutesComputedColors"},
         "release": {"optimizedApplicationExecutesTheInstalledNativePackage", "applicationUsesTheRequestedMemoryPageSize"},
     }
     for variant, tests in expected_tests.items():

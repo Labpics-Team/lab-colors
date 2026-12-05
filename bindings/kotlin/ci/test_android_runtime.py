@@ -140,7 +140,7 @@ class InstrumentationTests(unittest.TestCase):
 DEBUG = ["runtimeHistoryAndThreadMigration", "outputTablesPreserveExactValuesAndOutliveTheirOwners", "authoringIsCanonicalAndTransactional",
          "hostFailureReentryRevocationAndRecovery", "numericalVectors", "sourceIdentityAndUntrustedEnvelope",
          "compiledApiIncludesEveryNativeAndAuthoringOperation", "allCapabilityFieldsMatchTheCanonicalManifest",
-         "applicationUsesTheRequestedMemoryPageSize"]
+         "applicationUsesTheRequestedMemoryPageSize", "installedPackageAuthorsAndExecutesComputedColors"]
 RELEASE = ["optimizedApplicationExecutesTheInstalledNativePackage", "applicationUsesTheRequestedMemoryPageSize"]
 
 PROCESS_CRASH = "INSTRUMENTATION_RESULT: shortMsg=Process crashed.\nINSTRUMENTATION_CODE: 0\n"
@@ -177,6 +177,10 @@ elif args[:4] == ["shell", "am", "instrument", "-w"]:
     save()
     raise SystemExit(int(os.environ.get("FAKE_EXIT_" + state["variant"].upper(), "0")))
 elif args[:2] == ["logcat", "-d"]:
+    if args[2:] == ["-b", "crash", "-v", "threadtime", "*:V"]:
+        sys.stdout.buffer.write(pathlib.Path(os.environ["FAKE_CRASH_LOGCAT"]).read_bytes())
+        save()
+        raise SystemExit(0)
     # Refuse narrowed Java/tag-only captures: native tombstones and system
     # process deaths must survive the real device-diagnostic command.
     buffers = [args[index + 1] for index, arg in enumerate(args) if arg == "-b"]
@@ -200,7 +204,8 @@ save()
 
 class PreparedRuntimeTests(unittest.TestCase):
     def exercise(self, root, *, debug_output=None, release_output=None, debug_exit=0, clear_result="Success", verify=None,
-                 device_output=DEVICE_LOGCAT, device_exit=0, device_timeout=False, diagnostic_sink=None):
+                 device_output=DEVICE_LOGCAT, device_exit=0, device_timeout=False, diagnostic_sink=None,
+                 crash_output=DEVICE_LOGCAT):
         for variant in ("debug", "release"):
             for kind in ("apk", "apk/androidTest"):
                 apk = root / "outputs" / kind / variant / "consumer.apk"
@@ -218,6 +223,8 @@ class PreparedRuntimeTests(unittest.TestCase):
         release.write_text(report(RELEASE) if release_output is None else release_output)
         device = root / "device-logcat.txt"
         device.write_bytes(device_output)
+        crash = root / "crash-buffer.txt"
+        crash.write_bytes(crash_output)
         captures = []
 
         class Capture:
@@ -250,7 +257,7 @@ class PreparedRuntimeTests(unittest.TestCase):
         artifact = SimpleNamespace(verify_artifact=verify or (lambda path: {}))
         environment = {"ANDROID_HOME": str(sdk), "FAKE_ADB_STATE": str(state), "FAKE_REPORT_DEBUG": str(debug),
                        "FAKE_REPORT_RELEASE": str(release), "FAKE_EXIT_DEBUG": str(debug_exit),
-                       "FAKE_CLEAR_RESULT": clear_result, "FAKE_DEVICE_LOGCAT": str(device),
+                       "FAKE_CLEAR_RESULT": clear_result, "FAKE_DEVICE_LOGCAT": str(device), "FAKE_CRASH_LOGCAT": str(crash),
                        "FAKE_DEVICE_LOGCAT_EXIT": str(device_exit),
                        "FAKE_DEVICE_LOGCAT_DELAY": "5" if device_timeout else "0"}
         try:
@@ -266,8 +273,8 @@ class PreparedRuntimeTests(unittest.TestCase):
     def assert_device_capture(self, root, output=DEVICE_LOGCAT, *, returncode=0, error=None):
         calls = json.loads((root / "adb-state.json").read_text())["calls"]
         probes = [call for call in calls if call[0] == "logcat"]
-        self.assertEqual(len(probes), 1, "failure context must be captured once before main returns")
-        self.assertEqual(calls[-1], probes[0], "device context must follow the failing runtime operation")
+        self.assertEqual(len(probes), 2)
+        self.assertEqual(calls[-2:], probes, "device context must follow the failing runtime operation")
         self.assertEqual((root / "runtime/device-logcat.txt").read_bytes(), output[-65536:])
         receipt = json.loads((root / "runtime/device-logcat.json").read_text())
         self.assertEqual(receipt["probe"], "device-logcat")
@@ -281,7 +288,20 @@ class PreparedRuntimeTests(unittest.TestCase):
             self.assertEqual(receipt["status"], "completed")
             self.assertEqual(receipt["returncode"], returncode)
             self.assertNotIn("error", receipt)
-        return probes[0]
+
+    def test_noisy_device_preserves_full_native_report_and_process_identity(self):
+        crash = (b"pid: 2215 >>> pics.lab.colors.consumer <<<\nsignal 11 (SIGSEGV)\nbacktrace:\n"
+                 b"#00 pc 000000000000abcd liblabcolors.so\n" + b"more crash details\n" * 4000)
+        activity = b"lowmemorykiller: Kill settings.intelligence (2476)\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(ValueError, "Process crashed"):
+                self.exercise(root, debug_output=PROCESS_CRASH, device_output=activity, crash_output=crash)
+            self.assert_device_capture(root, activity)
+            self.assertEqual((root / "runtime/device-crash.txt").read_bytes(), crash)
+            receipt = json.loads((root / "runtime/device-crash.json").read_text())
+            self.assertEqual(receipt, {"probe": "device-crash", "status": "completed", "returncode": 0,
+                                       "truncated": False, "bytesObserved": len(crash)})
 
     def test_real_runtime_entry_installs_same_prepared_pairs_and_checks_both_variants(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -360,23 +380,26 @@ class PreparedRuntimeTests(unittest.TestCase):
                     raise OSError("diagnostic log sink failed")
                 return super().write(text)
 
-        for failure in ("file", "log"):
+        for failure in ("file", "crash-file", "log"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 if failure == "file":
                     (root / "runtime/device-logcat.txt").mkdir(parents=True)
+                elif failure == "crash-file":
+                    (root / "runtime/device-crash.txt").mkdir(parents=True)
                 with self.assertRaises(subprocess.CalledProcessError) as caught:
                     self.exercise(root, debug_exit=29,
                                   diagnostic_sink=BrokenDiagnosticLog() if failure == "log" else None)
                 self.assertEqual(caught.exception.returncode, 29)
                 self.assertEqual(caught.exception.cmd[1:4], ["shell", "am", "instrument"])
                 calls = json.loads((root / "adb-state.json").read_text())["calls"]
-                self.assertEqual(sum(call[0] == "logcat" for call in calls), 1)
-                if failure == "log":
+                self.assertEqual(sum(call[0] == "logcat" for call in calls), 2)
+                if failure in ("crash-file", "log"):
                     self.assert_device_capture(root)
 
     def test_adb_success_does_not_qualify_empty_partial_or_skipped_execution(self):
-        variants = ["", report(DEBUG).replace("INSTRUMENTATION_CODE: -1", ""),
+        variants = ["", report([name for name in DEBUG if name != "installedPackageAuthorsAndExecutesComputedColors"]),
+                    report(DEBUG).replace("INSTRUMENTATION_CODE: -1", ""),
                     report(DEBUG).replace("INSTRUMENTATION_STATUS_CODE: 0", "INSTRUMENTATION_STATUS_CODE: -3", 1)]
         for output in variants:
             with self.subTest(output=output[:80]), tempfile.TemporaryDirectory() as directory:
