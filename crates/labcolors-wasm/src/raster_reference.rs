@@ -31,6 +31,32 @@ pub fn capture_raster_reference(
 
 #[wasm_bindgen]
 impl ProgramRuntime {
+    /// Open a private trial over the accepted graph. Each pair is a stable
+    /// target id and its packed RGB24 pigment; all material ports retain their ids.
+    #[wasm_bindgen(js_name = compositionTrial)]
+    pub fn composition_trial(&self, pigments: &[u32]) -> Result<Option<ProgramRuntime>, JsValue> {
+        use labcolors_core::program_wire::ProgramRuntimeErrorV1 as Error;
+        let error = |e| super::to_program_js_error(e, super::ProgramOperation::OpacityTrial);
+        let pairs = pigments.chunks_exact(2);
+        if !pairs.remainder().is_empty() {
+            return Err(error(Error::Update));
+        }
+        let mut pins = Vec::new();
+        pins.try_reserve_exact(pairs.len())
+            .map_err(|_| error(Error::ResourceExhausted))?;
+        for pair in pairs {
+            let [0, r, g, b] = pair[1].to_be_bytes() else {
+                return Err(error(Error::Update));
+            };
+            pins.push((pair[0], labcolors_core::Srgb8::new([r, g, b])));
+        }
+        self.inner
+            .raster_definition()
+            .and_then(|definition| definition.composition_trial(&pins))
+            .map(|trial| trial.map(|inner| Self { inner }))
+            .map_err(error)
+    }
+
     #[wasm_bindgen(js_name = captureRasterReference)]
     pub fn capture_raster(
         &self,

@@ -108,7 +108,7 @@ impl CoreProgramDraftV1 {
         }
     }
 
-    fn raster_constraint_space(&self) -> (Option<u32>, usize) {
+    pub(crate) fn raster_constraint_space(&self) -> (Option<u32>, usize) {
         let constraints = &self.program.constraints;
         let start = constraints
             .hard

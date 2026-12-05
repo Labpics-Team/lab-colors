@@ -56,6 +56,7 @@ impl ProgramRuntime {
     #[wasm_bindgen(js_name = matchSourceOver)]
     pub fn match_source_over(
         &self,
+        reference_ready: bool,
         ordinary_ready: bool,
         observed: Option<Vec<f64>>,
         read: &Function,
@@ -71,7 +72,7 @@ impl ProgramRuntime {
                 Some(Srgb8::new([r, g, b]))
             })
         };
-        let reference = resolved(-1)?;
+        let reference = reference_ready.then(|| resolved(-1)).transpose()?;
         let ordinary = if ordinary_ready {
             Some(CompositionFrame {
                 frame: 0,
@@ -81,7 +82,7 @@ impl ProgramRuntime {
             None
         };
         let (outcome, selected) = select_source_over(
-            &reference,
+            reference.as_deref(),
             ordinary,
             self.inner.raster_opacities(),
             |trial| {

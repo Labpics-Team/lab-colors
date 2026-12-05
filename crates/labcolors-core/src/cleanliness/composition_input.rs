@@ -81,6 +81,8 @@ pub struct CompositionFrame<Frame, Surface> {
 /// Outcome for the declared drawing instructions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompositionMatch {
+    /// The ordinary frame can be replayed, but no usable original field was supplied.
+    ReferenceUnavailable,
     /// The ordinary assignment already emits the authored instructions.
     Preserved,
     /// Another ready material reproduces the authored instructions.
@@ -97,6 +99,7 @@ impl CompositionMatch {
     /// Cross-language result spelling.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::ReferenceUnavailable => "reference-unavailable",
             Self::Preserved => "preserved",
             Self::Restored => "restored",
             Self::Unconfirmed => "different-composition",
@@ -139,7 +142,7 @@ fn required_pigments<Surface: Eq>(
 /// joint V3 assignment under the original conditions and necessary pigments.
 /// Final equality includes every returned root and each binary64 opacity.
 pub fn select_source_over<Frame, Surface: Eq, E>(
-    reference: &[SourceOverStack<Surface>],
+    reference: Option<&[SourceOverStack<Surface>]>,
     ordinary: Option<CompositionFrame<Frame, Surface>>,
     opacities: RasterOpacityDomains,
     mut structure: impl FnMut(MaterialOpacityTrial<'_>) -> Result<Vec<SourceOverStack<Surface, u32>>, E>,
@@ -148,6 +151,9 @@ pub fn select_source_over<Frame, Surface: Eq, E>(
         &[(u32, Srgb8)],
     ) -> Result<RasterPreparation<CompositionFrame<Frame, Surface>>, E>,
 ) -> Result<(CompositionMatch, Option<CompositionFrame<Frame, Surface>>), E> {
+    let Some(reference) = reference else {
+        return Ok((CompositionMatch::ReferenceUnavailable, ordinary));
+    };
     if ordinary
         .as_ref()
         .is_some_and(|frame| frame.passes == reference)

@@ -46,14 +46,14 @@ export async function compileColorSystem(entries, options) {
       }
       return instantiate();
     } });
-  function rasterSession(composition = false) {
+  function rasterSession() {
     const anchors = acceptedAnchors(headless);
-    const definition = anchors || composition ? {...lowering, anchors, composition} : lowering;
+    const definition = anchors ? {...lowering, anchors} : lowering;
     const constrained = proposal => {
       const graph = lowerColorSystem(entries, definition, proposal);
       return {graph, runtime: open(graph.wire, 1)};
     };
-    const current = anchors || composition ? constrained() : {graph, runtime: source.createRuntime()};
+    const current = anchors ? constrained() : {graph, runtime: source.createRuntime()};
     return {...current, constrained};
   }
   const program = Object.freeze({
@@ -111,8 +111,8 @@ export async function compileColorSystem(entries, options) {
       busy = true;
       let session;
       try {
-        session = rasterSession(true);
-        return matchComposition(reference, values, session.graph, session.runtime, session.constrained);
+        session = rasterSession();
+        return matchComposition(reference, values, session.graph, session.runtime);
       } finally { session?.runtime.free(); busy = false; }
     },
     attach(element, values, options) {

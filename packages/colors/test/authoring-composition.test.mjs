@@ -502,13 +502,15 @@ test("composition keeps the registered coordinate and reports missing context an
     assert.equal(other.relation, "unavailable");
     assert.equal(other.reason, "different-composition");
     assert.equal(other.fieldRelation, "unavailable");
-    for (const [reference, current, source] of [[{}, { ramp }, "reference"], [{ ramp }, {}, "current"]]) {
-      const missing = program.matchComposition(reference, current);
-      assert.equal(missing.state, "unavailable");
-      assert.equal(missing.source, source);
-      assert.ok(missing.proposed.diagnostics.some(item => item.kind === "unknown-input" && item.input === "ramp"));
-      assert.equal("composition" in missing, false);
-    }
+    const noReference = program.matchComposition({}, {ramp});
+    assert.equal(noReference.state, "ready");
+    assert.equal(noReference.reason, "reference-unavailable");
+    assert.ok(noReference.referenceFrame.diagnostics.some(item => item.kind === "unknown-input" && item.input === "ramp"));
+    assert.deepEqual(noReference.composition, program.matchComposition({ramp}, {ramp}).composition);
+    const noCurrent = program.matchComposition({ramp}, {});
+    assert.equal(noCurrent.state, "unavailable");
+    assert.ok(noCurrent.proposed.diagnostics.some(item => item.kind === "unknown-input" && item.input === "ramp"));
+    assert.equal("composition" in noCurrent, false);
     const pixel = pixelGrid({ width: 1, height: 1 }).surface(Uint8Array.of(0, 0, 0, 255));
     assert.throws(() => program.matchComposition({ ramp }, { ramp: pixel }), { code: "color_unsupported_context" });
   } finally { program.dispose(); }

@@ -31,6 +31,30 @@ impl ProgramSessionV1 {
 }
 
 impl ProgramRasterDefinition {
+    /// Open the accepted program with every selectable opacity supplied through its
+    /// original port and the given intrinsic target pigments fixed. Equal repeated
+    /// pins on a shared target have one condition. None means the conditions exceed
+    /// the hard-section or constraint-id space of the admitted definition.
+    pub fn composition_trial(
+        &self,
+        pigments: &[(u32, Srgb8)],
+    ) -> Result<Option<ProgramSessionV1>, Error> {
+        let pigments = canonical_pigments(pigments)?;
+        let draft =
+            decode_program_wire(&self.bytes[self.graph_start..]).map_err(runtime_wire_error)?;
+        let Some(first) = constraint_start(draft.raster_constraint_space(), pigments.len()) else {
+            return Ok(None);
+        };
+        let compile = |draft| PaintPins::Intrinsic(&pigments).compile(draft, first, true);
+        let compiled = if self.graph_start == 0 {
+            compile(draft)?
+        } else {
+            // Preserve the declared coordinate binding around its graph.
+            compile_document(&self.bytes, compile)?
+        };
+        compiled.instantiate(self.stream_id).map(Some)
+    }
+
     /// Inspect the complete ready frames of the authored reference and current observation.
     pub fn raster_proposals<'a>(
         &'a self,
@@ -61,39 +85,128 @@ impl ProgramRasterProposals<'_> {
         &self,
         action: RasterAction,
     ) -> Result<RasterPreparation<ProgramSessionV1>, Error> {
-        let constraints: &[(u32, Srgb8)] = match action {
-            RasterAction::TryInverse => &self.paints.inverse,
-            RasterAction::TryVisible => &self.paints.visible,
-            RasterAction::TryOpacity => &[],
+        let pins = match action {
+            RasterAction::TryInverse => PaintPins::Intrinsic(&self.paints.inverse),
+            RasterAction::TryVisible => PaintPins::Visible(&self.paints.visible),
+            RasterAction::TryOpacity => PaintPins::Intrinsic(&[]),
             _ => return Err(Error::Update),
         };
-        if action != RasterAction::TryOpacity && constraints.is_empty() {
+        let observe = action == RasterAction::TryOpacity;
+        if !observe && pins.values().is_empty() {
             return Ok(RasterPreparation::NotReady);
         }
-        let start = self.paints.first_constraint.unwrap_or(0);
-        if !constraints.is_empty()
-            && (self.paints.first_constraint.is_none()
-                || start.checked_add((constraints.len() - 1) as u32).is_none()
-                || constraints.len() > self.paints.capacity)
-        {
+        let space = (self.paints.first_constraint, self.paints.capacity);
+        let Some(first) = constraint_start(space, pins.values().len()) else {
             return Ok(RasterPreparation::ProposalLimit);
-        }
-        let compiled = compile_document(&self.definition.bytes, |mut draft| {
-            if action == RasterAction::TryOpacity {
-                draft.observe_selected_opacities();
-            }
-            for (index, &(subject, expected)) in constraints.iter().enumerate() {
-                let id = ConstraintIdV1::new(start + index as u32);
-                if action == RasterAction::TryInverse {
-                    draft.push_exact_intrinsic_unary_hard(id, TargetIdV1::new(subject), expected);
-                } else {
-                    draft.push_exact_visible_unary_hard(id, OccurrenceIdV1::new(subject), expected);
-                }
-            }
-            compile_draft(draft)
+        };
+        let compiled = compile_document(&self.definition.bytes, |draft| {
+            pins.compile(draft, first, observe)
         })?;
         Ok(RasterPreparation::Ready(
             compiled.instantiate(self.definition.stream_id)?,
         ))
+    }
+}
+
+fn canonical_pigments(
+    pigments: &[(u32, Srgb8)],
+) -> Result<std::borrow::Cow<'_, [(u32, Srgb8)]>, Error> {
+    use std::borrow::Cow;
+    if pigments.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+        return Ok(Cow::Borrowed(pigments));
+    }
+    let mut sorted = Vec::new();
+    sorted
+        .try_reserve_exact(pigments.len())
+        .map_err(|_| Error::ResourceExhausted)?;
+    sorted.extend_from_slice(pigments);
+    sorted.sort_unstable_by_key(|&(target, _)| target);
+    sorted.dedup();
+    if sorted.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(Error::Update);
+    }
+    Ok(Cow::Owned(sorted))
+}
+
+fn constraint_start((first, capacity): (Option<u32>, usize), count: usize) -> Option<u32> {
+    if count == 0 {
+        return Some(0);
+    }
+    let first = first?;
+    (count <= capacity && first.checked_add(u32::try_from(count - 1).ok()?).is_some())
+        .then_some(first)
+}
+
+enum PaintPins<'a> {
+    Intrinsic(&'a [(u32, Srgb8)]),
+    Visible(&'a [(u32, Srgb8)]),
+}
+
+impl PaintPins<'_> {
+    fn values(&self) -> &[(u32, Srgb8)] {
+        match self {
+            Self::Intrinsic(values) | Self::Visible(values) => values,
+        }
+    }
+
+    fn compile(
+        &self,
+        mut draft: crate::program::DraftV1,
+        first: u32,
+        observe_opacities: bool,
+    ) -> Result<CompiledProgramV1, Error> {
+        if observe_opacities {
+            draft.observe_selected_opacities();
+        }
+        for (i, &(subject, rgb)) in self.values().iter().enumerate() {
+            let id = ConstraintIdV1::new(first + i as u32);
+            match self {
+                Self::Intrinsic(_) => {
+                    draft.push_exact_intrinsic_unary_hard(id, TargetIdV1::new(subject), rgb);
+                }
+                Self::Visible(_) => {
+                    draft.push_exact_visible_unary_hard(id, OccurrenceIdV1::new(subject), rgb);
+                }
+            }
+        }
+        compile_draft(draft)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composition_trial_preserves_original_constraints_and_shared_target_ids() -> Result<(), Error>
+    {
+        let definition = compile_color_program(include_bytes!(
+            "../../tests/fixtures/contextual-material.lcpw"
+        ))?
+        .instantiate(8)?
+        .raster_definition()?;
+        let black = Srgb8::new([0; 3]);
+        let blue = Srgb8::new([0, 108, 248]);
+        let scene = [ProgramScenarioV1::new(9, vec![black])];
+        let mut trial = definition
+            .composition_trial(&[(30, blue), (20, Srgb8::new([255; 3])), (30, blue)])?
+            .expect("capacity for two pigments");
+        let frame = trial.update_observed(1, &scene)?;
+        assert_eq!(frame.state(), ProgramSnapshotStateV1::Ready);
+        assert_eq!(frame.outputs()[2].slot(), 102);
+        assert_eq!(frame.outputs()[2].source(), blue);
+
+        let mut unreadable = definition
+            .composition_trial(&[(30, black)])?
+            .expect("capacity for one pigment");
+        assert_eq!(
+            unreadable.update_observed(1, &scene)?.state(),
+            ProgramSnapshotStateV1::Unsatisfied
+        );
+        assert!(matches!(
+            definition.composition_trial(&[(30, black), (30, blue)]),
+            Err(Error::Update)
+        ));
+        Ok(())
     }
 }

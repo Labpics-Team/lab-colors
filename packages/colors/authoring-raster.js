@@ -2,7 +2,7 @@ import { rasterPaintProposal } from "./pkg/labcolors.js";
 import { acceptWithRasterRows } from "./program-transaction.js";
 import { ProgramWireError, PROGRAM_WIRE_TOO_MANY_ENTRIES } from "./program-wire/encoding.js";
 import { authoringError } from "./authoring.js";
-import { compositionPaints, copyColorFrame, cssColor, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
+import { copyColorFrame, cssColor, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
 
 function readBitmap(image) {
   const prototype = globalThis.ImageData?.prototype;
@@ -196,7 +196,7 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
 // document supplies separate occurrence ids for those same values.
 function rasterLayout(graph) {
   const phaseNames = new Map();
-  for (const node of graph.materialPhaseUses.keys()) phaseNames.set(node.handle, node.policy.opacity.id);
+  for (const node of graph.materialPhaseUses?.keys() ?? []) phaseNames.set(node.handle, node.policy.opacity.id);
   const uses = new Map(), phases = new Map(), rows = [];
   for (const [id, node] of graph.occurrences) {
     let use = uses.get(node.handle);
@@ -239,16 +239,21 @@ function rasterRendering({uses, phases}, rows, values, {context, opacities}) {
   });
 }
 
-function rasterFrame(runtime, graph, registration, context, revision, commit, environment) {
-  let snapshot, frame, rows;
+function rasterFrame(runtime, graph, registration, context, revision, commit, environment, readyOnly = false) {
+  let snapshot, frame, rows, failure;
   try {
     const accept = acceptWithRasterRows(registration.rows, (proposal, physical) => {
       snapshot = proposal;
+      if (readyOnly && proposal.state !== "ready") {
+        failure = proposal.reason === "limit" ? "search-limit" : "not-ready";
+        return false;
+      }
       frame = copyColorFrame(proposal, graph, context);
       rows = physical;
       return commit;
     });
     const returned = updateColorSnapshot(runtime, graph, context, revision, accept);
+    if (failure) return {failure};
     // Unknown observations return a snapshot directly without host acceptance.
     if (!snapshot) {
       snapshot = returned;
@@ -326,17 +331,16 @@ export function compareMaterialRaster(values, renderers, authoredReference, grap
 }
 
 /** Compare registered, replayable source-over passes derived from the program itself. */
-export function matchComposition(reference, values, graph, runtime, constrained) {
+export function matchComposition(reference, values, graph, runtime) {
   const before = parseColorContext(graph, reference), current = parseColorContext(graph, values);
   if (before.scene || before.pixels.length || current.scene || current.pixels.length) {
     authoringError("composition", "use a registered raster comparison for observed pixels", "color_unsupported_context");
   }
-  const original = resolveColorContext(runtime, graph, before, 1n);
-  const usable = frame => frame.state === "ready" || frame.state === "modeled";
+  const registration = rasterLayout(graph);
+  const original = rasterFrame(runtime, graph, registration, before, 1n, true);
   const unavailable = (source, proposed) => Object.freeze({state: "unavailable", source, proposed, fieldRelation: "unavailable"});
-  if (!usable(original)) return unavailable("reference", original);
-  const ordinary = resolveColorContext(runtime, graph, current, 2n);
-  if (!usable(ordinary) && ordinary.state !== "unresolved") return unavailable("current", ordinary);
+  const ordinary = rasterFrame(runtime, graph, registration, current, 2n, true);
+  if (!ordinary.rendering && (!original.rendering || ordinary.frame.state !== "unresolved")) return unavailable("current", ordinary.frame);
 
   const grounds = [], ids = new Map();
   const register = context => new Map(context.colors.map(({name, value}) => {
@@ -350,8 +354,10 @@ export function matchComposition(reference, values, graph, runtime, constrained)
     return [name, ids.get(key)];
   }));
   const referenceGrounds = register(before), currentGrounds = register(current);
-  const handles = [...graph.compositionSlots.keys()];
-  const slots = new Map(handles.map((node, slot) => [node, slot]));
+  const targets = new Map([...graph.targets].map(([id,node]) => [node,id]));
+  for (const node of graph.occurrences.values()) {
+    if (node.source) targets.set(node, targets.get(node.source));
+  }
   const roots = [...new Set(graph.outputs.map(({node}) => node))];
   const rootIndices = new Map(roots.map((node,i) => [node,i]));
   const usePaths = roots.map(node => {
@@ -372,11 +378,10 @@ export function matchComposition(reference, values, graph, runtime, constrained)
   });
   let candidate, previous;
   const read = slot => {
-    const frame = slot === -1 ? original : slot === 0 ? ordinary : candidate;
-    const paints = compositionPaints.get(frame);
+    const {rows} = slot === -1 ? original : slot === 0 ? ordinary : candidate;
     return passes(slot === -1 ? referenceGrounds : currentGrounds, node => {
-      const {rgb, opacity} = paints.get(node.handle);
-      return [(rgb[0] << 16) | (rgb[1] << 8) | rgb[2], opacity];
+      const offset = registration.uses.get(node.handle).offset;
+      return [rows[offset], rows[offset + 1]];
     });
   };
   const structure = ports => {
@@ -384,44 +389,24 @@ export function matchComposition(reference, values, graph, runtime, constrained)
     for (let i = 0; i < ports.length; i += 2) byPort.set(ports[i], ports[i + 1]);
     return passes(currentGrounds, node => {
       const material = node.policy.opacity;
-      const alpha = typeof material === "number" ? material : byPort.get(graph.compositionMaterials.get(material).port);
-      return [slots.get(node), alpha];
+      const alpha = typeof material === "number" ? material : byPort.get(graph.materialPorts.get(material).port);
+      return [targets.get(node), alpha];
     });
   };
   const prepare = (ports, pins) => {
-    const paints = new Map();
-    for (let i = 0; i < pins.length; i += 2) paints.set(handles[pins[i]].handle, pins[i + 1]);
-    if (!previous || !samePaints(previous.paints, paints)) {
-      let session;
-      try { session = constrained({kind: "composition", paints}); }
-      catch (error) {
-        if (error instanceof ProgramWireError && error.code === PROGRAM_WIRE_TOO_MANY_ENTRIES) return "proposal-limit";
-        throw error;
-      }
+    if (!previous || pins.length !== previous.pins.length || !pins.every((value,i) => value === previous.pins[i])) {
+      const trial = runtime.compositionTrial(pins);
+      if (!trial) return "proposal-limit";
       previous?.runtime.free();
-      const portIds = new Map([...graph.compositionMaterials].map(([material,{port}]) =>
-        [port, session.graph.compositionMaterials.get(material).port]));
-      previous = {...session, paints, portIds};
+      previous = {runtime: trial, pins};
     }
-    const opacities = ports.slice();
-    for (let i = 0; i < opacities.length; i += 2) opacities[i] = previous.portIds.get(opacities[i]);
-    const placed = {...current, opacities};
-    let snapshot, status;
-    try {
-      updateColorSnapshot(previous.runtime, previous.graph, placed, 2n, proposal => {
-        snapshot = proposal;
-        if (proposal.state === "ready") {
-          candidate = copyColorFrame(proposal, previous.graph, placed);
-          status = "ready";
-        } else status = proposal.reason === "limit" ? "search-limit" : "not-ready";
-        return false;
-      });
-      return status;
-    } finally { snapshot?.free(); }
+    candidate = rasterFrame(previous.runtime, graph, registration, {...current, opacities: ports}, 2n, false, undefined, true);
+    return candidate.failure ?? "ready";
   };
   try {
-    const [action, slot, selected] = runtime.matchSourceOver(usable(ordinary), current.opacities, read, structure, prepare);
-    if (selected === undefined) return unavailable("current", ordinary);
+    const [action, slot, selected] = runtime.matchSourceOver(Boolean(original.rendering), Boolean(ordinary.rendering),
+      current.opacities, read, structure, prepare);
+    if (selected === undefined) return unavailable("current", ordinary.frame);
     const selectedPasses = selected.map(([base, ...steps]) => {
       const coats = [];
       for (let j = 0; j < steps.length; j += 2) {
@@ -432,10 +417,10 @@ export function matchComposition(reference, values, graph, runtime, constrained)
       return Object.freeze({backdrop: base === null ? null : grounds[base], coats: Object.freeze(coats) });
     });
     const composition = Object.freeze(Object.fromEntries(graph.outputs.map(({name, node}) => [name, selectedPasses[rootIndices.get(node)]])));
-    const result = {state: "ready", scope: "declared-source-over", frame: slot === 0 ? ordinary : candidate,
+    const result = {state: "ready", scope: "declared-source-over", frame: (slot === 0 ? ordinary : candidate).frame,
       composition, fieldRelation: "unavailable"};
     return Object.freeze(action === "preserved" || action === "restored"
       ? {...result, relation: action, basis: "identical-composition-inputs"}
-      : {...result, relation: "unavailable", reason: action});
+      : {...result, relation: "unavailable", reason: action, ...(original.rendering ? {} : {referenceFrame: original.frame})});
   } finally { previous?.runtime.free(); }
 }
