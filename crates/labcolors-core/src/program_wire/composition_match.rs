@@ -2,8 +2,11 @@
 //! Equality is scoped to this drawing operation over the whole common coordinate.
 
 use super::{MaterialOpacityTrial, RasterOpacityDomains, RasterPreparation};
+use super::{ProgramCompositionLayout, ProgramRuntimeErrorV1};
 use crate::Srgb8;
 use crate::composition::AdmittedOpacityV1;
+mod material_choices;
+use material_choices::MatchingTrials;
 
 /// One straight-alpha application. The paint can be a resolved pigment or
 /// the appearance graph's identifier for a pigment to solve.
@@ -125,6 +128,19 @@ impl CompositionMatch {
     }
 }
 
+fn same_structure<Surface: Eq>(
+    reference: &SourceOverStack<Surface>,
+    trial: &SourceOverStack<Surface, u32>,
+) -> bool {
+    reference.surface == trial.surface
+        && reference.coats.len() == trial.coats.len()
+        && reference
+            .coats
+            .iter()
+            .zip(&trial.coats)
+            .all(|(old, new)| old.opacity == new.opacity)
+}
+
 /// Determine the necessary observable pigments for this physical tuple. Hidden
 /// applications stay free to satisfy other hard conditions in the same solve.
 fn required_pigments<Surface: Eq>(
@@ -136,13 +152,10 @@ fn required_pigments<Surface: Eq>(
     }
     let mut required = Vec::new();
     for (reference, trial) in reference.iter().zip(trial) {
-        if reference.surface != trial.surface || reference.coats.len() != trial.coats.len() {
+        if !same_structure(reference, trial) {
             return None;
         }
         for (old, new) in reference.coats.iter().zip(&trial.coats) {
-            if old.opacity != new.opacity {
-                return None;
-            }
             required.push((new.paint, old.paint));
         }
     }
@@ -161,6 +174,50 @@ pub fn select_source_over<Frame, Surface: Eq, E>(
     reference: Option<&[SourceOverStack<Surface>]>,
     ordinary: Option<CompositionFrame<Frame, Surface>>,
     opacities: RasterOpacityDomains,
+    structure: impl FnMut(MaterialOpacityTrial<'_>) -> Result<Vec<SourceOverStack<Surface, u32>>, E>,
+    prepare: impl FnMut(
+        MaterialOpacityTrial<'_>,
+        &[(u32, Srgb8)],
+    ) -> Result<RasterPreparation<CompositionFrame<Frame, Surface>>, E>,
+) -> Result<(CompositionMatch, Option<CompositionFrame<Frame, Surface>>), E> {
+    select_materials(reference, ordinary, &opacities, None, structure, prepare)
+}
+
+impl ProgramCompositionLayout {
+    /// Match the registered outputs using this layout both for their dependencies
+    /// and for the final rendering instructions. Independent material choices can
+    /// be checked in parallel rows; all necessary pigments still enter one V3 trial.
+    pub fn match_source_over<Frame, Surface: Eq, E>(
+        &self,
+        reference: Option<&[SourceOverStack<Surface>]>,
+        ordinary: Option<CompositionFrame<Frame, Surface>>,
+        observed: &[(u32, f64)],
+        surface: impl Fn(u32) -> Option<Surface>,
+        error: impl Fn(ProgramRuntimeErrorV1) -> E,
+        prepare: impl FnMut(
+            MaterialOpacityTrial<'_>,
+            &[(u32, Srgb8)],
+        ) -> Result<RasterPreparation<CompositionFrame<Frame, Surface>>, E>,
+    ) -> Result<(CompositionMatch, Option<CompositionFrame<Frame, Surface>>), E> {
+        select_materials(
+            reference,
+            ordinary,
+            &self.domains,
+            Some((self, observed)),
+            |trial| {
+                let ports = trial.bind_observed(observed.to_vec()).map_err(&error)?;
+                self.structure(&surface, &ports).map_err(&error)
+            },
+            prepare,
+        )
+    }
+}
+
+fn select_materials<Frame, Surface: Eq, E>(
+    reference: Option<&[SourceOverStack<Surface>]>,
+    ordinary: Option<CompositionFrame<Frame, Surface>>,
+    opacities: &RasterOpacityDomains,
+    registered: Option<(&ProgramCompositionLayout, &[(u32, f64)])>,
     mut structure: impl FnMut(MaterialOpacityTrial<'_>) -> Result<Vec<SourceOverStack<Surface, u32>>, E>,
     mut prepare: impl FnMut(
         MaterialOpacityTrial<'_>,
@@ -176,13 +233,26 @@ pub fn select_source_over<Frame, Surface: Eq, E>(
     {
         return Ok((CompositionMatch::Preserved, ordinary));
     }
-    let (trials, limited) = opacities.physical_trials();
+    let (mut trials, mut limited) = opacities.physical_trials();
+    let mut independent = if let Some((layout, observed)) = registered.filter(|_| limited) {
+        MatchingTrials::new(layout, observed, reference, &mut structure)?
+    } else {
+        None
+    };
+    if let Some(choices) = &independent {
+        limited = choices.limited;
+    }
     let mut failure = if limited {
         CompositionMatch::ProposalLimit
     } else {
         CompositionMatch::Unconfirmed
     };
-    for trial in trials {
+    loop {
+        let next = match &mut independent {
+            Some(choices) => choices.next().map(|ranks| opacities.trial(ranks)),
+            None => trials.next(),
+        };
+        let Some(trial) = next else { break };
         let Some(pins) = required_pigments(reference, &structure(trial)?) else {
             continue;
         };

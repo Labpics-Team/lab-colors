@@ -4,8 +4,12 @@
 use super::{CoreProgramDraftV1, OpacitySourceV1, Paint, Surface};
 use crate::Srgb8;
 use crate::composition::AdmittedOpacityV1 as Alpha;
-use crate::program_wire::{CompositionCoat, ProgramRuntimeErrorV1 as Error, SourceOverStack};
+use crate::program_wire::{
+    CompositionCoat, ProgramRuntimeErrorV1 as Error, RasterOpacityDomains, SourceOverStack,
+};
 use std::collections::HashMap;
+
+mod material_dependencies;
 
 #[derive(Clone, Copy)]
 enum Base {
@@ -31,6 +35,7 @@ enum Subject {
 /// Reachable source-over applications with immutable V3 identities. Roots are
 /// exported occurrences, chosen in consumer output order.
 pub struct ProgramCompositionLayout {
+    pub(crate) domains: RasterOpacityDomains,
     roots: Vec<usize>,
     surface_ports: Vec<u32>,
     layers: Vec<Layer>,
@@ -143,6 +148,14 @@ impl CoreProgramDraftV1 {
             .collect();
         surface_ports.sort_unstable();
         Ok(ProgramCompositionLayout {
+            domains: RasterOpacityDomains::new(
+                graph
+                    .opacities
+                    .iter()
+                    .filter(|input| matches!(input.source, OpacitySourceV1::Selected(_)))
+                    .cloned()
+                    .collect(),
+            ),
             roots,
             surface_ports,
             layers,
@@ -278,5 +291,78 @@ mod tests {
             passes[0].coats()[0].opacity().to_bits(),
             0x3f78_9374_bc6a_7efb
         );
+    }
+
+    #[test]
+    fn interleaved_material_choices_reach_joint_validation_in_original_port_order() {
+        use crate::appearance::OpacityInputId;
+        use crate::program_session::{OpacityAlternativesV1, OpacityInput};
+        use crate::program_wire::{CompositionMatch, RasterPreparation};
+
+        // The two paints depend on alternating bits. Each is transparent
+        // unless all three of its factors are opaque.
+        let domains = RasterOpacityDomains::new(
+            (0..6)
+                .map(|port| {
+                    OpacityInput::selected(
+                        OpacityInputId::new(port),
+                        0.0,
+                        OpacityAlternativesV1::Values([Alpha::OPAQUE].into()),
+                    )
+                })
+                .collect(),
+        );
+        let mut subjects = vec![Subject::Pigment(9)];
+        let mut layers = Vec::new();
+        for first in 0..2 {
+            let mut paint = 0;
+            for port in (first..6).step_by(2) {
+                subjects.push(Subject::Coated {
+                    parent: paint,
+                    local: Factor::Port(port),
+                });
+                paint = subjects.len() - 1;
+            }
+            layers.push(Layer {
+                id: first,
+                paint,
+                backdrop: Base::Input(10),
+            });
+        }
+        let layout = ProgramCompositionLayout {
+            domains,
+            roots: vec![0, 1],
+            surface_ports: vec![10],
+            layers,
+            subjects,
+        };
+        let reference = vec![SourceOverStack::new(10u32); 2];
+        let mut visited = Vec::new();
+        let (status, _) =
+            layout
+                .match_source_over(
+                    Some(&reference),
+                    None,
+                    &[],
+                    Some,
+                    |e| e,
+                    |trial, pins| {
+                        assert!(pins.is_empty());
+                        let mask = trial.ports().fold(0, |mask, (port, alpha)| {
+                            mask | (u32::from(alpha == 1.0) << port)
+                        });
+                        visited.push(mask);
+                        Ok(RasterPreparation::NotReady::<
+                            crate::program_wire::CompositionFrame<(), u32>,
+                        >)
+                    },
+                )
+                .expect("valid material graph");
+        let first_compatible: Vec<_> = (0..64)
+            .filter(|bits| bits & 0b010101 != 0b010101 && bits & 0b101010 != 0b101010)
+            .take(32)
+            .collect();
+        assert_eq!(visited, first_compatible);
+        assert_eq!(status, CompositionMatch::ProposalLimit);
     }
 }
