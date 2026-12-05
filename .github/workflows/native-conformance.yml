@@ -26,4 +26,5 @@ jobs:
       contents: read
     uses: ./.github/workflows/native-conformance-worker.yml
     with:
+      retain_release_sdk: true
       authoring_baseline: ${{ inputs.authoring_baseline || '' }}

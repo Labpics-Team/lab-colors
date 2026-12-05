@@ -7,6 +7,10 @@ on:
         description: Results of every declared job and nested reusable check
         value: ${{ format('{{"results":{0},"children":{1}}}', toJSON(jobs.*.result), toJSON(jobs.*.outputs.checks)) }}
     inputs:
+      retain_release_sdk:
+        description: Preserve the tested SDK for the separate native release workflow
+        type: boolean
+        default: false
       authoring_baseline:
         required: false
         type: string
@@ -24,6 +28,8 @@ jobs:
   desktop:
     name: desktop
     uses: ./.github/workflows/desktop-conformance-worker.yml
+    with:
+      retain_release_sdk: ${{ inputs.retain_release_sdk }}
 
   swift-conformance-linux:
     name: swift package (Linux)
@@ -122,6 +128,7 @@ jobs:
         env: *native-pr-environment
         run: python3 bindings/swift/ci/test-apple.py "$RUNNER_TEMP/swift-distribution" "$RUNNER_TEMP/swift-consumer"
       - name: retain the tested Apple SDK for native release
+        if: inputs.retain_release_sdk
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: apple-sdk-${{ github.sha }}
@@ -171,7 +178,8 @@ jobs:
         run: python3 -m unittest discover -s bindings/kotlin/ci -p 'test_*.py'
       - name: build the complete Android AAR and Maven distribution
         run: python3 bindings/kotlin/ci/build.py "$RUNNER_TEMP/android-distribution"
-      - name: pass the exact SDK bytes to external consumers
+      - name: retain the tested Android SDK for native release
+        if: inputs.retain_release_sdk
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: android-sdk-${{ github.sha }}

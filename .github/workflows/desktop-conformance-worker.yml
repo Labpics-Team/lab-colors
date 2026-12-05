@@ -2,6 +2,11 @@ name: Desktop Colors distribution
 
 on:
   workflow_call:
+    inputs:
+      retain_release_sdk:
+        description: Preserve the tested SDK for the separate native release workflow
+        type: boolean
+        default: false
     outputs:
       checks:
         description: Desktop package and its installed consumers
@@ -110,7 +115,9 @@ jobs:
         run: |
           python3 bindings/kotlin/desktop/ci/package.py "$RUNNER_TEMP/desktop-parts" "$RUNNER_TEMP/desktop-distribution" --consumer "$RUNNER_TEMP/desktop-consumer"
           echo "consumer_sha256=$(sha256sum "$RUNNER_TEMP/desktop-consumer/desktop-consumer.zip" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - name: retain the tested desktop SDK for native release
+        if: inputs.retain_release_sdk
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: desktop-sdk-${{ github.sha }}
           path: |
