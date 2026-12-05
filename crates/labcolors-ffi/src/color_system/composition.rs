@@ -87,7 +87,6 @@ impl ColorProgram {
             return Ok(unavailable("unavailable"));
         }
         let definition = session.0.raster_definition().map_err(error)?;
-        let domains = session.0.raster_opacities();
         let revision = session.1;
         drop(session);
         let mut seen = HashSet::new();
@@ -150,18 +149,12 @@ impl ColorProgram {
             .filter_map(|(name, id)| current.opacities.get(name).map(|&alpha| (*id, alpha)))
             .collect::<Vec<_>>();
         let mut previous = None;
-        let (outcome, selected) = core::select_source_over(
+        let (outcome, selected) = layout.match_source_over(
             source.as_deref(),
             resolved(ordinary.clone())?,
-            domains,
-            |trial| {
-                layout
-                    .structure(
-                        current_key,
-                        &trial.bind_observed(observed.clone()).map_err(error)?,
-                    )
-                    .map_err(error)
-            },
+            &observed,
+            current_key,
+            error,
             |trial, pins| {
                 if previous.as_ref().is_none_or(|(last, _)| last != pins) {
                     let Some(runtime) = definition.composition_trial(pins).map_err(error)? else {

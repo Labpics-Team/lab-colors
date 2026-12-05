@@ -105,6 +105,25 @@ pub(crate) use identity::content_identity_with_clean_set_release_for_test;
 #[cfg(test)]
 pub(crate) use identity::graph_schema_for_test as program_identity_graph_schema_for_test;
 
+fn component_root(parents: &mut [usize], mut target: usize) -> usize {
+    while parents[target] != target {
+        parents[target] = parents[parents[target]];
+        target = parents[target];
+    }
+    target
+}
+
+fn join_component_members(parents: &mut [usize], members: &[usize]) {
+    let Some((&first, others)) = members.split_first() else {
+        return;
+    };
+    for &target in others {
+        let left = component_root(parents, first);
+        let right = component_root(parents, target);
+        parents[right.max(left)] = left.min(right);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProgramOwnerIdentityV1 {
     Legacy(ProgramContentIdentityV9),

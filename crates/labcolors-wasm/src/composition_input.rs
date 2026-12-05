@@ -1,9 +1,7 @@
 use super::{ProgramOperation, ProgramRuntime};
 use js_sys::{Array, Float64Array, Function, Uint32Array};
 use labcolors_core::Srgb8;
-use labcolors_core::program_wire::{
-    CompositionFrame, MaterialOpacityTrial, RasterPreparation, select_source_over,
-};
+use labcolors_core::program_wire::{CompositionFrame, MaterialOpacityTrial, RasterPreparation};
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
@@ -108,18 +106,12 @@ impl ProgramRuntime {
         } else {
             None
         };
-        let (outcome, selected) = select_source_over(
+        let (outcome, selected) = layout.match_source_over(
             reference.as_deref(),
             ordinary,
-            self.inner.raster_opacities(),
-            |trial| {
-                layout
-                    .structure(
-                        |id| current.get(&id).copied(),
-                        &trial.bind_observed(observed.clone()).map_err(op)?,
-                    )
-                    .map_err(op)
-            },
+            &observed,
+            |id| current.get(&id).copied(),
+            op,
             |trial, paints| -> Result<_, JsValue> {
                 let values: Vec<_> = paints
                     .iter()

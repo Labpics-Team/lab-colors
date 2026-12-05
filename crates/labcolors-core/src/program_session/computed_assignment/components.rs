@@ -2,6 +2,7 @@
 //! Общий неизменяемый фон не создаёт связь между вычисляемыми цветами.
 
 use super::*;
+use crate::program_session::{component_root as root, join_component_members as join};
 use crate::program_wire::ProgramReferenceSelectionV1;
 use std::collections::VecDeque;
 
@@ -412,25 +413,6 @@ impl VisibleDependenciesV1 {
             }
         }
         Ok(())
-    }
-}
-
-fn root(parents: &mut [usize], mut target: usize) -> usize {
-    while parents[target] != target {
-        parents[target] = parents[parents[target]];
-        target = parents[target];
-    }
-    target
-}
-
-fn join(parents: &mut [usize], members: &[usize]) {
-    let Some((&first, others)) = members.split_first() else {
-        return;
-    };
-    for &target in others {
-        let left = root(parents, first);
-        let right = root(parents, target);
-        parents[right.max(left)] = left.min(right);
     }
 }
 

@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use crate::{ColorPaint, LabColorsError, ProgramRgb8};
 use labcolors_core::program_wire::{
-    CompositionFrame, MaterialOpacityTrial, ProgramRasterDefinition, RasterOpacityDomains,
-    RasterPreparation, SourceOverStack, select_source_over,
+    CompositionFrame, MaterialOpacityTrial, ProgramRasterDefinition, RasterPreparation,
+    SourceOverStack,
 };
 
 pub(crate) const MATCH: &str = "matchSourceOver";
@@ -80,10 +80,8 @@ pub(super) fn project_paints<Surface>(pass: &SourceOverStack<Surface>) -> Vec<Co
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn match_passes(
     definition: ProgramRasterDefinition,
-    domains: RasterOpacityDomains,
     reference_ready: bool,
     ordinary_ready: bool,
     observed: HashMap<u32, f64>,
@@ -128,18 +126,12 @@ pub(crate) fn match_passes(
     let ordinary = ordinary_ready
         .then(|| frame(ProgramCompositionInput::Ordinary))
         .transpose()?;
-    let (outcome, selected) = select_source_over(
+    let (outcome, selected) = layout.match_source_over(
         reference.as_deref(),
         ordinary,
-        domains,
-        |trial| {
-            layout
-                .structure(
-                    |port| registration.current_surfaces.get(&port).copied(),
-                    &ports(trial)?,
-                )
-                .map_err(error)
-        },
+        &observed,
+        |port| registration.current_surfaces.get(&port).copied(),
+        error,
         |trial, pins| {
             let pigments = pins
                 .iter()

@@ -415,13 +415,11 @@ impl ProgramRuntime {
         let definition = session
             .raster_definition()
             .map_err(|e| runtime_error(e, op))?;
-        let domains = session.raster_opacities();
         drop(session);
         // A host can prepare its trial through this same ProgramRuntime.
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::composition::match_passes(
                 definition,
-                domains,
                 reference_ready,
                 ordinary_ready,
                 observed,

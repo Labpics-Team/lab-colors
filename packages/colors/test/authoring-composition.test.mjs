@@ -493,6 +493,48 @@ test("one assignment restores the pigment and an intermediate layer's opacity to
   } finally { program.dispose(); }
 });
 
+test("one changed panel restores its own material while shared ports and hidden relations still bind", async () => {
+  const alpha = 96 / 255;
+  const ramp = { kind: "affine-srgb8", coordinate: "scroll", from: "#19344b", to: "#19344e" };
+  for (const mode of ["independent", "shared", "coupled"]) {
+    const c = colors(), sheet = c.surface("sheet"), paint = c.fixed("pigment", "#e8f1ff");
+    const cover = c.fixed("cover", "#ffffff");
+    const material = () => c.opacity({ fromByte: 96, throughByte: 0 });
+    const shared = mode === "shared" ? material() : undefined;
+    const outputs = {}, witnesses = [], reference = {sheet: ramp};
+    for (let i = 0; i < 6; i++) {
+      const exposure = "exposure" + i;
+      reference[exposure] = 0;
+      const bottom = paint.on(sheet, {opacity: c.opacity(exposure, 0)});
+      const opacity = shared ?? material();
+      outputs["panel" + i] = c.reapply(bottom, bottom, {opacity});
+      if (mode === "coupled" && (i === 0 || i === 5)) {
+        const hidden = paint.on(sheet, {opacity});
+        witnesses.push(hidden);
+        outputs["cover" + i] = cover.on(hidden);
+      }
+    }
+    if (mode === "coupled") c.separate(witnesses[0], witnesses[1], [0, 0]);
+    const program = await c.compile(outputs);
+    try {
+      const current = {...reference, exposure5: alpha};
+      const authored = program.matchComposition(reference, reference);
+      assert.equal(authored.relation, "preserved");
+      const result = program.matchComposition(reference, current);
+      assert.ok(result.composition);
+      if (mode === "independent") {
+        assert.equal(result.relation, "restored");
+        assert.deepEqual(result.composition, authored.composition);
+        assert.equal(result.frame.values.panel5.opacity, 0);
+        assert.equal(result.frame.values.panel0.opacity, alpha);
+      } else {
+        assert.equal(result.reason, "different-composition");
+        assert.deepEqual(result.composition, program.matchComposition(current, current).composition);
+      }
+    } finally { program.dispose(); }
+  }
+});
+
 test("composition keeps the registered coordinate and reports missing context and observed pixels", async () => {
   const c = colors(), film = c.fixed("white", "#ffffff").on(c.surface("ramp"), { opacity: 0.5 });
   const ramp = { kind: "affine-srgb8", coordinate: "clock", from: "#000000", to: "#ffffff" };

@@ -205,7 +205,11 @@ impl RasterOpacityDomains {
         Self(inputs.into())
     }
 
-    fn count(input: &OpacityInput) -> usize {
+    pub(crate) fn inputs(&self) -> &[OpacityInput] {
+        &self.0
+    }
+
+    pub(crate) fn count(input: &OpacityInput) -> usize {
         let OpacitySourceV1::Selected(alternatives) = &input.source else {
             unreachable!("compiled selectable material");
         };
@@ -228,10 +232,18 @@ impl RasterOpacityDomains {
         (
             (0..count.min(MAX_RASTER_OPACITY_TRIALS)).map(|index| MaterialOpacityTrial {
                 inputs: &self.0,
-                index,
+                ranks: TrialRanks::Ordinal(index),
             }),
             count > MAX_RASTER_OPACITY_TRIALS,
         )
+    }
+
+    pub(crate) fn trial<'a>(&'a self, ranks: &'a [usize]) -> MaterialOpacityTrial<'a> {
+        debug_assert_eq!(self.0.len(), ranks.len());
+        MaterialOpacityTrial {
+            inputs: &self.0,
+            ranks: TrialRanks::PerPort(ranks),
+        }
     }
 }
 
@@ -239,23 +251,35 @@ impl RasterOpacityDomains {
 #[derive(Clone, Copy)]
 pub struct MaterialOpacityTrial<'a> {
     inputs: &'a [OpacityInput],
-    index: usize,
+    ranks: TrialRanks<'a>,
+}
+
+#[derive(Clone, Copy)]
+enum TrialRanks<'a> {
+    Ordinal(usize),
+    PerPort(&'a [usize]),
 }
 
 impl<'a> MaterialOpacityTrial<'a> {
     pub(crate) fn ports(self) -> impl ExactSizeIterator<Item = (u32, f64)> + 'a {
-        let mut index = self.index;
-        self.inputs.iter().map(move |input| {
-            let count = RasterOpacityDomains::count(input);
-            let rank = index % count;
-            index /= count;
+        let mut ranks = self.ranks;
+        self.inputs.iter().enumerate().map(move |(i, input)| {
+            let rank = match &mut ranks {
+                TrialRanks::Ordinal(index) => {
+                    let count = RasterOpacityDomains::count(input);
+                    let rank = *index % count;
+                    *index /= count;
+                    rank
+                }
+                TrialRanks::PerPort(ranks) => ranks[i],
+            };
             (input.id().value(), input.choice_at(rank).value())
         })
     }
 }
 
 // Each ready trial can request a full renderer readback.
-const MAX_RASTER_OPACITY_TRIALS: usize = 32;
+pub(crate) const MAX_RASTER_OPACITY_TRIALS: usize = u32::BITS as usize;
 
 /// Finite selection protocol for one ready ordinary frame and its reference.
 #[derive(Debug)]
@@ -330,7 +354,7 @@ impl RasterSelection {
         };
         MaterialOpacityTrial {
             inputs,
-            index: self.tuple,
+            ranks: TrialRanks::Ordinal(self.tuple),
         }
         .ports()
     }
