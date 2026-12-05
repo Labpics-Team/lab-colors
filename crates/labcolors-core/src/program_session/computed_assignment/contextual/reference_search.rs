@@ -8,6 +8,8 @@ use super::*;
 
 mod peers;
 mod separation;
+mod source_domain;
+mod source_repair;
 use crate::color_intent::reference_transport::{
     ReferenceTransportV1, contrast_ratio, luminance, polarity,
 };
@@ -119,6 +121,17 @@ impl PartialEq for CapacityPriorityV1 {
     }
 }
 impl Eq for CapacityPriorityV1 {}
+
+fn dependency_batches(
+    order: &[(usize, usize)],
+    mode: ProgramSelectionModeV1,
+) -> impl Iterator<Item = &[(usize, usize)]> {
+    order.chunk_by(move |left, right| {
+        mode == ProgramSelectionModeV1::JointReferencePeersV1
+            && left.0 != usize::MAX
+            && left.0 == right.0
+    })
+}
 
 struct ReferenceRuntimeV1<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1> {
     peers: Option<PeerProfiles<'a, 'p, 'program, 'scratch, E>>,
@@ -899,19 +912,138 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             .is_some_and(|index| self.pending[index].values == values))
     }
 
-    fn try_separation_start(
+    fn repair_order(
+        &self,
+        mode: ProgramSelectionModeV1,
+        epoch: &ProgramEpochV1<E>,
+    ) -> Result<Vec<(usize, usize)>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        let mut order = Vec::new();
+        order
+            .try_reserve_exact(self.context.targets.len())
+            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        for (target, compiled) in self.context.targets.iter().enumerate() {
+            if !self.context.represents_target(target) {
+                continue;
+            }
+            let depth = if mode == ProgramSelectionModeV1::JointReferencePeersV1 {
+                compiled.backdrop_level
+            } else {
+                compiled
+                    .appearance
+                    .map(|slot| {
+                        epoch
+                            .graph
+                            .occurrence_dependency_depth(slot)
+                            .ok_or(ProgramSessionEvaluationError::InternalInvariant)
+                    })
+                    .transpose()?
+            };
+            order.push((depth.unwrap_or(usize::MAX), target));
+        }
+        order.sort_unstable();
+        Ok(order)
+    }
+
+    fn guided_source(&self, target: usize, case: usize, backdrop: Srgb8, alpha: f64) -> Srgb8 {
+        let compiled = &self.context.targets[target];
+        if alpha == 0.0 {
+            return compiled.declaration.anchor;
+        }
+        let desired = if let Some(curve) = compiled.backdrop_curve() {
+            curve.preferred_color(compiled.effective_anchor(), backdrop)
+        } else if let Some(model) = self.models[target].filter(|_| !compiled.has_explicit_tone()) {
+            let side = model.reference_polarity();
+            // Compare the obtainable strength on the two sides of this
+            // actual backdrop, including the source paint's opacity.
+            let ceilings =
+                peers::physical_ceilings(self.context.domains[target], alpha, [backdrop; 2]);
+            let strength =
+                |side| ceilings[(sign(side) + 1) as usize].min(model.reference_contrast());
+            let other = from_sign(-sign(side));
+            let direction = if strength(other) > strength(side) {
+                other
+            } else {
+                side
+            };
+            let aim = model.target_for(backdrop, direction);
+            color_at_lightness(compiled.effective_anchor(), aim.lab[0].clamp(0.0, 1.0))
+        } else {
+            self.context.preferred_rgb[case * self.context.targets.len() + target]
+        };
+        inverse_hint(desired, backdrop.bytes(), alpha)
+    }
+
+    // Siblings at one known dependency level cannot change each other's
+    // preferred source. Compute their local backdrops in one physical pass.
+    #[allow(clippy::too_many_arguments)]
+    fn compose_start(
         &mut self,
-        initial: &[Srgb8],
-        limit: u64,
+        proposal: &mut [Srgb8],
+        order: &[(usize, usize)],
+        mode: ProgramSelectionModeV1,
+        work: &mut u64,
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
         arena: &mut ProgramEvaluationArenaV1<E>,
     ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-        if self.best.is_some() {
+        let case = self.context.local_cases.order[0];
+        let inputs = scenarios
+            .physical_values(case)
+            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+        for batch in dependency_batches(order, mode) {
+            if runtime.goal == ProgramResolutionGoalV1::FirstFrame && *work < proposal.len() as u64
+            {
+                return Ok(());
+            }
+            self.context.expand_sources(proposal);
+            apply_targets::<E>(self.context.targets, runtime, proposal)?;
+            let mut paints = prepare_candidate_paints(
+                &epoch.graph,
+                self.context.physical,
+                runtime.bindings,
+                epoch.observation_group.schema.as_slice(),
+                runtime.workspace,
+            )
+            .map_err(map_program_execution_binding_error)?;
+            if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
+                let charge = paints.case_node_count().saturating_add(proposal.len());
+                let Some(left) = work.checked_sub(charge as u64) else {
+                    *work = 0;
+                    return Ok(());
+                };
+                *work = left;
+            }
+            let view = paints.evaluate_physical_case(inputs);
+            for &(_, target) in batch {
+                let (backdrop, alpha) = context_of(&self.context.targets[target], &view)
+                    .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                proposal[target] = self.guided_source(target, case, Srgb8::new(backdrop), alpha);
+            }
+        }
+        let failures = self.assess_tuple(runtime, epoch, scenarios, proposal, arena)?;
+        if failures.is_some_and(|count| count != 0)
+            && self.repair_sources(proposal, order, mode, runtime, epoch, scenarios, work)?
+        {
+            self.assess_tuple(runtime, epoch, scenarios, proposal, arena)?;
+        }
+        Ok(())
+    }
+
+    fn try_separation_start(
+        &mut self,
+        initial: &[Srgb8],
+        limit: u64,
+        work: &mut u64,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+        arena: &mut ProgramEvaluationArenaV1<E>,
+    ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        if self.best.is_some() || *work == 0 {
             return Ok(());
         }
-        separation::start(self, initial, limit, runtime, epoch, scenarios, arena)
+        separation::start(self, initial, limit, work, runtime, epoch, scenarios, arena)
     }
 
     fn assess_tuple(
@@ -1883,7 +2015,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
     E: ProgramConstraintEvaluatorSetV1,
 >(
     selection: &ComputedSelectionV1,
-    observation: LocalObservationV1<'_, '_>,
+    mut observation: LocalObservationV1<'_, '_>,
     runtime: &mut ProgramEvaluationRuntimeV1<'_>,
     epoch: &ProgramEpochV1<E>,
     arena: &mut ProgramEvaluationArenaV1<E>,
@@ -1908,6 +2040,11 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             .retain(|index| component.point_constraints().contains(index));
     }
     let retained = observation.retained;
+    let mut standalone_work = selection.budget.min(EXECUTION_NODE_LIMIT_V1);
+    let work = observation
+        .proposal_work
+        .take()
+        .unwrap_or(&mut standalone_work);
     let mut search = ReferenceRuntimeV1::new(selection, observation, order.as_ref(), prepared)?;
     let count = search.context.targets.len();
     let mut authored = buffer(count, Srgb8::new([0; 3])).map_err(allocation)?;
@@ -1932,7 +2069,37 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         {
             search.assess_tuple(runtime, epoch, scenarios, &mut working, arena)?;
         }
-        search.try_separation_start(&working, search.budget, runtime, epoch, scenarios, arena)?;
+        search.try_separation_start(
+            &working,
+            search.budget,
+            work,
+            runtime,
+            epoch,
+            scenarios,
+            arena,
+        )?;
+        if *work != 0
+            && !search.authored_exact()
+            && search.evidence.visited < search.budget
+            && search
+                .context
+                .targets
+                .iter()
+                .all(|target| target.backdrop_level.is_some())
+        {
+            let order = search.repair_order(component.mode, epoch)?;
+            working.copy_from_slice(&authored);
+            search.compose_start(
+                &mut working,
+                &order,
+                component.mode,
+                work,
+                runtime,
+                epoch,
+                scenarios,
+                arena,
+            )?;
+        }
         return finish(
             search,
             component,
@@ -1962,7 +2129,9 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         }
         // Only the remaining seed budget is available for combinations of physical tones.
         if search.evidence.visited < seed_limit {
-            search.try_separation_start(&working, seed_limit, runtime, epoch, scenarios, arena)?;
+            search.try_separation_start(
+                &working, seed_limit, work, runtime, epoch, scenarios, arena,
+            )?;
         }
         if search.best.is_none() && count >= 2 {
             let targets = search.context.targets;
@@ -1987,30 +2156,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let mut proposal_hard_failures =
             buffer(search.context.probe.borrow().cells.len(), false).map_err(allocation)?;
         let mut proposal_scores = buffer(count, 0.0).map_err(allocation)?;
-        let mut repair_order = Vec::new();
-        repair_order
-            .try_reserve_exact(count)
-            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-        for (target, compiled) in search.context.targets.iter().enumerate() {
-            if !search.context.represents_target(target) {
-                continue;
-            }
-            let depth = if component.mode == ProgramSelectionModeV1::JointReferencePeersV1 {
-                compiled.backdrop_level
-            } else {
-                compiled
-                    .appearance
-                    .map(|slot| {
-                        epoch
-                            .graph
-                            .occurrence_dependency_depth(slot)
-                            .ok_or(ProgramSessionEvaluationError::InternalInvariant)
-                    })
-                    .transpose()?
-            };
-            repair_order.push((depth.unwrap_or(usize::MAX), target));
-        }
-        repair_order.sort_unstable();
+        let repair_order = search.repair_order(component.mode, epoch)?;
         let mut opposite_siblings = cloned(&repair_order).map_err(allocation)?;
         let coordinates = repair_order.len();
         let multiple_depths = repair_order[0].0 != repair_order[coordinates - 1].0;
@@ -2028,48 +2174,17 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             // Build one proposal along the physical dependencies. When the
             // reference polarity clips, try its attainable opposite locally.
             // The candidate still goes through the joint objective and all constraints.
-            let case = search.context.local_cases.order[0];
             proposal.copy_from_slice(&authored);
-            apply_targets::<E>(search.context.targets, runtime, &proposal)?;
-            for &(_, target) in &repair_order {
-                let compiled = &search.context.targets[target];
-                let (backdrop, alpha) = physical_context(
-                    compiled,
-                    search.context.physical,
-                    runtime,
-                    epoch,
-                    scenarios,
-                    case,
-                )?;
-                let backdrop = Srgb8::new(backdrop);
-                let desired = if let Some(curve) = compiled.backdrop_curve() {
-                    curve.preferred_color(compiled.effective_anchor(), backdrop)
-                } else if let Some(model) =
-                    search.models[target].filter(|_| !compiled.has_explicit_tone())
-                {
-                    let side = model.reference_polarity();
-                    let mut aim = model.target_for(backdrop, side);
-                    let other = model.target_for(backdrop, from_sign(-sign(side)));
-                    if (other.raw_luminance - other.clipped_luminance).abs()
-                        < (aim.raw_luminance - aim.clipped_luminance).abs()
-                    {
-                        aim = other;
-                    }
-                    color_at_lightness(compiled.effective_anchor(), aim.lab[0].clamp(0.0, 1.0))
-                } else {
-                    search.context.preferred_rgb[case * count + target]
-                };
-                let source = inverse_hint(desired, backdrop.bytes(), alpha);
-                proposal[target] = source;
-                runtime
-                    .bindings
-                    .overwrite_paint_input_at(
-                        compiled.binding,
-                        EncodedPointPaintValueV1::opaque(source),
-                    )
-                    .map_err(map_program_execution_binding_error)?;
-            }
-            search.assess_tuple(runtime, epoch, scenarios, &mut proposal, arena)?;
+            search.compose_start(
+                &mut proposal,
+                &repair_order,
+                component.mode,
+                work,
+                runtime,
+                epoch,
+                scenarios,
+                arena,
+            )?;
         }
         for siblings in opposite_siblings.chunk_by_mut(|left, right| left.0 == right.0) {
             siblings.reverse();

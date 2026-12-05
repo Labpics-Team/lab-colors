@@ -93,7 +93,7 @@ pub(super) fn execution_profile_identity(budget: u64) -> [u8; 32] {
 }
 
 pub(super) fn reference_peer_profile_identity(base: [u8; 32]) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.reference-peers.v13.visible-source-order.dependent-reference-start.authored-range-start.typed-mixed-preferences.tuple-dependent-backdrops.domain-opacity-physical-polarity-ceiling.shared-certified-point-tone-and-source.sorted-operational-transport.immutable-expression-cancellation.observed-component-order.exact-marginal-refinement.joint-domain-bounds.single-assessment-per-region.substitution-equivalent-leaf-variables.measured-incumbent-recovery.independent-finite-transport-minimum\0";
+    const DOMAIN: &[u8] = b"labcolors.reference-peers.v14.physical-source-start.visible-source-order.dependent-reference-start.authored-range-start.typed-mixed-preferences.tuple-dependent-backdrops.domain-opacity-physical-polarity-ceiling.shared-certified-point-tone-and-source.sorted-operational-transport.immutable-expression-cancellation.observed-component-order.exact-marginal-refinement.joint-domain-bounds.single-assessment-per-region.substitution-equivalent-leaf-variables.measured-incumbent-recovery.independent-finite-transport-minimum\0";
     profile_with_policy(base, DOMAIN)
 }
 
@@ -105,7 +105,7 @@ pub(super) fn profile_with_policy(base: [u8; 32], policy: &[u8]) -> [u8; 32] {
 }
 
 pub(super) fn reference_execution_profile_identity(budget: u64) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.assignment-reference.v11.authored-range-start.paired-source-tones.independent-depth-and-sibling-directions.nominal-visible-boxes.continuous-preferred-point.source-identity.immutable-visible-reference.upper-monotone-cubic.continuous-explicit-tone.conditional-prior-paints.actual-backdrop-vector.joint-capped-capacity.ordered-use-keys.shared-component-budget.final-visit-fallback.pending-points.source-tie.identity-projected-tonal256.branch-local-depth-priority-bidirectional-repair.hard-cell-preserving-plateaus.quarter-budget.canonical-case-refinement.full-capacity.terminal-exact-proposal-reserve-tonal256\0";
+    const DOMAIN: &[u8] = b"labcolors.assignment-reference.v12.physical-source-start.authored-range-start.paired-source-tones.independent-depth-and-sibling-directions.nominal-visible-boxes.continuous-preferred-point.source-identity.immutable-visible-reference.upper-monotone-cubic.continuous-explicit-tone.conditional-prior-paints.actual-backdrop-vector.joint-capped-capacity.ordered-use-keys.shared-component-budget.final-visit-fallback.pending-points.source-tie.identity-projected-tonal256.branch-local-depth-priority-bidirectional-repair.hard-cell-preserving-plateaus.quarter-budget.canonical-case-refinement.full-capacity.terminal-exact-proposal-reserve-tonal256\0";
     execution_identity_with_budget(DOMAIN, budget)
 }
 
@@ -147,6 +147,9 @@ pub(super) struct LocalObservationV1<'a, 's> {
     pub(super) shared_paints: &'s [bool],
     pub(super) retained: Option<&'s [Srgb8]>,
     pub(super) work_limit: u64,
+    // One allowance for constructing physical starting proposals across the
+    // material choices of this component. RGB search visits remain separate.
+    pub(super) proposal_work: Option<&'s mut u64>,
     support_step: usize,
     cases: LocalCasesV1,
 }
@@ -184,6 +187,7 @@ impl<'a, 's> LocalObservationV1<'a, 's> {
             shared_paints: &[],
             retained: None,
             work_limit: u64::MAX,
+            proposal_work: None,
             support_step: if layout.is_some() && reads_coordinate {
                 256
             } else {
@@ -1200,9 +1204,9 @@ fn physical_context<E: ProgramConstraintEvaluatorSetV1>(
     scenarios: NonEmptyScenarioSetV1<'_>,
     case: usize,
 ) -> Result<([u8; 3], f64), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-    let Some(slot) = target.appearance else {
+    if target.appearance.is_none() {
         return Ok(([0; 3], 1.0));
-    };
+    }
     let inputs = scenarios
         .physical_values(case)
         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
@@ -1215,10 +1219,18 @@ fn physical_context<E: ProgramConstraintEvaluatorSetV1>(
     )
     .map_err(map_program_execution_binding_error)?;
     let evaluation = paints.evaluate_physical_case(inputs);
-    let point = evaluation
-        .occurrence_at(slot)
-        .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-    Ok((
+    context_of(target, &evaluation).ok_or(ProgramSessionEvaluationError::InternalInvariant)
+}
+
+fn context_of(
+    target: &CompiledComputedTargetV1,
+    evaluation: &AppearanceEvaluationView<'_, '_>,
+) -> Option<([u8; 3], f64)> {
+    let Some(slot) = target.appearance else {
+        return Some(([0; 3], 1.0));
+    };
+    let point = evaluation.occurrence_at(slot)?;
+    Some((
         point.certificate().backdrop_rgb(),
         point.certificate().subject_opacity().value(),
     ))

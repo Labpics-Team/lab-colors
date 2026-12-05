@@ -76,6 +76,7 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
     search: &mut ReferenceRuntimeV1<'_, '_, '_, '_, E>,
     initial: &[Srgb8],
     limit: u64,
+    work: &mut u64,
     runtime: &mut ProgramEvaluationRuntimeV1<'_>,
     epoch: &ProgramEpochV1<E>,
     scenarios: NonEmptyScenarioSetV1<'_>,
@@ -90,17 +91,13 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
     let [case] = *context.local_cases.order else {
         return Ok(());
     };
-    let work = search
-        .budget
-        .saturating_sub(search.evidence.visited)
-        .min(EXECUTION_NODE_LIMIT_V1);
     // Bound preparation and scratch before touching source rays. Remaining work
     // bounds forward checks even when there is no compatible assignment here.
     let setup = n.saturating_mul(n).saturating_add(
         n.saturating_add(indices.len())
             .saturating_mul(u32::BITS as usize),
     );
-    let Some(work) = work.checked_sub(setup as u64) else {
+    let Some(left) = work.checked_sub(setup as u64) else {
         return Ok(());
     };
     if context
@@ -112,6 +109,7 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
     {
         return Ok(());
     }
+    *work = left;
     let mut slots = Vec::new();
     slots
         .try_reserve_exact(n)
@@ -336,7 +334,7 @@ fn assemble<E: ProgramConstraintEvaluatorSetV1>(
     peers: &[Vec<Peer>],
     masks: &[u32],
     mut values: Vec<Srgb8>,
-    mut work: u64,
+    work: &mut u64,
     mut assess: impl FnMut(
         &mut [Srgb8],
     ) -> Result<
@@ -382,7 +380,7 @@ fn assemble<E: ProgramConstraintEvaluatorSetV1>(
         let Some(left) = work.checked_sub(n as u64) else {
             return Ok(());
         };
-        work = left;
+        *work = left;
         let i = *i;
         let index = remaining.trailing_zeros() as usize;
         *remaining &= *remaining - 1;
@@ -398,7 +396,7 @@ fn assemble<E: ProgramConstraintEvaluatorSetV1>(
             let Some(left) = work.checked_sub(u64::from(child[j].count_ones())) else {
                 return Ok(());
             };
-            work = left;
+            *work = left;
             child[j] = compatible(epoch, &hints[j], child[j], point, *edge);
             if child[j] == 0 {
                 viable = false;
