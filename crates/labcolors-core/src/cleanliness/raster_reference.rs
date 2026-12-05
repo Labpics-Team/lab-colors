@@ -220,6 +220,38 @@ impl RasterOpacityDomains {
             .iter()
             .fold(1usize, |n, input| n.saturating_mul(Self::count(input)))
     }
+
+    /// The original domain order and bounded physical trials also serve exact
+    /// declared compositions. With no selectable port there is one empty tuple.
+    pub(crate) fn physical_trials(&self) -> (impl Iterator<Item = MaterialOpacityTrial<'_>>, bool) {
+        let count = self.tuple_count().max(1);
+        (
+            (0..count.min(MAX_RASTER_OPACITY_TRIALS)).map(|index| MaterialOpacityTrial {
+                inputs: &self.0,
+                index,
+            }),
+            count > MAX_RASTER_OPACITY_TRIALS,
+        )
+    }
+}
+
+/// One tuple drawn from the original compiled material domains.
+#[derive(Clone, Copy)]
+pub struct MaterialOpacityTrial<'a> {
+    inputs: &'a [OpacityInput],
+    index: usize,
+}
+
+impl<'a> MaterialOpacityTrial<'a> {
+    pub(crate) fn ports(self) -> impl ExactSizeIterator<Item = (u32, f64)> + 'a {
+        let mut index = self.index;
+        self.inputs.iter().map(move |input| {
+            let count = RasterOpacityDomains::count(input);
+            let rank = index % count;
+            index /= count;
+            (input.id().value(), input.choice_at(rank).value())
+        })
+    }
 }
 
 // Each ready trial can request a full renderer readback.
@@ -296,13 +328,11 @@ impl RasterSelection {
         } else {
             &[]
         };
-        let mut index = self.tuple;
-        inputs.iter().map(move |input| {
-            let count = RasterOpacityDomains::count(input);
-            let rank = index % count;
-            index /= count;
-            (input.id().value(), input.choice_at(rank).value())
-        })
+        MaterialOpacityTrial {
+            inputs,
+            index: self.tuple,
+        }
+        .ports()
     }
 
     /// Current instruction for the renderer adapter.

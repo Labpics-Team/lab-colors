@@ -196,7 +196,7 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
 // document supplies separate occurrence ids for those same values.
 function rasterLayout(graph) {
   const phaseNames = new Map();
-  for (const node of graph.materialPhaseUses.keys()) phaseNames.set(node.handle, node.policy.opacity.id);
+  for (const node of graph.materialPhaseUses?.keys() ?? []) phaseNames.set(node.handle, node.policy.opacity.id);
   const uses = new Map(), phases = new Map(), rows = [];
   for (const [id, node] of graph.occurrences) {
     let use = uses.get(node.handle);
@@ -239,16 +239,21 @@ function rasterRendering({uses, phases}, rows, values, {context, opacities}) {
   });
 }
 
-function rasterFrame(runtime, graph, registration, context, revision, commit, environment) {
-  let snapshot, frame, rows;
+function rasterFrame(runtime, graph, registration, context, revision, commit, environment, readyOnly = false) {
+  let snapshot, frame, rows, failure;
   try {
     const accept = acceptWithRasterRows(registration.rows, (proposal, physical) => {
       snapshot = proposal;
+      if (readyOnly && proposal.state !== "ready") {
+        failure = proposal.reason === "limit" ? "search-limit" : "not-ready";
+        return false;
+      }
       frame = copyColorFrame(proposal, graph, context);
       rows = physical;
       return commit;
     });
     const returned = updateColorSnapshot(runtime, graph, context, revision, accept);
+    if (failure) return {failure};
     // Unknown observations return a snapshot directly without host acceptance.
     if (!snapshot) {
       snapshot = returned;
@@ -323,4 +328,81 @@ export function compareMaterialRaster(values, renderers, authoredReference, grap
   } finally {
     for (const session of sessions.values()) session.runtime.free();
   }
+}
+
+/** Compare registered, replayable source-over passes derived from the program itself. */
+export function matchComposition(reference, values, graph, runtime) {
+  const before = parseColorContext(graph, reference), current = parseColorContext(graph, values);
+  if (before.scene || before.pixels.length || current.scene || current.pixels.length) {
+    authoringError("composition", "use a registered raster comparison for observed pixels", "color_unsupported_context");
+  }
+  const registration = rasterLayout(graph);
+  const original = rasterFrame(runtime, graph, registration, before, 1n, true);
+  const ordinary = rasterFrame(runtime, graph, registration, current, 2n, true);
+  const unavailable = reason => Object.freeze({state: "unavailable", proposed: ordinary.frame, fieldRelation: "unavailable",
+    ...(reason ? {reason} : {})});
+  if (!ordinary.rendering && (!original.rendering || ordinary.frame.state !== "unresolved")) return unavailable();
+
+  const grounds = [], ids = new Map();
+  const register = context => new Map(context.colors.map(({name, value}) => {
+    // Two admitted endpoint stops describe exactly the affine command. Use
+    // that command for both comparison and playback, independent of API spelling.
+    if (!Array.isArray(value) && value.kind === "linear-srgb8" && value.stops.length === 2) {
+      value = Object.freeze({kind: "affine-srgb8",
+        ...(value.coordinate === undefined ? {} : {coordinate: value.coordinate}),
+        from: value.stops[0].color, to: value.stops[1].color});
+    }
+    // The validated descriptor includes every stop and its coordinate.
+    // Unnamed moving fields are registered by their own input port.
+    const key = JSON.stringify([name, value]);
+    if (!ids.has(key)) {
+      ids.set(key, grounds.length);
+      grounds.push(Object.freeze({input: name, value}));
+    }
+    return [name, ids.get(key)];
+  }));
+  const referenceGrounds = register(before), currentGrounds = register(current);
+  const roots = [...new Set(graph.outputs.map(({node}) => node))];
+  const rootIndices = new Map(roots.map((node,i) => [node,i]));
+  // Only registration crosses the transport. Core recovers backdrop edges,
+  // shared pigments and composed opacity factors from its accepted V3 graph.
+  const layout = [
+    Uint32Array.from(roots, node => graph.occurrenceByUse.get(node.handle)),
+    registration.rows.filter((_, i) => i % 2 === 0),
+    Uint32Array.from(graph.inputs, ({port}) => port),
+    Uint32Array.from(graph.inputs, ({name}) => referenceGrounds.get(name) ?? 0),
+    Uint32Array.from(graph.inputs, ({name}) => currentGrounds.get(name) ?? 0),
+  ];
+  let candidate, previous;
+  const read = slot => (slot === -1 ? original : slot === 0 ? ordinary : candidate).rows;
+  const prepare = (ports, pins) => {
+    if (!previous || pins.length !== previous.pins.length || !pins.every((value,i) => value === previous.pins[i])) {
+      const trial = runtime.compositionTrial(pins);
+      if (!trial) return "proposal-limit";
+      previous?.runtime.free();
+      previous = {runtime: trial, pins};
+    }
+    candidate = rasterFrame(previous.runtime, graph, registration, {...current, opacities: ports}, 2n, false, undefined, true);
+    return candidate.failure ?? "ready";
+  };
+  try {
+    const [action, slot, selected] = runtime.matchSourceOver(Boolean(original.rendering), Boolean(ordinary.rendering),
+      current.opacities, read, layout, prepare);
+    if (selected === undefined) return unavailable(action);
+    const selectedPasses = selected.map(([base, ...steps]) => {
+      const coats = [];
+      for (let j = 0; j < steps.length; j += 2) {
+        const packed = steps[j];
+        const rgb = Object.freeze([packed >>> 16, (packed >>> 8) & 255, packed & 255]);
+        coats.push(Object.freeze({rgb, opacity: steps[j + 1]}));
+      }
+      return Object.freeze({backdrop: base === null ? null : grounds[base], coats: Object.freeze(coats) });
+    });
+    const composition = Object.freeze(Object.fromEntries(graph.outputs.map(({name, node}) => [name, selectedPasses[rootIndices.get(node)]])));
+    const result = {state: "ready", scope: "declared-source-over", frame: (slot === 0 ? ordinary : candidate).frame,
+      composition, fieldRelation: "unavailable"};
+    return Object.freeze(action === "preserved" || action === "restored"
+      ? {...result, relation: action, basis: "identical-composition-inputs"}
+      : {...result, relation: "unavailable", reason: action, ...(original.rendering ? {} : {referenceFrame: original.frame})});
+  } finally { previous?.runtime.free(); }
 }

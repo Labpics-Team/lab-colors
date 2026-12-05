@@ -85,6 +85,7 @@ use crate::session::{
 };
 use crate::wcag22::Wcag22CriterionV1;
 
+pub(crate) mod composition_layout;
 pub(crate) mod computed_assignment;
 mod search_probe;
 use search_probe::{SearchCell, SearchProbe};
