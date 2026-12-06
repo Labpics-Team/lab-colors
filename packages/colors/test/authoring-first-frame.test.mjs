@@ -11,6 +11,68 @@ const layerStep = 0.078;
 const layerTone = {curve: [[0,layerStep], [0.65,0.65 + layerStep],
   ["#f4f4f4","#ffffff"], ["#ffffff","#f4f4f4"]]};
 
+test("a first-frame surface can move locally to support its dependent pigment", async () => {
+  const gray = byte => [byte, byte, byte];
+  const hex = rgb => "#" + Buffer.from(rgb).toString("hex");
+  const readable = (ink, backdrop) => assert.equal(
+    evaluateWcag22(hex(ink), hex(backdrop), "sc-1.4.3-text-default").decision, "pass");
+  for (const [anchor, ground, step, levels, repeated] of [
+    ["#0f62fe", 71, layerStep, 3, false],
+    ["#0f62fe", 71, layerStep, 3, true],
+    ["#8050cb", 81, 0.11, 2, true],
+  ]) {
+    const reference = {paper: gray(255), neighbor: gray(255)};
+    const c = colors({reference});
+    const layer = c.role("paper paint", "#f4f4f4");
+    const caption = c.role("annotation", "#525252");
+    const accent = c.role("ink", anchor, {prefer: "hue-and-chroma"});
+    const tone = {curve: [[0, step], [0.65, 0.65 + step], ["#f4f4f4", "#ffffff"], ["#ffffff", "#f4f4f4"]]};
+    const hard = {contrast: "wcag22-text"};
+    const neighbor = c.surface("neighbor");
+    const outputs = {untouched: caption.on(neighbor, hard)};
+    if (repeated) {
+      outputs.side = layer.on(neighbor, {tone});
+      outputs.originalInk = accent.on(outputs.side, hard);
+    }
+    let parent = c.surface("paper");
+    for (let i = 0; i < levels; i++) {
+      parent = outputs["layer" + i] = layer.on(parent, {tone});
+      outputs["caption" + i] = caption.on(parent, hard);
+      if (i === levels - 2) outputs.mark = repeated
+        ? c.reapply(outputs.originalInk, parent, hard) : accent.on(parent, hard);
+    }
+    const program = await c.compile(outputs);
+    try {
+      const original = program.resolve(reference);
+      const frame = program.resolve({...reference, paper: gray(ground)}, firstFrame);
+      assert.equal(frame.state,"ready");
+      const v = frame.values;
+      assert.deepEqual(v.untouched, original.values.untouched);
+      let backdrop = gray(ground);
+      for (let i = 0; i < levels; i++) {
+        const paint = v["layer" + i].rgb;
+        assert.deepEqual(paint, gray(paint[0]));
+        const requested = oklab(backdrop)[0] + step;
+        if (i === levels - 2) {
+          // Both roles have an admitted dark ink on gray 117. A feasible
+          // near-curve surface bounds the required departure in this fixture.
+          assert.ok(Math.abs(oklab(paint)[0] - requested) <= Math.abs(oklab(gray(117))[0] - requested));
+          readable(v.mark.rgb, paint);
+        } else {
+          assert.ok(oklab(gray(paint[0] - 1))[0] <= requested && requested <= oklab(gray(paint[0] + 1))[0]);
+        }
+        readable(v["caption" + i].rgb, paint);
+        backdrop = paint;
+      }
+      if (repeated) {
+        assert.deepEqual(v.side, original.values.side);
+        assert.deepEqual(v.originalInk.rgb, v.mark.rgb);
+        readable(v.originalInk.rgb, v.side.rgb);
+      }
+    } finally { program.dispose(); }
+  }
+});
+
 test("the first frame follows the visible parent at every layer and keeps its text readable", async () => {
   const white = [255, 255, 255], paper = [244, 244, 244];
   const c = colors({reference: {canvas: white, other: white}});

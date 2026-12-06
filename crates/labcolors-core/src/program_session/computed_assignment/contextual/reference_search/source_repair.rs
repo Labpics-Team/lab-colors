@@ -5,7 +5,9 @@
 use super::*;
 use crate::appearance::PaintOnBackdrop;
 
+mod backdrop;
 mod hierarchy;
+use backdrop::{BackdropPin, MovableBackdrops};
 
 #[derive(Clone, Copy)]
 enum Condition<I> {
@@ -63,20 +65,10 @@ fn source_on_tonal_ray(
     None
 }
 
-fn nearby_source(
-    origin: Srgb8,
-    anchor: Srgb8,
-    domain: AssignmentDomainV1,
-    mut accept: impl FnMut(Srgb8) -> Option<bool>,
-) -> Option<Srgb8> {
-    source_on_tonal_ray(origin, anchor, domain, &mut accept)
-        .or_else(|| super::source_domain::nearby(domain, origin, accept))
-}
-
 enum Repair {
     Projected(bool),
     Missing,
-    Hierarchy(CompiledOccurrenceSlotV1),
+    Unsupported(MovableBackdrops),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -190,82 +182,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 work,
             )
         };
-        let parent_slot = match attempt(values, None, work)? {
-            Repair::Projected(changed) => return Ok(changed),
-            Repair::Missing => return Ok(false),
-            Repair::Hierarchy(slot) => slot,
-        };
-        // A clipped strongest ink and the weakest ink's required readability
-        // may not fit together on the preferred panel. Try nearby panel tones,
-        // rebuilding all its dependents and their actual material at each step.
-        let mut parent = None;
-        for port in epoch.graph.backdrop_sources(parent_slot) {
-            let Some(left) = work.checked_sub(1) else {
-                return Ok(false);
-            };
-            *work = left;
-            if let Ok(i) = sources.binary_search_by_key(&port, |&(id, _)| id) {
-                parent = Some(sources[i].1);
-                break;
-            }
+        match attempt(values, None, work)? {
+            Repair::Projected(changed) => Ok(changed),
+            Repair::Missing => Ok(false),
+            Repair::Unsupported(supports) => supports.search(&self.context, values, work, attempt),
         }
-        let Some(parent) = parent else {
-            return Ok(false);
-        };
-        let initial =
-            cloned(values).map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-        let domain = self.context.domains[parent];
-        let pivot = tone_position(initial[parent], domain);
-        let steps = (0..u8::BITS)
-            .flat_map(|power| {
-                let distance = 1u8 << power;
-                [pivot.checked_sub(distance), pivot.checked_add(distance)]
-                    .into_iter()
-                    .flatten()
-            })
-            .chain([0, 255]);
-        let mut probe_panel = |tuple: &mut [Srgb8], step, work: &mut u64| {
-            let source = tone_source(targets[parent].declaration.anchor, domain, step);
-            if source == initial[parent] || !domain.contains(source) {
-                return Ok(false);
-            }
-            tuple.copy_from_slice(&initial);
-            Ok(matches!(
-                attempt(tuple, Some((parent, source)), work)?,
-                Repair::Projected(_)
-            ))
-        };
-        let mut previous = [pivot; 2];
-        for step in steps {
-            if *work == 0 {
-                return Ok(false);
-            }
-            let side = usize::from(step > pivot);
-            if !probe_panel(values, step, work)? {
-                previous[side] = step;
-                continue;
-            }
-            // A coarse step can overshoot a readable panel by many source
-            // codes. Retain this proposal while trying tones closer to the
-            // preference. No monotonicity of the other conditions is required.
-            let mut closer = previous[side];
-            let mut found = step;
-            if found.abs_diff(closer) > 1 && *work != 0 {
-                let mut trial =
-                    cloned(values).map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-                while found.abs_diff(closer) > 1 && *work != 0 {
-                    let middle = found.midpoint(closer);
-                    if probe_panel(&mut trial, middle, work)? {
-                        found = middle;
-                        values.copy_from_slice(&trial);
-                    } else {
-                        closer = middle;
-                    }
-                }
-            }
-            return Ok(true);
-        }
-        Ok(false)
     }
 
     // Stage every source in the batch before changing the tuple. A bounded
@@ -275,14 +196,15 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         &self,
         values: &mut [Srgb8],
         batch: &[(usize, usize)],
-        pin: Option<(usize, Srgb8)>,
+        pin: Option<BackdropPin>,
+        sources: &[(PaintInputId, usize)],
         placements: &[Vec<Placement<E::Invocation>>],
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
         work: &mut u64,
         mut changed: impl FnMut(usize),
-    ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    ) -> Result<Repair, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let targets = self.context.targets;
         let rows = &self.context.local_cases.order;
         let slots = batch
@@ -290,7 +212,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             .map(|&(_, local)| placements[local].len())
             .sum();
         if !self.reserve_projection(work, runtime, epoch, rows.len(), slots) {
-            return Ok(false);
+            return Ok(Repair::Missing);
         }
         self.context.expand_sources(values);
         apply_targets::<E>(targets, runtime, values)?;
@@ -313,9 +235,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 if case == rows[0] {
                     let (backdrop, alpha) = context_of(&targets[local], &view)
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-                    let guided = pin.filter(|&(i, _)| local == i).map_or_else(
+                    let guided = pin.filter(|p| local == p.parent).map_or_else(
                         || self.guided_source(local, case, Srgb8::new(backdrop), alpha),
-                        |(_, source)| source,
+                        |p| p.source,
                     );
                     samples[index].0 = guided;
                 }
@@ -329,27 +251,56 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
         }
         for ((_, local), (origin, uses)) in batch.iter().copied().zip(&mut samples) {
-            let source = nearby_source(
-                *origin,
-                targets[local].declaration.anchor,
-                self.context.domains[local],
-                |source| {
-                    *work = work.checked_sub(uses.len() as u64 + 1)?;
-                    Some(self.admits_source(local, source, uses, &epoch.evaluator))
-                },
-            );
-            let Some(source) = source else {
-                return Ok(false);
+            let domain = self.context.domains[local];
+            let probe = |source, remaining: &mut u64| {
+                *remaining = remaining.checked_sub(uses.len() as u64 + 1)?;
+                Some(self.admits_source(local, source, uses, &epoch.evaluator))
             };
-            *origin = source;
+            if let Some(source) =
+                source_on_tonal_ray(*origin, targets[local].declaration.anchor, domain, |s| {
+                    probe(s, work)
+                })
+            {
+                *origin = source;
+                continue;
+            }
+            if pin.is_some_and(|p| p.dependent == Some(local)) {
+                return Ok(Repair::Missing);
+            }
+            let supports = MovableBackdrops::collect(
+                placements[local].iter().map(|&(slot, _)| slot),
+                Some(local),
+                sources,
+                &epoch.graph,
+                work,
+            )
+            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+            // A frozen backdrop and its dependent source are two ways to
+            // extend this partial tuple. Reserve work for the other variable
+            // before expanding a three-dimensional source neighborhood.
+            let allowance = if supports.movable() && pin.is_none() {
+                *work / 2
+            } else {
+                *work
+            };
+            let mut left = allowance;
+            let source = super::source_domain::nearby(domain, *origin, |s| probe(s, &mut left));
+            *work -= allowance - left;
+            if let Some(source) = source {
+                *origin = source;
+            } else {
+                return Ok(Repair::Unsupported(supports));
+            }
         }
+        let mut updated = false;
         for ((_, local), (source, _)) in batch.iter().copied().zip(samples) {
             if values[local] != source {
                 values[local] = source;
                 changed(local);
+                updated = true;
             }
         }
-        Ok(true)
+        Ok(Repair::Projected(updated))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -357,7 +308,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         &self,
         values: &mut [Srgb8],
         order: &[(usize, usize)],
-        pin: Option<(usize, Srgb8)>,
+        pin: Option<BackdropPin>,
         sources: &[(PaintInputId, usize)],
         placements: &[Vec<Placement<E::Invocation>>],
         indices: &[usize],
@@ -368,18 +319,20 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     ) -> Result<Repair, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let mut changed = false;
         for batch in dependency_batches(order, self.mode) {
-            if !self.project_batch(
+            match self.project_batch(
                 values,
                 batch,
                 pin,
+                sources,
                 placements,
                 runtime,
                 epoch,
                 scenarios,
                 work,
-                |_| changed = true,
+                |_| {},
             )? {
-                return Ok(Repair::Missing);
+                Repair::Projected(updated) => changed |= updated,
+                failed => return Ok(failed),
             }
         }
         let mut effects = Vec::new();
@@ -415,7 +368,15 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     work,
                 )?
                 else {
-                    return Ok(Repair::Hierarchy(occurrences[0].slot));
+                    let supports = MovableBackdrops::collect(
+                        occurrences.iter().map(|e| e.slot),
+                        None,
+                        sources,
+                        &epoch.graph,
+                        work,
+                    )
+                    .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+                    return Ok(Repair::Unsupported(supports));
                 };
                 hierarchy_changed |= repaired;
             }
@@ -454,17 +415,21 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     }
                 }
                 if !dependents.is_empty()
-                    && !self.project_batch(
-                        values,
-                        &dependents,
-                        pin,
-                        placements,
-                        runtime,
-                        epoch,
-                        scenarios,
-                        work,
-                        |local| effects[local].changed = true,
-                    )?
+                    && !matches!(
+                        self.project_batch(
+                            values,
+                            &dependents,
+                            pin,
+                            sources,
+                            placements,
+                            runtime,
+                            epoch,
+                            scenarios,
+                            work,
+                            |local| effects[local].changed = true,
+                        )?,
+                        Repair::Projected(_)
+                    )
                 {
                     break;
                 }
