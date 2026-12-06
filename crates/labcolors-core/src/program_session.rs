@@ -998,6 +998,16 @@ pub(crate) trait ProgramConstraintEvaluatorSetV1: Sized {
         invocation: Self::Invocation,
     ) -> ProgramConstraintAssessmentResultV1<Self>;
 
+    /// A numeric hint for a proposed pigment on a frozen backdrop. The complete
+    /// proposal still needs the ordinary assessment on every participating use.
+    fn allows_source_hint(
+        &self,
+        _target: ProgramPointTargetV1,
+        _invocation: Self::Invocation,
+    ) -> Option<bool> {
+        None
+    }
+
     /// An admitted numeric invocation depends only on its encoded point target.
     /// Other evaluator implementations must execute on every visit.
     fn reusable_point_verdict(_invocation: Self::Invocation) -> bool {
@@ -1025,6 +1035,19 @@ pub(crate) trait ProgramConstraintEvaluatorSetV1: Sized {
     fn constraint_content(&self, invocation: Self::Invocation) -> ProgramConstraintContentV1;
 }
 
+fn allows_point_hint<E: ProgramPointEvaluatorV1>(
+    evaluator: &E,
+    target: ProgramPointTargetV1,
+    invocation: ProgramPointInvocation<E>,
+) -> Option<bool> {
+    let measured =
+        <E as Evaluator<ProgramPointTargetV1>>::evaluate(evaluator, &target, &invocation).ok()?;
+    Some(matches!(
+        evaluator.classify(&invocation, &measured),
+        HardDecision::Pass(_)
+    ))
+}
+
 impl<Evaluation> ProgramConstraintEvaluatorSetV1 for Evaluation
 where
     Evaluation: ProgramPointEvaluatorV1,
@@ -1045,6 +1068,14 @@ where
 
     fn pass_binding(evidence: &Self::PassEvidence) -> ProgramVisiblePointBindingV1 {
         *evidence.binding()
+    }
+
+    fn allows_source_hint(
+        &self,
+        target: ProgramPointTargetV1,
+        invocation: Self::Invocation,
+    ) -> Option<bool> {
+        allows_point_hint(self, target, invocation)
     }
 
     fn violation_binding(evidence: &Self::ViolationEvidence) -> ProgramVisiblePointBindingV1 {
@@ -1161,6 +1192,15 @@ macro_rules! define_core_program_evaluators_v1 {
             fn reusable_point_verdict(invocation: Self::Invocation) -> bool {
                 matches!(invocation, CoreProgramConstraintInvocationV1::Wcag22Srgb8(_)
                     | CoreProgramConstraintInvocationV1::VisibleSeparation(_))
+            }
+
+            fn allows_source_hint(&self, target: ProgramPointTargetV1, invocation: Self::Invocation) -> Option<bool> {
+                match invocation {
+                    $(CoreProgramConstraintInvocationV1::$variant(invocation) => {
+                        let evaluator: $evaluator = $evaluator_value;
+                        allows_point_hint(&evaluator, target, invocation)
+                    }),+
+                }
             }
 
             fn copy_pass_evidence(evidence: &Self::PassEvidence) -> Option<Self::PassEvidence> {

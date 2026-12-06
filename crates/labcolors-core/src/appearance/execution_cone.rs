@@ -83,6 +83,24 @@ pub(super) struct AppearanceExecutionOrderV1 {
 }
 
 impl CompiledAppearanceGraph {
+    /// Bound a physical pass before preparing paints. The active immutable
+    /// cone has exact node counts; a cold one is bounded by its whole graph.
+    pub(crate) fn case_node_bound(
+        &self,
+        cone: Option<&CompiledAppearanceConeV1>,
+        workspace: &AppearanceWorkspace,
+    ) -> usize {
+        if cone.is_some_and(|cone| workspace.cone.has_roots(cone)) {
+            workspace
+                .cone
+                .paints
+                .len()
+                .saturating_add(workspace.cone.render.len())
+        } else {
+            self.paints.len().saturating_add(self.render_topo.len())
+        }
+    }
+
     // Dependency depth excludes the arbitrary sibling order of the executor.
     // It is computed once in the existing topological pass, not by walking
     // backdrop chains again during every search.
@@ -189,6 +207,10 @@ impl AppearanceConeWorkspaceV1 {
         }
     }
 
+    fn has_roots(&self, cone: &CompiledAppearanceConeV1) -> bool {
+        self.prepared_roots.as_ptr() == Arc::as_ptr(&cone.roots)
+    }
+
     pub(super) fn prepare(
         &mut self,
         graph: &CompiledAppearanceGraph,
@@ -196,7 +218,7 @@ impl AppearanceConeWorkspaceV1 {
     ) {
         // The immutable root allocation identifies this cone and its graph.
         // A weak reference prevents address reuse without keeping the graph alive.
-        if self.prepared_roots.as_ptr() == Arc::as_ptr(&cone.roots) {
+        if self.has_roots(cone) {
             return;
         }
         self.clear();

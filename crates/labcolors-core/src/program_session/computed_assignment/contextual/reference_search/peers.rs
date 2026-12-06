@@ -25,7 +25,11 @@ struct UseCase {
 // Monotonic encoded source-over and luminance enclose every physical paint.
 // The ratio uses independent numerator/denominator extrema when the backdrop
 // varies. A fixed backdrop recovers the exact operational ceiling.
-fn physical_ceilings(domain: AssignmentDomainV1, alpha: f64, backdrops: [Srgb8; 2]) -> [f64; 3] {
+pub(super) fn physical_ceilings(
+    domain: AssignmentDomainV1,
+    alpha: f64,
+    backdrops: [Srgb8; 2],
+) -> [f64; 3] {
     // At zero opacity the subject and backdrop are the same physical paint.
     if alpha == 0.0 {
         return [1.0; 3];
