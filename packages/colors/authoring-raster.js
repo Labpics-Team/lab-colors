@@ -1,4 +1,4 @@
-import { rasterPaintProposal } from "./pkg/labcolors.js";
+import { cleanlinessPresentationModel, rasterPaintProposal } from "./pkg/labcolors.js";
 import { acceptWithRasterRows } from "./program-transaction.js";
 import { ProgramWireError, PROGRAM_WIRE_TOO_MANY_ENTRIES } from "./program-wire/encoding.js";
 import { authoringError } from "./authoring.js";
@@ -65,6 +65,14 @@ function samePaints(left, right) {
   return true;
 }
 
+function materialTrial(constrained, kind, paints) {
+  try { return constrained({kind, paints}); }
+  catch (error) {
+    if (error instanceof ProgramWireError && error.code === PROGRAM_WIRE_TOO_MANY_ENTRIES) return null;
+    throw error;
+  }
+}
+
 function authoredContext(authoredReference, graph) {
   if (authoredReference === undefined) {
     authoringError("raster.reference", "the program requires an authored reference", "color_invalid_definition");
@@ -103,12 +111,9 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
   function proposalSession(kind, paints) {
     const cached = sessions.get(kind);
     if (cached && samePaints(cached.paints, paints)) return cached;
-    let next;
-    try { next = { paints, ...constrained({ kind, paints }) }; }
-    catch (error) {
-      if (error instanceof ProgramWireError && error.code === PROGRAM_WIRE_TOO_MANY_ENTRIES) return null;
-      throw error;
-    }
+    const session = materialTrial(constrained, kind, paints);
+    if (!session) return null;
+    const next = {paints, ...session};
     cached?.runtime.free();
     sessions.set(kind, next);
     return next;
@@ -251,7 +256,7 @@ function rasterFrame(runtime, graph, registration, context, revision, commit, en
       frame = copyColorFrame(proposal, graph, context);
       rows = physical;
       return commit;
-    });
+    }, registration.includeOpacities);
     const returned = updateColorSnapshot(runtime, graph, context, revision, accept);
     if (failure) return {failure};
     // Unknown observations return a snapshot directly without host acceptance.
@@ -263,6 +268,48 @@ function rasterFrame(runtime, graph, registration, context, revision, commit, en
     if (!rows) authoringError("raster.paint", "Core omitted the verified physical paints", "color_core_contract");
     return {frame, rows, rendering: rasterRendering(registration, rows, frame.values, environment ?? frame)};
   } finally { snapshot?.free(); }
+}
+
+export function preferCleaner(values, observation, graph, runtime, constrained) {
+  const {presentation = "scene", draw} = observation ?? {};
+  if (typeof draw !== "function" || (presentation !== "scene" && presentation !== "isolated-swatch")) {
+    authoringError("preferCleaner", "expected a renderer and a registered presentation", "color_invalid_context");
+  }
+  const model = cleanlinessPresentationModel(presentation) ?? null;
+  const registration = rasterLayout(graph), current = parseColorContext(graph, values);
+  // Include raw material ports in physical equality: a shared port can be
+  // hidden in every occurrence while remaining a distinct material choice.
+  registration.includeOpacities = true;
+  const ordinary = rasterFrame(runtime, graph, registration, current, 1n, true);
+  if (!ordinary.rendering) {
+    return Object.freeze({state:"unavailable", decision:"unavailable", model, frame:ordinary.frame,
+      ordinaryRgb:null, selectedRgb:null, image:null, rendering:null});
+  }
+  let session;
+  const prepare = ports => {
+    // Lower the same authored graph with its selected ports supplied by Core.
+    // This retains the accepted wire definition for per-site pixel observations.
+    session ??= materialTrial(constrained, "try-opacity", new Map());
+    if (!session) return "proposal-limit";
+    const trial = rasterFrame(session.runtime, session.graph, registration,
+      {...current, opacities:ports}, 1n, false, ordinary.rendering, true);
+    if (!trial.rendering) return trial.failure ?? "not-ready";
+    // Every physical paint the draw callback can read is present in these rows.
+    return trial.rows.every((v,i) => v === ordinary.rows[i]) ? ordinary : trial;
+  };
+  const render = choice => {
+    const {context, values, opacities} = choice.rendering;
+    choice.input = Object.freeze({context, values, opacities, paint:choice.rendering.sample(0).paint});
+    const image = readBitmap(draw(choice.input));
+    return [image.width, image.height, image.data];
+  };
+  try {
+    const [selected,decision,original,chosen,width,height,data] =
+      runtime.preferCleanerMaterial(presentation, ordinary, current.opacities, prepare, render);
+    const rgb = value => value === null ? null : Object.freeze(Array.from(value));
+    return Object.freeze({state:"ready", model, decision, frame:selected.frame, rendering:selected.input,
+      ordinaryRgb:rgb(original), selectedRgb:rgb(chosen), image:new ImageData(data,width,height,{colorSpace:"srgb"})});
+  } finally { session?.runtime.free(); }
 }
 
 /** Compare the two renderer inputs now, at each common physical material byte. */
@@ -293,11 +340,8 @@ export function compareMaterialRaster(values, renderers, authoredReference, grap
       if (!physical && !paints.size) return "not-ready";
       let session = sessions.get(kind);
       if (!session) {
-        try { session = constrained({kind, paints}); }
-        catch (error) {
-          if (error instanceof ProgramWireError && error.code === PROGRAM_WIRE_TOO_MANY_ENTRIES) return "proposal-limit";
-          throw error;
-        }
+        session = materialTrial(constrained, kind, paints);
+        if (!session) return "proposal-limit";
         sessions.set(kind, session);
         session.registration = rasterLayout(session.graph);
       }

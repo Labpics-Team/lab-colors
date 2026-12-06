@@ -1,5 +1,34 @@
 /** Exercises the consumer's actual Canvas 2D compositor and the published authoring API. */
 export async function verifyRasterRestoration(api) {
+  // A placed observation specializes its original V3 wire for the registered
+  // areas. The physical trial must keep that definition and those same areas.
+  const grid = api.pixelGrid({width: 3, height: 1});
+  const scene = api.colors(), paper = scene.surface("paper");
+  const film = scene.fixed("wash", "#ffffff").on(paper, {
+    opacity: scene.opacity({preferred: 0, alternatives:[1]}),
+  });
+  const swatchProgram = await scene.compile({film});
+  const rendererFrame = document.body.appendChild(document.createElement("iframe"));
+  try {
+    const field = grid.scene({paper: [185,122,87]}, [[film,grid.rectangle(grid.region)]]);
+    // ImageData from a separately embedded renderer retains its own realm.
+    const canvas = new rendererFrame.contentWindow.OffscreenCanvas(3,1);
+    const ctx = canvas.getContext("2d", {alpha:false,willReadFrequently:true});
+    const draw = input => {
+      ctx.fillStyle = "rgb(" + input.context.paper.join(" ") + ")";
+      ctx.fillRect(0,0,3,1);
+      ctx.fillStyle = input.paint(film).css;
+      ctx.fillRect(0,0,3,1);
+      return ctx.getImageData(0,0,3,1);
+    };
+    const ordinary = swatchProgram.preferCleaner(field, {draw});
+    if (ordinary.decision !== "outside-model" || ordinary.model !== null || ordinary.frame.values.film.opacity !== 0)
+      throw Error("scene presentation was assessed as an isolated swatch");
+    const choice = swatchProgram.preferCleaner(field, {presentation:"isolated-swatch", draw});
+    if (choice.decision !== "improved" || choice.frame.scope !== "observed-pixel-areas" ||
+        choice.frame.values.film.opacity !== 1 || !choice.image.data.every(v => v === 255))
+      throw Error("the selected swatch did not preserve its registered placement or physical frame");
+  } finally { rendererFrame.remove(); swatchProgram.dispose(); }
   async function verifyCapturedMaterial() {
     const base = [132, 132, 132], surfaces = {base};
     const c = api.colors({reference: surfaces});

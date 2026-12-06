@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use labcolors_core::program_wire::{
-    OpaqueRasterReference, RasterOpacityDomains, RasterSelection, RasterTrial,
-    raster_paint_proposal,
+    OpaqueRasterReference, RasterOpacityDomains, RasterPreparation, RasterSelection, RasterTrial,
+    SwatchRaster, raster_paint_proposal,
 };
 
 /// A renderer input prepared by the graph, or an explicit inability to prepare it.
@@ -14,6 +14,17 @@ pub enum MaterialRasterPreparation {
     NotReady,
     SearchLimit,
     ProposalLimit,
+}
+
+impl From<MaterialRasterPreparation> for RasterPreparation<u32> {
+    fn from(value: MaterialRasterPreparation) -> Self {
+        match value {
+            MaterialRasterPreparation::Ready { input } => Self::Ready(input),
+            MaterialRasterPreparation::NotReady => Self::NotReady,
+            MaterialRasterPreparation::SearchLimit => Self::SearchLimit,
+            MaterialRasterPreparation::ProposalLimit => Self::ProposalLimit,
+        }
+    }
 }
 
 #[uniffi::export(callback_interface)]
@@ -32,6 +43,50 @@ pub struct MaterialRasterImage {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+impl MaterialRasterImage {
+    pub(crate) fn into_swatch(
+        self,
+        operation: &str,
+    ) -> Result<SwatchRaster, crate::LabColorsError> {
+        SwatchRaster::new(self.width, self.height, self.rgba)
+            .ok_or_else(|| crate::LabColorsError::new("program_host_protocol", operation))
+    }
+}
+
+impl From<SwatchRaster> for MaterialRasterImage {
+    fn from(image: SwatchRaster) -> Self {
+        Self {
+            width: image.width(),
+            height: image.height(),
+            rgba: image.into_rgba(),
+        }
+    }
+}
+
+#[uniffi::export(callback_interface)]
+pub trait ProgramFieldPreparer: Send + Sync {
+    /// Return an immutable ready input key, reusing the ordinary key for an identical input.
+    fn prepare(
+        &self,
+        opacities: HashMap<u32, f64>,
+    ) -> Result<MaterialRasterPreparation, crate::LabColorsError>;
+}
+
+#[uniffi::export(callback_interface)]
+pub trait ProgramFieldRenderer: Send + Sync {
+    /// Draw the complete prepared field registered by this key.
+    fn draw(&self, input: u32) -> Result<MaterialRasterImage, crate::LabColorsError>;
+}
+
+#[derive(uniffi::Record)]
+pub struct ProgramFieldChoice {
+    pub input: u32,
+    pub decision: String,
+    pub ordinary_rgb: Option<crate::ProgramRgb8>,
+    pub selected_rgb: Option<crate::ProgramRgb8>,
+    pub image: MaterialRasterImage,
 }
 
 #[uniffi::export(callback_interface)]
@@ -60,7 +115,7 @@ pub(crate) fn compare_material(
     prepare: &dyn MaterialRasterProposals,
     renderer: &dyn MaterialRasterRenderer,
 ) -> Result<MaterialRasterResult, crate::LabColorsError> {
-    use labcolors_core::program_wire::{RasterAction, RasterPreparation, select_material_rasters};
+    use labcolors_core::program_wire::{RasterAction, select_material_rasters};
     let observed: Vec<_> = observed.into_iter().collect();
     let (choice, input) = select_material_rasters(
         domains,
@@ -76,14 +131,9 @@ pub(crate) fn compare_material(
             } else {
                 HashMap::new()
             };
-            Ok(
-                match prepare.prepare(choice.action().as_str().into(), ports, slot as u32)? {
-                    MaterialRasterPreparation::Ready { input } => RasterPreparation::Ready(input),
-                    MaterialRasterPreparation::NotReady => RasterPreparation::NotReady,
-                    MaterialRasterPreparation::SearchLimit => RasterPreparation::SearchLimit,
-                    MaterialRasterPreparation::ProposalLimit => RasterPreparation::ProposalLimit,
-                },
-            )
+            Ok(prepare
+                .prepare(choice.action().as_str().into(), ports, slot as u32)?
+                .into())
         },
         |key, byte, storage| {
             let frame = renderer.draw(key.copied(), byte)?;

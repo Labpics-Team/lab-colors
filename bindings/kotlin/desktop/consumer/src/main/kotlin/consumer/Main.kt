@@ -66,5 +66,6 @@ fun main(args: Array<String>) {
     check(afterClose.exceptionOrNull() is IllegalStateException) { "disposed Program was usable" }
     verifyProgramAuthoringV3(authoringV3Wires)
     verifyCompositionReplay()
+    verifyCleanerSwatch()
     println("Installed desktop Program on ${Platform.RESOURCE_PREFIX}: history, computed authoring, atomic callback, owned reports and outputs, disposal passed")
 }

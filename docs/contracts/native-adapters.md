@@ -332,6 +332,27 @@ Rust готовит эталон и все варианты из принято�
 [Swift](../../bindings/swift/Tests/LabColorsConformanceTests/RasterReferenceTests.swift)
 и [Kotlin](../../bindings/kotlin/conformance/ProgramAuthoringV3.kt).
 
+### Выбор отдельно показанной плашки
+
+При работе с готовой wire-программой `ProgramRuntime.preferCleanerMaterial`
+принимает способ предъявления, идентификатор обычного готового входа, наблюдаемые
+доли, `ProgramFieldPreparer` и `ProgramFieldRenderer`. Подготовщик получает
+полный словарь долей и проверяет материал в исходных условиях программы.
+Чтобы получать пробные программы через `runtime.compositionTrial`, откройте
+декларацию V3 через `compileColorProgram`, который сохраняет её исходный граф.
+Для того же физического входа он возвращает тот же идентификатор. Отрисовщик
+по этому идентификатору возвращает все пиксели в `MaterialRasterImage`.
+В `ProgramFieldChoice` возвращаются выбранный идентификатор, его изображение,
+решение и распознанные номиналы. `presentationModel` сообщает имя применимой
+модели для `IsolatedSwatch`. Для `Scene` модель отсутствует.
+В авторской программе подготовку входов выполняет `ColorProgram.preferCleaner`.
+Готовый результат сохраняет `rendering` с физическими красками всех нанесений.
+Метод `rendering.opacity(handle)` читает выбранную долю достижимого регулятора
+или переданное наблюдение, в том числе в скалярной программе.
+Он позволяет повторить ту же отрисовку после смены фона или освобождения
+программы, включая слои без собственного экспорта.
+[Проверка через публичный API](../../crates/labcolors-ffi/tests/swatch_material.rs)
+
 ### Повторение слоёв над непрерывным градиентом
 
 В Swift и Kotlin `ColorProgram.matchComposition(reference, current)` принимает

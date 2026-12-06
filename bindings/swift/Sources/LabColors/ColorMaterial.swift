@@ -10,7 +10,24 @@ private final class MaterialDraw: ColorMaterialRenderer {
     }
 }
 
+private final class FieldDraw: ColorFieldRenderer {
+    let render: @Sendable (ColorMaterialRenderInput) throws -> MaterialRasterImage
+
+    init(_ render: @escaping @Sendable (ColorMaterialRenderInput) throws -> MaterialRasterImage) {
+        self.render = render
+    }
+
+    func draw(input: ColorMaterialRenderInput) throws -> MaterialRasterImage {
+        try render(input)
+    }
+}
+
 public extension ColorProgram {
+    func preferCleaner(current: ColorCompositionContext, presentation: ColorFieldPresentation = .scene,
+                             draw: @escaping @Sendable (ColorMaterialRenderInput) throws -> MaterialRasterImage) throws -> ColorCleanlinessChoice {
+        try preferCleaner(current: current, presentation: presentation, renderer: FieldDraw(draw))
+    }
+
     func compareMaterialRaster(surfaces: [String: ProgramRgb8], gradients: [String: ColorGradient]? = nil,
                                opacities: [String: Double]? = nil, sameViewingContext: Bool = false,
                                draw: @escaping @Sendable (ColorMaterialRenderInput, Bool, UInt8) throws -> MaterialRasterImage) throws -> ColorMaterialRasterResult {

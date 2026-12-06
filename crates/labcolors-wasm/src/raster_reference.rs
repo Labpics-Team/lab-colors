@@ -1,10 +1,26 @@
 use super::ProgramRuntime;
 use labcolors_core::program_wire::{
-    OpaqueRasterReference, RasterOpacityDomains, RasterPreparation, RasterSelection, RasterTrial,
-    raster_paint_proposal, select_material_rasters,
+    OpaqueRasterReference, ProgramRuntimeErrorV1, RasterOpacityDomains, RasterPreparation,
+    RasterSelection, RasterTrial, SwatchRaster, raster_paint_proposal, select_material_rasters,
 };
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
+
+fn presentation(
+    value: &str,
+) -> Result<labcolors_core::program_wire::CleanlinessPresentation, JsValue> {
+    use labcolors_core::program_wire::CleanlinessPresentation;
+    match value {
+        "scene" => Ok(CleanlinessPresentation::Scene),
+        "isolated-swatch" => Ok(CleanlinessPresentation::IsolatedSwatch),
+        _ => Err(JsValue::from_str("unknown field presentation")),
+    }
+}
+
+#[wasm_bindgen(js_name = cleanlinessPresentationModel)]
+pub fn presentation_model(value: &str) -> Result<Option<String>, JsValue> {
+    Ok(presentation(value)?.model().map(str::to_owned))
+}
 
 #[wasm_bindgen]
 pub struct RasterReference {
@@ -14,6 +30,86 @@ pub struct RasterReference {
 
 fn extent(width: JsValue, height: JsValue) -> Option<(u32, u32)> {
     super::checked_u32(width).zip(super::checked_u32(height))
+}
+
+fn renderer_row(row: JsValue) -> Result<(Option<(u32, u32)>, js_sys::Uint8ClampedArray), JsValue> {
+    if !js_sys::Array::is_array(&row) {
+        return Err(JsValue::from_str(
+            "expected renderer image dimensions and pixels",
+        ));
+    }
+    let row: js_sys::Array = row.unchecked_into();
+    Ok((
+        extent(row.get(0), row.get(1)),
+        super::renderer_pixels(&row.get(2))?,
+    ))
+}
+
+fn copy_pixels(pixels: js_sys::Uint8ClampedArray, storage: &mut Vec<u8>) -> Result<(), JsValue> {
+    let exhausted = || {
+        super::to_program_js_error(
+            ProgramRuntimeErrorV1::ResourceExhausted,
+            super::ProgramOperation::OpacityTrial,
+        )
+    };
+    let len = pixels.length() as usize;
+    // A host can render into this instance's own memory. Allocating the
+    // owned raster may grow it and detach precisely that input view.
+    let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
+    let source = if js_sys::Object::is(&pixels.buffer(), &memory.buffer()) {
+        super::snapshot_renderer_pixels(&pixels).map_err(|e| {
+            if e.is_instance_of::<js_sys::RangeError>() {
+                exhausted()
+            } else {
+                e
+            }
+        })?
+    } else {
+        pixels
+    };
+    storage
+        .try_reserve_exact(len.saturating_sub(storage.len()))
+        .map_err(|_| exhausted())?;
+    storage.resize(len, 0);
+    source.copy_to(storage);
+    Ok(())
+}
+
+struct SwatchReadback {
+    width: u32,
+    height: u32,
+    pixels: js_sys::Uint8ClampedArray,
+}
+
+impl SwatchReadback {
+    fn draw(renderer: &js_sys::Function, frame: &JsValue) -> Result<Self, JsValue> {
+        let (extent, pixels) = renderer_row(renderer.call1(&JsValue::UNDEFINED, frame)?)?;
+        let (width, height) = extent.ok_or_else(|| JsValue::from_str("invalid raster extent"))?;
+        if SwatchRaster::byte_len(width, height) != Some(pixels.length() as usize) {
+            return Err(JsValue::from_str("invalid complete RGBA8 raster"));
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    fn complete(self) -> Result<SwatchRaster, JsValue> {
+        let mut rgba = Vec::new();
+        copy_pixels(self.pixels, &mut rgba)?;
+        SwatchRaster::new(self.width, self.height, rgba)
+            .ok_or_else(|| JsValue::from_str("invalid complete RGBA8 raster"))
+    }
+
+    fn trial(self, ordinary: &SwatchRaster) -> Result<Option<SwatchRaster>, JsValue> {
+        let first = std::array::from_fn(|channel| self.pixels.get_index(channel as u32));
+        if ordinary.admits_trial_pixel(self.width, self.height, first) {
+            self.complete().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 #[wasm_bindgen(js_name = captureRasterReference)]
@@ -31,6 +127,67 @@ pub fn capture_raster_reference(
 
 #[wasm_bindgen]
 impl ProgramRuntime {
+    /// Selects an actual renderer input. JS retains the ordinary input and
+    /// returns that same object when a trial supplies the same visible paints.
+    #[wasm_bindgen(js_name = preferCleanerMaterial)]
+    pub fn prefer_cleaner_material(
+        &self,
+        field: &str,
+        ordinary: JsValue,
+        observed: Option<Vec<f64>>,
+        prepare: &js_sys::Function,
+        draw: &js_sys::Function,
+    ) -> Result<js_sys::Array, JsValue> {
+        let operation = super::ProgramOperation::OpacityTrial;
+        let observed = super::material_inputs(observed, operation)?;
+        let presentation = presentation(field)?;
+        let image = SwatchReadback::draw(draw, &ordinary)?.complete()?;
+        let selected = image.select_material(
+            presentation,
+            ordinary,
+            self.inner.raster_opacities(),
+            |trial| {
+                let ports = trial
+                    .bind_observed(observed.clone())
+                    .map_err(|e| super::to_program_js_error(e, operation))?;
+                let encoded: Vec<_> = ports
+                    .into_iter()
+                    .flat_map(|(p, v)| [f64::from(p), v])
+                    .collect();
+                let reply = prepare.call1(
+                    &JsValue::UNDEFINED,
+                    &js_sys::Float64Array::from(encoded.as_slice()),
+                )?;
+                if reply.is_object() && !reply.is_null() {
+                    return Ok(RasterPreparation::Ready(reply));
+                }
+                Ok(match reply.as_string().as_deref() {
+                    Some("not-ready") => RasterPreparation::NotReady,
+                    Some("search-limit") => RasterPreparation::SearchLimit,
+                    Some("proposal-limit") => RasterPreparation::ProposalLimit,
+                    _ => return Err(JsValue::from_str("invalid material preparation")),
+                })
+            },
+            |frame, ordinary_image| SwatchReadback::draw(draw, frame)?.trial(ordinary_image),
+        )?;
+        let result = js_sys::Array::new();
+        let rgb = |value: Option<labcolors_core::Srgb8>| {
+            value.map_or(JsValue::NULL, |v| {
+                js_sys::Uint8Array::from(v.bytes().as_slice()).into()
+            })
+        };
+        result.push(&selected.frame);
+        result.push(&JsValue::from_str(selected.decision.as_str()));
+        result.push(&rgb(selected.ordinary_rgb));
+        result.push(&rgb(selected.selected_rgb));
+        result.push(&selected.image.width().into());
+        result.push(&selected.image.height().into());
+        result.push(&js_sys::Uint8ClampedArray::from(
+            selected.image.into_rgba().as_slice(),
+        ));
+        Ok(result)
+    }
+
     /// Open a private trial over the accepted graph. Each pair is a stable
     /// target id and its packed RGB24 pigment; all material ports retain their ids.
     #[wasm_bindgen(js_name = compositionTrial)]
@@ -82,17 +239,9 @@ impl ProgramRuntime {
         let observed = super::material_inputs(observed, super::ProgramOperation::OpacityTrial)?;
         let read = |slot: Option<&usize>, byte: u8, storage: &mut Vec<u8>| -> Result<_, JsValue> {
             let key = slot.map_or(-1, |&key| key as i32);
-            let row = draw
-                .call2(&JsValue::UNDEFINED, &key.into(), &byte.into())?
-                .dyn_into::<js_sys::Array>()?;
-            let dimensions = extent(row.get(0), row.get(1));
-            let pixels = row.get(2).dyn_into::<js_sys::Uint8ClampedArray>()?;
-            let len = pixels.length() as usize;
-            storage
-                .try_reserve_exact(len.saturating_sub(storage.len()))
-                .map_err(|_| JsValue::from_str("raster readback exceeds available memory"))?;
-            storage.resize(len, 0);
-            pixels.copy_to(storage);
+            let (dimensions, pixels) =
+                renderer_row(draw.call2(&JsValue::UNDEFINED, &key.into(), &byte.into())?)?;
+            copy_pixels(pixels, storage)?;
             Ok(dimensions)
         };
         let (selection, index) = select_material_rasters(
@@ -244,6 +393,7 @@ pub fn paint_proposal(desired: &[u8], backdrop: &[u8], alpha: f64) -> Option<u32
 pub(super) fn paint_rows(
     prepared: &labcolors_core::program_wire::PreparedProgramUpdateV1<'_>,
     rows: &[u32],
+    include_opacities: bool,
     operation: super::ProgramOperation,
 ) -> Result<JsValue, JsValue> {
     if !rows.chunks_exact(2).remainder().is_empty() {
@@ -255,14 +405,22 @@ pub(super) fn paint_rows(
         return Ok(JsValue::UNDEFINED);
     };
     let mut values = Vec::new();
+    let ports = paints.opacities_at(0);
     values
-        .try_reserve_exact(rows.len())
+        .try_reserve_exact(rows.len().saturating_add(if include_opacities {
+            ports.len()
+        } else {
+            0
+        }))
         .map_err(|_| error(E::ResourceExhausted))?;
     for row in rows.chunks_exact(2) {
         let byte = u8::try_from(row[1]).map_err(|_| error(E::Update))?;
         let (rgb, alpha) = paints.paint(row[0], byte).ok_or_else(|| error(E::Update))?;
         let [r, g, b] = rgb.bytes();
         values.extend([f64::from(u32::from_be_bytes([0, r, g, b])), alpha]);
+    }
+    if include_opacities {
+        values.extend(ports);
     }
     Ok(js_sys::Float64Array::from(values.as_slice()).into())
 }

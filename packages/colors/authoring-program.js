@@ -4,7 +4,7 @@ import { acceptedAnchors, authoringError, prepareAnchorRuntime, resolutionPriori
 import { lowerColorSystem } from "./authoring-graph.js";
 import { parseColorContext, resolveColorContext } from "./authoring-frame.js";
 import { attachColorView } from "./authoring-view.js";
-import { captureRasterReference, compareMaterialRaster, matchComposition } from "./authoring-raster.js";
+import { captureRasterReference, compareMaterialRaster, matchComposition, preferCleaner } from "./authoring-raster.js";
 
 const programs = new WeakMap();
 
@@ -103,6 +103,19 @@ export async function compileColorSystem(entries, options) {
         session = rasterSession();
         return compareMaterialRaster(values, renderers, options.reference, session.graph, session.runtime, session.constrained);
       } finally { session?.runtime.free(); busy = false; }
+    },
+    preferCleaner(values, observation) {
+      ensureLive();
+      if (graph.materialField) authoringError("preferCleaner", "one swatch cannot represent a material transition", "color_unsupported_context");
+      if (busy) authoringError("preferCleaner", "program is already updating", "color_busy");
+      busy = true;
+      let session;
+      try {
+        session = rasterSession();
+        return preferCleaner(values, observation, session.graph, session.runtime, session.constrained);
+      } finally {
+        try { session?.runtime.free(); } finally { busy = false; }
+      }
     },
     matchComposition(reference, values) {
       ensureLive();
