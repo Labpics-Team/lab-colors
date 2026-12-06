@@ -65,9 +65,8 @@ try {
       const second = shared ? first : c.opacity({preferred:0, alternatives:[1]});
       const wash = c.fixed("paper",white).on(base,{opacity:first});
       const top = c.fixed("ink",[0,163,232]).on(wash,{opacity:second});
-      const p = await c.compile({wash,top});
-      try {
-        const result = p.preferCleaner({base:brown},{presentation:swatch,draw(input) {
+      const p = await c.compile({top});
+      const draw = input => {
           ctx.globalAlpha=1;
           ctx.fillStyle=rgb(input.context.base);
           ctx.fillRect(0,0,canvas.width,canvas.height);
@@ -78,10 +77,18 @@ try {
             ctx.fillRect(0,0,canvas.width,canvas.height);
           }
           return ctx.getImageData(0,0,canvas.width,canvas.height);
-        }});
-        return {decision:result.decision, selected:result.selectedRgb,
-          values:[result.frame.values.wash.opacity,result.frame.values.top.opacity]};
-      } finally {p.dispose()}
+      };
+      let result;
+      try { result = p.preferCleaner({base:brown},{presentation:swatch,draw}); }
+      finally {p.dispose()}
+      const replay = draw(result.rendering);
+      assertPixels(replay.data, result.image.data);
+      return {decision:result.decision, selected:result.selectedRgb,
+        values:[result.rendering.paint(wash).opacity,result.frame.values.top.opacity]};
+    }
+    function assertPixels(actual, expected) {
+      if (actual.length !== expected.length || actual.some((v, i) => v !== expected[i]))
+        throw Error("replaying a hidden layer changed the selected image after disposal");
     }
     return {
       up:await run(white,brown,0,255), down:await run(brown,white,255,0),

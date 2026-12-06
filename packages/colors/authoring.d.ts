@@ -550,13 +550,14 @@ export type ColorCleanlinessChoice<Name extends string = string> =
       decision:"improved" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
         "no-alternative" | "ambiguous-material" | "search-limit" | "proposal-limit";
       frame:Extract<ColorResolution<Name>, {state:"ready" | "modeled"}>; image:ImageData;
+      rendering:ColorFieldRenderInput<Name>;
       ordinaryRgb:readonly [number,number,number] | null; selectedRgb:readonly [number,number,number] | null}>
   | Readonly<{state:"unavailable"; decision:"unavailable"; model:string | null; frame:UnresolvedColorFrame;
-      image:null; ordinaryRgb:null; selectedRgb:null}>;
+      image:null; rendering:null; ordinaryRgb:null; selectedRgb:null}>;
 
 export interface ColorProgram<Name extends string = string> {
   /** Prefer a verified improvement in the applicable empirical model for the entire rendered field. */
-  preferCleaner(current: GradientColorContext, observation: {
+  preferCleaner(current: ColorContext, observation: {
     readonly presentation?: ColorFieldPresentation;
     readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
   }): ColorCleanlinessChoice<Name>;

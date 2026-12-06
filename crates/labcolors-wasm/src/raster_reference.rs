@@ -1,7 +1,7 @@
 use super::ProgramRuntime;
 use labcolors_core::program_wire::{
-    OpaqueRasterReference, RasterOpacityDomains, RasterPreparation, RasterSelection, RasterTrial,
-    raster_paint_proposal, select_material_rasters,
+    OpaqueRasterReference, ProgramRuntimeErrorV1, RasterOpacityDomains, RasterPreparation,
+    RasterSelection, RasterTrial, SwatchRaster, raster_paint_proposal, select_material_rasters,
 };
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
@@ -32,6 +32,63 @@ fn extent(width: JsValue, height: JsValue) -> Option<(u32, u32)> {
     super::checked_u32(width).zip(super::checked_u32(height))
 }
 
+struct SwatchReadback {
+    width: u32,
+    height: u32,
+    pixels: js_sys::Uint8ClampedArray,
+}
+
+impl SwatchReadback {
+    fn draw(renderer: &js_sys::Function, frame: &JsValue) -> Result<Self, JsValue> {
+        let row = renderer
+            .call1(&JsValue::UNDEFINED, frame)?
+            .dyn_into::<js_sys::Array>()?;
+        let (width, height) = extent(row.get(0), row.get(1))
+            .ok_or_else(|| JsValue::from_str("invalid raster extent"))?;
+        let pixels = row.get(2).dyn_into::<js_sys::Uint8ClampedArray>()?;
+        if SwatchRaster::byte_len(width, height) != Some(pixels.length() as usize) {
+            return Err(JsValue::from_str("invalid complete RGBA8 raster"));
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    fn complete(self) -> Result<SwatchRaster, JsValue> {
+        let len = self.pixels.length() as usize;
+        // A host can render into this instance's own memory. Allocating the
+        // owned raster may grow it and detach precisely that input view.
+        let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
+        let pixels = if js_sys::Object::is(&self.pixels.buffer(), &memory.buffer()) {
+            self.pixels.slice(0, self.pixels.length())
+        } else {
+            self.pixels
+        };
+        let mut rgba = Vec::new();
+        rgba.try_reserve_exact(len).map_err(|_| {
+            super::to_program_js_error(
+                ProgramRuntimeErrorV1::ResourceExhausted,
+                super::ProgramOperation::OpacityTrial,
+            )
+        })?;
+        rgba.resize(len, 0);
+        pixels.copy_to(&mut rgba);
+        SwatchRaster::new(self.width, self.height, rgba)
+            .ok_or_else(|| JsValue::from_str("invalid complete RGBA8 raster"))
+    }
+
+    fn trial(self, ordinary: &SwatchRaster) -> Result<Option<SwatchRaster>, JsValue> {
+        let first = std::array::from_fn(|channel| self.pixels.get_index(channel as u32));
+        if ordinary.admits_trial_pixel(self.width, self.height, first) {
+            self.complete().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 #[wasm_bindgen(js_name = captureRasterReference)]
 pub fn capture_raster_reference(
     width: JsValue,
@@ -58,11 +115,12 @@ impl ProgramRuntime {
         prepare: &js_sys::Function,
         draw: &js_sys::Function,
     ) -> Result<js_sys::Array, JsValue> {
-        use labcolors_core::program_wire::{SwatchRaster, prefer_cleaner};
         let operation = super::ProgramOperation::OpacityTrial;
         let observed = super::material_inputs(observed, operation)?;
-        let selected = prefer_cleaner(
-            presentation(field)?,
+        let presentation = presentation(field)?;
+        let image = SwatchReadback::draw(draw, &ordinary)?.complete()?;
+        let selected = image.select_material(
+            presentation,
             ordinary,
             self.inner.raster_opacities(),
             |trial| {
@@ -87,16 +145,7 @@ impl ProgramRuntime {
                     _ => return Err(JsValue::from_str("invalid material preparation")),
                 })
             },
-            |frame| {
-                let row = draw
-                    .call1(&JsValue::UNDEFINED, frame)?
-                    .dyn_into::<js_sys::Array>()?;
-                let (width, height) = extent(row.get(0), row.get(1))
-                    .ok_or_else(|| JsValue::from_str("invalid raster extent"))?;
-                let data = row.get(2).dyn_into::<js_sys::Uint8ClampedArray>()?;
-                SwatchRaster::new(width, height, data.to_vec())
-                    .ok_or_else(|| JsValue::from_str("invalid complete RGBA8 raster"))
-            },
+            |frame, ordinary_image| SwatchReadback::draw(draw, frame)?.trial(ordinary_image),
         )?;
         let result = js_sys::Array::new();
         let rgb = |value: Option<labcolors_core::Srgb8>| {

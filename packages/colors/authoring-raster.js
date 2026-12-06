@@ -265,7 +265,7 @@ function rasterFrame(runtime, graph, registration, context, revision, commit, en
   } finally { snapshot?.free(); }
 }
 
-export function preferCleaner(values, observation, graph, runtime) {
+export function preferCleaner(values, observation, graph, runtime, constrained) {
   const {presentation = "scene", draw} = observation ?? {};
   if (typeof draw !== "function" || (presentation !== "scene" && presentation !== "isolated-swatch")) {
     authoringError("preferCleaner", "expected a renderer and a registered presentation", "color_invalid_context");
@@ -278,29 +278,32 @@ export function preferCleaner(values, observation, graph, runtime) {
   const ordinary = rasterFrame(runtime, graph, registration, current, 1n, true);
   if (!ordinary.rendering) {
     return Object.freeze({state:"unavailable", decision:"unavailable", model, frame:ordinary.frame,
-      ordinaryRgb:null, selectedRgb:null, image:null});
+      ordinaryRgb:null, selectedRgb:null, image:null, rendering:null});
   }
   let session;
   const prepare = ports => {
-    session ??= runtime.compositionTrial(new Uint32Array());
-    if (!session) return "proposal-limit";
-    const trial = rasterFrame(session, graph, registration, {...current, opacities:ports}, 1n, false, ordinary.rendering, true);
+    // Lower the same authored graph with its selected ports supplied by Core.
+    // This retains the accepted wire definition for per-site pixel observations.
+    session ??= constrained({kind:"try-opacity", paints:new Map()});
+    const trial = rasterFrame(session.runtime, session.graph, registration,
+      {...current, opacities:ports}, 1n, false, ordinary.rendering, true);
     if (!trial.rendering) return trial.failure ?? "not-ready";
     // Every physical paint the draw callback can read is present in these rows.
     return trial.rows.every((v,i) => v === ordinary.rows[i]) ? ordinary : trial;
   };
-  const render = ({rendering}) => {
-    const {context, values, opacities} = rendering;
-    const image = readBitmap(draw(Object.freeze({context, values, opacities, paint:rendering.sample(0).paint})));
+  const render = choice => {
+    const {context, values, opacities} = choice.rendering;
+    choice.input = Object.freeze({context, values, opacities, paint:choice.rendering.sample(0).paint});
+    const image = readBitmap(draw(choice.input));
     return [image.width, image.height, image.data];
   };
   try {
     const [selected,decision,original,chosen,width,height,data] =
       runtime.preferCleanerMaterial(presentation, ordinary, current.opacities, prepare, render);
     const rgb = value => value === null ? null : Object.freeze(Array.from(value));
-    return Object.freeze({state:"ready", model, decision, frame:selected.frame,
+    return Object.freeze({state:"ready", model, decision, frame:selected.frame, rendering:selected.input,
       ordinaryRgb:rgb(original), selectedRgb:rgb(chosen), image:new ImageData(data,width,height,{colorSpace:"srgb"})});
-  } finally { session?.free(); }
+  } finally { session?.runtime.free(); }
 }
 
 /** Compare the two renderer inputs now, at each common physical material byte. */

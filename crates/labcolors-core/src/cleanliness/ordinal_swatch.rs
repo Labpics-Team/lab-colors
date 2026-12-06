@@ -41,6 +41,13 @@ struct Swatch {
 mod data;
 
 impl Swatch {
+    fn from_pixel([r, g, b, alpha]: [u8; 4]) -> Option<&'static Self> {
+        if alpha != 255 {
+            return None;
+        }
+        data::SWATCHES.iter().find(|item| item.rgb == [r, g, b])
+    }
+
     fn dominates(&self, other: &Self) -> bool {
         // Each denominator is a positive sample size <=304. Cross-products
         // fit exactly in u32 even for the full u16 representation.
@@ -67,14 +74,23 @@ impl SwatchRaster {
     /// Reject a malformed buffer. Transparent or nonuniform images are valid
     /// readbacks outside the measured swatch domain.
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
-        let len = u64::from(width)
-            .checked_mul(u64::from(height))?
-            .checked_mul(4)?;
-        (len != 0 && len == rgba.len() as u64).then_some(Self {
+        (Self::byte_len(width, height)? == rgba.len()).then_some(Self {
             width,
             height,
             rgba,
         })
+    }
+
+    /// Required size of a nonempty RGBA8 image on this platform.
+    pub fn byte_len(width: u32, height: u32) -> Option<usize> {
+        let pixels = (width as usize).checked_mul(height as usize)?;
+        (pixels != 0).then_some(pixels)?.checked_mul(4)
+    }
+
+    /// A single disqualifying pixel or a different extent rules out a trial.
+    /// A matching pixel still requires verification of the entire readback.
+    pub fn admits_trial_pixel(&self, width: u32, height: u32, rgba: [u8; 4]) -> bool {
+        self.width == width && self.height == height && Swatch::from_pixel(rgba).is_some()
     }
 
     /// Width of the selected complete image.
@@ -93,10 +109,7 @@ impl SwatchRaster {
     fn swatch(&self) -> Option<&'static Swatch> {
         let mut pixels = self.rgba.chunks_exact(4);
         let first = pixels.next()?;
-        if first[3] != 255 {
-            return None;
-        }
-        let item = data::SWATCHES.iter().find(|item| item.rgb == first[..3])?;
+        let item = Swatch::from_pixel(first.try_into().ok()?)?;
         pixels.all(|pixel| pixel == first).then_some(item)
     }
 }
@@ -165,119 +178,139 @@ pub fn prefer_cleaner<F: PartialEq, E>(
     presentation: CleanlinessPresentation,
     ordinary: F,
     domains: RasterOpacityDomains,
-    mut prepare: impl FnMut(MaterialOpacityTrial<'_>) -> Result<RasterPreparation<F>, E>,
+    prepare: impl FnMut(MaterialOpacityTrial<'_>) -> Result<RasterPreparation<F>, E>,
     mut draw: impl FnMut(&F) -> Result<SwatchRaster, E>,
 ) -> Result<SwatchSelection<F>, E> {
-    use SwatchDecision::*;
-    let image = draw(&ordinary)?;
-    let baseline = match presentation {
-        CleanlinessPresentation::IsolatedSwatch => image.swatch(),
-        CleanlinessPresentation::Scene => None,
-    };
-    let rgb = baseline.map(|s| Srgb8::new(s.rgb));
-    let mut retained = SwatchSelection {
-        decision: OutsideModel,
-        frame: ordinary,
-        image,
-        ordinary_rgb: rgb,
-        selected_rgb: rgb,
-    };
-    let Some(baseline) = baseline else {
-        return Ok(retained);
-    };
-    retained.decision = NoAlternative;
-    if domains.inputs().is_empty() {
-        return Ok(retained);
-    }
-    let counts: Vec<_> = domains
-        .inputs()
-        .iter()
-        .map(RasterOpacityDomains::count)
-        .collect();
-    let total = counts
-        .iter()
-        .fold(1usize, |total, &n| total.saturating_mul(n));
-    // One UNORM8 port has at most 256 physical values. For coupled material
-    // choices preserve the existing raster preparation bound.
-    let limit = if counts.len() == 1 {
-        usize::from(u8::MAX) + 1
-    } else {
-        MAX_RASTER_OPACITY_TRIALS
-    };
-    let mut ranks = vec![0; counts.len()];
-    let mut improved: Option<(Vec<usize>, SwatchSelection<F>)> = None;
-    for ordinal in 0..total.min(limit) {
-        let mut tuple = ordinal;
-        for (rank, &n) in ranks.iter_mut().zip(&counts) {
-            *rank = tuple % n;
-            tuple /= n;
-        }
-        // A later material that spends at least as much on every authored
-        // port cannot displace an established improvement.
-        if improved
-            .as_ref()
-            .is_some_and(|(best, _)| best.iter().zip(&ranks).all(|(a, b)| a <= b))
-        {
-            continue;
-        }
-        let frame = match prepare(domains.trial(&ranks))? {
-            RasterPreparation::Ready(frame) => frame,
-            RasterPreparation::NotReady => continue,
-            RasterPreparation::SearchLimit => {
-                retained.decision = SearchLimit;
-                return Ok(retained);
-            }
-            RasterPreparation::ProposalLimit => {
-                retained.decision = ProposalLimit;
-                return Ok(retained);
-            }
+    draw(&ordinary)?.select_material(presentation, ordinary, domains, prepare, |frame, _| {
+        draw(frame).map(Some)
+    })
+}
+
+impl SwatchRaster {
+    /// Select a material against this complete ordinary image. The trial renderer may
+    /// return None when an actual pixel or extent excludes the field from the model.
+    /// Positive decisions always require the owned, complete trial readback.
+    pub fn select_material<F: PartialEq, E>(
+        self,
+        presentation: CleanlinessPresentation,
+        ordinary: F,
+        domains: RasterOpacityDomains,
+        mut prepare: impl FnMut(MaterialOpacityTrial<'_>) -> Result<RasterPreparation<F>, E>,
+        mut draw: impl FnMut(&F, &Self) -> Result<Option<Self>, E>,
+    ) -> Result<SwatchSelection<F>, E> {
+        use SwatchDecision::*;
+        let image = self;
+        let baseline = match presentation {
+            CleanlinessPresentation::IsolatedSwatch => image.swatch(),
+            CleanlinessPresentation::Scene => None,
         };
-        if frame == retained.frame {
-            continue;
-        }
-        let image = draw(&frame)?;
-        let item = (image.width == retained.image.width && image.height == retained.image.height)
-            .then(|| image.swatch())
-            .flatten();
-        let Some(item) = item else {
-            retained.decision = OutsideModel;
-            continue;
+        let rgb = baseline.map(|s| Srgb8::new(s.rgb));
+        let mut retained = SwatchSelection {
+            decision: OutsideModel,
+            frame: ordinary,
+            image,
+            ordinary_rgb: rgb,
+            selected_rgb: rgb,
         };
-        if item.dominates(baseline) {
-            if improved.is_some() {
-                // The componentwise minimum of these two tuples occurs before
-                // the first improvement in the original mixed-radix order.
-                retained.decision = AmbiguousMaterial;
-                return Ok(retained);
+        let Some(baseline) = baseline else {
+            return Ok(retained);
+        };
+        retained.decision = NoAlternative;
+        if domains.inputs().is_empty() {
+            return Ok(retained);
+        }
+        let counts: Vec<_> = domains
+            .inputs()
+            .iter()
+            .map(RasterOpacityDomains::count)
+            .collect();
+        let total = counts
+            .iter()
+            .fold(1usize, |total, &n| total.saturating_mul(n));
+        // One UNORM8 port has at most 256 physical values. For coupled material
+        // choices preserve the existing raster preparation bound.
+        let limit = if counts.len() == 1 {
+            usize::from(u8::MAX) + 1
+        } else {
+            MAX_RASTER_OPACITY_TRIALS
+        };
+        let mut ranks = vec![0; counts.len()];
+        let mut improved: Option<(Vec<usize>, SwatchSelection<F>)> = None;
+        for ordinal in 0..total.min(limit) {
+            let mut tuple = ordinal;
+            for (rank, &n) in ranks.iter_mut().zip(&counts) {
+                *rank = tuple % n;
+                tuple /= n;
             }
-            let selection = SwatchSelection {
-                decision: Improved,
-                frame,
-                image,
-                ordinary_rgb: rgb,
-                selected_rgb: Some(Srgb8::new(item.rgb)),
-            };
-            if ranks[..ranks.len() - 1].iter().all(|&rank| rank == 0) {
-                return Ok(selection);
+            // A later material that spends at least as much on every authored
+            // port cannot displace an established improvement.
+            if improved
+                .as_ref()
+                .is_some_and(|(best, _)| best.iter().zip(&ranks).all(|(a, b)| a <= b))
+            {
+                continue;
             }
-            improved = Some((ranks.clone(), selection));
-        } else if retained.decision != OutsideModel {
-            if item.rgb == baseline.rgb {
-                if retained.decision == NoAlternative {
-                    retained.decision = Identical;
+            let frame = match prepare(domains.trial(&ranks))? {
+                RasterPreparation::Ready(frame) => frame,
+                RasterPreparation::NotReady => continue,
+                RasterPreparation::SearchLimit => {
+                    retained.decision = SearchLimit;
+                    return Ok(retained);
                 }
-            } else if !baseline.dominates(item) {
-                retained.decision = Incomparable;
-            } else if retained.decision != Incomparable {
-                retained.decision = OrdinaryPreferred;
+                RasterPreparation::ProposalLimit => {
+                    retained.decision = ProposalLimit;
+                    return Ok(retained);
+                }
+            };
+            if frame == retained.frame {
+                continue;
+            }
+            let measured = draw(&frame, &retained.image)?.and_then(|image| {
+                if image.width != retained.image.width || image.height != retained.image.height {
+                    return None;
+                }
+                Some((image.swatch()?, image))
+            });
+            let Some((item, image)) = measured else {
+                retained.decision = OutsideModel;
+                continue;
+            };
+            if item.dominates(baseline) {
+                if improved.is_some() {
+                    // The componentwise minimum of these two tuples occurs before
+                    // the first improvement in the original mixed-radix order.
+                    retained.decision = AmbiguousMaterial;
+                    return Ok(retained);
+                }
+                let selection = SwatchSelection {
+                    decision: Improved,
+                    frame,
+                    image,
+                    ordinary_rgb: rgb,
+                    selected_rgb: Some(Srgb8::new(item.rgb)),
+                };
+                if ranks[..ranks.len() - 1].iter().all(|&rank| rank == 0) {
+                    return Ok(selection);
+                }
+                improved = Some((ranks.clone(), selection));
+            } else if retained.decision != OutsideModel {
+                if item.rgb == baseline.rgb {
+                    if retained.decision == NoAlternative {
+                        retained.decision = Identical;
+                    }
+                } else if !baseline.dominates(item) {
+                    retained.decision = Incomparable;
+                } else if retained.decision != Incomparable {
+                    retained.decision = OrdinaryPreferred;
+                }
             }
         }
+        if total > limit {
+            retained.decision = ProposalLimit;
+            return Ok(retained);
+        }
+        Ok(improved.map_or(retained, |(_, selection)| selection))
     }
-    if total > limit {
-        retained.decision = ProposalLimit;
-        return Ok(retained);
-    }
-    Ok(improved.map_or(retained, |(_, selection)| selection))
 }
 
 #[cfg(test)]
@@ -324,6 +357,68 @@ mod tests {
             pairs,
             [[0, 163, 232], [254, 242, 0], [255; 3]].map(|rgb| (rgb, [185, 122, 87]))
         );
+    }
+
+    #[test]
+    fn partial_material_search_retains_the_ordinary_field() {
+        let brown = data::SWATCHES
+            .iter()
+            .position(|s| s.rgb == [185, 122, 87])
+            .expect("published brown");
+        let blue = data::SWATCHES
+            .iter()
+            .position(|s| s.rgb == [0, 163, 232])
+            .expect("published blue");
+        // Two eight-value ports. [1, 0] improves the field, but [0, 7] may
+        // also improve it by spending only on the other port.
+        for (unknown, decision) in [
+            (None, SwatchDecision::ProposalLimit),
+            (Some((0, 0)), SwatchDecision::SearchLimit),
+            (Some((0, 1)), SwatchDecision::SearchLimit),
+        ] {
+            let domains = RasterOpacityDomains::new(
+                (0..2)
+                    .map(|port| {
+                        OpacityInput::selected(
+                            OpacityInputId::new(port),
+                            0.,
+                            OpacityAlternativesV1::Unorm8 {
+                                from: 0,
+                                through: 7,
+                            },
+                        )
+                    })
+                    .collect(),
+            );
+            let selected = prefer_cleaner(
+                CleanlinessPresentation::IsolatedSwatch,
+                (0u8, 0u8),
+                domains,
+                |trial| {
+                    let mut ranks = trial.ports().map(|(_, value)| (value * 255.).round() as u8);
+                    let tuple = (
+                        ranks.next().expect("first port"),
+                        ranks.next().expect("second port"),
+                    );
+                    Ok::<_, ()>(if unknown == Some(tuple) {
+                        RasterPreparation::SearchLimit
+                    } else {
+                        RasterPreparation::Ready(tuple)
+                    })
+                },
+                |&tuple| {
+                    Ok(swatch(if tuple == (1, 0) || tuple == (0, 7) {
+                        blue
+                    } else {
+                        brown
+                    }))
+                },
+            )
+            .expect("infallible renderer");
+            assert_eq!(selected.decision, decision);
+            assert_eq!(selected.frame, (0, 0));
+            assert_eq!(selected.image.rgba, swatch(brown).rgba);
+        }
     }
 
     #[test]

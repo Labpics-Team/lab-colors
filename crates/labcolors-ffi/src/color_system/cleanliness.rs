@@ -1,5 +1,5 @@
 //! Present a ready composition to the application's renderer and keep the chosen image.
-use super::core::{RasterPreparation, SwatchRaster};
+use super::core::RasterPreparation;
 use super::*;
 use crate::MaterialRasterImage;
 
@@ -11,6 +11,23 @@ const DRAW: &str = "ColorFieldRenderer.draw";
 pub enum ColorFieldPresentation {
     Scene,
     IsolatedSwatch,
+}
+
+impl From<ColorFieldPresentation> for core::CleanlinessPresentation {
+    fn from(value: ColorFieldPresentation) -> Self {
+        match value {
+            ColorFieldPresentation::Scene => Self::Scene,
+            ColorFieldPresentation::IsolatedSwatch => Self::IsolatedSwatch,
+        }
+    }
+}
+
+/// The registered observational model for this field presentation.
+#[uniffi::export]
+pub fn presentation_model(presentation: ColorFieldPresentation) -> Option<String> {
+    core::CleanlinessPresentation::from(presentation)
+        .model()
+        .map(str::to_owned)
 }
 
 #[uniffi::export(callback_interface)]
@@ -25,6 +42,7 @@ pub struct ColorCleanlinessChoice {
     pub model: Option<String>,
     pub frame: Arc<ColorFrame>,
     pub image: Option<MaterialRasterImage>,
+    pub rendering: Option<Arc<ColorMaterialRenderInput>>,
     pub ordinary_rgb: Option<ProgramRgb8>,
     pub selected_rgb: Option<ProgramRgb8>,
 }
@@ -45,17 +63,14 @@ impl ColorProgram {
         let current = Arc::new(current);
         let mut session = enter(&self.session, OP, "color_busy")?;
         let ordinary = self.render_frame(&mut session, &current, None, OP)?;
-        let presentation = match presentation {
-            ColorFieldPresentation::Scene => core::CleanlinessPresentation::Scene,
-            ColorFieldPresentation::IsolatedSwatch => core::CleanlinessPresentation::IsolatedSwatch,
-        };
-        let model = presentation.model().map(str::to_owned);
+        let model = presentation_model(presentation);
         if ordinary.paints.is_none() {
             return Ok(ColorCleanlinessChoice {
                 decision: "unavailable".into(),
                 model,
                 frame: ordinary.frame.clone(),
                 image: None,
+                rendering: None,
                 ordinary_rgb: None,
                 selected_rgb: None,
             });
@@ -72,7 +87,7 @@ impl ColorProgram {
             .collect::<Vec<_>>();
         let mut runtime = None;
         let selection = core::prefer_cleaner(
-            presentation,
+            presentation.into(),
             ordinary,
             domains,
             |trial| {
@@ -104,18 +119,15 @@ impl ColorProgram {
                     renderer.draw(input.clone().sample(0))
                 }))
                 .map_err(|_| host_error())??;
-                SwatchRaster::new(image.width, image.height, image.rgba).ok_or_else(host_error)
+                image.into_swatch(DRAW)
             },
         )?;
         Ok(ColorCleanlinessChoice {
             decision: selection.decision.as_str().into(),
             model,
             frame: selection.frame.frame.clone(),
-            image: Some(MaterialRasterImage {
-                width: selection.image.width(),
-                height: selection.image.height(),
-                rgba: selection.image.into_rgba(),
-            }),
+            image: Some(selection.image.into()),
+            rendering: Some(selection.frame.sample(0)),
             ordinary_rgb: selection.ordinary_rgb.map(Into::into),
             selected_rgb: selection.selected_rgb.map(Into::into),
         })

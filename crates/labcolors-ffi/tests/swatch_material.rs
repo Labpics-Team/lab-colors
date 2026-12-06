@@ -36,9 +36,14 @@ impl ColorFieldRenderer for Draw {
         // A host can reenter the program. Both the paint and backdrop stay in this draw's frame.
         self.program.resolve(context(BROWN).surfaces)?;
         let paint = input.paint(self.ink.clone())?;
-        self.opacities.lock().unwrap().push(paint.opacity);
+        self.opacities
+            .lock()
+            .expect("renderer opacity log")
+            .push(paint.opacity);
         let rgb = if paint.opacity == 0. {
-            input.surface("paper".into()).unwrap()
+            input
+                .surface("paper".into())
+                .expect("registered paper surface")
         } else {
             assert_eq!(paint.opacity, 1.);
             paint.rgb
@@ -76,16 +81,17 @@ fn program(
         None,
         None,
     )?;
-    let mut outputs = vec![ink.clone()];
-    if label {
-        outputs.push(c.clone().fixed("label".into(), WHITE)?.on(
+    let output = if label {
+        c.clone().fixed("label".into(), WHITE)?.on(
             ink.surface(),
             1.,
             Some(Wcag22Criterion::Sc143TextLargeScale),
             None,
-        )?);
-    }
-    Ok((c.compile(outputs)?, ink))
+        )?
+    } else {
+        ink.clone()
+    };
+    Ok((c.compile(vec![output])?, ink))
 }
 
 #[test]
@@ -106,8 +112,14 @@ fn native_swatch_returns_the_drawn_image_and_its_admitted_frame() -> Result<(), 
         assert_eq!(scene.decision, "outside-model");
         assert!(scene.model.is_none());
         assert_eq!((scene.ordinary_rgb, scene.selected_rgb), (None, None));
-        assert_eq!(scene.image.unwrap().rgba, [185, 122, 87, 255].repeat(2));
-        assert_eq!(opacities.lock().unwrap().as_slice(), &[preferred]);
+        assert_eq!(
+            scene.image.expect("ready scene image").rgba,
+            [185, 122, 87, 255].repeat(2)
+        );
+        assert_eq!(
+            opacities.lock().expect("renderer opacity log").as_slice(),
+            &[preferred]
+        );
         let result = program.prefer_cleaner(context(backdrop), IsolatedSwatch, renderer(false))?;
         assert_eq!(result.decision, "improved");
         assert_eq!(
@@ -118,22 +130,32 @@ fn native_swatch_returns_the_drawn_image_and_its_admitted_frame() -> Result<(), 
             (result.ordinary_rgb, result.selected_rgb),
             (Some(BROWN), Some(WHITE))
         );
-        assert_eq!(result.image.unwrap().rgba, vec![255; 8]);
-        assert_eq!(result.frame.paint(ink.clone())?.unwrap().opacity, selected);
+        assert_eq!(
+            result.image.expect("selected swatch image").rgba,
+            vec![255; 8]
+        );
+        assert_eq!(
+            result.frame.paint(ink.clone())?.map(|paint| paint.opacity),
+            Some(selected)
+        );
         let outside = program.prefer_cleaner(context(backdrop), IsolatedSwatch, renderer(true))?;
         assert_eq!(outside.decision, "outside-model");
-        assert_eq!(outside.image.unwrap().rgba, [185, 122, 87, 255].repeat(2));
         assert_eq!(
-            outside.frame.paint(ink.clone())?.unwrap().opacity,
-            preferred
+            outside.image.expect("retained ordinary image").rgba,
+            [185, 122, 87, 255].repeat(2)
         );
-        opacities.lock().unwrap().clear();
+        assert_eq!(
+            outside.frame.paint(ink.clone())?.map(|paint| paint.opacity),
+            Some(preferred)
+        );
+        opacities.lock().expect("renderer opacity log").clear();
         let missing =
             program.prefer_cleaner(Default::default(), IsolatedSwatch, renderer(false))?;
         assert_eq!(missing.decision, "unavailable");
         assert!(missing.image.is_none());
+        assert!(missing.rendering.is_none());
         assert_eq!(missing.frame.missing_inputs(), vec!["paper"]);
-        assert!(opacities.lock().unwrap().is_empty());
+        assert!(opacities.lock().expect("renderer opacity log").is_empty());
     }
     Ok(())
 }
@@ -153,8 +175,126 @@ fn native_swatch_draws_only_frames_that_keep_the_local_contrast() -> Result<(), 
         }),
     )?;
     assert_eq!(result.decision, "no-alternative");
-    assert_eq!(result.frame.paint(ink)?.unwrap().opacity, 0.);
+    drop(program);
+    let rendering = result
+        .rendering
+        .expect("ready field retains its physical paints");
+    assert_eq!(rendering.paint(ink)?.opacity, 0.);
     assert_eq!(result.selected_rgb, Some(BROWN));
-    assert_eq!(opacities.lock().unwrap().as_slice(), &[0.]);
+    assert_eq!(
+        opacities.lock().expect("renderer opacity log").as_slice(),
+        &[0.]
+    );
+    Ok(())
+}
+
+struct WireField(Arc<ProgramRuntime>);
+
+impl ProgramFieldPreparer for WireField {
+    fn prepare(
+        &self,
+        opacities: HashMap<u32, f64>,
+    ) -> Result<MaterialRasterPreparation, LabColorsError> {
+        let trial = self
+            .0
+            .composition_trial(HashMap::new())?
+            .expect("scalar trial");
+        let frame =
+            trial.update_observed_with_opacities(1, vec![1], vec![185, 122, 87], 1, opacities)?;
+        if frame.state() != "ready" {
+            return Ok(MaterialRasterPreparation::NotReady);
+        }
+        assert_eq!(frame.output_rgb(0)?, [255; 3]);
+        let input = match frame.output_opacity(0)? {
+            0.0 => 27,
+            1.0 => 34,
+            alpha => panic!("unexpected coverage {alpha}"),
+        };
+        Ok(MaterialRasterPreparation::Ready { input })
+    }
+}
+
+impl ProgramFieldRenderer for WireField {
+    fn draw(&self, input: u32) -> Result<MaterialRasterImage, LabColorsError> {
+        let pixel = match input {
+            27 => [185, 122, 87, 255],
+            34 => [255; 4],
+            _ => panic!("unprepared input {input}"),
+        };
+        Ok(MaterialRasterImage {
+            width: 2,
+            height: 1,
+            rgba: pixel.repeat(2),
+        })
+    }
+}
+
+#[test]
+fn native_wire_selects_the_actual_prepared_input_and_complete_image() -> Result<(), LabColorsError>
+{
+    use labcolors_core::program_wire::{
+        AuthoredColorGraph, AuthoredColorNode, AuthoredColorOptions, AuthoredColorRole,
+        AuthoredOpacityChoice,
+    };
+    let declaration = AuthoredColorGraph {
+        roles: vec![AuthoredColorRole {
+            name: "ink".into(),
+            anchor: labcolors_core::Srgb8::new([255; 3]),
+            fixed: true,
+            neutral: false,
+        }],
+        nodes: vec![
+            AuthoredColorNode::Input {
+                name: "paper".into(),
+                reference: None,
+            },
+            AuthoredColorNode::Use {
+                role: 0,
+                backdrop: 0,
+                opacity: 0.,
+                contrast: None,
+                tone: None,
+            },
+        ],
+        relations: vec![],
+    };
+    let mut options = AuthoredColorOptions::default();
+    options.opacity_ports.insert(1, 9);
+    options.selected_opacities.insert(
+        9,
+        AuthoredOpacityChoice::values(0., vec![1.]).expect("two valid coverages"),
+    );
+    let bytes = declaration
+        .encode_with_options(&[1], false, &options)
+        .expect("valid scalar program")
+        .composition
+        .bytes;
+    let runtime = compile_color_program(bytes, 1)?;
+    let choose = |presentation| {
+        runtime.prefer_cleaner_material(
+            presentation,
+            27,
+            HashMap::new(),
+            Box::new(WireField(runtime.clone())),
+            Box::new(WireField(runtime.clone())),
+        )
+    };
+    assert_eq!(presentation_model(Scene), None);
+    let scene = choose(Scene)?;
+    assert_eq!(
+        (scene.decision.as_str(), scene.input),
+        ("outside-model", 27)
+    );
+    assert_eq!(
+        presentation_model(IsolatedSwatch).as_deref(),
+        Some("skilters-2023-ordinal-srgb8-v1")
+    );
+    let chosen = choose(IsolatedSwatch)?;
+    assert_eq!((chosen.decision.as_str(), chosen.input), ("improved", 34));
+    assert_eq!(
+        (chosen.ordinary_rgb, chosen.selected_rgb),
+        (Some(BROWN), Some(WHITE))
+    );
+    assert_eq!(chosen.image.rgba, [255; 8]);
     Ok(())
 }

@@ -470,6 +470,42 @@ impl ProgramRuntime {
         .map_err(|_| LabColorsError::new("program_host_protocol", op))?
     }
 
+    /// Select a verified scalar material, retaining the exact image of the returned input.
+    pub fn prefer_cleaner_material(
+        &self,
+        presentation: crate::ColorFieldPresentation,
+        ordinary: u32,
+        observed: HashMap<u32, f64>,
+        prepare: Box<dyn crate::ProgramFieldPreparer>,
+        draw: Box<dyn crate::ProgramFieldRenderer>,
+    ) -> Result<crate::ProgramFieldChoice, LabColorsError> {
+        const OP: &str = "preferCleanerMaterial";
+        let domains = enter(&self.inner, OP, "program_busy")?.raster_opacities();
+        let observed = ordered_opacities(observed, OP)?;
+        let selected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            core::prefer_cleaner(
+                presentation.into(),
+                ordinary,
+                domains,
+                |trial| {
+                    let ports = trial
+                        .bind_observed(observed.clone())
+                        .map_err(|e| runtime_error(e, OP))?;
+                    Ok(prepare.prepare(ports.into_iter().collect())?.into())
+                },
+                |key| draw.draw(*key)?.into_swatch(OP),
+            )
+        }))
+        .map_err(|_| LabColorsError::new("program_host_protocol", OP))??;
+        Ok(crate::ProgramFieldChoice {
+            input: selected.frame,
+            decision: selected.decision.as_str().into(),
+            ordinary_rgb: selected.ordinary_rgb.map(Into::into),
+            selected_rgb: selected.selected_rgb.map(Into::into),
+            image: selected.image.into(),
+        })
+    }
+
     /// Prepare a model result using the same atomic acceptance protocol as points.
     pub fn update_declared_field_with(
         &self,

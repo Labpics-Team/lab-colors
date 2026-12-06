@@ -116,6 +116,7 @@ fun verifyCleanerSwatch() {
             val scene = program.preferCleaner(context, draw = render)
             check(scene.model == null && scene.decision == "outside-model")
             scene.frame.use { check(it.paint(ink)?.opacity == preferred) }
+            requireNotNull(scene.rendering).use { check(it.paint(ink).opacity == preferred) }
             val result = program.preferCleaner(context, ColorFieldPresentation.ISOLATED_SWATCH, render)
             check(result.decision == "improved" && result.model == "skilters-2023-ordinal-srgb8-v1")
             check(result.ordinaryRgb == brown && result.selectedRgb == white)
@@ -123,6 +124,7 @@ fun verifyCleanerSwatch() {
             val image = requireNotNull(result.image)
             check(image.width == width.toUInt() && image.height == height.toUInt())
             check(image.rgba.contentEquals(ByteArray(width * height * 4) { -1 }))
+            requireNotNull(result.rendering).use { check(render(it).rgba.contentEquals(image.rgba)) }
         }
     }
     compare(white, brown, 0.0)

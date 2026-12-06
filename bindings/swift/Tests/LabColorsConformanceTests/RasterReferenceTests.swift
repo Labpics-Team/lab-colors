@@ -29,6 +29,7 @@ final class RasterReferenceTests: XCTestCase {
             XCTAssertEqual(result.ordinaryRgb, brown)
             XCTAssertEqual(result.selectedRgb, white)
             XCTAssertEqual(result.image?.rgba, Data(repeating: 255, count: 4))
+            XCTAssertEqual(try draw(XCTUnwrap(result.rendering)).rgba, result.image?.rgba)
             XCTAssertEqual(try result.frame.paint(application: ink)?.opacity, 1 - preferred)
         }
     }
