@@ -2058,7 +2058,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
     // First-frame returns after its fully checked starting tuples. Only quality
     // enters finite character optimization and the unrestricted product search.
     if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
-        let retained_ready = if search.authored_exact() {
+        let used_retained_fallback = if search.authored_exact() {
             search.evidence.completion = CompletionV1::AuthoredExact;
             false
         } else if search.best.is_none()
@@ -2083,9 +2083,9 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             scenarios,
             arena,
         )?;
-        // On a changing field a retained assignment has already been checked
-        // over the entire new observation. Keep it for this early frame.
-        if !retained_ready
+        // Feasible authored paints compete with the projected current intent.
+        // A fallback to revalidated retained paints is already an early result.
+        if !used_retained_fallback
             && *work != 0
             && !search.authored_exact()
             && search.evidence.visited < search.budget
