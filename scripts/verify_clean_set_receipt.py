@@ -127,6 +127,7 @@ PRODUCT_ARTIFACT_PATHS = {
     "program_computed_reference_search_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search.rs",
     "program_reference_peers_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/peers.rs",
     "program_separation_start_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/separation.rs",
+    "program_backdrop_repair_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/source_repair/backdrop.rs",
     "program_source_repair_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/source_repair.rs",
     "program_source_neighborhood_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/source_domain.rs",
     "program_hierarchy_repair_source": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/source_repair/hierarchy.rs",
