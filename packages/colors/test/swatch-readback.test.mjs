@@ -5,6 +5,7 @@ import test from "node:test";
 async function checkReadback(entry, wasm) {
   const {default: assert} = await import("node:assert/strict");
   const {readFileSync} = await import("node:fs");
+  const {runInNewContext} = await import("node:vm");
   const {default: init, colors, compileProgramWire, isProgramError} = await import(entry);
   await init({module_or_path: readFileSync(new URL(wasm))});
   const c = colors(), paper = c.surface("paper");
@@ -52,6 +53,15 @@ async function checkReadback(entry, wasm) {
     const result = choose(small, white);
     assert.equal(result[1], "improved");
     assert.deepEqual(result[6], white[2]);
+
+    const foreign = runInNewContext("[2, 1, new Uint8ClampedArray(8).fill(255)]");
+    assert.equal(choose(small, foreign)[1], "improved");
+    assert.deepEqual(program.compareMaterialRasters(false, true, undefined,
+      () => assert.fail("identical complete fields need no alternative"), () => foreign),
+      ["preserved", "not-dirtier", 0]);
+    const impostor = new Uint8Array(8).fill(255);
+    Object.defineProperty(impostor, Symbol.toStringTag, {value:"Uint8ClampedArray"});
+    assert.throws(() => choose(small, [2, 1, impostor]), /expected RGBA8 pixels/);
   } finally { program.free(); }
 }
 

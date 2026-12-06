@@ -32,6 +32,42 @@ fn extent(width: JsValue, height: JsValue) -> Option<(u32, u32)> {
     super::checked_u32(width).zip(super::checked_u32(height))
 }
 
+fn renderer_row(row: JsValue) -> Result<(Option<(u32, u32)>, js_sys::Uint8ClampedArray), JsValue> {
+    if !js_sys::Array::is_array(&row) {
+        return Err(JsValue::from_str(
+            "expected renderer image dimensions and pixels",
+        ));
+    }
+    let row: js_sys::Array = row.unchecked_into();
+    Ok((
+        extent(row.get(0), row.get(1)),
+        super::renderer_pixels(&row.get(2))?,
+    ))
+}
+
+fn copy_pixels(pixels: js_sys::Uint8ClampedArray, storage: &mut Vec<u8>) -> Result<(), JsValue> {
+    let len = pixels.length() as usize;
+    // A host can render into this instance's own memory. Allocating the
+    // owned raster may grow it and detach precisely that input view.
+    let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
+    let source = if js_sys::Object::is(&pixels.buffer(), &memory.buffer()) {
+        pixels.slice(0, pixels.length())
+    } else {
+        pixels
+    };
+    storage
+        .try_reserve_exact(len.saturating_sub(storage.len()))
+        .map_err(|_| {
+            super::to_program_js_error(
+                ProgramRuntimeErrorV1::ResourceExhausted,
+                super::ProgramOperation::OpacityTrial,
+            )
+        })?;
+    storage.resize(len, 0);
+    source.copy_to(storage);
+    Ok(())
+}
+
 struct SwatchReadback {
     width: u32,
     height: u32,
@@ -40,12 +76,8 @@ struct SwatchReadback {
 
 impl SwatchReadback {
     fn draw(renderer: &js_sys::Function, frame: &JsValue) -> Result<Self, JsValue> {
-        let row = renderer
-            .call1(&JsValue::UNDEFINED, frame)?
-            .dyn_into::<js_sys::Array>()?;
-        let (width, height) = extent(row.get(0), row.get(1))
-            .ok_or_else(|| JsValue::from_str("invalid raster extent"))?;
-        let pixels = row.get(2).dyn_into::<js_sys::Uint8ClampedArray>()?;
+        let (extent, pixels) = renderer_row(renderer.call1(&JsValue::UNDEFINED, frame)?)?;
+        let (width, height) = extent.ok_or_else(|| JsValue::from_str("invalid raster extent"))?;
         if SwatchRaster::byte_len(width, height) != Some(pixels.length() as usize) {
             return Err(JsValue::from_str("invalid complete RGBA8 raster"));
         }
@@ -57,24 +89,8 @@ impl SwatchReadback {
     }
 
     fn complete(self) -> Result<SwatchRaster, JsValue> {
-        let len = self.pixels.length() as usize;
-        // A host can render into this instance's own memory. Allocating the
-        // owned raster may grow it and detach precisely that input view.
-        let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
-        let pixels = if js_sys::Object::is(&self.pixels.buffer(), &memory.buffer()) {
-            self.pixels.slice(0, self.pixels.length())
-        } else {
-            self.pixels
-        };
         let mut rgba = Vec::new();
-        rgba.try_reserve_exact(len).map_err(|_| {
-            super::to_program_js_error(
-                ProgramRuntimeErrorV1::ResourceExhausted,
-                super::ProgramOperation::OpacityTrial,
-            )
-        })?;
-        rgba.resize(len, 0);
-        pixels.copy_to(&mut rgba);
+        copy_pixels(self.pixels, &mut rgba)?;
         SwatchRaster::new(self.width, self.height, rgba)
             .ok_or_else(|| JsValue::from_str("invalid complete RGBA8 raster"))
     }
@@ -216,17 +232,9 @@ impl ProgramRuntime {
         let observed = super::material_inputs(observed, super::ProgramOperation::OpacityTrial)?;
         let read = |slot: Option<&usize>, byte: u8, storage: &mut Vec<u8>| -> Result<_, JsValue> {
             let key = slot.map_or(-1, |&key| key as i32);
-            let row = draw
-                .call2(&JsValue::UNDEFINED, &key.into(), &byte.into())?
-                .dyn_into::<js_sys::Array>()?;
-            let dimensions = extent(row.get(0), row.get(1));
-            let pixels = row.get(2).dyn_into::<js_sys::Uint8ClampedArray>()?;
-            let len = pixels.length() as usize;
-            storage
-                .try_reserve_exact(len.saturating_sub(storage.len()))
-                .map_err(|_| JsValue::from_str("raster readback exceeds available memory"))?;
-            storage.resize(len, 0);
-            pixels.copy_to(storage);
+            let (dimensions, pixels) =
+                renderer_row(draw.call2(&JsValue::UNDEFINED, &key.into(), &byte.into())?)?;
+            copy_pixels(pixels, storage)?;
             Ok(dimensions)
         };
         let (selection, index) = select_material_rasters(

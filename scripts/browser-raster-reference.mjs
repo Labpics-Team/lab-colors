@@ -8,9 +8,12 @@ export async function verifyRasterRestoration(api) {
     opacity: scene.opacity({preferred: 0, alternatives:[1]}),
   });
   const swatchProgram = await scene.compile({film});
+  const rendererFrame = document.body.appendChild(document.createElement("iframe"));
   try {
     const field = grid.scene({paper: [185,122,87]}, [[film,grid.rectangle(grid.region)]]);
-    const ctx = new OffscreenCanvas(3,1).getContext("2d", {alpha:false,willReadFrequently:true});
+    // ImageData from a separately embedded renderer retains its own realm.
+    const canvas = new rendererFrame.contentWindow.OffscreenCanvas(3,1);
+    const ctx = canvas.getContext("2d", {alpha:false,willReadFrequently:true});
     const draw = input => {
       ctx.fillStyle = "rgb(" + input.context.paper.join(" ") + ")";
       ctx.fillRect(0,0,3,1);
@@ -25,7 +28,7 @@ export async function verifyRasterRestoration(api) {
     if (choice.decision !== "improved" || choice.frame.scope !== "observed-pixel-areas" ||
         choice.frame.values.film.opacity !== 1 || !choice.image.data.every(v => v === 255))
       throw Error("the selected swatch did not preserve its registered placement or physical frame");
-  } finally { swatchProgram.dispose(); }
+  } finally { rendererFrame.remove(); swatchProgram.dispose(); }
   async function verifyCapturedMaterial() {
     const base = [132, 132, 132], surfaces = {base};
     const c = api.colors({reference: surfaces});

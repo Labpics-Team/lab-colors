@@ -326,6 +326,21 @@ export function bindingFailure(kind, reason) {
 const OutputRgbArray = Uint8Array;
 const OutputTableArray = Float64Array;
 
+const ClampedPixels = Uint8ClampedArray;
+const typedArray = Object.getPrototypeOf(ClampedPixels.prototype);
+const pixelGetter = key => Object.getOwnPropertyDescriptor(typedArray, key).get;
+const pixelType = pixelGetter(Symbol.toStringTag);
+const pixelBuffer = pixelGetter("buffer");
+const pixelOffset = pixelGetter("byteOffset");
+const pixelLength = pixelGetter("length");
+
+export function rendererPixels(value) {
+  // Validate the storage brand across realms. The local view also ignores
+  // subclass overrides and own properties on the host's array.
+  if (pixelType.call(value) !== "Uint8ClampedArray") throw new TypeError("expected RGBA8 pixels");
+  return new ClampedPixels(pixelBuffer.call(value), pixelOffset.call(value), pixelLength.call(value));
+}
+
 export function copyOutputRgb(red, green, blue) {
   const bytes = new OutputRgbArray(3);
   bytes[0] = red;
@@ -559,6 +574,9 @@ extern "C" {
 
     #[wasm_bindgen(catch, js_name = copyOutputRgb)]
     fn copy_output_rgb(red: u8, green: u8, blue: u8) -> Result<js_sys::Uint8Array, JsValue>;
+
+    #[wasm_bindgen(catch, js_name = rendererPixels)]
+    fn renderer_pixels(value: &JsValue) -> Result<js_sys::Uint8ClampedArray, JsValue>;
 
     #[wasm_bindgen(catch, js_name = copyOutputTable)]
     fn copy_output_table_to_js(values: &[f64]) -> Result<js_sys::Float64Array, JsValue>;
