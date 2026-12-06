@@ -6,7 +6,16 @@ async function checkReadback(entry, wasm) {
   const {default: assert} = await import("node:assert/strict");
   const {readFileSync} = await import("node:fs");
   const {runInNewContext} = await import("node:vm");
+  let refuseSnapshot = false;
+  const Pixels = globalThis.Uint8ClampedArray;
+  globalThis.Uint8ClampedArray = new Proxy(Pixels, {construct(target, args) {
+    if (refuseSnapshot && args.length === 1 && args[0] instanceof Pixels)
+      throw new RangeError("host cannot allocate the alias snapshot");
+    return Reflect.construct(target, args);
+  }});
   const {default: init, colors, compileProgramWire, isProgramError} = await import(entry);
+  // The generated module has captured the constructor used for renderer snapshots.
+  globalThis.Uint8ClampedArray = Pixels;
   await init({module_or_path: readFileSync(new URL(wasm))});
   const c = colors(), paper = c.surface("paper");
   const white = c.fixed("coating", "#ffffff").on(paper, {opacity:c.opacity({preferred:0, alternatives:[1]})});
@@ -30,6 +39,9 @@ async function checkReadback(entry, wasm) {
     const memory = (await initialized()).memory;
     const aliased = new Uint8ClampedArray(memory.buffer);
     const bytes = aliased.byteLength;
+    refuseSnapshot = true;
+    assert.throws(() => choose([bytes / 4, 1, aliased], undefined), exhausted);
+    refuseSnapshot = false;
     const retained = program.preferCleanerMaterial("scene", ordinary, undefined,
       () => assert.fail("scene must retain the ordinary input"), () => [bytes / 4, 1, aliased]);
     assert.equal(retained[1], "outside-model");

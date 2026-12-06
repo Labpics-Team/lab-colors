@@ -46,23 +46,30 @@ fn renderer_row(row: JsValue) -> Result<(Option<(u32, u32)>, js_sys::Uint8Clampe
 }
 
 fn copy_pixels(pixels: js_sys::Uint8ClampedArray, storage: &mut Vec<u8>) -> Result<(), JsValue> {
+    let exhausted = || {
+        super::to_program_js_error(
+            ProgramRuntimeErrorV1::ResourceExhausted,
+            super::ProgramOperation::OpacityTrial,
+        )
+    };
     let len = pixels.length() as usize;
     // A host can render into this instance's own memory. Allocating the
     // owned raster may grow it and detach precisely that input view.
     let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
     let source = if js_sys::Object::is(&pixels.buffer(), &memory.buffer()) {
-        pixels.slice(0, pixels.length())
+        super::snapshot_renderer_pixels(&pixels).map_err(|e| {
+            if e.is_instance_of::<js_sys::RangeError>() {
+                exhausted()
+            } else {
+                e
+            }
+        })?
     } else {
         pixels
     };
     storage
         .try_reserve_exact(len.saturating_sub(storage.len()))
-        .map_err(|_| {
-            super::to_program_js_error(
-                ProgramRuntimeErrorV1::ResourceExhausted,
-                super::ProgramOperation::OpacityTrial,
-            )
-        })?;
+        .map_err(|_| exhausted())?;
     storage.resize(len, 0);
     source.copy_to(storage);
     Ok(())

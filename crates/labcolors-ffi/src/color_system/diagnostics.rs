@@ -96,15 +96,11 @@ impl CompiledApplications {
         }
         Ok(Self {
             inputs,
-            opacity_ports: if material_coordinate.is_some() {
-                graph_encoding
-                    .opacity_ports
-                    .into_iter()
-                    .chain(graph_encoding.selected_opacity_ports)
-                    .collect()
-            } else {
-                HashMap::new()
-            },
+            opacity_ports: graph_encoding
+                .opacity_ports
+                .into_iter()
+                .chain(graph_encoding.selected_opacity_ports)
+                .collect(),
             material_coordinate,
             identity,
             anchor_targets,

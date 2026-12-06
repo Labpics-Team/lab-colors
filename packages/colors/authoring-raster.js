@@ -65,6 +65,14 @@ function samePaints(left, right) {
   return true;
 }
 
+function materialTrial(constrained, kind, paints) {
+  try { return constrained({kind, paints}); }
+  catch (error) {
+    if (error instanceof ProgramWireError && error.code === PROGRAM_WIRE_TOO_MANY_ENTRIES) return null;
+    throw error;
+  }
+}
+
 function authoredContext(authoredReference, graph) {
   if (authoredReference === undefined) {
     authoringError("raster.reference", "the program requires an authored reference", "color_invalid_definition");
@@ -103,12 +111,9 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
   function proposalSession(kind, paints) {
     const cached = sessions.get(kind);
     if (cached && samePaints(cached.paints, paints)) return cached;
-    let next;
-    try { next = { paints, ...constrained({ kind, paints }) }; }
-    catch (error) {
-      if (error instanceof ProgramWireError && error.code === PROGRAM_WIRE_TOO_MANY_ENTRIES) return null;
-      throw error;
-    }
+    const session = materialTrial(constrained, kind, paints);
+    if (!session) return null;
+    const next = {paints, ...session};
     cached?.runtime.free();
     sessions.set(kind, next);
     return next;
@@ -284,7 +289,8 @@ export function preferCleaner(values, observation, graph, runtime, constrained) 
   const prepare = ports => {
     // Lower the same authored graph with its selected ports supplied by Core.
     // This retains the accepted wire definition for per-site pixel observations.
-    session ??= constrained({kind:"try-opacity", paints:new Map()});
+    session ??= materialTrial(constrained, "try-opacity", new Map());
+    if (!session) return "proposal-limit";
     const trial = rasterFrame(session.runtime, session.graph, registration,
       {...current, opacities:ports}, 1n, false, ordinary.rendering, true);
     if (!trial.rendering) return trial.failure ?? "not-ready";
@@ -334,11 +340,8 @@ export function compareMaterialRaster(values, renderers, authoredReference, grap
       if (!physical && !paints.size) return "not-ready";
       let session = sessions.get(kind);
       if (!session) {
-        try { session = constrained({kind, paints}); }
-        catch (error) {
-          if (error instanceof ProgramWireError && error.code === PROGRAM_WIRE_TOO_MANY_ENTRIES) return "proposal-limit";
-          throw error;
-        }
+        session = materialTrial(constrained, kind, paints);
+        if (!session) return "proposal-limit";
         sessions.set(kind, session);
         session.registration = rasterLayout(session.graph);
       }

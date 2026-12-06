@@ -341,6 +341,10 @@ export function rendererPixels(value) {
   return new ClampedPixels(pixelBuffer.call(value), pixelOffset.call(value), pixelLength.call(value));
 }
 
+export function snapshotRendererPixels(pixels) {
+  return new ClampedPixels(pixels);
+}
+
 export function copyOutputRgb(red, green, blue) {
   const bytes = new OutputRgbArray(3);
   bytes[0] = red;
@@ -577,6 +581,11 @@ extern "C" {
 
     #[wasm_bindgen(catch, js_name = rendererPixels)]
     fn renderer_pixels(value: &JsValue) -> Result<js_sys::Uint8ClampedArray, JsValue>;
+
+    #[wasm_bindgen(catch, js_name = snapshotRendererPixels)]
+    fn snapshot_renderer_pixels(
+        value: &js_sys::Uint8ClampedArray,
+    ) -> Result<js_sys::Uint8ClampedArray, JsValue>;
 
     #[wasm_bindgen(catch, js_name = copyOutputTable)]
     fn copy_output_table_to_js(values: &[f64]) -> Result<js_sys::Float64Array, JsValue>;

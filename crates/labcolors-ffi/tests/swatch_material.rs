@@ -24,6 +24,7 @@ fn context(backdrop: ProgramRgb8) -> ColorCompositionContext {
 struct Draw {
     program: Arc<ColorProgram>,
     ink: Arc<ColorUse>,
+    coverage: Arc<ColorOpacity>,
     opacities: Arc<Mutex<Vec<f64>>>,
     marked: bool,
 }
@@ -36,6 +37,7 @@ impl ColorFieldRenderer for Draw {
         // A host can reenter the program. Both the paint and backdrop stay in this draw's frame.
         self.program.resolve(context(BROWN).surfaces)?;
         let paint = input.paint(self.ink.clone())?;
+        assert_eq!(input.opacity(self.coverage.clone())?, paint.opacity);
         self.opacities
             .lock()
             .expect("renderer opacity log")
@@ -60,11 +62,17 @@ impl ColorFieldRenderer for Draw {
     }
 }
 
+struct CoatingProgram {
+    program: Arc<ColorProgram>,
+    ink: Arc<ColorUse>,
+    coverage: Arc<ColorOpacity>,
+}
+
 fn program(
     pigment: ProgramRgb8,
     preferred: f64,
     label: bool,
-) -> Result<(Arc<ColorProgram>, Arc<ColorUse>), LabColorsError> {
+) -> Result<CoatingProgram, LabColorsError> {
     let c = colors(None);
     let paper = c.clone().surface("paper".into())?;
     let coverage = select_color_opacity(
@@ -77,7 +85,7 @@ fn program(
     let ink = apply_color_with_opacity(
         c.clone().fixed("pigment".into(), pigment)?,
         paper,
-        coverage,
+        coverage.clone(),
         None,
         None,
     )?;
@@ -91,19 +99,28 @@ fn program(
     } else {
         ink.clone()
     };
-    Ok((c.compile(vec![output])?, ink))
+    Ok(CoatingProgram {
+        program: c.compile(vec![output])?,
+        ink,
+        coverage,
+    })
 }
 
 #[test]
 fn native_swatch_returns_the_drawn_image_and_its_admitted_frame() -> Result<(), LabColorsError> {
     for (pigment, backdrop, preferred, selected) in [(WHITE, BROWN, 0., 1.), (BROWN, WHITE, 1., 0.)]
     {
-        let (program, ink) = program(pigment, preferred, false)?;
+        let CoatingProgram {
+            program,
+            ink,
+            coverage,
+        } = program(pigment, preferred, false)?;
         let opacities = Arc::new(Mutex::new(Vec::new()));
         let renderer = |marked| {
             Box::new(Draw {
                 program: program.clone(),
                 ink: ink.clone(),
+                coverage: coverage.clone(),
                 opacities: opacities.clone(),
                 marked,
             })
@@ -162,7 +179,11 @@ fn native_swatch_returns_the_drawn_image_and_its_admitted_frame() -> Result<(), 
 
 #[test]
 fn native_swatch_draws_only_frames_that_keep_the_local_contrast() -> Result<(), LabColorsError> {
-    let (program, ink) = program(WHITE, 0., true)?;
+    let CoatingProgram {
+        program,
+        ink,
+        coverage,
+    } = program(WHITE, 0., true)?;
     let opacities = Arc::new(Mutex::new(Vec::new()));
     let result = program.prefer_cleaner(
         context(BROWN),
@@ -170,6 +191,7 @@ fn native_swatch_draws_only_frames_that_keep_the_local_contrast() -> Result<(), 
         Box::new(Draw {
             program: program.clone(),
             ink: ink.clone(),
+            coverage: coverage.clone(),
             opacities: opacities.clone(),
             marked: false,
         }),
@@ -180,6 +202,7 @@ fn native_swatch_draws_only_frames_that_keep_the_local_contrast() -> Result<(), 
         .rendering
         .expect("ready field retains its physical paints");
     assert_eq!(rendering.paint(ink)?.opacity, 0.);
+    assert_eq!(rendering.opacity(coverage)?, 0.);
     assert_eq!(result.selected_rgb, Some(BROWN));
     assert_eq!(
         opacities.lock().expect("renderer opacity log").as_slice(),
