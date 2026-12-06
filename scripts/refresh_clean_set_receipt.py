@@ -30,7 +30,8 @@ def sha256hex(data):
     return hashlib.sha256(data).hexdigest()
 
 
-receipt = json.loads(RECEIPT_PATH.read_bytes())
+previous_receipt = RECEIPT_PATH.read_bytes()
+receipt = json.loads(previous_receipt)
 
 # The immutable scientific release is the authority for the runtime selector.
 # Refreshing product provenance must not retain a selector from its predecessor.
@@ -75,22 +76,23 @@ for entry in receipt.get("license_scope", {}).get("legal_files", []):
         entry["sha256"] = new_sha
         changed_legal += 1
 
-if updated == classifier and changed_artifacts == 0 and changed_legal == 0:
-    print("No changes needed: receipt already matches working tree.")
-    sys.exit(0)
-
 new_receipt_bytes = canonical_json(receipt).encode("ascii")
 pin_bytes = f"{sha256hex(new_receipt_bytes)}  receipt-v2.json\n".encode("ascii")
+previous_pin = PIN_PATH.read_bytes() if PIN_PATH.exists() else None
+if updated == classifier and new_receipt_bytes == previous_receipt and pin_bytes == previous_pin:
+    print("No changes needed: receipt already matches working tree.")
+    sys.exit(0)
 
 # Read every input and derive every output before changing a tracked file.
 # A missing late artifact or legal file must leave the previous release intact.
 if updated != classifier:
     classifier_path.write_bytes(updated)
     print(f"Updated runtime release selector: {release_sha}")
-RECEIPT_PATH.write_bytes(new_receipt_bytes)
-print(f"Wrote {RECEIPT_PATH.relative_to(ROOT)} ({len(new_receipt_bytes)} bytes)")
-
-PIN_PATH.write_bytes(pin_bytes)
-print(f"Wrote {PIN_PATH.relative_to(ROOT)}")
+if new_receipt_bytes != previous_receipt:
+    RECEIPT_PATH.write_bytes(new_receipt_bytes)
+    print(f"Wrote {RECEIPT_PATH.relative_to(ROOT)} ({len(new_receipt_bytes)} bytes)")
+if pin_bytes != previous_pin:
+    PIN_PATH.write_bytes(pin_bytes)
+    print(f"Wrote {PIN_PATH.relative_to(ROOT)}")
 print(f"New receipt SHA-256: {sha256hex(new_receipt_bytes)}")
 print(f"Changed: {changed_artifacts} artifacts, {changed_legal} legal files")

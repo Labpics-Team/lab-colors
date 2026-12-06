@@ -7,6 +7,78 @@ import { oklab, oklabDistance } from "./helpers/oklab.mjs";
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
 
 const firstFrame = { priority: "first-frame" };
+const layerStep = 0.078;
+const layerTone = {curve: [[0,layerStep], [0.65,0.65 + layerStep],
+  ["#f4f4f4","#ffffff"], ["#ffffff","#f4f4f4"]]};
+
+test("the first frame follows the visible parent at every layer and keeps its text readable", async () => {
+  const white = [255, 255, 255], paper = [244, 244, 244];
+  const c = colors({reference: {canvas: white, other: white}});
+  const canvas = c.surface("canvas"), layer = c.role("layer", paper), ink = c.role("ink", "#525252");
+  // In the dark range each successive layer gains the same Oklab lightness.
+  // The light branch alternates the original paper and white.
+  const outputs = {pageText: ink.on(canvas, {contrast: "wcag22-text"}),
+    unchanged: ink.on(c.surface("other"), {contrast: "wcag22-text"})};
+  let parent = canvas;
+  for (let i = 0; i < 3; i++) {
+    parent = outputs["layer" + i] = layer.on(parent, {tone: layerTone});
+    outputs["text" + i] = ink.on(parent, {contrast: "wcag22-text"});
+  }
+  const program = await c.compile(outputs);
+  const hex = rgb => "#" + Buffer.from(rgb).toString("hex");
+  const readable = (paint, ground) =>
+    assert.equal(evaluateWcag22(hex(paint.rgb), hex(ground), "sc-1.4.3-text-default").decision, "pass");
+  try {
+    const original = program.resolve({canvas: white, other: white});
+    assert.equal(original.state, "ready");
+    for (const ground of [[22,22,22], [53,59,74], [96,96,93]]) {
+      const frame = program.resolve({canvas: ground, other: white}, firstFrame);
+      assert.equal(frame.state, "ready");
+      assert.deepEqual(frame.values.unchanged, original.values.unchanged);
+      readable(frame.values.pageText, ground);
+      let backdrop = ground;
+      for (let i = 0; i < 3; i++) {
+        const requested = oklab(backdrop)[0] + layerStep;
+        const paint = frame.values["layer" + i].rgb, byte = paint[0];
+        assert.deepEqual(paint, [byte, byte, byte]);
+        // The chosen gray brackets the desired lightness within one source code.
+        assert.ok(oklab(Array(3).fill(byte - 1))[0] <= requested);
+        assert.ok(requested <= oklab(Array(3).fill(byte + 1))[0]);
+        readable(frame.values["text" + i], paint);
+        backdrop = paint;
+      }
+    }
+  } finally { program.dispose(); }
+});
+
+test("source repair uses the actual material and every visible repeat before accepting the early frame", async () => {
+  const c = colors({reference: {page: "#ffffff"}});
+  const page = c.surface("page"), role = c.role("layer", "#f4f4f4", {domain: "neutral"});
+  const translucent = role.on(page, {tone: layerTone, opacity: 0.34});
+  const caption = c.role("caption", "#6d6d6d", {domain: "neutral"}).on(translucent, {contrast: "wcag22-text"});
+  const paper = role.on(page, {tone: layerTone});
+  const wash = c.role("brand", "#0043ce").on(paper, {opacity: 0});
+  const link = c.reapply(wash, paper, {opacity: 1, contrast: "wcag22-text"});
+  const program = await c.compile({translucent, caption, paper, wash, link});
+  const hex = rgb => "#" + Buffer.from(rgb).toString("hex");
+  try {
+    const ground = [64,3,43];
+    const early = program.resolve({page: ground}, firstFrame);
+    assert.equal(early.state, "ready");
+    const {translucent, caption, paper, wash, link} = early.values;
+    assert.equal(translucent.opacity, 0.34);
+    const visible = translucent.rgb.map((byte,i) => Math.round(ground[i] + (byte-ground[i]) * translucent.opacity));
+    assert.deepEqual(translucent.rgb, Array(3).fill(translucent.rgb[0]));
+    assert.ok(oklab(visible)[0] < 0.5);
+    assert.equal(evaluateWcag22(hex(caption.rgb), hex(visible), "sc-1.4.3-text-default").decision, "pass");
+    assert.ok(oklab(paper.rgb)[0] < 0.5);
+    assert.deepEqual(wash.rgb, link.rgb);
+    assert.equal(wash.opacity, 0);
+    assert.equal(link.opacity, 1);
+    assert.ok(link.rgb[2] > link.rgb[0]);
+    assert.equal(evaluateWcag22(hex(link.rgb), hex(paper.rgb), "sc-1.4.3-text-default").decision, "pass");
+  } finally { program.dispose(); }
+});
 
 test("a connected set of visible pairs gets a verified starting frame before refinement", async () => {
   const hex = ["6929c4", "1192e8", "005d5d", "9f1853", "fa4d56", "570408", "198038",

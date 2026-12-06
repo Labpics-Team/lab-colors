@@ -2272,6 +2272,8 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 reference_selections,
             }
         } else {
+            let mut proposal_work = selection.budget.min(EXECUTION_NODE_LIMIT_V1);
+            local_observation.proposal_work = Some(&mut proposal_work);
             local_observation.shared_paints = &paints.exposed;
             local_observation.retained = retained_for(&[]);
             #[cfg(test)]
@@ -2311,6 +2313,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                             scenarios,
                             &epoch.material_ports,
                         )?;
+                        local.proposal_work = Some(&mut proposal_work);
                         local.shared_paints = &paints.exposed;
                         local.retained = retained_for(ranks);
                         search_colors(

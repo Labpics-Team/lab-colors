@@ -620,19 +620,38 @@ impl AppearanceGraphSpec {
                 }
             });
         }
+        // Collapse the validated opacity chains once. A repeated application
+        // reads the same pigment input regardless of the number of coats.
+        let mut paint_roots = paint_dependencies;
+        for &paint in &paint_topo {
+            if let Some(parent) = paint_roots[paint] {
+                paint_roots[paint] = Some(paint_roots[parent].unwrap_or(parent));
+            }
+        }
         let mut compiled_occurrences: Vec<_> = occurrences
             .iter()
-            .map(|occurrence| CompiledOccurrenceSpec {
-                id: occurrence.id,
-                subject_id: occurrence.subject,
-                subject: paint_index(occurrence.subject)
-                    .unwrap_or_else(|| unreachable!("paint links were validated")),
-                against_id: occurrence.against,
-                against: surface_index(occurrence.against)
-                    .unwrap_or_else(|| unreachable!("surface links were validated")),
-                profile: occurrence.profile,
-                raster_precision: false,
-                consumed_downstream: false,
+            .map(|occurrence| {
+                let subject = paint_index(occurrence.subject)
+                    .unwrap_or_else(|| unreachable!("paint links were validated"));
+                let PaintSpec::Input {
+                    input: source_input,
+                    ..
+                } = paints[paint_roots[subject].unwrap_or(subject)]
+                else {
+                    unreachable!("a validated paint chain begins at an input")
+                };
+                CompiledOccurrenceSpec {
+                    id: occurrence.id,
+                    subject_id: occurrence.subject,
+                    subject,
+                    source_input,
+                    against_id: occurrence.against,
+                    against: surface_index(occurrence.against)
+                        .unwrap_or_else(|| unreachable!("surface links were validated")),
+                    profile: occurrence.profile,
+                    raster_precision: false,
+                    consumed_downstream: false,
+                }
             })
             .collect();
         // Терминальность — свойство неизменяемого графа. Один проход
@@ -820,6 +839,7 @@ pub(crate) struct CompiledOccurrenceSpec {
     id: OccurrenceId,
     subject_id: PaintId,
     subject: usize,
+    source_input: PaintInputId,
     against_id: SurfaceId,
     against: usize,
     profile: CompositionProfileV1,
@@ -1054,6 +1074,7 @@ const POINT_OCCURRENCES: [CompiledOccurrenceSpec; 1] = [CompiledOccurrenceSpec {
     id: POINT_OCCURRENCE,
     subject_id: POINT_OPACITY_PAINT,
     subject: 1,
+    source_input: POINT_PAINT_INPUT,
     against_id: POINT_CONTEXT_SURFACE,
     against: 0,
     profile: CompositionProfileV1::EncodedSrgb8SourceOverV1,
@@ -2013,6 +2034,59 @@ pub(crate) struct AppearanceEvaluationView<'program, 'workspace> {
     scope: Option<&'program CompiledAppearanceConeV1>,
 }
 
+/// A single paint application with the already evaluated backdrop held fixed.
+/// Its projections carry numeric values only; they cannot certify a program frame.
+#[derive(Clone, Copy)]
+pub(crate) struct PaintOnBackdrop<'graph> {
+    spec: &'graph CompiledOccurrenceSpec,
+    opacity: crate::composition::AdmittedOpacityV1,
+    backdrop: Srgb8,
+    parent: Option<ResolvedOccurrence>,
+}
+
+impl PaintOnBackdrop<'_> {
+    pub(crate) fn project(
+        self,
+        source: Srgb8,
+    ) -> (
+        ModeledSrgb8PointOccurrence,
+        crate::emission::PointEmissionV1,
+    ) {
+        let value = ByteAppearanceKernel::compose(
+            self.spec,
+            EncodedPointPaintV1::from_value(
+                self.spec.subject_id,
+                EncodedPointPaintValueV1::from_admitted(source, self.opacity),
+            ),
+            self.backdrop,
+            self.parent,
+        );
+        (value.modeled_srgb8_point(), value.emission())
+    }
+}
+
+impl<'graph> AppearanceEvaluationView<'graph, '_> {
+    pub(crate) fn paint_on_backdrop(
+        &self,
+        slot: CompiledOccurrenceSlotV1,
+    ) -> Option<PaintOnBackdrop<'graph>> {
+        let point = self.occurrence_at(slot)?.certificate();
+        let spec = &self.program.occurrences[slot.index];
+        let parent = match self.program.surfaces[spec.against] {
+            CompiledSurfaceSpec::Input { .. } => None,
+            CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => {
+                Some(self.workspace.occurrences[occurrence]?)
+            }
+        };
+        Some(PaintOnBackdrop {
+            spec,
+            opacity: point.subject_opacity(),
+            backdrop: Srgb8::new(point.backdrop_rgb()),
+            parent,
+        })
+    }
+}
+
 impl AppearanceEvaluationView<'_, '_> {
     pub(crate) fn paint(&self, id: PaintId) -> Option<&EncodedPointPaintV1> {
         let index = self
@@ -2315,15 +2389,27 @@ impl CompiledAppearanceGraph {
     /// Единственный исходный paint input цепочки opacity данного применения.
     pub(crate) fn occurrence_source_input(&self, id: OccurrenceId) -> Option<PaintInputId> {
         let occurrence = self.occurrences.binary_search_by_key(&id, |v| v.id).ok()?;
-        let mut paint = self.occurrences[occurrence].subject;
-        loop {
-            match self.paints.get(paint)? {
-                CompiledPaintSpec::Input { input_index, .. } => {
-                    return self.paint_inputs.get(*input_index).copied();
-                }
-                CompiledPaintSpec::Opacity { source, .. } => paint = *source,
+        Some(self.occurrences[occurrence].source_input)
+    }
+
+    /// Pigments in the physical backdrop chain, from the nearest application
+    /// to its surface input. Compilation has already excluded render cycles.
+    pub(crate) fn backdrop_sources(
+        &self,
+        slot: CompiledOccurrenceSlotV1,
+    ) -> impl Iterator<Item = PaintInputId> + '_ {
+        let layer = self
+            .occurrences
+            .get(slot.index)
+            .filter(|layer| layer.id == slot.id);
+        std::iter::successors(layer, |layer| match self.surfaces[layer.against] {
+            CompiledSurfaceSpec::Input { .. } => None,
+            CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => {
+                Some(&self.occurrences[occurrence])
             }
-        }
+        })
+        .skip(1)
+        .map(|layer| layer.source_input)
     }
 
     /// Создаёт полномочие только для `Occurrence`, который не потребляется
