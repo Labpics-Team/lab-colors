@@ -56,7 +56,7 @@ jobs:
       - name: Carry the selected Rust environment into every build root
         shell: bash
         run: python3 scripts/ci/rust_environment.py
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo check on declared MSRV
         run: |
           cargo check --workspace --all-targets --locked
@@ -78,7 +78,7 @@ jobs:
       - name: Carry the selected Rust environment into every build root
         shell: bash
         run: python3 scripts/ci/rust_environment.py
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo fmt --check
         run: cargo fmt --all --check
       - name: cargo clippy
@@ -99,7 +99,7 @@ jobs:
       - name: Carry the selected Rust environment into every build root
         shell: bash
         run: python3 scripts/ci/rust_environment.py
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo doc
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
       - name: staged Program is absent from the resolved public API
@@ -231,7 +231,7 @@ jobs:
       - name: Carry the selected Rust environment into every build root
         shell: bash
         run: python3 scripts/ci/rust_environment.py
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: AUTH-01 semantic mutation gate
         env:
           CARGO_INCREMENTAL: '1'
@@ -277,11 +277,11 @@ jobs:
       - name: Carry the selected Rust environment into every build root
         shell: bash
         run: python3 scripts/ci/rust_environment.py
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: PR and merge-queue distribution input contracts
         if: ${{ matrix.lane == 'default' }}
         run: python3 scripts/test_ci_merge_group.py
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         if: ${{ matrix.lane == 'default' }}
         with:
           node-version: '22'
@@ -527,11 +527,11 @@ jobs:
               root = os.environ["GITHUB_WORKSPACE"]
               print(f"workspace={root} -> {os.path.relpath(os.environ['CARGO_TARGET_DIR'], root)}", file=output)
           PY
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: transport-distribution
           workspaces: ${{ steps.cargo.outputs.workspace }}
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
           node-version: ${{ env.NODE_TOOLCHAIN }}
@@ -642,11 +642,11 @@ jobs:
               root = os.environ["GITHUB_WORKSPACE"]
               print(f"workspace={root} -> {os.path.relpath(os.environ['CARGO_TARGET_DIR'], root)}", file=output)
           PY
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: evaluate-distribution
           workspaces: ${{ steps.cargo.outputs.workspace }}
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
           node-version: ${{ env.NODE_TOOLCHAIN }}
@@ -727,7 +727,7 @@ jobs:
       - name: Carry the selected Rust environment into every build root
         shell: bash
         run: python3 scripts/ci/rust_environment.py
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: install cargo-audit
         # cargo-audit 0.22+ понимает RUSTSEC с CVSS v4.
         run: |
