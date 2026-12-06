@@ -16,11 +16,13 @@ test("a first-frame surface can move locally to support its dependent pigment", 
   const hex = rgb => "#" + Buffer.from(rgb).toString("hex");
   const readable = (ink, backdrop) => assert.equal(
     evaluateWcag22(hex(ink), hex(backdrop), "sc-1.4.3-text-default").decision, "pass");
-  for (const [anchor, ground, step, levels, repeated] of [
-    ["#0f62fe", 71, layerStep, 3, false],
-    ["#0f62fe", 71, layerStep, 3, true],
-    ["#8050cb", 81, 0.11, 2, true],
+  for (const [anchor, ground, step, levels, usage] of [
+    ["#0f62fe", 71, layerStep, 3, "single"],
+    ["#0f62fe", 71, layerStep, 3, "repeated"],
+    ["#8050cb", 81, 0.11, 2, "repeated"],
+    ["#0f62fe", 71, layerStep, 3, "separated"],
   ]) {
+    const repeated = usage === "repeated";
     const reference = {paper: gray(255), neighbor: gray(255)};
     const c = colors({reference});
     const layer = c.role("paper paint", "#f4f4f4");
@@ -41,9 +43,13 @@ test("a first-frame surface can move locally to support its dependent pigment", 
       if (i === levels - 2) outputs.mark = repeated
         ? c.reapply(outputs.originalInk, parent, hard) : accent.on(parent, hard);
     }
+    if (usage === "separated") {
+      outputs.symbol = c.fixed("symbol", "#000000").on(parent);
+      c.separate(outputs.mark, outputs.symbol, [0.3, 2]);
+    }
     const program = await c.compile(outputs);
     try {
-      const original = program.resolve(reference);
+      const original = program.resolve(reference, firstFrame);
       const frame = program.resolve({...reference, paper: gray(ground)}, firstFrame);
       assert.equal(frame.state,"ready");
       const v = frame.values;
@@ -54,9 +60,10 @@ test("a first-frame surface can move locally to support its dependent pigment", 
         assert.deepEqual(paint, gray(paint[0]));
         const requested = oklab(backdrop)[0] + step;
         if (i === levels - 2) {
-          // Both roles have an admitted dark ink on gray 117. A feasible
-          // near-curve surface bounds the required departure in this fixture.
-          assert.ok(Math.abs(oklab(paint)[0] - requested) <= Math.abs(oklab(gray(117))[0] - requested));
+          // Gray 117 supports a dark ink; on gray 106 a light ink can also
+          // remain distinct from black. These witnesses bound this fixture.
+          const witness = gray(usage === "separated" ? 106 : 117);
+          assert.ok(Math.abs(oklab(paint)[0] - requested) <= Math.abs(oklab(witness)[0] - requested));
           readable(v.mark.rgb, paint);
         } else {
           assert.ok(oklab(gray(paint[0] - 1))[0] <= requested && requested <= oklab(gray(paint[0] + 1))[0]);
@@ -69,6 +76,7 @@ test("a first-frame surface can move locally to support its dependent pigment", 
         assert.deepEqual(v.originalInk.rgb, v.mark.rgb);
         readable(v.originalInk.rgb, v.side.rgb);
       }
+      if (usage === "separated") assert.ok(oklabDistance(v.mark.rgb, v.symbol.rgb) >= 0.3);
     } finally { program.dispose(); }
   }
 });

@@ -1,18 +1,27 @@
 //! A source that cannot be placed on its current surfaces may have a
-//! supported placement on a nearby material. Every trial rebuilds the
-//! dependent paints; only the caller's whole-component assessment accepts it.
+//! supported placement on a nearby material. Each successful trial has passed
+//! the ordinary whole-component assessment and is retained by that search.
 use super::*;
 use crate::appearance::CompiledAppearanceGraph;
 
 #[derive(Clone, Copy)]
 pub(super) struct BackdropPin {
-    pub parent: usize,
-    pub source: Srgb8,
-    pub dependent: Option<usize>,
+    pub(super) parent: usize,
+    pub(super) source: Srgb8,
+    pub(super) dependent: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct Parent {
+    local: usize,
+    anchor: Srgb8,
+    domain: AssignmentDomainV1,
+    pivot: u8,
+    previous: [u8; 2],
 }
 
 pub(super) struct MovableBackdrops {
-    parents: Vec<usize>,
+    parents: Vec<Parent>,
     dependent: Option<usize>,
 }
 
@@ -22,6 +31,8 @@ impl MovableBackdrops {
         dependent: Option<usize>,
         sources: &[(PaintInputId, usize)],
         graph: &CompiledAppearanceGraph,
+        context: &ContextV1<'_>,
+        values: &[Srgb8],
         work: &mut u64,
     ) -> Result<Self, ()> {
         let mut parents = Vec::new();
@@ -34,15 +45,26 @@ impl MovableBackdrops {
                 let Ok(i) = sources.binary_search_by_key(&port, |&(id, _)| id) else {
                     continue;
                 };
-                let parent = sources[i].1;
-                if Some(parent) != dependent {
-                    pushed(&mut parents, parent)?;
+                let local = sources[i].1;
+                if Some(local) != dependent {
+                    let domain = context.domains[local];
+                    let pivot = tone_position(values[local], domain);
+                    pushed(
+                        &mut parents,
+                        Parent {
+                            local,
+                            anchor: context.targets[local].declaration.anchor,
+                            domain,
+                            pivot,
+                            previous: [pivot; 2],
+                        },
+                    )?;
                     break;
                 }
             }
         }
-        parents.sort_unstable();
-        parents.dedup();
+        parents.sort_unstable_by_key(|p| p.local);
+        parents.dedup_by_key(|p| p.local);
         Ok(Self { parents, dependent })
     }
 
@@ -51,94 +73,86 @@ impl MovableBackdrops {
     }
 
     pub(super) fn search<T>(
-        self,
-        context: &ContextV1<'_>,
+        mut self,
         values: &mut [Srgb8],
         work: &mut u64,
-        mut attempt: impl FnMut(
+        mut assess: impl FnMut(
             &mut [Srgb8],
-            Option<BackdropPin>,
+            BackdropPin,
             &mut u64,
-        ) -> Result<Repair, ProgramSessionEvaluationError<T>>,
-    ) -> Result<bool, ProgramSessionEvaluationError<T>> {
-        if !self.movable() || *work == 0 {
-            return Ok(false);
+        ) -> Result<Option<bool>, ProgramSessionEvaluationError<T>>,
+    ) -> Result<(), ProgramSessionEvaluationError<T>> {
+        if !self.movable() {
+            return Ok(());
         }
-        let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
-        let initial = cloned(values).map_err(allocation)?;
-        let mut walks = Vec::new();
-        walks
-            .try_reserve_exact(self.parents.len())
-            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-        for &parent in &self.parents {
-            let pivot = tone_position(initial[parent], context.domains[parent]);
-            walks.push((parent, pivot, [pivot; 2]));
-        }
-        let mut probe = |tuple: &mut [Srgb8], parent: usize, step, work: &mut u64| {
-            let domain = context.domains[parent];
-            let source = tone_source(context.targets[parent].declaration.anchor, domain, step);
-            if source == initial[parent] || !domain.contains(source) {
-                return Ok(false);
+        let Some(left) = work.checked_sub(values.len() as u64) else {
+            return Ok(());
+        };
+        *work = left;
+        let initial =
+            cloned(values).map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        let mut probe = |parent: &Parent, step, work: &mut u64| {
+            let source = tone_source(parent.anchor, parent.domain, step);
+            if source == initial[parent.local] || !parent.domain.contains(source) {
+                return Ok(Some(false));
             }
-            tuple.copy_from_slice(&initial);
+            let Some(left) = work.checked_sub(initial.len() as u64) else {
+                return Ok(None);
+            };
+            *work = left;
+            values.copy_from_slice(&initial);
             // A repeated pigment can inspect this surface through a different
             // application before the surface's own preference is visited.
-            tuple[parent] = source;
-            Ok(matches!(
-                attempt(
-                    tuple,
-                    Some(BackdropPin {
-                        parent,
-                        source,
-                        dependent: self.dependent
-                    }),
-                    work
-                )?,
-                Repair::Projected(_)
-            ))
+            values[parent.local] = source;
+            assess(
+                values,
+                BackdropPin {
+                    parent: parent.local,
+                    source,
+                    dependent: self.dependent,
+                },
+                work,
+            )
         };
-        // Give each physical surface a turn at the same scale. An unrelated
-        // use of a common pigment cannot spend the budget on distant tones
-        // before the other uses have been tried nearby.
+        // Give each physical surface a turn at the same scale before moving
+        // farther away from the tone the consumer requested.
         for distance in (0..u8::BITS).map(|power| 1u8 << power).chain([u8::MAX]) {
-            for &mut (parent, pivot, ref mut previous) in &mut walks {
+            for parent in &mut self.parents {
                 for (side, step) in [
-                    pivot.saturating_sub(distance),
-                    pivot.saturating_add(distance),
+                    parent.pivot.saturating_sub(distance),
+                    parent.pivot.saturating_add(distance),
                 ]
                 .into_iter()
                 .enumerate()
                 {
                     if *work == 0 {
-                        return Ok(false);
+                        return Ok(());
                     }
-                    let mut closer = previous[side];
+                    let mut closer = parent.previous[side];
                     if step == closer {
                         continue;
                     }
-                    previous[side] = step;
-                    if !probe(values, parent, step, work)? {
-                        continue;
+                    parent.previous[side] = step;
+                    match probe(parent, step, work)? {
+                        Some(true) => {}
+                        Some(false) => continue,
+                        None => return Ok(()),
                     }
-                    // Keep the successful tuple while tightening the same
-                    // bracket. Failed trials never imply monotonicity.
+                    // The first admissible tuple remains in the joint search.
+                    // Try closer tones without assuming monotone feasibility.
                     let mut found = step;
-                    if found.abs_diff(closer) > 1 && *work != 0 {
-                        let mut trial = cloned(values).map_err(allocation)?;
-                        while found.abs_diff(closer) > 1 && *work != 0 {
-                            let middle = found.midpoint(closer);
-                            if probe(&mut trial, parent, middle, work)? {
-                                found = middle;
-                                values.copy_from_slice(&trial);
-                            } else {
-                                closer = middle
-                            }
+                    while found.abs_diff(closer) > 1 && *work != 0 {
+                        let middle = found.midpoint(closer);
+                        match probe(parent, middle, work)? {
+                            Some(true) => found = middle,
+                            Some(false) => closer = middle,
+                            None => return Ok(()),
                         }
                     }
-                    return Ok(true);
+                    return Ok(());
                 }
             }
         }
-        Ok(false)
+        Ok(())
     }
 }

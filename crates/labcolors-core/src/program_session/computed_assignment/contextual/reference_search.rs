@@ -1037,10 +1037,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
         }
         let failures = self.assess_tuple(runtime, epoch, scenarios, proposal, arena)?;
-        if failures.is_some_and(|count| count != 0)
-            && self.repair_sources(proposal, order, runtime, epoch, scenarios, work)?
-        {
-            self.assess_tuple(runtime, epoch, scenarios, proposal, arena)?;
+        if failures.is_some_and(|count| count != 0) {
+            self.repair_sources(proposal, order, runtime, epoch, scenarios, work, arena)?;
         }
         Ok(())
     }

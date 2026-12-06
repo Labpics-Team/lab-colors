@@ -108,23 +108,25 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn repair_sources(
-        &self,
+        &mut self,
         values: &mut [Srgb8],
         order: &[(usize, usize)],
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
         work: &mut u64,
-    ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        arena: &mut ProgramEvaluationArenaV1<E>,
+    ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let Some(indices) = self.context.constraint_indices else {
-            return Ok(false);
+            return Ok(());
         };
         let targets = self.context.targets;
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
         let setup = targets.len().saturating_add(indices.len());
         let Some(left) = work.checked_sub(setup as u64) else {
-            return Ok(false);
+            return Ok(());
         };
         *work = left;
         let mut placements = buffer(targets.len(), Vec::new())
@@ -168,25 +170,44 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 }
             }
         }
-        let mut attempt = |values: &mut [Srgb8], pin, work: &mut u64| {
-            self.repair_on_backdrops(
-                values,
-                order,
-                pin,
-                &sources,
-                &placements,
-                indices,
-                runtime,
-                epoch,
-                scenarios,
-                work,
-            )
-        };
-        match attempt(values, None, work)? {
-            Repair::Projected(changed) => Ok(changed),
-            Repair::Missing => Ok(false),
-            Repair::Unsupported(supports) => supports.search(&self.context, values, work, attempt),
+        let project =
+            |search: &Self, values: &mut [Srgb8], pin, runtime: &mut _, work: &mut u64| {
+                search.repair_on_backdrops(
+                    values,
+                    order,
+                    pin,
+                    &sources,
+                    &placements,
+                    indices,
+                    runtime,
+                    epoch,
+                    scenarios,
+                    work,
+                )
+            };
+        match project(self, values, None, runtime, work)? {
+            Repair::Projected(true) => {
+                self.assess_tuple(runtime, epoch, scenarios, values, arena)?;
+            }
+            Repair::Unsupported(supports) => {
+                supports.search(values, work, |values, pin, work| {
+                    if self.evidence.visited >= self.budget {
+                        return Ok(None);
+                    }
+                    if !matches!(
+                        project(self, values, Some(pin), runtime, work)?,
+                        Repair::Projected(_)
+                    ) {
+                        return Ok(Some(false));
+                    }
+                    Ok(self
+                        .assess_tuple(runtime, epoch, scenarios, values, arena)?
+                        .map(|failures| failures == 0))
+                })?;
+            }
+            Repair::Projected(false) | Repair::Missing => {}
         }
+        Ok(())
     }
 
     // Stage every source in the batch before changing the tuple. A bounded
@@ -272,6 +293,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 Some(local),
                 sources,
                 &epoch.graph,
+                &self.context,
+                values,
                 work,
             )
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
@@ -373,6 +396,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                         None,
                         sources,
                         &epoch.graph,
+                        &self.context,
+                        values,
                         work,
                     )
                     .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
