@@ -27,11 +27,11 @@
       "sha256": "547f953288d581aaf08464cae50abe8d5225f2f636b002e75512db1acfe7597b"
     },
     {
-      "bytes": 110281,
+      "bytes": 111345,
       "license": "MIT",
       "path": "crates/labcolors-core/src/appearance.rs",
       "role": "appearance_executor_source",
-      "sha256": "edac0b68e0372c73cda462289fd0b3b47249bb9f5f568a58328b7d73c21320eb"
+      "sha256": "1cc786c2fbc746fccfef5f8635fca9421e178dcbf67448d53c12b9bd2816a41b"
     },
     {
       "bytes": 7878,
@@ -223,11 +223,11 @@
       "sha256": "8015e89ecaf8ce454c2db5cd6eceb5d0d5df9b86ae9beb8100010da60bb0fb94"
     },
     {
-      "bytes": 5645,
+      "bytes": 8831,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/source_repair/backdrop.rs",
       "role": "program_backdrop_repair_source",
-      "sha256": "04d2c812224d5bca5e97ca1b44fca83628017e662cb5dd886e8cc23395932df9"
+      "sha256": "808a452793573acd112b6781945a1ec2f8b95f65fd77f106314bd62b661bf5db"
     },
     {
       "bytes": 99779,
@@ -293,11 +293,11 @@
       "sha256": "0db6428318ca1fed15dfb5132da94187722eab1451bedef15cb8d4802c7c298f"
     },
     {
-      "bytes": 11595,
+      "bytes": 12177,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/source_repair/hierarchy.rs",
       "role": "program_hierarchy_repair_source",
-      "sha256": "301d2239b853ed6a629edebe036d286827db52e49c4519cc2e3c150baa34c040"
+      "sha256": "9d244ce4b8f0160aed4329296c91b7496c49ff8c41685add0ec62387e4d4e154"
     },
     {
       "bytes": 98541,
@@ -412,11 +412,11 @@
       "sha256": "d425b4c5bb7e2d319fdda62b29421c2b8906ab42bb2dc30d2d6b36c818af8c79"
     },
     {
-      "bytes": 18080,
+      "bytes": 20459,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/source_repair.rs",
       "role": "program_source_repair_source",
-      "sha256": "4944760e95defa4a03fa2740bc5a6992e0f99d7293afc388c1d59e41f20cf423"
+      "sha256": "2483732b11f3f48e3226371b3c5dd4decf08144ed261b38b2c063de4544bace3"
     },
     {
       "bytes": 21892,

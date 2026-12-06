@@ -7,7 +7,7 @@ use crate::appearance::PaintOnBackdrop;
 
 mod backdrop;
 mod hierarchy;
-use backdrop::{BackdropPin, MovableBackdrops};
+use backdrop::{BackdropPins, MovableBackdrops};
 
 #[derive(Clone, Copy)]
 enum Condition<I> {
@@ -80,6 +80,45 @@ struct SourceEffect {
 impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     ReferenceRuntimeV1<'a, 'p, 'program, 'scratch, E>
 {
+    fn source_violations(
+        &self,
+        local: usize,
+        source: Srgb8,
+        uses: &Uses<'_, E::Invocation>,
+        evaluator: &E,
+    ) -> Option<usize> {
+        if !self.context.domains[local].contains(source) {
+            return None;
+        }
+        let mut failures = 0;
+        for &(sample, condition) in uses {
+            let (point, emission) = sample.project(source);
+            match condition {
+                Condition::Intent(i) => {
+                    let target = &self.context.targets[i];
+                    let visible = Srgb8::new(point.visible());
+                    if !target.admits_displacement(lab(visible))
+                        || target.effective_intent().is_some_and(|intent| {
+                            !intent
+                                .identity
+                                .contains(target.identity_point(source, visible))
+                        })
+                    {
+                        return None;
+                    }
+                }
+                Condition::Visible(rule) => {
+                    failures += usize::from(
+                        evaluator
+                            .allows_source_hint(ProgramPointTargetV1::new(point, emission), rule)
+                            == Some(false),
+                    );
+                }
+            }
+        }
+        Some(failures)
+    }
+
     fn admits_source(
         &self,
         local: usize,
@@ -87,25 +126,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         uses: &Uses<'_, E::Invocation>,
         evaluator: &E,
     ) -> bool {
-        self.context.domains[local].contains(source)
-            && uses.iter().all(|(sample, condition)| {
-                let (point, emission) = sample.project(source);
-                match *condition {
-                    Condition::Intent(i) => {
-                        let t = &self.context.targets[i];
-                        let rgb = Srgb8::new(point.visible());
-                        t.admits_displacement(lab(rgb))
-                            && t.effective_intent().is_none_or(|intent| {
-                                intent.identity.contains(t.identity_point(source, rgb))
-                            })
-                    }
-                    Condition::Visible(rule) => {
-                        evaluator
-                            .allows_source_hint(ProgramPointTargetV1::new(point, emission), rule)
-                            != Some(false)
-                    }
-                }
-            })
+        self.source_violations(local, source, uses, evaluator) == Some(0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -170,39 +191,46 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 }
             }
         }
-        let project =
-            |search: &Self, values: &mut [Srgb8], pin, runtime: &mut _, work: &mut u64| {
-                search.repair_on_backdrops(
-                    values,
-                    order,
-                    pin,
-                    &sources,
-                    &placements,
-                    indices,
-                    runtime,
-                    epoch,
-                    scenarios,
-                    work,
-                )
-            };
+        let reserve = *work / 2;
+        let project = |search: &Self,
+                       values: &mut [Srgb8],
+                       pin: Option<BackdropPins<'_>>,
+                       runtime: &mut _,
+                       work: &mut u64| {
+            search.repair_on_backdrops(
+                values,
+                order,
+                pin,
+                &sources,
+                &placements,
+                indices,
+                runtime,
+                epoch,
+                scenarios,
+                reserve,
+                work,
+            )
+        };
         match project(self, values, None, runtime, work)? {
             Repair::Projected(true) => {
                 self.assess_tuple(runtime, epoch, scenarios, values, arena)?;
             }
             Repair::Unsupported(supports) => {
-                supports.search(values, work, |values, pin, work| {
+                let Some(failures) = self.assess_tuple(runtime, epoch, scenarios, values, arena)?
+                else {
+                    return Ok(());
+                };
+                supports.search(values, failures, work, |values, pin, work| {
                     if self.evidence.visited >= self.budget {
                         return Ok(None);
                     }
-                    if !matches!(
+                    if matches!(
                         project(self, values, Some(pin), runtime, work)?,
-                        Repair::Projected(_)
+                        Repair::Missing
                     ) {
-                        return Ok(Some(false));
+                        return Ok(None);
                     }
-                    Ok(self
-                        .assess_tuple(runtime, epoch, scenarios, values, arena)?
-                        .map(|failures| failures == 0))
+                    self.assess_tuple(runtime, epoch, scenarios, values, arena)
                 })?;
             }
             Repair::Projected(false) | Repair::Missing => {}
@@ -217,12 +245,13 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         &self,
         values: &mut [Srgb8],
         batch: &[(usize, usize)],
-        pin: Option<BackdropPin>,
+        pin: Option<BackdropPins<'_>>,
         sources: &[(PaintInputId, usize)],
         placements: &[Vec<Placement<E::Invocation>>],
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
+        reserve: u64,
         work: &mut u64,
         mut changed: impl FnMut(usize),
     ) -> Result<Repair, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
@@ -245,8 +274,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             runtime.workspace,
         )
         .map_err(map_program_execution_binding_error)?;
-        let mut samples = buffer(batch.len(), (Srgb8::new([0; 3]), Uses::new()))
-            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        let mut samples = buffer(
+            batch.len(),
+            (Srgb8::new([0; 3]), Uses::new(), MovableBackdrops::default()),
+        )
+        .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
         for &case in rows {
             let observed = scenarios
                 .physical_values(case)
@@ -256,10 +288,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 if case == rows[0] {
                     let (backdrop, alpha) = context_of(&targets[local], &view)
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-                    let guided = pin.filter(|p| local == p.parent).map_or_else(
-                        || self.guided_source(local, case, Srgb8::new(backdrop), alpha),
-                        |p| p.source,
-                    );
+                    let guided = pin.and_then(|p| p.source(local)).unwrap_or_else(|| {
+                        self.guided_source(local, case, Srgb8::new(backdrop), alpha)
+                    });
                     samples[index].0 = guided;
                 }
                 for &(slot, condition) in &placements[local] {
@@ -268,14 +299,31 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
                     pushed(&mut samples[index].1, (sample, condition))
                         .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+                    if pin.is_none()
+                        && !samples[index]
+                            .2
+                            .observe(slot, Some(local), &view, sources, &self.context, work)
+                            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?
+                    {
+                        return Ok(Repair::Missing);
+                    }
                 }
             }
         }
-        for ((_, local), (origin, uses)) in batch.iter().copied().zip(&mut samples) {
+        let mut unsupported = MovableBackdrops::default();
+        let mut incomplete = false;
+        for ((_, local), (origin, uses, supports)) in batch.iter().copied().zip(&mut samples) {
             let domain = self.context.domains[local];
-            let probe = |source, remaining: &mut u64| {
+            let mut best = None;
+            let mut probe = |source, remaining: &mut u64| {
                 *remaining = remaining.checked_sub(uses.len() as u64 + 1)?;
-                Some(self.admits_source(local, source, uses, &epoch.evaluator))
+                let count = self.source_violations(local, source, uses, &epoch.evaluator);
+                if let Some(failures) = count {
+                    if best.is_none_or(|(prior, _)| failures < prior) {
+                        best = Some((failures, source));
+                    }
+                }
+                Some(count == Some(0))
             };
             if let Some(source) =
                 source_on_tonal_ray(*origin, targets[local].declaration.anchor, domain, |s| {
@@ -285,24 +333,16 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 *origin = source;
                 continue;
             }
-            if pin.is_some_and(|p| p.dependent == Some(local)) {
-                return Ok(Repair::Missing);
+            if probe(values[local], work) == Some(true) {
+                *origin = values[local];
+                continue;
             }
-            let supports = MovableBackdrops::collect(
-                placements[local].iter().map(|&(slot, _)| slot),
-                Some(local),
-                sources,
-                &epoch.graph,
-                &self.context,
-                values,
-                work,
-            )
-            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-            // A frozen backdrop and its dependent source are two ways to
-            // extend this partial tuple. Reserve work for the other variable
-            // before expanding a three-dimensional source neighborhood.
-            let allowance = if supports.movable() && pin.is_none() {
-                *work / 2
+            // Share the bounded work across the source and its movable
+            // support, instead of exhausting it on one frozen backdrop.
+            let allowance = if pin.is_some_and(|p| p.is_dependent(local)) {
+                0
+            } else if supports.movable() || pin.is_some() {
+                work.saturating_sub(reserve)
             } else {
                 *work
             };
@@ -312,18 +352,33 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             if let Some(source) = source {
                 *origin = source;
             } else {
-                return Ok(Repair::Unsupported(supports));
+                // Partial local support is evidence for the next private
+                // coordinate trial, never authority to return a frame.
+                *origin = best.map_or(values[local], |(_, s)| s);
+                incomplete = true;
+                if pin.is_none() {
+                    supports
+                        .mark(local)
+                        .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+                    unsupported
+                        .include(std::mem::take(supports))
+                        .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+                }
             }
         }
         let mut updated = false;
-        for ((_, local), (source, _)) in batch.iter().copied().zip(samples) {
+        for ((_, local), (source, _, _)) in batch.iter().copied().zip(samples) {
             if values[local] != source {
                 values[local] = source;
                 changed(local);
                 updated = true;
             }
         }
-        Ok(Repair::Projected(updated))
+        Ok(if incomplete {
+            Repair::Unsupported(unsupported)
+        } else {
+            Repair::Projected(updated)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -331,16 +386,20 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         &self,
         values: &mut [Srgb8],
         order: &[(usize, usize)],
-        pin: Option<BackdropPin>,
+        pin: Option<BackdropPins<'_>>,
         sources: &[(PaintInputId, usize)],
         placements: &[Vec<Placement<E::Invocation>>],
         indices: &[usize],
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
+        reserve: u64,
         work: &mut u64,
     ) -> Result<Repair, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let mut changed = false;
+        let mut incomplete = false;
+        let mut unsupported = MovableBackdrops::default();
+        let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
         for batch in dependency_batches(order, self.mode) {
             match self.project_batch(
                 values,
@@ -351,11 +410,16 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 runtime,
                 epoch,
                 scenarios,
+                reserve,
                 work,
                 |_| {},
             )? {
                 Repair::Projected(updated) => changed |= updated,
-                failed => return Ok(failed),
+                Repair::Missing => return Ok(Repair::Missing),
+                Repair::Unsupported(s) => {
+                    incomplete = true;
+                    unsupported.include(s).map_err(allocation)?;
+                }
             }
         }
         let mut effects = Vec::new();
@@ -378,7 +442,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     effects = buffer(values.len(), SourceEffect::default())
                         .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
                 }
-                let Some(repaired) = self.repair_hierarchy(
+                let mut supports = MovableBackdrops::default();
+                if let Some(repaired) = self.repair_hierarchy(
                     values,
                     occurrences,
                     hierarchy,
@@ -388,22 +453,14 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     runtime,
                     epoch,
                     scenarios,
+                    pin.is_none().then_some(&mut supports),
                     work,
-                )?
-                else {
-                    let supports = MovableBackdrops::collect(
-                        occurrences.iter().map(|e| e.slot),
-                        None,
-                        sources,
-                        &epoch.graph,
-                        &self.context,
-                        values,
-                        work,
-                    )
-                    .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-                    return Ok(Repair::Unsupported(supports));
-                };
-                hierarchy_changed |= repaired;
+                )? {
+                    hierarchy_changed |= repaired;
+                } else {
+                    incomplete = true;
+                    unsupported.include(supports).map_err(allocation)?;
+                }
             }
         }
         if hierarchy_changed {
@@ -439,26 +496,32 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                         }
                     }
                 }
-                if !dependents.is_empty()
-                    && !matches!(
-                        self.project_batch(
-                            values,
-                            &dependents,
-                            pin,
-                            sources,
-                            placements,
-                            runtime,
-                            epoch,
-                            scenarios,
-                            work,
-                            |local| effects[local].changed = true,
-                        )?,
-                        Repair::Projected(_)
-                    )
-                {
-                    break;
+                if !dependents.is_empty() {
+                    match self.project_batch(
+                        values,
+                        &dependents,
+                        pin,
+                        sources,
+                        placements,
+                        runtime,
+                        epoch,
+                        scenarios,
+                        reserve,
+                        work,
+                        |local| effects[local].changed = true,
+                    )? {
+                        Repair::Missing => return Ok(Repair::Missing),
+                        Repair::Projected(_) => {}
+                        Repair::Unsupported(s) => {
+                            incomplete = true;
+                            unsupported.include(s).map_err(allocation)?;
+                        }
+                    }
                 }
             }
+        }
+        if incomplete {
+            return Ok(Repair::Unsupported(unsupported));
         }
         Ok(Repair::Projected(changed || hierarchy_changed))
     }

@@ -55,6 +55,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
+        mut supports: Option<&mut MovableBackdrops>,
         work: &mut u64,
     ) -> Result<Option<bool>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
@@ -161,6 +162,22 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             let mut darker = true;
             let mut lighter = true;
             for (member, endpoint) in members.iter_mut().zip(endpoints) {
+                if let Some(s) = supports.as_deref_mut() {
+                    if !s
+                        .observe(
+                            endpoint.slot,
+                            member.local,
+                            &view,
+                            sources,
+                            &self.context,
+                            work,
+                        )
+                        .map_err(allocation)?
+                    {
+                        return Ok(None);
+                    }
+                }
+
                 let paint = view
                     .paint_on_backdrop(endpoint.slot)
                     .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
