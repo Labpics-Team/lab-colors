@@ -1593,13 +1593,13 @@ enum RegionConstraintV1 {
     },
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct RegionPointV1 {
     visible: [u8; 3],
     backdrop: [u8; 3],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct RegionConstraintPointV1 {
     subject: SourceOverCertificateV1,
     comparison: [u8; 3],

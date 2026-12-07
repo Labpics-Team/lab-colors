@@ -264,6 +264,9 @@ pub(super) struct PeerProfiles<'a, 'p, 'program, 'scratch, E: ProgramConstraintE
     backdrop_tones: Vec<usize>,
     characters: Vec<(usize, HueChromaReferenceV1)>,
     cases: Vec<UseCase>,
+    character_memo: Vec<BoundMemo<RgbBox, f64>>,
+    source_memo: Vec<BoundMemo<RgbBox, f64>>,
+    preference_memo: Vec<BoundMemo<(usize, [RegionPointV1; 2]), [f64; 3]>>,
     // Machine lower scores rank traversal children only.
     current: Vec<f64>,
     candidate: Vec<CertifiedScalarV1>,
@@ -369,6 +372,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             backdrop_tones,
             characters,
             cases,
+            character_memo: buffer(count, BoundMemo::new()).map_err(allocation)?,
+            source_memo: buffer(count, BoundMemo::new()).map_err(allocation)?,
+            preference_memo: buffer(count, BoundMemo::new()).map_err(allocation)?,
             current: buffer(length, 0.0).map_err(allocation)?,
             candidate: buffer(length, zero()).map_err(allocation)?,
             best: buffer(length, zero()).map_err(allocation)?,
@@ -626,7 +632,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let (visible, source) = distances.split_at_mut(count);
         for &(target, reference) in &self.characters {
             let (low, high) = domain_at(target).bounds();
-            let loss = reference.lower_bound(low, high);
+            let loss =
+                self.character_memo[target].get((low, high), || reference.lower_bound(low, high));
             character[target] = loss;
             self.candidate[4 * count + target] = CertifiedScalarV1::exact(loss)
                 .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
@@ -634,14 +641,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         for &case in &refinement.cases {
             let row = refinement.ranks[case];
             for &(target, preference) in &self.preferences {
-                let [tone, shortfall, distance] = preference.lower_loss(
-                    &mut self.cases,
-                    context,
-                    target,
-                    case,
-                    row,
-                    points[case * count + target],
-                );
+                let point = points[case * count + target];
+                let [tone, shortfall, distance] = self.preference_memo[target]
+                    .get((case, point), || {
+                        preference.lower_loss(&mut self.cases, context, target, case, row, point)
+                    });
                 explicit[target] = explicit[target].max(tone);
                 shortfalls[target] = shortfalls[target].max(shortfall);
                 visible[target] = visible[target].max(distance);
@@ -668,11 +672,13 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
             let domain = domain_at(target);
             let (lo, hi) = domain.bounds();
-            source[target] = if lo == hi {
-                squared_distance(lab(Srgb8::new(lo)), compiled.source_anchor_lab)
-            } else {
-                domain.lower_score(compiled.source_anchor_lab)
-            };
+            source[target] = self.source_memo[target].get((lo, hi), || {
+                if lo == hi {
+                    squared_distance(lab(Srgb8::new(lo)), compiled.source_anchor_lab)
+                } else {
+                    domain.lower_score(compiled.source_anchor_lab)
+                }
+            });
         }
         let mut reject = false;
         if self.incumbent.precision().is_some() || !self.backdrop_tones.is_empty() {
