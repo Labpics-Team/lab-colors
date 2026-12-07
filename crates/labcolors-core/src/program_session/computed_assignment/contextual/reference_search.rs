@@ -1811,6 +1811,91 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         Ok(())
     }
 
+    // The projected source is a feasibility hint, not an optimal pigment.
+    // Once a complete frame exists, move each explicitly preferred character
+    // towards its authored tone, retaining the existing joint profile order.
+    // Subdivision is only a proposal order: neither gamut mapping nor the
+    // simultaneous hard predicates are assumed monotone.
+    #[allow(clippy::too_many_arguments)]
+    fn polish_character(
+        &mut self,
+        values: &mut [Srgb8],
+        work: &mut u64,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+        arena: &mut ProgramEvaluationArenaV1<E>,
+    ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        if self.peers.is_none() {
+            return Ok(());
+        }
+        if self.best.is_none() {
+            return Ok(());
+        }
+        let uses = self
+            .context
+            .constraint_indices
+            .map_or(0, <[_]>::len)
+            .saturating_add(values.len());
+        let cases = self.context.local_cases.order.len();
+        for local in 0..values.len() {
+            let target = &self.context.targets[local];
+            let Some(character) = target.character.as_ref().map(|c| c.reference) else {
+                continue;
+            };
+            if self.context.target_representative(local) != local || target.has_explicit_tone() {
+                continue;
+            }
+            let anchor = target.declaration.anchor;
+            let domain = self.context.domains[local];
+            let current = self.pending[self.best.expect("feasible frame")].values[local];
+            let current_lab = lab(current);
+            if character.loss(current, current_lab) == 0.0 {
+                continue;
+            }
+            let tone = |lightness: f64| (lightness.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let mut near = tone(current_lab[0]);
+            let mut far = tone(lab(anchor)[0]);
+            let mut next = anchor;
+            let mut step = far;
+            loop {
+                let best = self.best.expect("feasible frame");
+                let incumbent = self.pending[best].values[local];
+                let loss = character.loss(incumbent, lab(incumbent));
+                if loss == 0.0 {
+                    break;
+                }
+                let improved_character =
+                    domain.contains(next) && character.loss(next, lab(next)) < loss;
+                let feasible = if improved_character {
+                    if self.evidence.visited >= self.budget
+                        || !self.reserve_projection(work, runtime, epoch, cases, uses)
+                    {
+                        return Ok(());
+                    }
+                    values.copy_from_slice(&self.pending[best].values);
+                    values[local] = next;
+                    self.assess_tuple_inner(runtime, epoch, scenarios, values, arena, true)?
+                        == Some(0)
+                } else {
+                    false
+                };
+                if feasible {
+                    near = step;
+                } else {
+                    far = step;
+                }
+                // The endpoints delimit proposals, not a feasibility proof.
+                if near.abs_diff(far) <= 1 {
+                    break;
+                }
+                step = ((u16::from(near) + u16::from(far)) / 2) as u8;
+                next = color_at_lightness(anchor, f64::from(step) / 255.0);
+            }
+        }
+        Ok(())
+    }
+
     fn authored_exact(&self) -> bool {
         let Some(best) = self.best else {
             return false;
@@ -2096,6 +2181,9 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             let order = search.repair_order(epoch)?;
             working.copy_from_slice(&authored);
             search.compose_start(&mut working, &order, work, runtime, epoch, scenarios, arena)?;
+        }
+        if !used_retained_fallback && !search.authored_exact() && *work != 0 {
+            search.polish_character(&mut working, work, runtime, epoch, scenarios, arena)?;
         }
         return finish(
             search,
