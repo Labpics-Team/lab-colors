@@ -193,3 +193,66 @@ test("one physical ink supports opposite changes on two surfaces", async () => {
     p.dispose();
   }
 });
+
+test("first-frame character recovery retains authored support and every physical use", async () => {
+  const cases = [
+    { anchor: "#e5a509", ground: 80, ref: 0, witness: "#f5bd53" },
+    { anchor: "#17905c", ground: 108, ref: 0, witness: "#bcffd8" },
+    { anchor: "#7248c6", ground: 145, ref: 255, witness: "#34006e", repeated: true },
+    { anchor: "#e5a509", ground: 80, ref: 0, witness: "#ffda97", nested: true },
+  ];
+  const color = (value) => Array.from(Buffer.from(value.slice(1), "hex"));
+  const mix = (paint, backdrop, opacity) =>
+    paint.map((v, i) => Math.round(backdrop[i] + opacity * (v - backdrop[i])));
+  const characterLoss = (paint, anchor) => {
+    const [, a, b] = oklab(paint);
+    const [, ar, br] = oklab(anchor);
+    return Math.hypot(a - ar, b - br);
+  };
+  const tone = { curve: [[0, 0], [1, 1]] };
+  for (const { anchor, ground, ref, witness, repeated, nested } of cases) {
+    const reference = { paper: gray(ref), stable: gray(255) };
+    const current = { paper: gray(ground), stable: gray(255) };
+    if (repeated) {
+      reference.side = gray(ref);
+      current.side = gray(ground + 26);
+    }
+    const c = colors({ reference });
+    const surface = c.role("surface", gray(ref), { domain: "neutral" });
+    const panel = surface.on(c.surface("paper"), { tone, opacity: nested ? 0.75 : 1 });
+    const top = nested ? surface.on(panel, { tone, opacity: 0.5 }) : panel;
+    const accent = c.role("pigment", anchor, { prefer: "hue-and-chroma" })
+      .on(top, { ...hard, opacity: nested ? 0.9 : 1 });
+    const outputs = { panel, accent, stableInk: c.fixed("stable ink", "#000000").on(c.surface("stable"), hard) };
+    if (nested) outputs.top = top;
+    if (repeated) {
+      outputs.sidePanel = surface.on(c.surface("side"), { tone });
+      outputs.repeat = c.reapply(accent, outputs.sidePanel, hard);
+    }
+    const p = await c.compile(outputs);
+    try {
+      assert.equal(p.resolve(reference, firstFrame).state, "ready");
+      const f = p.resolve(current, firstFrame);
+      assert.equal(f.state, "ready");
+      const v = f.values;
+      const panelColor = mix(v.panel.rgb, current.paper, v.panel.opacity);
+      const support = nested ? mix(v.top.rgb, panelColor, v.top.opacity) : panelColor;
+      assert.deepEqual(panelColor, current.paper);
+      assert.deepEqual(support, current.paper);
+      readable(mix(v.accent.rgb, support, v.accent.opacity), support);
+      // A real readable witness on the same support bounds the loss. Do not
+      // demand particular RGB bytes or change the authored tone policy.
+      readable(mix(color(witness), support, v.accent.opacity), support);
+      assert.ok(characterLoss(v.accent.rgb, color(anchor)) <= characterLoss(color(witness), color(anchor)), anchor);
+      assert.deepEqual(v.stableInk.rgb, gray(0));
+      if (repeated) {
+        assert.deepEqual(v.repeat.rgb, v.accent.rgb);
+        assert.deepEqual(v.sidePanel.rgb, current.side);
+        readable(v.repeat.rgb, v.sidePanel.rgb);
+        readable(color(witness), v.sidePanel.rgb);
+      }
+    } finally {
+      p.dispose();
+    }
+  }
+});
