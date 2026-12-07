@@ -505,45 +505,79 @@ impl SharedPaintExposureV1 {
     }
 }
 
+struct ExactCharacterSourcesV1 {
+    colors: Box<[Srgb8]>,
+    work: u64,
+}
+
 struct SourceCharacterV1 {
     reference: HueChromaReferenceV1,
-    exact: std::sync::OnceLock<Box<[Srgb8]>>,
+    exact: std::sync::OnceLock<ExactCharacterSourcesV1>,
 }
 
 impl SourceCharacterV1 {
     // Reuse the same finite source set across applications of one color and
     // across observations. Constant authored frames never need to build it.
     fn exact_sources(&self) -> Result<&[Srgb8], ()> {
-        if let Some(colors) = self.exact.get() {
-            return Ok(colors);
+        let mut work = u64::MAX;
+        self.exact_sources_within(&mut work)?.ok_or(())
+    }
+
+    /// The same logical charge applies to a cold and a cached enumeration.
+    /// Exhaustion returns no restriction, never a partial exact domain.
+    fn exact_sources_within(&self, work: &mut u64) -> Result<Option<&[Srgb8]>, ()> {
+        if let Some(exact) = self.exact.get() {
+            if let Some(rest) = work.checked_sub(exact.work) {
+                *work = rest;
+                return Ok(Some(&exact.colors));
+            }
+            *work = 0;
+            return Ok(None);
         }
         fn collect(
             reference: HueChromaReferenceV1,
             domain: AssignmentDomainV1,
             colors: &mut Vec<Srgb8>,
-        ) -> Result<(), ()> {
+            work: &mut u64,
+        ) -> Result<bool, ()> {
+            let Some(rest) = work.checked_sub(1) else {
+                return Ok(false);
+            };
+            *work = rest;
             let (low, high) = domain.bounds();
             if reference.lower_bound(low, high) > 0.0 {
-                return Ok(());
+                return Ok(true);
             }
             if low == high {
                 colors.try_reserve(1).map_err(|_| ())?;
                 colors.push(Srgb8::new(low));
             } else {
                 let (left, right) = domain.split();
-                collect(reference, left, colors)?;
-                collect(reference, right, colors)?;
+                if !collect(reference, left, colors, work)?
+                    || !collect(reference, right, colors, work)?
+                {
+                    return Ok(false);
+                }
             }
-            Ok(())
+            Ok(true)
         }
         let mut colors = Vec::new();
         let domain = AssignmentDomainV1::Cube {
             lower: [0; 3],
             upper: [255; 3],
         };
-        collect(self.reference, domain, &mut colors)?;
-        let _ = self.exact.set(colors.into_boxed_slice());
-        Ok(self.exact.get().expect("initialized source set"))
+        let initial = *work;
+        if !collect(self.reference, domain, &mut colors, work)? {
+            return Ok(None);
+        }
+        colors.sort_unstable();
+        let _ = self.exact.set(ExactCharacterSourcesV1 {
+            colors: colors.into_boxed_slice(),
+            work: initial - *work,
+        });
+        Ok(Some(
+            &self.exact.get().expect("initialized source set").colors,
+        ))
     }
 }
 

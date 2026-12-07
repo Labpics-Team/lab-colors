@@ -389,6 +389,22 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         self.incumbent.unresolved()
     }
 
+    /// No earlier explicit-tone term can compensate for a positive character
+    /// loss. A measured feasible zero-character tuple therefore excludes every
+    /// source with positive loss from the set of possible improvements.
+    pub(super) fn zero_character_prefix(&self, context: &ContextV1<'_>) -> bool {
+        self.incumbent.precision().is_some()
+            && !self.characters.is_empty()
+            && self
+                .preferences
+                .iter()
+                .all(|&(i, _)| !context.targets[i].has_explicit_tone())
+            && self.characters.iter().all(|&(i, reference)| {
+                let source = self.best_values[i];
+                reference.loss(source, lab(source)) == 0.0
+            })
+    }
+
     pub(super) fn prepare(&mut self, context: &ContextV1<'_>, points: &[AppearancePointV1]) {
         let count = context.targets.len();
         let local_cases = &context.local_cases.order;

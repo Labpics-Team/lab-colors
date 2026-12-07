@@ -30,27 +30,34 @@ const impossible=Object.entries(family.tokens).filter(([,v])=>v.as==="text"&&con
 console.log(JSON.stringify({recipeEntries:Object.keys(variants).length,matchedConsumerRoles:matches,aliases:Object.keys(aliases),impossibleAtTextAAOnWhite:impossible}));
 // A candidate accessible badge composition; this is not a claim that the
 // consumer's original authored blend equations have been migrated unchanged.
-const badges=colorFamily(members,{
-  "badge-fill-*":{as:"surface",on:"canvas"},
-  "badge-label-on-*":{as:"text",color:"ink",on:"badge-fill-*"},
-  "badge-tint-*":{as:"surface",on:"canvas",opacity:cfg.roles["fill-brand-primary"].opacity},
-  "badge-label-*":{as:"text",color:"ink",on:"badge-tint-*"},
-},{distinct:["badge-fill-*"]});
-const ui=await createColors({surfaces:{canvas:cfg.anchors.paper},palette:{ink:cfg.anchors.ink},tokens:{},families:[badges]});
-try {
-  for(const [theme,bg] of [["light",cfg.anchors.paper],["dark",cfg.anchors.ink]]){
-    const start=performance.now(),f=ui.resolve({surfaces:{canvas:bg}});
-    assert.equal(f.ok,true,theme+JSON.stringify(f.frame.diagnostics));
-    const results=[];
-    for(const n of names){
-      const fill=f.values["badge-fill-"+n],tint=f.values["badge-tint-"+n];
-      const composite=p=>p.rgb.map((v,i)=>Math.round(bg[i]+p.opacity*(v-bg[i])));
-      const solid=contrast(f.values["badge-label-on-"+n].rgb,composite(fill));
-      const tinted=contrast(f.values["badge-label-"+n].rgb,composite(tint));
-      assert.equal(solid,"pass",theme+" "+n);
-      assert.equal(tinted,"pass",theme+" "+n+" tint");
-      results.push({name:n,fill:hex(fill.rgb),solid,tinted});
+const matrix=process.argv.includes("--matrix");
+const subsets=matrix ? [["warning"],["brand","warning"],["brand","danger","warning"],names] : [names];
+const backgrounds=[["light",cfg.anchors.paper],["dark",cfg.anchors.ink]];
+if(matrix) backgrounds.push(...[["gray-72",[72,72,72]],["gray-119",[119,119,119]],["gray-181",[181,181,181]],["blue-gray",[51,68,85]]]);
+for(const subset of subsets){
+  const badges=colorFamily(Object.fromEntries(subset.map(name=>[name,members[name]])),{
+    "badge-fill-*":{as:"surface",on:"canvas"},
+    "badge-label-on-*":{as:"text",color:"ink",on:"badge-fill-*"},
+    "badge-tint-*":{as:"surface",on:"canvas",opacity:cfg.roles["fill-brand-primary"].opacity},
+    "badge-label-*":{as:"text",color:"ink",on:"badge-tint-*"},
+  },{distinct:["badge-fill-*"]});
+  const ui=await createColors({surfaces:{canvas:cfg.anchors.paper},palette:{ink:cfg.anchors.ink},tokens:{},families:[badges]});
+  try {
+    for(const [theme,bg] of backgrounds){
+      const start=performance.now(),f=ui.resolve({surfaces:{canvas:bg}});
+      const elapsedMs=performance.now()-start;
+      assert.equal(f.ok,true,theme+JSON.stringify(f.frame.diagnostics));
+      const results=[];
+      for(const n of subset){
+        const fill=f.values["badge-fill-"+n],tint=f.values["badge-tint-"+n];
+        const composite=p=>p.rgb.map((v,i)=>Math.round(bg[i]+p.opacity*(v-bg[i])));
+        const solid=contrast(f.values["badge-label-on-"+n].rgb,composite(fill));
+        const tinted=contrast(f.values["badge-label-"+n].rgb,composite(tint));
+        assert.equal(solid,"pass",theme+" "+n);
+        assert.equal(tinted,"pass",theme+" "+n+" tint");
+        results.push({name:n,fill:hex(fill.rgb),solid,tinted});
+      }
+      console.log(JSON.stringify({theme,members:subset,elapsedMs,optimality:f.frame.optimality,results,...(matrix?{values:f.values}:{})}));
     }
-    console.log(JSON.stringify({theme,elapsedMs:Math.round(performance.now()-start),results}));
-  }
-} finally {ui.dispose();}
+  } finally {ui.dispose();}
+}

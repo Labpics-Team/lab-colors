@@ -230,18 +230,18 @@
       "sha256": "808a452793573acd112b6781945a1ec2f8b95f65fd77f106314bd62b661bf5db"
     },
     {
-      "bytes": 99779,
+      "bytes": 100873,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment.rs",
       "role": "program_computed_assignment_source",
-      "sha256": "83d61166343c20d54adc77c174c0b509c04b34578200bee49fe5bd4b591dd133"
+      "sha256": "c5d8c42deef29a999e43514bba029b985f1168f98deb648860ff2e6b116c7d4a"
     },
     {
-      "bytes": 94448,
+      "bytes": 94470,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment/components.rs",
       "role": "program_computed_components_source",
-      "sha256": "26dd53b7c816034dab653d170ce9b25c705fca0012774ec7b85a07897f3739b2"
+      "sha256": "c7003683fb6b73059d2072ca997053cabee97ce9bb7e1a47198f5f9c5a02c11f"
     },
     {
       "bytes": 8772,
@@ -265,11 +265,11 @@
       "sha256": "2804dd46fa892d71d1ada308422eedcb72e5ee1e054d1fd56c9e9f40f498204b"
     },
     {
-      "bytes": 110661,
+      "bytes": 116839,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search.rs",
       "role": "program_computed_reference_search_source",
-      "sha256": "6ecfd78df383ed78cfb89427d4c0768be2ef91c7f715e1f28f6c7d7a1661501a"
+      "sha256": "a26de42290dd329e153fcf7d6e12a23867dab20dff2c567f8bbb053fabca5c45"
     },
     {
       "bytes": 9446,
@@ -370,11 +370,11 @@
       "sha256": "39aba6760bcf0f350600cc9fd897b8813abc84cb0e47b2b7e54edf138d3a8f60"
     },
     {
-      "bytes": 36565,
+      "bytes": 37304,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/peers.rs",
       "role": "program_reference_peers_source",
-      "sha256": "fb66b27af7a101e4abd537a6ec241b9892da357ab648b73412debb0f2845d926"
+      "sha256": "629193cc000927d58608421c03ecb175e0e2d430d81f9f3e1e406fb4762f84a5"
     },
     {
       "bytes": 19708,
