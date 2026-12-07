@@ -1258,7 +1258,35 @@ pub(super) fn recheck_intents<E: ProgramConstraintEvaluatorSetV1>(
     Ok(())
 }
 
+// A factor depends on its actual physical operands, not the other variables
+// in the component. One entry per factor keeps reuse memory independent of
+// the number of visited product regions.
+#[derive(Clone, Copy)]
+struct BoundMemo<K, V>(Option<(K, V)>);
+
+impl<K: Copy + Eq, V: Copy> BoundMemo<K, V> {
+    fn new() -> Self {
+        Self(None)
+    }
+
+    fn get(&mut self, key: K, compute: impl FnOnce() -> V) -> V {
+        if let Some((previous, value)) = self.0 {
+            if key == previous {
+                return value;
+            }
+        }
+        let value = compute();
+        self.0 = Some((key, value));
+        value
+    }
+}
+
+type RgbBox = ([u8; 3], [u8; 3]);
+type TargetBoundKey = (usize, RgbBox, RgbBox);
+
 struct BoundsV1 {
+    constraint_memo: Vec<BoundMemo<[RegionConstraintPointV1; 2], Result<bool, ()>>>,
+    target_memo: Vec<BoundMemo<TargetBoundKey, Option<f64>>>,
     lower: Vec<[u8; 3]>,
     constraints: Vec<RegionConstraintV1>,
     constraint_lower: Vec<Option<RegionConstraintPointV1>>,
@@ -1355,15 +1383,15 @@ impl BoundsV1 {
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
                     if !high {
                         self.constraint_lower[index] = Some(point);
-                    } else if !constraint
-                        .may_pass(
-                            self.constraint_lower[index]
-                                .ok_or(ProgramSessionEvaluationError::InternalInvariant)?,
-                            point,
-                        )
-                        .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?
-                    {
-                        return Ok(false);
+                    } else {
+                        let lower = self.constraint_lower[index]
+                            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                        let possible = self.constraint_memo[index]
+                            .get([lower, point], || constraint.may_pass(lower, point))
+                            .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
+                        if !possible {
+                            return Ok(false);
+                        }
                     }
                 }
                 for (index, target) in context.targets.iter().enumerate() {
@@ -1401,20 +1429,25 @@ impl BoundsV1 {
                     } else {
                         (lower, rgb)
                     };
-                    if target.effective_intent().is_some_and(|intent| {
-                        !intent
-                            .identity
-                            .may_intersect_rgb_box(identity_box.0, identity_box.1)
-                    }) {
+                    let score =
+                        self.target_memo[index].get((case, identity_box, (lower, rgb)), || {
+                            if target.effective_intent().is_some_and(|intent| {
+                                !intent
+                                    .identity
+                                    .may_intersect_rgb_box(identity_box.0, identity_box.1)
+                            }) {
+                                return None;
+                            }
+                            let domain = AssignmentDomainV1::Cube { lower, upper: rgb };
+                            let delta = f64::from_bits(target.declaration.max_delta_bits);
+                            (domain.lower_score(target.anchor_lab) <= delta * delta).then(|| {
+                                domain.lower_score(context.preferred[case * count + index])
+                            })
+                        });
+                    let Some(score) = score else {
                         return Ok(false);
-                    }
-                    let domain = AssignmentDomainV1::Cube { lower, upper: rgb };
-                    let delta = f64::from_bits(target.declaration.max_delta_bits);
-                    if domain.lower_score(target.anchor_lab) > delta * delta {
-                        return Ok(false);
-                    }
-                    self.scores[index] = self.scores[index]
-                        .max(domain.lower_score(context.preferred[case * count + index]));
+                    };
+                    self.scores[index] = self.scores[index].max(score);
                 }
             }
         }
@@ -1799,6 +1832,8 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
     // Полный RGB8/gray domain остаётся доступен после приближений.
     let constraints = region_constraints(epoch, context.constraint_indices).map_err(allocation)?;
     let mut bounds = BoundsV1 {
+        constraint_memo: buffer(constraints.len(), BoundMemo::new()).map_err(allocation)?,
+        target_memo: buffer(count, BoundMemo::new()).map_err(allocation)?,
         constraint_lower: buffer(constraints.len(), None).map_err(allocation)?,
         constraints,
         lower: buffer(count, [0; 3]).map_err(allocation)?,

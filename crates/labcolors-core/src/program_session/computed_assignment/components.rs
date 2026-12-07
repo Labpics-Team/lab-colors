@@ -1339,7 +1339,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
-            b"labcolors.role-preference.hue-and-chroma.v1.first-frame-refinement.v1\0",
+            b"labcolors.role-preference.hue-and-chroma.v1.first-frame-refinement.v1.exact-source-boxes.v1\0",
         );
     }
     if selection.components.iter().any(|component| {

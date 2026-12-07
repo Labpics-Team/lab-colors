@@ -1,9 +1,11 @@
 /// <reference lib="esnext.disposable" />
 
 export { colors, pixelGrid, ColorAuthoringError } from "./authoring.js";
+export { createColors, colorFamily } from "./theme.js";
+export type { PaletteColor, ColorUsage, ThemeToken, ColorFamily, ColorFamilyVariant, ColorThemeDefinition, ColorThemeChanges, ColorThemeReady, ColorThemeRejected, ColorThemeResult, ColorThemeScope, ColorTheme } from "./theme.js";
 export type {
   AuthoredColor, ColorAuthoringErrorCode, ColorIdentity, ColorRoleOptions, ColorMaterialField, ColorCompileOptions, ColorEncodeOptions, ColorMaterialFieldAssessment,
-  ColorInputSurface, ColorOpacityInput, ColorOpacityDomain, ColorSelectedOpacity, ColorSurface, ColorTonePolicy, ColorUsePolicy, ColorMaterialPolicy, ColorRole,
+  ColorInputSurface, ColorOpacityInput, ColorOpacityDomain, ColorSelectedOpacity, ColorSurface, ColorTonePolicy, ColorCharacter, ColorUsePolicy, ColorMaterialPolicy, ColorRole,
   ColorAdaptiveRole, ColorFixedUsePolicy, ColorFixedRole, ColorFixedUse,
   ColorUse, ResolvedColor, ColorDiagnostic, UnresolvedColorFrame, ColorResolution,
   ColorContext, ColorResolveOptions, ColorAttachOptions, ColorViewUpdate, ColorViewReplacement, ColorView, ColorProgram, ColorSystem, EncodedColorSystem,

@@ -1368,6 +1368,8 @@ where
     joint_selection: Option<MaterialisedSelectionV1>,
     assignment: Option<ComputedSelectionPolicyV1>,
     reference_inputs: Option<Vec<(SurfaceInputPortId, Srgb8)>>,
+    // Original physical paints for reference-derived requirements, independent of edited anchors.
+    relation_reference_paints: Option<Vec<(TargetId, Srgb8)>>,
     /// For a renderer projection, each backdrop still belongs to one authored surface.
     authored_surfaces: Vec<SurfaceId>,
     projected_origins: Vec<(OccurrenceId, OccurrenceId)>,
@@ -1413,6 +1415,7 @@ where
             joint_selection: None,
             assignment: None,
             reference_inputs: None,
+            relation_reference_paints: None,
             authored_surfaces: Vec::new(),
             projected_origins: Vec::new(),
             placed_coincidences: Vec::new(),
@@ -1570,6 +1573,10 @@ impl CoreProgramDraftV1 {
 
     pub(crate) fn set_reference_inputs(&mut self, inputs: Vec<(SurfaceInputPortId, Srgb8)>) {
         self.program.reference_inputs = Some(inputs);
+    }
+
+    pub(crate) fn set_relation_reference_paints(&mut self, paints: Vec<(TargetId, Srgb8)>) {
+        self.program.relation_reference_paints = Some(paints);
     }
 
     pub(crate) fn set_assignment(&mut self, order: Vec<TargetId>) {
@@ -6434,7 +6441,7 @@ where
     }
     validate_surface_input_bijection(&program)?;
     let binding_template = graph
-        .admit_bindings(&lower_bindings(&program)?)
+        .admit_bindings(&lower_bindings(&program, None)?)
         .map_err(map_binding_compile_error)?;
 
     let mut surface_input_ports = Vec::new();
@@ -6453,6 +6460,12 @@ where
         .map_err(map_observation_schema_compile_error)?;
 
     let reference = reference::compile(&mut program, &graph, &binding_template)?;
+    // The preference reference follows the currently authored palette. The
+    // requirements refer to the immutable relational reference, when declared.
+    // Both are evaluated by the same physical compositor.
+    let relation_reference =
+        reference::compile_relation_reference(&mut program, &graph, &binding_template)?;
+    let relation_reference = relation_reference.as_ref().or(reference.as_ref());
     let computed_budget = program.assignment_budget();
     let mut target_selection = compile_targets(
         &graph,
@@ -6482,7 +6495,7 @@ where
         &mut dependency_scratch,
         &all_occurrence_contexts,
         &point_presentations,
-        reference.as_ref(),
+        relation_reference,
     )?;
     let mut material_ports = Vec::new();
     material_ports
@@ -8349,6 +8362,7 @@ where
 
 fn lower_bindings<Evaluation>(
     program: &Program<Evaluation>,
+    relation_paints: Option<&[(TargetId, Srgb8)]>,
 ) -> Result<AppearanceBindings, ProgramCompileError>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -8383,6 +8397,15 @@ where
                 .map(|candidate| candidate.value)
                 .ok_or(ProgramCompileError::InternalInvariant)?,
             TargetIntentV1::Computed(target) => EncodedPointPaintValueV1::opaque(target.anchor()),
+        };
+        let value = match relation_paints {
+            Some(paints) => {
+                let index = paints
+                    .binary_search_by_key(&target.id, |entry| entry.0)
+                    .map_err(|_| ProgramCompileError::InternalInvariant)?;
+                EncodedPointPaintValueV1::opaque(paints[index].1)
+            }
+            None => value,
         };
         paint_inputs.push((target_paint_input_id(target.id), value));
     }

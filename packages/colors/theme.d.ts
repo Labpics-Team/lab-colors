@@ -1,0 +1,132 @@
+import type {
+  AuthoredColor, ColorAttachOptions, ColorIdentity, ColorOpacityDomain, ColorCharacter,
+  ColorResolution, ColorTonePolicy, EncodedColorSystem, ResolvedColor,
+  UnresolvedColorFrame, ModeledColorFrame,
+} from "./authoring.js";
+
+export type PaletteColor = AuthoredColor | Readonly<{
+  color: AuthoredColor;
+  fixed?: false;
+  /** Explicitly allows replacing the source anchor at runtime. */
+  input?: boolean;
+  identity?: ColorIdentity;
+  maxChange?: number;
+  domain?: "srgb" | "neutral";
+}> | Readonly<{color: AuthoredColor; fixed: true; input?: boolean}>;
+
+export type ColorUsage = "surface" | "text" | "large-text" | "ui" | "graphic" | "decorative";
+
+type CommonToken<Surface extends string, Material extends string> = Readonly<{
+  on: Surface;
+  /** Text and interactive/graphical uses acquire their respective WCAG requirements. */
+  as?: ColorUsage;
+  opacity?: number | Material | ColorOpacityDomain;
+  separation?: readonly [number, number];
+}>;
+
+export type ThemeToken<Palette extends string, Surface extends string, Token extends string, Material extends string> =
+  | Token
+  | (CommonToken<Surface | Token, Material> & Readonly<{
+      color: Palette; paint?: never; as: ColorUsage; character?: ColorCharacter;
+      tone?: "reference" | (Omit<ColorTonePolicy,"from"> & {readonly from?: Surface});
+    }>)
+  | (CommonToken<Surface | Token, Material> & Readonly<{paint: Token; color?: never; tone?: never; character?: never}>);
+
+// Keep reference names inferred from the map keys, not from typos inside tokens.
+// This conditional tuple works on the supported TypeScript 5.2 consumer floor.
+type Key<T extends string> = [T][T extends string ? 0 : never];
+
+/** One reusable token recipe. Patterns have one * for the member name. */
+export type ColorFamilyVariant = string
+  | (CommonToken<string, string> & Readonly<{
+      color?: string; paint?: never; as: ColorUsage; character?: ColorCharacter;
+      tone?: "reference" | (Omit<ColorTonePolicy,"from"> & {readonly from?: string});
+    }>)
+  | (CommonToken<string, string> & Readonly<{paint: string; color?: never; tone?: never; character?: never}>);
+
+type FamilyName<Pattern extends string, Member extends string> =
+  Pattern extends `${infer Prefix}*${infer Suffix}` ? `${Prefix}${Member}${Suffix}` : never;
+
+type PaletteMap = Readonly<Record<string, PaletteColor>>;
+type PaletteInputs<P extends PaletteMap> = { [K in keyof P]: P[K] extends { readonly input: true } ? K : never }[keyof P] & string;
+
+export interface ColorFamily<Palette extends PaletteMap = PaletteMap, Token extends string = string> {
+  readonly palette: Palette;
+  readonly tokens: Readonly<Record<Token, ThemeToken<string, string, string, string>>>;
+  readonly distinct: readonly (readonly Token[])[];
+  /** Within-member relations are expanded using the same Core requirements. */
+  readonly hierarchy?: readonly (readonly Token[])[];
+  readonly lightness?: readonly (readonly Token[])[];
+}
+
+export function colorFamily<const Members extends Readonly<Record<string, PaletteColor>>,
+  const Variants extends Readonly<Record<string, ColorFamilyVariant>>>(
+  members: Members,
+  variants: Variants,
+  options?: Readonly<{
+    distinct?: readonly (keyof Variants & string)[];
+    hierarchy?: readonly (readonly (keyof Variants & string)[])[];
+    lightness?: readonly (readonly (keyof Variants & string)[])[];
+  }>
+): ColorFamily<Members, FamilyName<keyof Variants & string, keyof Members & string>>;
+
+type FamilyPalette<F extends readonly ColorFamily[]> = F[number] extends infer Item
+  ? Item extends ColorFamily ? keyof Item["palette"] & string : never : never;
+type FamilyInputs<F extends readonly ColorFamily[]> = F[number] extends infer Item
+  ? Item extends ColorFamily ? PaletteInputs<Item["palette"]> : never : never;
+type FamilyToken<F extends readonly ColorFamily[]> = F[number] extends infer Item
+  ? Item extends ColorFamily ? keyof Item["tokens"] & string : never : never;
+
+export interface ColorThemeDefinition<Surface extends string, Palette extends PaletteMap, Token extends string, Material extends string,
+  Families extends readonly ColorFamily[] = readonly []> {
+  readonly surfaces: Readonly<Record<Surface, AuthoredColor>>;
+  readonly palette: Palette;
+  readonly materials?: Readonly<Record<Material, number | ColorOpacityDomain>>;
+  readonly tokens: Readonly<Record<Token, ThemeToken<Key<keyof Palette & string> | FamilyPalette<Families>, Key<Surface>, Key<Token> | FamilyToken<Families>, Key<Material>>>>;
+  readonly families?: Families;
+  /** Retain the reference visible separation of every distinct pair in each group. */
+  readonly distinct?: readonly (readonly (Key<Token> | FamilyToken<Families>)[])[];
+  /** Preserve reference contrast hierarchy, stronger to weaker, on a common surface. */
+  readonly hierarchy?: readonly (readonly (Key<Token> | FamilyToken<Families>)[])[];
+  /** Visible lightness order, darker to lighter. */
+  readonly lightness?: readonly (readonly (Key<Token> | FamilyToken<Families>)[])[];
+}
+
+export interface ColorThemeChanges<Surface extends string, Palette extends string, Material extends string> {
+  readonly surfaces?: Readonly<Partial<Record<Surface, AuthoredColor>>>;
+  readonly palette?: [Palette] extends [never] ? never : Readonly<Partial<Record<Palette, AuthoredColor>>>;
+  readonly materials?: Readonly<Partial<Record<Material, number>>>;
+}
+
+export type ColorThemeReady<Surface extends string, Token extends string> = Readonly<{
+  ok: true;
+  css: Readonly<Partial<Record<`--${Surface}`, string>> & Record<`--${Token}`, string>>;
+  values: Readonly<Record<Token, ResolvedColor>>;
+  frame: Extract<ColorResolution<Token>, {state: "ready"}>;
+}>;
+export type ColorThemeRejected = Readonly<{ok: false; frame: UnresolvedColorFrame | ModeledColorFrame}>;
+export type ColorThemeResult<Surface extends string, Token extends string> = ColorThemeReady<Surface, Token> | ColorThemeRejected;
+
+export interface ColorThemeScope<Surface extends string, Palette extends string, Token extends string, Material extends string> {
+  /** The accepted frame. Failed updates do not replace it; a disposed scope throws. */
+  readonly current: ColorThemeReady<Surface, Token>;
+  /** Completion of the accepted frame's automatic quality pass. */
+  readonly settled: Promise<ColorThemeReady<Surface, Token>>;
+  update(changes?: ColorThemeChanges<Surface, Palette, Material>): ColorThemeResult<Surface, Token>;
+  dispose(): void;
+}
+export interface ColorTheme<Surface extends string, Palette extends string, Token extends string, Material extends string> {
+  /** Every calculation starts from the original definition. No hidden palette edits. */
+  resolve(changes?: ColorThemeChanges<Surface, Palette, Material>): ColorThemeResult<Surface, Token>;
+  /** Installs one complete frame or throws color_unavailable with the rejected frame as cause. */
+  attach(element: HTMLElement, changes?: ColorThemeChanges<Surface, Palette, Material>, options?: ColorAttachOptions):
+    ColorThemeScope<Surface, Palette, Token, Material>;
+  encode(): EncodedColorSystem<Token>;
+  /** Releases all attached scopes and the compiled program. */
+  dispose(): void;
+}
+export function createColors<const Surface extends string, const Palette extends PaletteMap,
+  const Token extends string, const Material extends string = never,
+  const Families extends readonly ColorFamily[] = readonly []>(
+  definition: ColorThemeDefinition<Surface, Palette, Token, Material, Families>
+): Promise<ColorTheme<Surface, PaletteInputs<Palette> | FamilyInputs<Families>, Token | FamilyToken<Families>, Material>>;

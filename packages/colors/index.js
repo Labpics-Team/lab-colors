@@ -4,6 +4,7 @@
 // Retired recipe engines remain absent.
 
 export { colors, ColorAuthoringError, pixelGrid } from "./authoring.js";
+export { createColors, colorFamily } from "./theme.js";
 import { borrowForAcceptance, checkSnapshotFree, programIngressError, withRuntimeOperation } from "./program-transaction.js";
 
 import initWasm, {
@@ -539,6 +540,14 @@ export function init(input) {
 
   let pending;
   try {
+    // Node's fetch cannot open a packaged file URL. The supported Node
+    // floor exposes built-ins without adding a Node import to browser builds.
+    // Explicit caller input and the browser's normal wasm URL are unchanged.
+    if (input === undefined && import.meta.url.startsWith("file:")
+        && typeof globalThis.process?.getBuiltinModule === "function") {
+      const fs = globalThis.process.getBuiltinModule("node:fs");
+      input = { module_or_path: fs.promises.readFile(new URL("./pkg/labcolors_bg.wasm", import.meta.url)) };
+    }
     pending = initWasm(input);
   } catch (error) {
     initState = "idle";

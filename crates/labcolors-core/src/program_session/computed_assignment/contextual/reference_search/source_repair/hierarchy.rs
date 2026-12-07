@@ -245,7 +245,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 // A locally repaired off-ray pigment is tried as the guided origin.
                 let next = source_on_tonal_ray(
                     origin,
-                    self.context.targets[local].declaration.anchor,
+                    self.context.targets[local].character_source(),
                     self.context.domains[local],
                     |color| {
                         *work = work.checked_sub(cost as u64)?;

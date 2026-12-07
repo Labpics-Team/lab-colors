@@ -30,45 +30,30 @@ JavaScript и TypeScript, ESM. Ядро на Rust/WASM включено в па�
 
 ### Объявление ролей
 
+Один исходный пигмент может работать на разных подложках. Укажите его один
+раз в палитре; в токенах опишите применение.
+
 ```js
-import { colors } from "@labpics/colors";
+import { createColors, colorFamily } from "@labpics/colors";
 
-const c = colors({ reference: { canvas: "#e6ddd0" } });
-const canvas = c.surface("canvas");
-const accent = c.role("accent", "#0067f4");
-const ink = c.role("ink", "#242424");
-
-const fill = accent.on(canvas, { separation: [0.1, 2] });
-const label = ink.on(fill, { contrast: "wcag22-text" });
-const link = accent.on(canvas, { contrast: "wcag22-text" });
-const text = ink.on(canvas, { contrast: "wcag22-text" });
-
-const program = await c.compile({ fill, label, link, text });
+const ui = await createColors({
+  surfaces: { canvas: "#e6ddd0" },
+  palette: { accent: { color: "#0067f4", input: true }, ink: "#242424" },
+  tokens: {
+    fill: { color: "accent", on: "canvas", as: "surface", separation: [0.1, 2] },
+    label: { color: "ink", on: "fill", as: "text" },
+    link: { color: "accent", on: "canvas", as: "text" },
+    text: { color: "ink", on: "canvas", as: "text" },
+  },
+});
 ```
 
-`role` хранит неизменяемый исходный цвет и его идентичность. Каждый вызов
-`.on(surface)` создаёт локальное применение: кнопка и ссылка используют одну
-акцентную роль, но могут получить разные RGB. Повторная передача того же
-handle `fill` означает одну общую заливку, в том числе при нескольких aliases.
-Имена и смысл ролей принадлежат приложению.
-
-`reference` задаёт исходное окружение один раз. Core учитывает вид цвета после
-наложения и его силу относительно подложки: выразительный текст сохраняет это
-предпочтение даже при более низком допустимом минимуме контраста. Для обязательного
-сохранения отношений между несколькими применениями есть
-[`preserveTonalHierarchy`](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#исходная-композиция-и-отношения).
-
-`compile` проверяет граф и инициализирует WASM. Core совместно выбирает цвета
-связанных применений, включая применения с неявным предпочтением из `reference`.
-В низкоуровневом API `composeReference(targetIds, reference)` выбирает такие
-цвета совместно (`joint-reference-peers-v1`). Для программы, которой нужен
-прежний порядок, используйте `compose(targetIds, { reference })` (`ordered-reference-v1`).
-`frame.selection` показывает правило для каждого компонента.
-[Политика выбора и её область](https://github.com/Labpics-Team/lab-colors/blob/main/docs/explanation/color-system.md#выбор-результата).
-Порядок outputs и дополнительные aliases не меняют выбор.
-Даже `compile({ label })` сохраняет участвующую в его композиции заливку и её
-условия. Обязательные условия проверяются для всего результата. Исходные
-массивы копируются при объявлении роли и не меняют её после создания.
+`surfaces` задаёт исходное окружение, `palette` — RGB самих красок,
+`tokens` — их применения. Подложка может быть другим токеном.
+`as: "text"` задаёт WCAG 2.2 для обычного текста; `large-text`, `ui` и
+`graphic` задают соответствующие критерии. Для каждого самостоятельного применения назначение обязательно.
+"surface" и "decorative" не накладывают требований к контрасту самого
+применения; библиотека не угадывает смысл по имени токена.
 
 ### Подключение к интерфейсу
 
@@ -87,99 +72,140 @@ handle `fill` означает одну общую заливку, в том ч�
 ```
 
 ```js
-const root = document.querySelector("#project");
-const view = program.attach(root, { canvas: "#e6ddd0" });
+const view = ui.attach(document.querySelector("#project"));
+const result = view.update({ surfaces: { canvas: "#283548" } });
+if (!result.ok) console.log(result.frame.diagnostics);
 
-// Например, при изменении поверхности рабочего пространства:
-const update = view.set({ canvas: "#283548" });
-if (update.state === "rejected") {
-  console.log(update.proposed.state, update.proposed.diagnostics);
-}
+// При удалении интерфейса:
+ui.dispose();
 ```
 
-`attach` владеет CSS custom properties входов и outputs на подключённом
-элементе. `set` получает полный новый контекст и атомарно заменяет одну
-принадлежащую пакету таблицу CSS: фон и все цвета появляются вместе.
-Если предложение не принято, прежняя поверхность и её готовые цвета остаются
-на месте. `view.current` — принятый кадр, `view.lastUpdate` — исход последней
-попытки.
+`attach` устанавливает проверенный первый кадр либо выбрасывает
+`ColorAuthoringError` с кодом `color_unavailable` и отклонённым кадром в
+`cause`. У живого view всегда есть принятый `current`.
+`update` принимает только изменения и атомарно заменяет поверхность,
+краски и опоры. При отказе прежний кадр и опоры сохраняются.
+Каждый view независим; `ui.dispose()` освобождает все принадлежащие ему
+подключения. Изменять принадлежащий view stylesheet извне нельзя.
+Для CSP используется `ui.attach(element, changes, { nonce })`.
 
-Для предпросмотра текста и материалов над градиентом освободите подключение
-и откройте предпросмотр на том же элементе.
+Обновление сначала ищет пригодный ранний кадр и автоматически уточняет
+его по обычной политике качества в свободное время браузера. Новое принятое
+обновление отменяет старое уточнение; dispose отменяет его тоже. При отсутствии
+раннего результата используется обычный поиск. Сложный поиск всё ещё выполняется
+на UI-потоке. view.settled позволяет дождаться текущего уточнения, не управляя им.
+Подтверждённая оптимальность и диагностика доступны в `result.frame`.
 
-```js
-view.dispose();
-const preview = program.preview(root, { canvas: { kind: "linear-srgb8", stops: [
-  { at: 0, color: "#f4eadb" }, { at: 0.35, color: "#d7c5a8" }, { at: 1, color: "#fff3db" },
-] } });
-```
-
-Он обновляет фон и связанные цвета вместе. Успешный кадр поля имеет
-`state: "modeled"`: Core проверил всю объявленную модель градиента,
-а точность растеризации браузера остаётся неизвестной.
-[Поля и предпросмотр](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#входной-контекст).
-
-Используйте эти переменные для фактических поверхностей соответствующих
-элементов. Не переопределяйте их другими CSS-правилами и не меняйте принадлежащий
-пакету stylesheet. До принятия кадра пакет проверяет применённые значения:
-конфликт каскада или заблокированный stylesheet вызывает `color_host_changed`
-и сохраняет прежний кадр. Если CSP требует nonce, передайте разрешённое
-приложением значение: `program.attach(root, context, { nonce })`.
-[Контракт CSS-подключения](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#css-подключение)
-описывает границы этой проверки.
-
-`set` предназначен для контекста, которым владеет
-приложение: если фон уже изменил другой renderer, прежние значения нельзя
-считать проверенными для нового фона.
-
-При удалении интерфейса освободите каждое действующее подключение.
-В примере с предпросмотром вызовите `preview.dispose()`, а если продолжали
-использовать исходный `view` — `view.dispose()`. Затем вызовите `program.dispose()`.
-
-### Загрузка WASM
-
-В браузере без сборщика нужен import map, разрешающий `@labpics/colors` в
-установленный ESM-пакет. Сервер или сборщик должен публиковать
-`pkg/labcolors_bg.wasm` рядом с `pkg/labcolors.js`.
-Если WASM перенесён, до `compile` задайте его URL:
+### Отношения и материалы
 
 ```js
-import init from "@labpics/colors";
-await init({ module_or_path: wasmUrl });
-```
-
-## Node.js
-
-В Node.js 22.11 или новее используйте ESM и передайте байты WASM до объявления
-программы. Node.js не загружает `file:` URL через `fetch`.
-
-```js
-import { readFileSync } from "node:fs";
-import init from "@labpics/colors";
-
-await init({
-  module_or_path: readFileSync(
-    new URL(import.meta.resolve("@labpics/colors/pkg/labcolors_bg.wasm")),
-  ),
+const statuses = await createColors({
+  surfaces: { canvas: "#ffffff" },
+  palette: {},
+  tokens: { pending: "fill-warning" },
+  families: [
+    colorFamily({
+      error: "#ff3b30",
+      warning: "#ffa100",
+      success: "#34c759",
+    }, {
+      "fill-*": { on: "canvas", as: "surface" },
+      "label-*": {
+        on: "fill-*", as: "text",
+        character: { strength: 0.12, at: "#101012" },
+      },
+      "icon-*": {
+        on: "fill-*", as: "graphic",
+        character: { strength: 0.32, at: "#303030" },
+      },
+      "tint-*": {
+        paint: "fill-*", on: "canvas", as: "surface", opacity: 0.12,
+      },
+      "link-*": {
+        on: "tint-*", as: "text", character: { strength: 0.7 },
+      },
+    }, {
+      distinct: ["fill-*"],
+      hierarchy: [["label-*", "icon-*"]],
+    }),
+  ],
 });
 ```
 
-Затем выполните [объявление ролей](#объявление-ролей) выше. Без DOM готовые
-значения читаются через `resolve`:
+`character` задаёт образование производной краски из авторского пигмента:
+`strength` — доля его хроматических координат Oklab (0 — нейтральная ось,
+1 — исходный характер), `at` — независимый образец исходного тона.
+Без `at` сохраняется исходная светлота пигмента. Это не opacity, не
+абсолютная граница воспринимаемой насыщенности и не формула CSS.
+Core формирует физическую reference-краску с gamut compression и
+квантованием, но сохраняет хроматическую опору независимо от `at`.
+При адаптации допустима потеря части chroma для выполнения обязательных
+условий; равенство исходной доле и ненулевой оттенок не гарантированы.
+Явные identity-ограничения остаются обязательными для производной краски.
+Числа примера — авторский выбор, а не значения по умолчанию для компонентов.
 
-### Результат без DOM
+`colorFamily` разворачивает шаблоны для каждого члена палитры.
+`*` подставляет имя члена; без `color` используется его пигмент.
+`distinct` связывает одноимённые применения разных членов, а
+`hierarchy` и `lightness` внутри семейства — разные применения одного члена.
+Иерархия сохраняет исходные отношения контраста сильнее → слабее на общей
+подложке и общую полярность; lightness задаёт порядок видимой светлоты.
+Различимость сохраняет исходное геометрическое расстояние видимых цветов,
+а не утверждает равный воспринимаемый вес или категориальную гарантию.
+
+В createColors исходная композиция отношений остаётся неизменной при смене
+опор. Редактируемые опоры объявляются явно:
+`{ color: "#0067f4", input: true }`. При `update.palette` исходный
+пигмент и все его производные получают новую опору вместе. Изменение
+замысла требует новой декларации.
+
+Строка-токен — псевдоним того же применения.
+`{ paint: "fill-warning", on: "other" }` повторно наносит ту же выбранную
+RGB-краску. Назначение и opacity наследуются; локальные ограничения
+отделения задаются для нового применения. Новый `color` создаёт
+самостоятельный выбор, а `character` — производный цвет с отдельной
+хроматической опорой. Даже от fixed-пигмента можно явно образовать
+адаптивную производную краску; исходная fixed-заливка не меняется.
+
+Для регулируемой opacity объявите `materials: { tint: 0.12 }` и укажите
+`opacity: "tint"` в токенах. `view.update({ materials: { tint: 0.2 } })`
+меняет общий физический параметр. `{ preferred, alternatives }` или
+`{ fromByte, throughByte }` вместо фиксированной доли разрешают Core
+выбирать материал. Пигмент `{ color: "#ffffff", fixed: true }` не изменяется
+решателем.
+
+## Node.js
+
+В Node.js 22.11+ тот же `createColors` загружает поставляемый WASM
+автоматически. `resolve` не зависит от предыдущих вызовов:
 
 ```js
-for (const canvas of ["#e6ddd0", "#283548"]) {
-  const frame = program.resolve({ canvas });
-  console.log(frame);
+const result = ui.resolve({ surfaces: { canvas: "#283548" } });
+if (result.ok) {
+  console.log(result.css);       // CSS custom properties с --prefix
+  console.log(result.values);    // физические RGB, opacity, CSS
 }
-program.dispose();
+const portable = ui.encode();   // одна декларация для web и native
+ui.dispose();
 ```
 
-Пропущенный вход, `null` или `undefined` означает неизвестный контекст.
-Лишнее имя или некорректный цвет — ошибка входа. Передавайте весь набор
-поверхностей при каждом обновлении.
+Непереданные значения берутся из исходной декларации. Для независимого
+бренда передайте `palette: { accent: "#8055cc" }`. Обновления view, напротив,
+патчат последнюю принятую композицию. При отказе результат не содержит
+готовых CSS-переменных.
+
+В браузере без сборщика разрешите `@labpics/colors` через import map в
+установленный ESM-пакет; публикуйте `pkg/labcolors_bg.wasm` рядом с
+`pkg/labcolors.js`. Если WASM расположен отдельно, можно заранее вызвать
+`init({ module_or_path: wasmUrl })`.
+
+## Расширенный граф
+
+Точечная декларация `createColors` — обычный путь для дизайн-систем.
+`colors()` остаётся API низшего уровня для зарегистрированных пикселей,
+градиентов, точных координат материалов, исследовательских моделей и
+существующих интеграций. Оба пути используют один граф и Core.
+Следующие примеры показывают расширенный граф.
 
 ## Настройки
 

@@ -257,6 +257,7 @@ mod vertex_tag {
     pub(super) const TARGET_COMPUTED: u8 = 30;
     pub(super) const TARGET_COLOR: u8 = 31;
     pub(super) const TONAL_HIERARCHY_ENDPOINT: u8 = 32;
+    pub(super) const TARGET_RELATION_REFERENCE: u8 = 33;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1277,7 +1278,7 @@ where
     }
     for target in &program.targets {
         let target_id = target.id();
-        let target_color = match target.intent() {
+        let mut target_color = match target.intent() {
             TargetIntentV1::FixedSource(_) => VertexColorV1::new(vertex_tag::TARGET_FIXED),
             TargetIntentV1::Finite(_) => VertexColorV1::new(vertex_tag::TARGET_FINITE),
             TargetIntentV1::Computed(target) => {
@@ -1310,6 +1311,19 @@ where
                 color
             }
         };
+        if let Some(paints) = &program.relation_reference_paints {
+            let index = paints
+                .binary_search_by_key(&target_id, |entry| entry.0)
+                .map_err(|_| ProgramCompileError::InternalInvariant)?;
+            // Bind the previous complete target identity and original paint in
+            // one hash-sized vertex; do not enlarge every graph color key.
+            let mut digest = crate::sha256::Hasher::new();
+            digest.update(b"labcolors.target-relation-reference.v1\0");
+            digest.update(target_color.as_slice());
+            digest.update(&paints[index].1.bytes());
+            target_color = VertexColorV1::new(vertex_tag::TARGET_RELATION_REFERENCE);
+            target_color.push_bytes(digest.finalize().as_bytes())?;
+        }
         let target_vertex = graph.add_member(target_color)?;
         targets.insert(target.id(), target_vertex)?;
         if (preferences.is_some() || joint_opacities)

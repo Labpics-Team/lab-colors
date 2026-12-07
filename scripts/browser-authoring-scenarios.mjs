@@ -4,7 +4,7 @@ import { verifyObservedPixels } from "./browser-observed-pixels.mjs";
 const NONCE = "Y29sb3JzLWF1dGhvcmluZy1wcm9vZg==";
 const CHECKS = {
   ownership: ["independent-modules", "independent-roots", "independent-dispose",
-    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame"],
+    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme"],
   csp: ["csp-refusal"],
   nonce: ["nonce-acceptance", "field-preview", "positioned-preview", "preview-solid-update", "raster-reference", "observed-pixels"],
 };
@@ -26,13 +26,13 @@ export function authoringBrowserCases(browserCleanup) {
     scenario(origin) {
       return `const done=arguments[arguments.length-1];
         const browserCleanup=${browserCleanup.toString()};
-        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()})
+        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()})
           .then(proof=>done({proof}),error=>done({proof:browserCleanup(error,[])}));`;
     },
   }));
 }
 
-async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame) {
+async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme) {
   const resources = [];
   const evidence = { acquired: [], released: [], readback: {} };
   const result = { mode, checks: [] };
@@ -113,6 +113,7 @@ async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRast
           && read(second).canvas === expectedCanvas && read(second).color === "rgb(0, 0, 255)", read(second));
       }
       check("managed-first-frame", await verifyFirstFrame(api, host));
+      check("simple-theme", await verifyTheme(api, host));
     } else if (mode === "csp") {
       let rejection;
       try { attach(program, first, "authoring-unexpected-view"); } catch (error) { rejection = error; }
@@ -226,4 +227,34 @@ async function verifyManagedFirstFrame(api, host) {
     program.dispose();
     element.remove();
   }
+}
+
+async function verifySimpleTheme(api, host) {
+  const ui = await api.createColors({
+    surfaces: { canvas: "#ffffff", card: "#eeeeee" },
+    palette: { ink: { color: "#000000", fixed: true }, accent: {color:"#007aff",input:true} },
+    tokens: {
+      ink: { color: "ink", on: "canvas", as: "text" },
+      fill: { color: "accent", on: "card", as:"surface" },
+      alias: "fill",
+    },
+  });
+  const a = document.createElement("section"), b = document.createElement("section");
+  host.append(a, b);
+  try {
+    const first = ui.attach(a), second = ui.attach(b);
+    const original = first.current;
+    const rejected = first.update({surfaces:{canvas:"#000000"},palette:{accent:"#8855dd"}});
+    if (rejected.ok || first.current !== original) return false;
+    const edited = first.update({palette:{accent:"#8855dd"}});
+    if (!edited.ok || !first.update({surfaces:{card:"#dddddd"}}).ok) return false;
+    if (second.current.values.fill.css !== original.values.fill.css ||
+        first.current.values.alias !== first.current.values.fill ||
+        first.current.frame.context.canvas.join() !== "255,255,255" ||
+        ui.resolve().values.fill.css !== original.values.fill.css) return false;
+    for (const [name, value] of Object.entries(first.current.css))
+      if (getComputedStyle(a).getPropertyValue(name).trim() !== value) return false;
+    ui.dispose();
+    return !a.hasAttribute("data-lab-colors-scope") && !b.hasAttribute("data-lab-colors-scope");
+  } finally { ui.dispose(); a.remove(); b.remove(); }
 }

@@ -326,7 +326,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 Some(count == Some(0))
             };
             if let Some(source) =
-                source_on_tonal_ray(*origin, targets[local].declaration.anchor, domain, |s| {
+                source_on_tonal_ray(*origin, targets[local].character_source(), domain, |s| {
                     probe(s, work)
                 })
             {

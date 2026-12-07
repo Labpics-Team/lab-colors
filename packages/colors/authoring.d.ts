@@ -170,6 +170,7 @@ export type ColorAuthoringErrorCode =
   | "color_invalid_definition"
   | "color_foreign_reference"
   | "color_invalid_context"
+  | "color_unavailable"
   | "color_unsupported_context"
   | "color_disposed"
   | "color_busy"
@@ -179,7 +180,7 @@ export type ColorAuthoringErrorCode =
 export class ColorAuthoringError extends Error {
   readonly code: ColorAuthoringErrorCode;
   readonly path: string;
-  constructor(code: ColorAuthoringErrorCode, path: string, message: string);
+  constructor(code: ColorAuthoringErrorCode, path: string, message: string, options?: ErrorOptions);
 }
 
 /** Геометрическая политика идентичности, а не категория человеческого восприятия. */
@@ -228,7 +229,16 @@ export interface ColorOpacityInput {
   readonly reference: number;
 }
 
+/** Relative chroma of the authored pigment, at an optional reference tone.
+ * Core forms the quantized anchor and adapts it with the other applications.
+ * Not a guarantee of perceptual saturation or an opacity. */
+export interface ColorCharacter {
+  readonly strength: number;
+  readonly at?: AuthoredColor;
+}
+
 export interface ColorUsePolicy {
+  readonly character?: ColorCharacter;
   readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic";
   /** Opacity самого paint, а не CSS opacity всей группы с дочерними элементами. */
   readonly opacity?: number | ColorOpacityInput | ColorSelectedOpacity;
@@ -238,11 +248,13 @@ export interface ColorUsePolicy {
   readonly separation?: readonly [number, number];
 }
 
-export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone"> {
+export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character"> {
   readonly tone?: never;
+  readonly character?: never;
 }
 
-export interface ColorFixedUsePolicy extends ColorMaterialPolicy {}
+/** An explicit character derives an adaptive paint from the fixed authored pigment. */
+export type ColorFixedUsePolicy = ColorMaterialPolicy | (ColorUsePolicy & {readonly character: ColorCharacter});
 
 export type ColorRole = ColorAdaptiveRole | ColorFixedRole;
 

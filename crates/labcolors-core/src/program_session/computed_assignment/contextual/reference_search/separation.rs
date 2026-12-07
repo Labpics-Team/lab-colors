@@ -232,7 +232,7 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
                 t.declaration.anchor
             } else {
                 color_at_lightness(
-                    t.declaration.anchor,
+                    t.character_source(),
                     f64::from(k - 1) / f64::from(u32::BITS - 2),
                 )
             };
