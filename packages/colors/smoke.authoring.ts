@@ -242,16 +242,16 @@ async function empiricallyRatedField() {
 }
 void empiricallyRatedField;
 
-import { createColors } from "@labpics/colors";
+import { createColors, colorFamily } from "@labpics/colors";
 
 async function simpleColors(element: HTMLElement) {
   const ui = await createColors({
     surfaces: { canvas: "#ffffff", card: "#eeeeee" },
-    palette: { brand: "#007aff", ink: { color: "#111111", fixed: true } },
+    palette: { brand: {color:"#007aff",input:true}, ink: { color: "#111111", fixed: true } },
     materials: { tint: 0.2 },
     tokens: {
       text: { color: "ink", on: "button", as: "text" },
-      button: { color: "brand", on: "canvas" },
+      button: { color: "brand", on: "canvas", as:"surface" },
       badge: { paint: "button", on: "card", opacity: "tint" },
       alias: "button",
     },
@@ -274,10 +274,31 @@ async function simpleColors(element: HTMLElement) {
   scope.dispose();
   ui.dispose();
   // @ts-expect-error typo in a referenced palette key
-  await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#000000"},tokens:{label:{color:"nik",on:"canvas"}}});
+  await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#000000"},tokens:{label:{color:"nik",on:"canvas", as:"surface"}}});
   // @ts-expect-error typo in a referenced token or surface key
-  await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#000000"},tokens:{label:{color:"ink",on:"canavs"}}});
+  await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#000000"},tokens:{label:{color:"ink",on:"canavs", as:"surface"}}});
   // @ts-expect-error typo in a shared paint key
-  await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#000000"},tokens:{label:{color:"ink",on:"canvas"},copy:{paint:"lable",on:"canvas"}}});
+  await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#000000"},tokens:{label:{color:"ink",on:"canvas", as:"surface"},copy:{paint:"lable",on:"canvas"}}});
 }
 void simpleColors;
+
+async function familyColors() {
+  const ui = await createColors({
+    surfaces: { canvas: "#ffffff" }, palette: { ink: "#111111" }, tokens: {},
+    families: [colorFamily({ brand: {color:"#007aff", input:true}, warning:"#ffa100" }, {
+      "fill-*": {on:"canvas", as:"surface"},
+      "label-*": {color:"ink",on:"fill-*",as:"text"},
+    }, {distinct:["fill-*"]})],
+  });
+  const result = ui.resolve({palette:{brand:"#8855dd"}});
+  if (result.ok) {
+    const css: string = result.css["--label-warning"];
+    void css;
+    // @ts-expect-error unknown family member
+    result.values["label-other"];
+  }
+  // @ts-expect-error authored semantic color is not a runtime input
+  ui.resolve({palette:{warning:"#ff3b30"}});
+  ui.dispose();
+}
+void familyColors;

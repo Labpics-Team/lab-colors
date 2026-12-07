@@ -232,10 +232,10 @@ async function verifyManagedFirstFrame(api, host) {
 async function verifySimpleTheme(api, host) {
   const ui = await api.createColors({
     surfaces: { canvas: "#ffffff", card: "#eeeeee" },
-    palette: { ink: { color: "#000000", fixed: true }, accent: "#007aff" },
+    palette: { ink: { color: "#000000", fixed: true }, accent: {color:"#007aff",input:true} },
     tokens: {
       ink: { color: "ink", on: "canvas", as: "text" },
-      fill: { color: "accent", on: "card" },
+      fill: { color: "accent", on: "card", as:"surface" },
       alias: "fill",
     },
   });

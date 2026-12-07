@@ -138,6 +138,71 @@ pub(super) fn compile<E: ProgramConstraintEvaluatorSetV1>(
     Ok(Some(reference))
 }
 
+/// Compile a stable relational reference. The complete reference is bound to
+/// target identity (not JS handles or a chosen solution). Fixed targets that
+/// share one authored source also share one reference paint.
+pub(super) fn compile_relation_reference<E: ProgramConstraintEvaluatorSetV1>(
+    program: &mut Program<E>,
+    graph: &CompiledAppearanceGraph,
+    current: &AdmittedAppearanceBindings,
+) -> Result<Option<ReferenceCompositionV1>, ProgramCompileError> {
+    let Some(paints) = &mut program.relation_reference_paints else {
+        return Ok(None);
+    };
+    let invalid = || {
+        ProgramCompileError::InvalidComputedAssignment(
+            computed_assignment::ComputedAdmissionErrorV1::InvalidReferenceComposition,
+        )
+    };
+    if program.reference_inputs.is_none() {
+        return Err(invalid());
+    }
+    paints.sort_unstable_by_key(|entry| entry.0);
+    if !paints
+        .iter()
+        .map(|entry| entry.0)
+        .eq(program.targets.iter().map(|t| t.id))
+    {
+        return Err(invalid());
+    }
+    let mut fixed = std::collections::BTreeMap::new();
+    for (target, (_, color)) in program.targets.iter().zip(paints.iter()) {
+        match target.intent {
+            TargetIntentV1::FixedSource(id) => {
+                if fixed
+                    .insert(id, *color)
+                    .is_some_and(|prior| prior != *color)
+                {
+                    return Err(invalid());
+                }
+            }
+            TargetIntentV1::Computed(_) => {}
+            TargetIntentV1::Finite(_) => return Err(invalid()),
+        }
+    }
+    // No different numerical path, even when the palette has not changed.
+    let bindings = lower_bindings(program, program.relation_reference_paints.as_deref())?;
+    let bindings = graph
+        .admit_bindings(&bindings)
+        .map_err(map_binding_compile_error)?;
+    let admitted = if bindings.paint_inputs_canonical() == current.paint_inputs_canonical() {
+        current
+    } else {
+        &bindings
+    };
+    let reference = compile(program, graph, admitted)?.ok_or_else(invalid)?;
+    // An explicitly distinct pair must have a positive reference lower bound.
+    // An indistinguishable authored reference is an invalid declaration.
+    if reference
+        .pair_separations
+        .iter()
+        .any(|(_, bounds)| bounds.minimum() == 0.0)
+    {
+        return Err(invalid());
+    }
+    Ok(Some(reference))
+}
+
 impl ReferenceCompositionV1 {
     pub(super) fn pair_separation(&self, id: ConstraintId) -> Option<VisibleSeparationBoundsV1> {
         let index = self
@@ -273,7 +338,7 @@ mod tests {
         canonicalize_sources_and_targets(program)?;
         let graph = lower_graph(program)?.compile().map_err(map_compile_error)?;
         let bindings = graph
-            .admit_bindings(&lower_bindings(program)?)
+            .admit_bindings(&lower_bindings(program, None)?)
             .map_err(map_binding_compile_error)?;
         Ok((graph, bindings))
     }

@@ -38,6 +38,7 @@ pub(crate) const PROGRAM_WIRE_VERSION_V3: u16 = 3;
 /// намеренно фатальное для hostile length-полей.
 pub(super) const MATERIAL_PORTS_FLAG_V3: u16 = 0x10;
 pub(super) const MATERIAL_CHOICES_FLAG_V3: u16 = 0x20;
+const RELATION_REFERENCE_FLAG_V3: u16 = 0x40;
 pub(crate) const MAX_SECTION_ENTRIES_V1: u32 = 4096;
 
 /// Секция, в которой декодер зафиксировал отказ. Нумерация — порядок секций
@@ -538,7 +539,12 @@ fn decode_body(
             let wire_tag = reader.read_u16()?;
             let managed = wire_tag & MATERIAL_PORTS_FLAG_V3 != 0;
             let selectable = wire_tag & MATERIAL_CHOICES_FLAG_V3 != 0;
-            let tag = wire_tag & !(MATERIAL_PORTS_FLAG_V3 | MATERIAL_CHOICES_FLAG_V3);
+            let stable_relations = wire_tag & RELATION_REFERENCE_FLAG_V3 != 0;
+            let tag = wire_tag
+                & !(MATERIAL_PORTS_FLAG_V3 | MATERIAL_CHOICES_FLAG_V3 | RELATION_REFERENCE_FLAG_V3);
+            if stable_relations && tag != 7 {
+                return Err(reader.declaration_error(joint_offset));
+            }
             if (managed || selectable) && !matches!(tag, 5..=7) {
                 return Err(reader.declaration_error(joint_offset));
             }
@@ -577,6 +583,22 @@ fn decode_body(
                     ));
                 }
                 draft.set_reference_inputs(inputs);
+            }
+            if stable_relations {
+                let count = reader.read_count()?;
+                let mut paints = Vec::new();
+                paints.try_reserve_exact(count as usize).map_err(|_| {
+                    ProgramWireErrorV1::AssignmentResourceExhausted {
+                        section: reader.section,
+                    }
+                })?;
+                for _ in 0..count {
+                    paints.push((
+                        crate::program_session::TargetId::new(reader.read_u32()?),
+                        reader.read_rgb()?,
+                    ));
+                }
+                draft.set_relation_reference_paints(paints);
             }
             if managed {
                 let count = reader.read_count()?;

@@ -4,7 +4,7 @@
 // Retired recipe engines remain absent.
 
 export { colors, ColorAuthoringError, pixelGrid } from "./authoring.js";
-export { createColors } from "./theme.js";
+export { createColors, colorFamily } from "./theme.js";
 import { borrowForAcceptance, checkSnapshotFree, programIngressError, withRuntimeOperation } from "./program-transaction.js";
 
 import initWasm, {

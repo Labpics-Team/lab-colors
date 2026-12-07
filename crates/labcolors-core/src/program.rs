@@ -2028,6 +2028,10 @@ impl DraftV1 {
         self.inner.set_reference_inputs(inputs);
     }
 
+    pub(crate) fn set_relation_reference_paints(&mut self, paints: Vec<(TargetId, Srgb8)>) {
+        self.inner.set_relation_reference_paints(paints);
+    }
+
     pub(crate) fn set_assignment(&mut self, order: Vec<TargetId>) {
         self.inner.set_assignment(order);
     }

@@ -2,9 +2,9 @@ import { createColors } from "@labpics/colors";
 
 const ui = await createColors({
   surfaces: { canvas: "#f5f3ed" },
-  palette: { accent: "#0067f4", ink: "#ffffff" },
+  palette: { accent: { color: "#0067f4", input: true }, ink: "#ffffff" },
   tokens: {
-    action: { color: "accent", on: "canvas" },
+    action: { color: "accent", on: "canvas", as: "surface" },
     actionLabel: { color: "ink", on: "action", as: "text" },
     link: { color: "accent", on: "canvas", as: "text" },
   },

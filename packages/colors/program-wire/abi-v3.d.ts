@@ -66,6 +66,6 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
    * порядок деклараций сохраняется только для совместимости implicit-reference компонентов. */
   compose(targets: readonly number[], options?: ProgramWireComposeOptionsV3): this;
   /** Core совместно подбирает связанные применения с учётом физических подложек, включая адаптивные. */
-  composeReference(targets: readonly number[], reference: NonNullable<ProgramWireComposeOptionsV3["reference"]>, opacities?: readonly number[], selectedOpacities?: ProgramWireComposeOptionsV3["selectedOpacities"]): this;
+  composeReference(targets: readonly number[], reference: NonNullable<ProgramWireComposeOptionsV3["reference"]>, opacities?: readonly number[], selectedOpacities?: ProgramWireComposeOptionsV3["selectedOpacities"], relationReference?: readonly (readonly [target: number, rgb: readonly [number, number, number]])[]): this;
   finish(): Uint8Array;
 }

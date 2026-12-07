@@ -584,11 +584,11 @@ test("a preview rechecks an accepted contour over both field axes before install
 test("simple scopes patch accepted inputs and palette independently, never leaving a half-committed frame", async () => {
   const ui = await createColors({
     surfaces:{page:"#ffffff",card:"#eeeeee"},
-    palette:{ink:{color:"#000000",fixed:true},brand:"#007aff"},
+    palette:{ink:{color:"#000000",fixed:true},brand:{color:"#007aff",input:true}},
     materials:{tint:.5},
     tokens:{
       label:{color:"ink",on:"page",as:"text"},
-      mark:{color:"brand",on:"card",opacity:"tint"},
+      mark:{color:"brand",on:"card", as:"surface",opacity:"tint"},
       markAlias:"mark",
     },
   });
@@ -630,5 +630,39 @@ test("simple scopes patch accepted inputs and palette independently, never leavi
     assert.equal(b.document.head.children.length,0);
     assert.throws(()=>one.current,{code:"color_disposed"});
     assert.throws(()=>two.update(),{code:"color_disposed"});
+  } finally {ui.dispose();}
+});
+
+test("ordinary scopes refine automatically and cancel superseded or disposed work", async () => {
+  const h=host(), tasks=new Map();
+  let next=0;
+  h.document.defaultView.requestIdleCallback=fn=>{tasks.set(++next,fn);return next;};
+  h.document.defaultView.cancelIdleCallback=id=>tasks.delete(id);
+  const run=()=>{const [id,fn]=tasks.entries().next().value;tasks.delete(id);fn();};
+  const ui=await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#8ac0f0"},
+    tokens:{ink:{color:"ink",on:"canvas",as:"text",opacity:.5}}});
+  const scope=ui.attach(h.root,{surfaces:{canvas:"#000000"}});
+  try {
+    const early=scope.current;
+    const pending=scope.settled;
+    assert.equal(early.frame.optimality,"unfinished");
+    assert.equal(tasks.size,1);
+    run();
+    const quality=await pending;
+    assert.equal(scope.current,quality);
+    assert.deepEqual(quality.values,ui.resolve({surfaces:{canvas:"#000000"}}).values);
+    assert.notDeepEqual(early.values,quality.values);
+    assert.ok(h.sheet.includes(quality.values.ink.css));
+    const a=scope.update({surfaces:{canvas:"#010101"}});
+    assert.equal(a.ok,true);
+    const previous=scope.settled;
+    const b=scope.update({surfaces:{canvas:"#000000"}});
+    assert.equal(b.ok,true);
+    assert.equal(await previous,a);
+    assert.ok(tasks.size<=1);
+    const final=scope.settled;
+    scope.dispose();
+    assert.equal(tasks.size,0);
+    await final;
   } finally {ui.dispose();}
 });

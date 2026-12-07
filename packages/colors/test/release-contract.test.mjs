@@ -51,7 +51,7 @@ test("terminal package has one root and no legacy subpath", () => {
 
 test("root source exports color authoring, Program runtime and permanent capabilities", () => {
   const index = read("index.js");
-  for (const required of ["createColors", "colors", "pixelGrid", "ColorAuthoringError", "compileProgramWire", "ProgramRuntime", "ProgramSnapshot", "evaluateWcag22", "numericalCapabilityManifest"]) {
+  for (const required of ["createColors", "colorFamily", "colors", "pixelGrid", "ColorAuthoringError", "compileProgramWire", "ProgramRuntime", "ProgramSnapshot", "evaluateWcag22", "numericalCapabilityManifest"]) {
     assert.match(index, new RegExp(`\\b${required}\\b`, "u"));
   }
   for (const retired of ["LabColors", "applyTheme", "watchTheme", "adaptTheme"]) {

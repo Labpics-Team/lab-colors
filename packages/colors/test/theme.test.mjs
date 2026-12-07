@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createColors, compileProgramWire, evaluateWcag22 } from "../index.js";
+import { compileColorProgram } from "../pkg/labcolors.js";
+import { ProgramWireBuilderV3 } from "../program-wire/abi-v3.js";
+import { createColors, colorFamily, compileProgramWire, evaluateWcag22 } from "../index.js";
 
 const hex = rgb => "#" + Buffer.from(rgb).toString("hex");
 const composite = (paint, backdrop) => paint.rgb.map((v,i)=>Math.round(backdrop[i]+paint.opacity*(v-backdrop[i])));
@@ -10,15 +12,15 @@ const readable = (ink, bg) => assert.equal(evaluateWcag22(hex(composite(ink,bg))
 function definition() {
   const tokens = {};
   for (const name of ["brand","danger","warning","success"]) {
-    tokens[name] = {color:name,on:"canvas"};
+    tokens[name] = {color:name,on:"canvas", as:"surface"};
     tokens[name+"Label"] = {color:"ink",on:name,as:"text"};
   }
-  tokens.warningTint = {color:"warning",on:"canvas",opacity:.122};
+  tokens.warningTint = {color:"warning",on:"canvas", as:"surface",opacity:.122};
   tokens.warningTintLabel = {color:"warning",on:"warningTint",as:"text"};
   tokens.warningAlias = "warning";
   return {
     surfaces:{canvas:"#ffffff"},
-    palette:{ink:"#101010",brand:"#007aff",danger:"#ff3b30",warning:"#ffa100",success:"#34c759"},
+    palette:{ink:"#101010",brand:{color:"#007aff",input:true},danger:"#ff3b30",warning:"#ffa100",success:"#34c759"},
     tokens,distinct:[["brand","danger","warning","success"]],
   };
 }
@@ -81,7 +83,7 @@ test("palette colors always describe physical paint; observed and selected mater
     surfaces:{page:surface},
     palette:{mark:{color:source,fixed:true},ink:"#000000"},
     materials:{film:.5,selection:{preferred:.6,alternatives:[.8]}},
-    tokens:{mark:{color:"mark",on:"page",opacity:"film"},alt:{paint:"mark",on:"page",opacity:"selection"},
+    tokens:{mark:{color:"mark",on:"page", as:"surface",opacity:"film"},alt:{paint:"mark",on:"page",opacity:"selection"},
             label:{color:"ink",on:"alt",as:"text"}},
   };
   const theme=await createColors(d);
@@ -104,14 +106,70 @@ test("named declaration rejects cycles, unknown references, duplicate physical m
   const base={surfaces:{page:"#ffffff"},palette:{ink:"#000000"}};
   for(const tokens of [
     {one:"two",two:"one"},
-    {one:{color:"ink",on:"two"},two:{paint:"one",on:"page"}},
-    {one:{color:"nik",on:"page"}},
-    {one:{color:"ink",on:"pag"}},
-    {page:{color:"ink",on:"page"}},
+    {one:{color:"ink",on:"two", as:"surface"},two:{paint:"one",on:"page"}},
+    {one:{color:"nik",on:"page", as:"surface"}},
+    {one:{color:"ink",on:"pag", as:"surface"}},
+    {page:{color:"ink",on:"page", as:"surface"}},
     {one:{color:"ink",on:"page",as:"tex"}},
   ]) await assert.rejects(createColors({...base,tokens}),{code:"color_invalid_definition"});
-  await assert.rejects(createColors({...base,tokens:{one:{color:"ink",on:"page"},alias:"one"},distinct:[["one","alias"]]}),{code:"color_invalid_definition"});
-  const f=await createColors({...base,tokens:{label:{color:"ink",on:"panel",as:"text"},panel:{color:"ink",on:"page"}}});
+  await assert.rejects(createColors({...base,tokens:{one:{color:"ink",on:"page", as:"surface"},alias:"one"},distinct:[["one","alias"]]}),{code:"color_invalid_definition"});
+  const f=await createColors({...base,tokens:{label:{color:"ink",on:"panel",as:"text"},panel:{color:"ink",on:"page", as:"surface"}}});
   try{assert.equal(f.resolve().ok,true);}finally{f.dispose();}
   assert.throws(()=>f.resolve(),{code:"color_disposed"});
+});
+
+test("a family declares all uses once, preserving purpose and stable source intent", async () => {
+  const members = { brand: {color:"#007aff", input:true, fixed:true},
+    warning: {color:"#ffa100", fixed:true}, danger: {color:"#ff3b30", fixed:true} };
+  const variants = {
+    "badge-fill-*": {on:"canvas", as:"surface"},
+    "badge-label-*": {color:"ink", on:"badge-fill-*", as:"text"},
+    "badge-tint-*": {paint:"badge-fill-*", on:"canvas", opacity:.122},
+  };
+  const family = colorFamily(members, variants, {distinct:["badge-fill-*"]});
+  assert.equal(Object.keys(family.tokens).length,9);
+  assert.equal(Object.keys(colorFamily({...members, success:"#34c759"},variants).tokens).length,12);
+  const ui=await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#101010"},tokens:{},families:[family]});
+  try {
+    const initial=ui.resolve();
+    assert.equal(initial.ok,true);
+    for(const name of Object.keys(members)) {
+      readable(initial.values["badge-label-"+name], initial.values["badge-fill-"+name].rgb);
+    }
+    assert.throws(()=>ui.resolve({palette:{warning:"#ff3b30"}}),{code:"color_invalid_context"});
+    const collision=ui.resolve({palette:{brand:"#ff3b30"}});
+    assert.equal(collision.ok,false);
+    assert.ok(collision.frame.diagnostics.some(x=>x.kind==="relation"));
+    assert.deepEqual(ui.resolve().css,initial.css);
+  } finally {ui.dispose();}
+  await assert.rejects(createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#101010"},tokens:{},families:[family,family]}),{code:"color_invalid_definition"});
+  assert.throws(()=>colorFamily(members,{"label":variants["badge-fill-*"]}),{code:"color_invalid_definition"});
+  await assert.rejects(createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#101010"},tokens:{label:{color:"ink",on:"canvas"}}}),{code:"color_invalid_definition"});
+});
+
+test("portable reference relations retain original paints across anchor updates", async () => {
+  const ui=await createColors({surfaces:{canvas:"#ffffff"},palette:{
+    first:{color:"#000000",fixed:true,input:true},second:{color:"#ff0000",fixed:true}},
+    tokens:{a:{color:"first",on:"canvas",as:"surface"},b:{color:"second",on:"canvas",as:"surface"}},distinct:[["a","b"]]});
+  const wire=ui.encode();
+  ui.dispose();
+  const build=refs=>new ProgramWireBuilderV3().source(1,[0,0,0]).source(2,[255,0,0])
+    .fixedTarget(11,1).fixedTarget(12,2).surfaceInputPort(31).solidPaint(41,11).solidPaint(42,12)
+    .inputSurface(51,31).pointOccurrence(61,41,51).pointOccurrence(62,42,51)
+    .visiblePairSeparationHard(81,61,62).output(91,41).output(92,42)
+    .composeReference([],[[31,[255,255,255]]],undefined,undefined,refs).finish();
+  const runtime=compileColorProgram(build([[11,[0,0,0]],[12,[255,0,0]]]),1);
+  let snapshot, edited;
+  try {
+    snapshot=runtime.updateObserved(1n,Uint32Array.of(1),Uint8Array.of(255,255,255),1);
+    assert.equal(snapshot.state,"ready");
+    snapshot.free();snapshot=undefined;
+    edited=runtime.withAnchors(Uint32Array.of(11),Uint8Array.of(255,0,0));
+    snapshot=edited.updateObserved(2n,Uint32Array.of(1),Uint8Array.of(255,255,255),1);
+    assert.equal(snapshot.state,"unsatisfied");
+  } finally {snapshot?.free();edited?.free();runtime.free();}
+  for(const refs of [[[11,[0,0,0]]],[[11,[0,0,0]],[12,[0,0,0]]],[[11,[0,0,0]],[12,[255,0,0]],[13,[0,0,0]]]]) {
+    assert.throws(()=>compileProgramWire(build(refs),1));
+  }
+  const portable=compileProgramWire(wire.bytes,1);portable.free();
 });

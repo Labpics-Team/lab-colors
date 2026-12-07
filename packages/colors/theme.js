@@ -1,9 +1,9 @@
 // The ordinary design-system entry point. This is declaration lowering and
 // ownership, not a second color engine. All selection uses the existing graph.
-import { authoredRgb, authoringError, ColorAuthoringError, colors, prepareAnchorRuntime } from "./authoring.js";
+import { authoredRgb, authoringError, ColorAuthoringError, createAuthoringGraph, prepareAnchorRuntime } from "./authoring.js";
 
 const usages = new Map([
-  ["decorative", undefined], ["text", "wcag22-text"], ["large-text", "wcag22-large-text"],
+  ["decorative", undefined], ["surface", undefined], ["text", "wcag22-text"], ["large-text", "wcag22-large-text"],
   ["ui", "wcag22-ui"], ["graphic", "wcag22-graphic"],
 ]);
 
@@ -39,19 +39,89 @@ function groups(value, path, tokens, visit) {
   }
 }
 
+function insert(map, name, value, path) {
+  if (map.has(name)) authoringError(path + "." + name, "duplicate declaration");
+  map.set(name, value);
+}
+
+/**
+ * Expand a repeated authored recipe, not colors. A single * in a token name
+ * stands for its member's name. Pattern references are local to the recipe.
+ * The result is ordinary named declarations consumed by createColors.
+ */
+export function colorFamily(members, variants, options = {}) {
+  const palette = new Map(entries(members, "family.palette"));
+  if (!palette.size) authoringError("family.palette", "expected at least one member");
+  const rules = new Map(entries(variants, "family.tokens"));
+  if (!rules.size) authoringError("family.tokens", "expected at least one token pattern");
+  for (const member of palette.keys()) {
+    if (!/^[A-Za-z_][A-Za-z0-9_-]*$/u.test(member)) authoringError("family.palette." + member, "expected a token identifier");
+  }
+  for (const pattern of rules.keys()) {
+    if (pattern.split("*").length !== 2) authoringError("family.tokens." + pattern, "expected exactly one * for the member name");
+  }
+  const opts = properties(options, "family.options", ["distinct"]);
+  const distinct = opts.distinct ?? [];
+  if (!Array.isArray(distinct) || new Set(distinct).size !== distinct.length) authoringError("family.distinct", "expected distinct token patterns");
+  for (const pattern of distinct) lookup(rules, pattern, "family.distinct");
+  const expand = (value, member, path) => {
+    if (typeof value !== "string") authoringError(path, "expected a token or surface name");
+    if (value.includes("*")) lookup(rules, value, path);
+    return value.replace("*", member);
+  };
+  const tokens = new Map();
+  for (const member of palette.keys()) {
+    for (const [pattern, rule] of rules) {
+      const name = pattern.replace("*", member), path = "family.tokens." + pattern;
+      if (typeof rule === "string") {
+        insert(tokens, name, expand(rule, member, path), "family.tokens");
+        continue;
+      }
+      const spec = properties(rule, path, ["color", "paint", "on", "as", "opacity", "tone", "separation"]);
+      const on = expand(spec.on, member, path + ".on");
+      const shared = Object.hasOwn(spec, "paint");
+      if (shared && Object.hasOwn(spec, "color")) authoringError(path, "choose color or shared paint");
+      const source = shared ? {paint: expand(spec.paint, member, path + ".paint")} : {color: spec.color ?? member};
+      insert(tokens, name, Object.freeze({...spec, ...source, on}), "family.tokens");
+    }
+  }
+  return Object.freeze({
+    palette: Object.freeze(Object.fromEntries(palette)),
+    tokens: Object.freeze(Object.fromEntries(tokens)),
+    distinct: Object.freeze(distinct.map(pattern => Object.freeze([...palette.keys()].map(member => pattern.replace("*", member)))).filter(group => group.length > 1)),
+  });
+}
+
 /** Compile a single named declaration; palette colors always mean physical paints. */
 export async function createColors(definition) {
-  const d = properties(definition, "createColors", ["surfaces", "palette", "tokens", "materials", "distinct", "hierarchy", "lightness"]);
+  const d = properties(definition, "createColors", ["surfaces", "palette", "tokens", "families", "materials", "distinct", "hierarchy", "lightness"]);
   const reference = Object.fromEntries(entries(d.surfaces, "surfaces")
     .map(([name, value]) => [name, authoredRgb(value, "surfaces." + name)]));
-  const graph = colors({ reference });
+  const graph = createAuthoringGraph({ reference }, true);
   const surfaces = new Map(Object.keys(reference).map(name => [name, graph.surface(name)]));
-  const roles = new Map();
-  for (const [name, value] of entries(d.palette, "palette")) {
+  const palette = new Map(entries(d.palette, "palette"));
+  const declaredTokens = new Map(entries(d.tokens, "tokens"));
+  if (d.distinct !== undefined && !Array.isArray(d.distinct)) authoringError("distinct", "expected groups");
+  const distinct = d.distinct === undefined ? [] : [...d.distinct];
+  if (d.families !== undefined) {
+    if (!Array.isArray(d.families)) authoringError("families", "expected color families");
+    for (const [index, family] of d.families.entries()) {
+      const path = "families[" + index + "]";
+      const fragment = properties(family, path, ["palette", "tokens", "distinct"]);
+      for (const [name, value] of entries(fragment.palette, path + ".palette")) insert(palette, name, value, path + ".palette");
+      for (const [name, value] of entries(fragment.tokens, path + ".tokens")) insert(declaredTokens, name, value, path + ".tokens");
+      if (!Array.isArray(fragment.distinct)) authoringError(path + ".distinct", "expected groups");
+      distinct.push(...fragment.distinct);
+    }
+  }
+  const roles = new Map(), paletteInputs = new Set();
+  for (const [name, value] of palette) {
     const at = "palette." + name;
     const spec = typeof value === "string" || Array.isArray(value) ? { color: value }
-      : properties(value, at, ["color", "fixed", "identity", "maxChange", "domain"]);
-    const { color, fixed, ...options } = spec;
+      : properties(value, at, ["color", "fixed", "input", "identity", "maxChange", "domain"]);
+    const { color, fixed, input, ...options } = spec;
+    if (input !== undefined && typeof input !== "boolean") authoringError(at + ".input", "expected a boolean");
+    if (input) paletteInputs.add(name);
     if (fixed !== undefined && typeof fixed !== "boolean") authoringError(at + ".fixed", "expected a boolean");
     if (fixed && Object.keys(options).length) authoringError(at, "fixed paints cannot have adaptation options");
     roles.set(name, fixed ? graph.fixed(name, color) : graph.role(name, color, {...options, prefer: "hue-and-chroma"}));
@@ -65,7 +135,7 @@ export async function createColors(definition) {
     materials.set(name, handle);
     if (observed) Object.defineProperty(materialDefaults, name, {value: handle.reference, enumerable: true});
   }
-  const declarations = new Map(entries(d.tokens, "tokens").map(([name, value]) => {
+  const declarations = new Map([...declaredTokens].map(([name, value]) => {
     const at = "tokens." + name;
     if (surfaces.has(name) || materials.has(name)) authoringError(at, "name already identifies an input");
     if (typeof value === "string") return [name, {alias: value}];
@@ -74,6 +144,7 @@ export async function createColors(definition) {
       authoringError(at, "declare one color or shared paint and its surface");
     }
     if (Object.hasOwn(spec, "paint") && Object.hasOwn(spec, "tone")) authoringError(at + ".tone", "the original application chooses the shared paint's tone");
+    if (Object.hasOwn(spec, "color") && !Object.hasOwn(spec, "as")) authoringError(at + ".as", "declare the purpose of this application");
     return [name, spec];
   }));
   // Iterative dependency order, including forward references; cycles are
@@ -106,7 +177,7 @@ export async function createColors(definition) {
       const on = surfaces.get(spec.on) ?? lookup(tokens, spec.on, at + ".on").use;
       // The same physical paint can have a new purpose, but by default it
       // retains the purpose (and readability requirement) of its first use.
-      const usage = spec.as === undefined ? (shared?.usage ?? "decorative") : spec.as;
+      const usage = spec.as === undefined ? shared?.usage : spec.as;
       const contrast = lookup(usages, usage, at + ".as");
       const opacity = typeof spec.opacity === "string" ? lookup(materials, spec.opacity, at + ".opacity")
         : spec.opacity !== undefined && spec.opacity !== null && typeof spec.opacity === "object" ? graph.opacity(spec.opacity) : spec.opacity;
@@ -121,7 +192,7 @@ export async function createColors(definition) {
   }
   const ids = new Map([...new Set([...tokens.values()].map(v => v.use))].map((use, i) => [use, i]));
   const pairs = new Set();
-  groups(d.distinct, "distinct", tokens, members => {
+  groups(distinct, "distinct", tokens, members => {
     for (let i=0; i<members.length; i++) for (let j=i+1; j<members.length; j++) {
       const key = [ids.get(members[i]), ids.get(members[j])].sort((a,b) => a-b).join(":");
       if (!pairs.has(key)) { pairs.add(key); graph.separate(members[i], members[j]); }
@@ -156,7 +227,7 @@ export async function createColors(definition) {
       Object.defineProperty(context, name, {value, enumerable: true, writable: true, configurable: true});
     }
     const anchors = Object.fromEntries(entries(patch.palette ?? {}, "update.palette").map(([name, value]) => {
-      if (!activeRoles.has(name)) authoringError("update.palette." + name, "unknown or unused palette color", "color_invalid_context");
+      if (!activeRoles.has(name) || !paletteInputs.has(name)) authoringError("update.palette." + name, "not a declared palette input", "color_invalid_context");
       return [name, authoredRgb(value, "update.palette." + name)];
     }));
     return { context: Object.freeze(context), anchors };
@@ -201,17 +272,63 @@ export async function createColors(definition) {
   function attachScope(element, changes, options) {
     const initial = proposal(defaults, changes);
     const view = program.attach(element, undefined, options);
-    let current, accepted = defaults, closed = false, busy = false;
+    const realm = element.ownerDocument.defaultView;
+    // In a browser the first admissible frame may be installed immediately.
+    // The same ordinary quality policy follows automatically, once per accepted
+    // input. In a synchronous host use that policy from the beginning.
+    const schedule = typeof realm.requestIdleCallback === "function" && typeof realm.cancelIdleCallback === "function"
+      ? task => { const id = realm.requestIdleCallback(task); return () => realm.cancelIdleCallback(id); }
+      : typeof realm.requestAnimationFrame === "function" && typeof realm.cancelAnimationFrame === "function"
+        ? task => {
+            let id = realm.requestAnimationFrame(() => { id = realm.requestAnimationFrame(task); });
+            return () => realm.cancelAnimationFrame(id);
+          }
+        : undefined;
+    let current, accepted = defaults, closed = false, busy = false, pending, settled;
+    function cancelQuality() {
+      if (!pending) return;
+      const task = pending;
+      pending = undefined;
+      task.cancel();
+      task.resolve(current);
+    }
+    function finishQuality(early) {
+      settled = Promise.resolve(current);
+      if (!early || current.frame.optimality !== "unfinished" || !schedule) return;
+      let resolve, reject;
+      settled = new Promise((yes, no) => { resolve = yes; reject = no; });
+      // A caller that only consumes CSS need not register a promise handler;
+      // callers awaiting settled still observe a host failure.
+      settled.catch(() => {});
+      const task = { resolve, cancel: undefined };
+      pending = task;
+      task.cancel = schedule(() => {
+        if (closed || pending !== task) return;
+        pending = undefined;
+        busy = true;
+        try {
+          operation(() => {
+            const update = view.refine();
+            if (update?.state === "committed") current = outcome(update.frame);
+          });
+          resolve(current);
+        } catch (error) { reject(error); }
+        finally { busy = false; }
+      });
+    }
     function apply(next) {
-      // Prefer a complete admissible early frame for an interactive surface.
-      // An exhausted early search is not an unsatisfiable declaration.
-      let update = view.set(next.context, {anchors: next.anchors, priority: "first-frame"});
-      if (update.state === "rejected" && update.proposed.state === "unresolved") {
+      // A search limit is not an unsatisfiable declaration.
+      let early = schedule !== undefined;
+      let update = view.set(next.context, {anchors: next.anchors, ...(early ? {priority: "first-frame"} : {})});
+      if (early && update.state === "rejected" && update.proposed.state === "unresolved") {
+        early = false;
         update = view.set(next.context, {anchors: next.anchors});
       }
       if (update.state === "committed") {
+        cancelQuality();
         accepted = next.context;
         current = outcome(update.frame);
+        finishQuality(early);
         return current;
       }
       return outcome(update.proposed);
@@ -233,6 +350,10 @@ export async function createColors(definition) {
         if (closed) authoringError("scope", "scope is disposed", "color_disposed");
         return current;
       },
+      get settled() {
+        if (closed) authoringError("scope", "scope is disposed", "color_disposed");
+        return settled;
+      },
       update(changes) {
         if (closed) authoringError("scope", "scope is disposed", "color_disposed");
         if (busy) authoringError("scope", "scope is already updating", "color_busy");
@@ -243,6 +364,7 @@ export async function createColors(definition) {
       dispose() {
         if (closed) return;
         if (busy) authoringError("scope", "scope is already updating", "color_busy");
+        cancelQuality();
         view.dispose();
         closed = true;
         scopes.delete(scope);

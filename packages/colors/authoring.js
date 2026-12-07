@@ -269,6 +269,11 @@ function selectedOpacity(domain, owner) {
 }
 
 export function colors(options = {}) {
+  return createAuthoringGraph(options, false);
+}
+
+// The ordinary API separates a palette edit from a change of declared intent.
+export function createAuthoringGraph(options, stableReference) {
   allowedKeys(options, ["cleanliness", "reference"], "colors.options");
   const cleanliness = read(options, "cleanliness", "colors.options.cleanliness");
   if (cleanliness !== undefined && cleanliness !== "nominal-srgb8-v2") {
@@ -281,7 +286,7 @@ export function colors(options = {}) {
       authoredRgb(read(referenceInput, key, `colors.options.reference.${key}`), `colors.options.reference.${key}`),
     ]),
   );
-  const systemOptions = Object.freeze({ cleanliness, reference });
+  const systemOptions = Object.freeze({ cleanliness, reference, stableReference });
   const owner = {};
   const roleNames = new Set();
   const surfaceNames = new Set();

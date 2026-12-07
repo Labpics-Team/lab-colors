@@ -1155,6 +1155,7 @@ assert.deepEqual(Object.keys(colors).sort(), [
   "ProgramRuntime",
   "ProgramSnapshot",
   "attachProgramWire",
+  "colorFamily",
   "colors",
   "compileProgramWire",
   "createColors",

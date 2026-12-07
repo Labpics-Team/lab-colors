@@ -58,6 +58,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
 
   const nodes = new Map(), sources = new Map(), constraints = new Map(), targets = new Map(), occurrences = new Map();
   const adaptive = [], materials = new Map();
+  const relationReference = options.stableReference && relations.some(r => r.requirement === "tonal-hierarchy" || (r.requirement === "visible-pair-separation" && r.bounds === undefined)) ? [] : undefined;
   const asSurface = (node) => {
     const compiled = nodes.get(node);
     if (compiled.surface === undefined) {
@@ -79,6 +80,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     if (node.source === undefined) {
       const anchor = options.anchors?.get(role.id) ?? role.anchor;
       const target = id();
+      relationReference?.push([target, role.anchor]);
       basePaint = id();
       occurrence = id();
       if (role.adaptive) {
@@ -196,7 +198,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   const ports = (trial ? [...materials.values()] : observed).map(input => input.port);
   const choices = trial ? [] : selected;
   if (reference === undefined) builder.compose(adaptive, { opacities: ports, selectedOpacities: choices });
-  else builder.composeReference(adaptive, reference, ports, choices);
+  else builder.composeReference(adaptive, reference, ports, choices, relationReference);
 
   const outputNodes = new Map();
   for (const node of [...new Set(entries.map((entry) => entry.node))].sort(declaredOrder)) {
