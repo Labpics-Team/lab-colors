@@ -21,8 +21,8 @@ const contrastCriteria = new Set([
 ]);
 
 export class ColorAuthoringError extends Error {
-  constructor(code, path, message) {
-    super(`${path}: ${message}`);
+  constructor(code, path, message, options) {
+    super(`${path}: ${message}`, options);
     this.name = "ColorAuthoringError";
     this.code = code;
     this.path = path;

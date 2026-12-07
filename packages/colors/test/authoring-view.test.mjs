@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import init, { colors } from "../index.js";
+import init, { colors, createColors } from "../index.js";
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
 
@@ -579,4 +579,56 @@ test("a preview rechecks an accepted contour over both field axes before install
       assert.deepEqual(normal.frame.values,fresh.resolve(context(18)).values);
     } finally {fresh.dispose();}
   } finally {v.dispose();c.dispose();reference.dispose();}
+});
+
+test("simple scopes patch accepted inputs and palette independently, never leaving a half-committed frame", async () => {
+  const ui = await createColors({
+    surfaces:{page:"#ffffff",card:"#eeeeee"},
+    palette:{ink:{color:"#000000",fixed:true},brand:"#007aff"},
+    materials:{tint:.5},
+    tokens:{
+      label:{color:"ink",on:"page",as:"text"},
+      mark:{color:"brand",on:"card",opacity:"tint"},
+      markAlias:"mark",
+    },
+  });
+  const a=host(), b=host();
+  try {
+    const one=ui.attach(a.root),two=ui.attach(b.root);
+    const start=one.current, startSheet=a.sheet;
+    assert.throws(()=>one.update({get surfaces(){one.update({materials:{tint:.9}});return {};}}),
+      {code:"color_busy"});
+    assert.throws(()=>one.update({get surfaces(){ui.dispose();return {};}}),{code:"color_busy"});
+    assert.equal(one.current,start);
+    assert.equal(a.sheet,startSheet);
+    const rejected=one.update({surfaces:{page:"#000000"},palette:{brand:"#8855dd"}});
+    assert.equal(rejected.ok,false);
+    assert.equal(one.current,start);
+    assert.equal(a.sheet,startSheet);
+    const next=one.update({materials:{tint:.25}});
+    assert.equal(next.ok,true);
+    assert.deepEqual(next.frame.context.page,[255,255,255]);
+    assert.deepEqual(next.values.mark.rgb,start.values.mark.rgb);
+    assert.equal(next.values.mark.opacity,.25);
+    const rebrand=one.update({palette:{brand:"#8855dd"}});
+    assert.equal(rebrand.ok,true);
+    const changed=one.update({surfaces:{card:"#dddddd"}});
+    assert.equal(changed.ok,true);
+    assert.equal(changed.values.mark.opacity,.25);
+    assert.notDeepEqual(changed.values.mark.rgb,start.values.mark.rgb);
+    assert.deepEqual(two.current.css,start.css);
+    assert.deepEqual(ui.resolve().frame.context.card,[238,238,238]);
+    assert.deepEqual(ui.resolve().values.mark.rgb,[0,122,255]);
+    for (const [name,value] of Object.entries(one.current.css)) assert.ok(a.sheet.includes(name+":"+value+";"));
+    const failedHost=host();
+    assert.throws(()=>ui.attach(failedHost.root,{surfaces:{page:"#000000"}}),
+      error=>error.code==="color_unavailable"&&error.cause.state==="conflict");
+    assert.equal(failedHost.document.head.children.length,0);
+    assert.equal(failedHost.root.hasAttribute("data-lab-colors-scope"),false);
+    ui.dispose();
+    assert.equal(a.document.head.children.length,0);
+    assert.equal(b.document.head.children.length,0);
+    assert.throws(()=>one.current,{code:"color_disposed"});
+    assert.throws(()=>two.update(),{code:"color_disposed"});
+  } finally {ui.dispose();}
 });

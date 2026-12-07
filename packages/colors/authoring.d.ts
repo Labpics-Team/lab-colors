@@ -170,6 +170,7 @@ export type ColorAuthoringErrorCode =
   | "color_invalid_definition"
   | "color_foreign_reference"
   | "color_invalid_context"
+  | "color_unavailable"
   | "color_unsupported_context"
   | "color_disposed"
   | "color_busy"
@@ -179,7 +180,7 @@ export type ColorAuthoringErrorCode =
 export class ColorAuthoringError extends Error {
   readonly code: ColorAuthoringErrorCode;
   readonly path: string;
-  constructor(code: ColorAuthoringErrorCode, path: string, message: string);
+  constructor(code: ColorAuthoringErrorCode, path: string, message: string, options?: ErrorOptions);
 }
 
 /** Геометрическая политика идентичности, а не категория человеческого восприятия. */

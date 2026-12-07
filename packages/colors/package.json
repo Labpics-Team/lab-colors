@@ -42,6 +42,8 @@
     "build-metadata.json",
     "index.js",
     "index.d.ts",
+    "theme.js",
+    "theme.d.ts",
     "authoring.js",
     "authoring.d.ts",
     "authoring-graph.js",
