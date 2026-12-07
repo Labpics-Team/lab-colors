@@ -563,7 +563,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let mut best = anchor;
         let mut distance = distance_to(anchor);
         for step in 0..=u8::MAX {
-            let source = source_tone_step(tones, anchor, step)?;
+            let source = source_tone_step(tones, compiled.character_source(), step)?;
             let next = distance_to(source);
             if next < distance {
                 distance = next;
@@ -1557,7 +1557,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 let Some(character) = self.context.targets[local].character.as_ref() else {
                     continue;
                 };
-                let anchor = self.context.targets[local].declaration.anchor;
+                let anchor = self.context.targets[local].character_source();
                 let admitted = if let Some(&known) = admitted.get(&anchor) {
                     known
                 } else {
@@ -1654,7 +1654,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                                 .enumerate()
                                 .filter(|(index, _)| self.context.represents_target(*index))
                                 .map(|(index, (target, &domain))| {
-                                    (index, target.declaration.anchor, domain)
+                                    (index, target.character_source(), domain)
                                 }),
                             usize::try_from(maximum_polish_work).map_err(|_| allocation(()))?,
                         )
@@ -2006,7 +2006,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             if self.context.target_representative(local) != local || target.has_explicit_tone() {
                 continue;
             }
-            let anchor = target.declaration.anchor;
+            let anchor = target.character_source();
             let domain = self.context.domains[local];
             let current = self.pending[self.best.expect("feasible frame")].values[local];
             let current_lab = lab(current);
@@ -2526,7 +2526,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                     if search.context.targets[target].declaration.intent.is_none() {
                         continue;
                     }
-                    let anchor = search.context.targets[target].declaration.anchor;
+                    let anchor = search.context.targets[target].character_source();
                     let mut previous = None;
                     for step in 0..=u8::MAX {
                         if search.evidence.visited >= limit {
@@ -2697,7 +2697,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                                     .zip(&search.context.domains)
                                     .enumerate()
                                     .map(|(index, (target, &domain))| {
-                                        (index, target.declaration.anchor, domain)
+                                        (index, target.character_source(), domain)
                                     }),
                                 usize::try_from(maximum_polish_work).map_err(|_| allocation(()))?,
                             )

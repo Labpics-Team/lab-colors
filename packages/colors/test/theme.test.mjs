@@ -3,6 +3,8 @@ import test from "node:test";
 import { compileColorProgram } from "../pkg/labcolors.js";
 import { ProgramWireBuilderV3 } from "../program-wire/abi-v3.js";
 import { createColors, colorFamily, compileProgramWire, evaluateWcag22 } from "../index.js";
+import { oklab } from "./helpers/oklab.mjs";
+import { WCAG22_SC143_TEXT_DEFAULT_V1 } from "../program-wire/abi-v3.js";
 
 const hex = rgb => "#" + Buffer.from(rgb).toString("hex");
 const composite = (paint, backdrop) => paint.rgb.map((v,i)=>Math.round(backdrop[i]+paint.opacity*(v-backdrop[i])));
@@ -172,4 +174,145 @@ test("portable reference relations retain original paints across anchor updates"
     assert.throws(()=>compileProgramWire(build(refs),1));
   }
   const portable=compileProgramWire(wire.bytes,1);portable.free();
+});
+
+const chroma = rgb => Math.hypot(...oklab(rgb).slice(1));
+const hueDifference = (a,b) => {
+  const x = oklab(a), y = oklab(b);
+  return Math.abs(Math.atan2(Math.sin(Math.atan2(x[2],x[1])-Math.atan2(y[2],y[1])),
+    Math.cos(Math.atan2(x[2],x[1])-Math.atan2(y[2],y[1])))*180/Math.PI);
+};
+const luminance = rgb => rgb.map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4)
+  .reduce((sum,x,i)=>sum+x*[.2126,.7152,.0722][i],0);
+
+test("one authored chromatic character drives related text, icons and links across themes", async()=>{
+  // Lab UI normal light anchors; Radix step 9 anchors from the public palette.
+  for(const palette of [
+    {blue:"#1f6ded",red:"#ff3b30",green:"#34c759",orange:"#ed6e00",indigo:"#5856d6"},
+    {tomato:"#e54d2e",amber:"#ffc53d",grass:"#46a758",cyan:"#00a2c7",plum:"#ab4aba"},
+  ]){
+    const members=Object.fromEntries(Object.entries(palette).map(([name,color])=>[name,{color,fixed:true}]));
+    const family=colorFamily(members,{
+      "fill-*":{on:"canvas",as:"surface"},
+      "label-*":{on:"fill-*",as:"text",character:{strength:.12,at:"#101012"}},
+      "icon-*":{on:"fill-*",as:"graphic",character:{strength:.32,at:"#303030"}},
+      "tint-*":{paint:"fill-*",on:"canvas",as:"surface",opacity:.12},
+      "link-*":{on:"tint-*",as:"text",character:{strength:.7}},
+    },{hierarchy:[["label-*","icon-*"]]});
+    const ui=await createColors({surfaces:{canvas:"#ffffff"},palette:{},tokens:{},families:[family]});
+    try{
+      for(const canvas of [[255,255,255],[53,48,74],[242,234,222]]){
+        const f=ui.resolve({surfaces:{canvas}});
+        assert.equal(f.ok,true);
+        for(const [name,source] of Object.entries(palette)){
+          const fill=f.values["fill-"+name],label=f.values["label-"+name],icon=f.values["icon-"+name],link=f.values["link-"+name];
+          assert.equal(hex(fill.rgb),source);
+          readable(label,fill.rgb);
+          readable(link,composite(f.values["tint-"+name],canvas));
+          assert.equal(evaluateWcag22(hex(icon.rgb),hex(fill.rgb),"sc-1.4.11-graphical-object").decision,"pass");
+          assert.equal(Math.sign(luminance(label.rgb)-luminance(fill.rgb)),Math.sign(luminance(icon.rgb)-luminance(fill.rgb)));
+          assert.ok(Math.abs(luminance(label.rgb)-luminance(fill.rgb))>Math.abs(luminance(icon.rgb)-luminance(fill.rgb)));
+          assert.ok(new Set(label.rgb).size>1, name);
+          assert.ok(chroma(label.rgb)<chroma(fill.rgb)*.15,name);
+          assert.ok(hueDifference(label.rgb,fill.rgb)<20,name);
+          assert.ok(chroma(icon.rgb)>chroma(label.rgb),name);
+        }
+      }
+    }finally{ui.dispose();}
+  }
+});
+
+test("character derives from the current authored pigment, not stale generated hex",async()=>{
+  const family=colorFamily({brand:{color:"#007aff",fixed:true,input:true}},{
+    "fill-*":{on:"canvas",as:"surface"},
+    "label-*":{on:"fill-*",as:"text",character:{strength:.12,at:"#101012"}},
+    "icon-*":{on:"fill-*",as:"graphic",character:{strength:.32,at:"#303030"}},
+    "copy-*":{paint:"label-*",on:"fill-*"},
+    "neutral-*":{on:"fill-*",as:"text",character:{strength:0,at:"#101012"}},
+  },{hierarchy:[["label-*","icon-*"]]});
+  const ui=await createColors({surfaces:{canvas:"#ffffff"},palette:{},tokens:{},families:[family]});
+  try {
+    const first=ui.resolve();
+    assert.equal(first.ok,true);
+    for(const brand of ["#8855dd","#008b64","#e5a509","#202020","#ffffff","#000000"]){
+      const f=ui.resolve({palette:{brand}});
+      assert.equal(f.ok,true,brand);
+      const fill=f.values["fill-brand"],label=f.values["label-brand"];
+      assert.equal(hex(fill.rgb),brand);
+      readable(label,fill.rgb);
+      assert.deepEqual(f.values["copy-brand"].rgb,label.rgb);
+      assert.equal(new Set(f.values["neutral-brand"].rgb).size,1);
+      if(new Set(fill.rgb).size>1) {
+        assert.ok(new Set(label.rgb).size>1);
+        assert.ok(hueDifference(label.rgb,fill.rgb)<20);
+        assert.ok(chroma(label.rgb)<chroma(fill.rgb)*.15);
+      }else assert.equal(new Set(label.rgb).size,1);
+      assert.deepEqual(ui.resolve().css,first.css);
+    }
+    const wire=ui.encode();
+    const runtime=compileProgramWire(wire.bytes,1);
+    let snap;
+    try{
+      snap=runtime.updateObserved(1n,Uint32Array.of(1),Uint8Array.of(255,255,255),1);
+      assert.equal(snap.state,"ready");
+      const bySlot=new Map(Array.from({length:snap.outputCount()},(_,i)=>[snap.outputSlot(i),Array.from(snap.outputRgb(i))]));
+      for(const {name,slot} of wire.outputs) assert.deepEqual(bySlot.get(slot),first.values[name].rgb);
+    }finally{snap?.free();runtime.free();}
+  }finally{ui.dispose();}
+});
+
+test("native wire derives an edited source and retains the original relation reference",async()=>{
+  const base=[255,59,48], revised=[52,199,89];
+  const wire=new ProgramWireBuilderV3().source(1,base).fixedTarget(11,1)
+    .colorTarget(12,base,{referenceAppearance:62,prefer:"hue-and-chroma",character:{strength:.12,at:[16,16,18]}})
+    .surfaceInputPort(31).solidPaint(41,11).solidPaint(42,12).inputSurface(51,31)
+    .pointOccurrence(61,41,51).occurrenceSurface(52,61).pointOccurrence(62,42,52)
+    .wcag22VisibleUnary(true,81,62,WCAG22_SC143_TEXT_DEFAULT_V1)
+    .visiblePairSeparationHard(82,61,62)
+    .output(91,41).output(92,42)
+    .composeReference([12],[[31,[255,255,255]]],undefined,undefined,[[11,base],[12,base]]).finish();
+  const runtime=compileColorProgram(wire,1);
+  let snapshot, edited;
+  try{
+    snapshot=runtime.updateObserved(1n,Uint32Array.of(1),Uint8Array.of(255,255,255),1);
+    assert.equal(snapshot.state,"ready");
+    const old=Array.from(snapshot.outputRgb(1));assert.ok(hueDifference(old,base)<20);
+    snapshot.free();snapshot=undefined;
+    edited=runtime.withAnchors(Uint32Array.of(11,12),Uint8Array.from([...revised,...revised]));
+    snapshot=edited.updateObserved(2n,Uint32Array.of(1),Uint8Array.of(255,255,255),1);
+    assert.equal(snapshot.state,"ready");
+    assert.deepEqual(Array.from(snapshot.outputRgb(0)),revised);
+    const color=Array.from(snapshot.outputRgb(1));
+    assert.notDeepEqual(color,old);
+    assert.ok(hueDifference(color,revised)<20);
+    assert.ok(chroma(color)<chroma(revised)*.15);
+    assert.equal(evaluateWcag22(hex(color),hex(revised),"sc-1.4.3-text-default").decision,"pass");
+  }finally{snapshot?.free();edited?.free();runtime.free();}
+});
+
+test("character is an authored application, not an implicit mutation of shared paint",async()=>{
+  const base={surfaces:{canvas:"#ffffff"},palette:{brand:"#007aff"}};
+  for(const character of [{strength:1.1},{strength:-.1},{strength:NaN},{strength:.12,at:"#fff"},{}]){
+    await assert.rejects(createColors({...base,tokens:{label:{color:"brand",on:"canvas",as:"text",character}}}),{code:"color_invalid_definition"});
+  }
+  await assert.rejects(createColors({...base,tokens:{
+    label:{color:"brand",on:"canvas",as:"text"},
+    copy:{paint:"label",on:"canvas",character:{strength:.12}},
+  }}),{code:"color_invalid_definition"});
+  assert.throws(()=>colorFamily({brand:"#007aff"},{"fill-*":{on:"canvas",as:"surface"}},{hierarchy:[["fill-*","missing-*"]]}),{code:"color_invalid_definition"});
+});
+
+test("an extreme tone sample does not erase the authored chromatic reference",async()=>{
+  for(const at of ["#000000","#ffffff"]){
+    const ui=await createColors({surfaces:{canvas:"#ff3b30"},palette:{red:"#ff3b30"},tokens:{
+      text:{color:"red",on:"canvas",as:"text",character:{strength:.12,at}},
+    }});
+    try{
+      const f=ui.resolve();
+      assert.equal(f.ok,true);
+      readable(f.values.text,[255,59,48]);
+      assert.ok(new Set(f.values.text.rgb).size>1,at);
+      assert.ok(hueDifference(f.values.text.rgb,[255,59,48])<20,at);
+    }finally{ui.dispose();}
+  }
 });

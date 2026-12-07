@@ -1763,6 +1763,17 @@ V1 сохраняет прежние байты и отказывается от
 (`joint-point-v1`). Для implicit-reference этот прежний низкоуровневый вход
 сохраняет `ordered-reference-v1` для совместимости.
 `composeReference(targetIds, reference)` передаёт декларацию совместного выбора.
+Для производной краски `colorTarget` принимает `character: { strength, at? }`
+вместе с hue-and-chroma и occurrence. В V3 target tag 5 после исходного
+RGB8 пигмента записывает LE f64 доли chroma (0..1), флаг наличия образца
+тона u8 (0/1) и при флаге 1 RGB8 образца; дальше — поля color target tag 4.
+При редактировании anchor меняется исходный пигмент, а не вычисленный RGB
+производной краски. Core вычисляет физическую reference-опору и отдельную
+хроматическую опору; обычный выбор и hard constraints сохраняются.
+Для target tag 5 в списке relationReference указывают исходный пигмент,
+который Core преобразует той же декларацией; не уже вычисленную краску.
+Старые runtimes без этой записи требуют обновления.
+
 Для стабильных отношений пятый аргумент — исходные RGB всех целей:
 `composeReference(targetIds, reference, opacities, selectedOpacities, relationReference)`.
 В wire V3 флаг 0x40 записи joint selection обозначает список пар (target ID,

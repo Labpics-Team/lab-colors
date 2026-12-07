@@ -76,7 +76,7 @@ impl MovableBackdrops {
                 Parent {
                     local,
                     domain,
-                    anchor: context.targets[local].declaration.anchor,
+                    anchor: context.targets[local].character_source(),
                     influence,
                 },
             )?;

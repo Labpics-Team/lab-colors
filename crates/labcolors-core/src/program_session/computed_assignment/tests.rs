@@ -995,6 +995,7 @@ fn compiled_preferences_keep_declaration_errors_before_order_validation() {
                 intent: None,
                 reference_appearance: false,
                 prefer_hue_chroma: false,
+                derived_character: None,
                 domain,
                 anchor: Srgb8::new([160; 3]),
                 max_delta_bits,

@@ -198,7 +198,7 @@ function localUse(value, owner, path) {
 }
 
 function usePolicy(value = {}, owner, path = "role.on.policy", defaultOpacity = 1) {
-  allowedKeys(value, ["contrast", "opacity", "tone", "separation"], path);
+  allowedKeys(value, ["contrast", "opacity", "tone", "separation", "character"], path);
   const contrast = read(value, "contrast", path);
   if (contrast !== undefined && !contrastCriteria.has(contrast)) authoringError(`${path}.contrast`, "unknown contrast criterion");
   const authoredOpacity = read(value, "opacity", path);
@@ -211,6 +211,16 @@ function usePolicy(value = {}, owner, path = "role.on.policy", defaultOpacity = 
   }
   const tone = read(value, "tone", path);
   const separation = read(value, "separation", path);
+  const character = read(value, "character", path);
+  let copiedCharacter;
+  if (character !== undefined) {
+    allowedKeys(character, ["strength", "at"], path + ".character");
+    const at = read(character, "at", path + ".character");
+    copiedCharacter = Object.freeze({
+      strength: number(read(character, "strength", path + ".character"), path + ".character.strength", 0, 1),
+      at: at === undefined ? undefined : authoredRgb(at, path + ".character.at"),
+    });
+  }
   let copiedTone;
   if (tone === "reference") {
     copiedTone = tone;
@@ -235,7 +245,7 @@ function usePolicy(value = {}, owner, path = "role.on.policy", defaultOpacity = 
     }
     copiedTone = Object.freeze({ from, curve: Object.freeze(curve) });
   }
-  return Object.freeze({ contrast, opacity, tone: copiedTone,
+  return Object.freeze({ contrast, opacity, tone: copiedTone, character: copiedCharacter,
     separation: separation === undefined ? undefined : range(separation, `${path}.separation`, 0, 2) });
 }
 
@@ -371,7 +381,7 @@ export function createAuthoringGraph(options, stableReference) {
       on(against, policy) {
         const parent = surface(against, owner, "role.on.surface");
         const copiedPolicy = usePolicy(policy, owner);
-        if (!adaptive && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
+        if (!adaptive && copiedPolicy.character === undefined && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
         if (copiedPolicy.tone === "reference" && reference === undefined) {
           authoringError("role.on.policy.tone", "reference tone requires an authored reference context");
         }
@@ -409,6 +419,7 @@ export function createAuthoringGraph(options, stableReference) {
       const parent = surface(against, owner, "reapply.surface");
       const copied = usePolicy(policy, owner, "reapply.policy", source.policy.opacity);
       if (copied.tone !== undefined) authoringError("reapply.policy.tone", "tone belongs to the original selection");
+      if (copied.character !== undefined) authoringError("reapply.policy.character", "character belongs to the original selection");
       return declareUse(application.role, against, parent, copied, source);
     },
     separate(left, right, bounds) {

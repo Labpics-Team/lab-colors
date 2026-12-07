@@ -83,9 +83,10 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       relationReference?.push([target, role.anchor]);
       basePaint = id();
       occurrence = id();
-      if (role.adaptive) {
+      if (role.adaptive || policy.character !== undefined) {
         builder.colorTarget(target, anchor, {
           ...role.options,
+          ...(policy.character === undefined ? {} : {character: policy.character, prefer: "hue-and-chroma"}),
           ...(options.reference === undefined ? { appearance: occurrence } : { referenceAppearance: occurrence }),
           tone: typeof policy.tone === "object"
             ? {

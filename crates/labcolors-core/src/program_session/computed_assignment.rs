@@ -182,6 +182,7 @@ pub(crate) struct ComputedTargetV1 {
     intent: Option<ColorUseIntentV1>,
     reference_appearance: bool,
     prefer_hue_chroma: bool,
+    derived_character: Option<crate::color_intent::DerivedCharacterV1>,
 }
 
 /// Геометрия авторского характера без знания имён ролей. Explicit appearance
@@ -250,6 +251,7 @@ impl ComputedTargetV1 {
             intent,
             reference_appearance: self.reference_appearance,
             prefer_hue_chroma: self.prefer_hue_chroma,
+            derived_character: self.derived_character,
         })
     }
 
@@ -266,6 +268,7 @@ impl ComputedTargetV1 {
             intent: None,
             reference_appearance: false,
             prefer_hue_chroma: false,
+            derived_character: None,
         }
     }
 
@@ -297,6 +300,14 @@ impl ComputedTargetV1 {
                 ColorAppearanceV1::AuthoredHueChroma | ColorAppearanceV1::ReferenceHueChroma
             );
         }
+        self
+    }
+
+    pub(crate) fn with_derived_character(
+        mut self,
+        character: Option<crate::color_intent::DerivedCharacterV1>,
+    ) -> Self {
+        self.derived_character = character;
         self
     }
 
@@ -361,6 +372,13 @@ impl ComputedTargetV1 {
                 }
             }
         }
+        if let Some(character) = self.derived_character {
+            bytes
+                .try_reserve_exact(15 + b"derived-character.v1".len())
+                .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+            bytes.extend_from_slice(b"derived-character.v1");
+            bytes.extend_from_slice(&character.identity_bytes());
+        }
         Ok(*crate::sha256::digest(&bytes).as_bytes())
     }
 
@@ -390,6 +408,7 @@ impl ComputedTargetV1 {
             intent: None,
             reference_appearance: false,
             prefer_hue_chroma: false,
+            derived_character: None,
         })
     }
 
@@ -657,6 +676,15 @@ impl CompiledComputedTargetV1 {
             tone: authored.tone.as_ref().and_then(ToneIntentV1::curve),
         })
     }
+    /// For an ordinary source this equals its authored physical anchor.
+    /// A derived paint has independent chromatic and tonal references.
+    fn character_source(&self) -> Srgb8 {
+        self.declaration
+            .intent
+            .as_ref()
+            .map_or(self.declaration.anchor, |intent| intent.identity.source())
+    }
+
     fn effective_anchor(&self) -> Srgb8 {
         self.effective_anchor
     }
@@ -1360,10 +1388,14 @@ pub(super) fn compile_selection(
         if !delta.is_finite() || delta < 0.0 || !(delta * delta).is_finite() {
             return Err(invalid(ComputedAdmissionErrorV1::InvalidTolerance));
         }
+        let character_source = declaration.derived_character.map_or(
+            declaration.anchor,
+            crate::color_intent::DerivedCharacterV1::character_anchor,
+        );
         if declaration
             .intent
             .as_ref()
-            .is_some_and(|intent| intent.identity.source() != declaration.anchor)
+            .is_some_and(|intent| intent.identity.source() != character_source)
         {
             return Err(invalid(ComputedAdmissionErrorV1::InvalidColorIntent));
         }
@@ -1373,9 +1405,9 @@ pub(super) fn compile_selection(
                 .try_reserve(1)
                 .map_err(|_| ProgramCompileError::ResourceExhausted)?;
             Some(Arc::clone(
-                characters.entry(declaration.anchor).or_insert_with(|| {
+                characters.entry(character_source).or_insert_with(|| {
                     Arc::new(SourceCharacterV1 {
-                        reference: HueChromaReferenceV1::new(declaration.anchor),
+                        reference: HueChromaReferenceV1::new(character_source),
                         exact: std::sync::OnceLock::new(),
                     })
                 }),

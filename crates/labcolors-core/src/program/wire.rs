@@ -332,7 +332,11 @@ fn decode_body(
         draft.push_source(SourceIdV1::new(id), rgb);
     }
 
-    // Targets: tag u8 (1=fixed{source u32} | 2=finite{candidates}).
+    // A derived target edits its original pigment at the same byte offset
+    // as a normal anchor. Stable relation references use the same derivation.
+    let mut derived_characters = std::collections::BTreeMap::new();
+
+    // Targets: fixed, finite, computed, color, derived-character color.
     reader.enter(WireSectionV1::Targets);
     for _ in 0..reader.read_count()? {
         let entry_offset = reader.offset;
@@ -387,14 +391,30 @@ fn decode_body(
                 let tolerance = reader.read_f64_bits()?;
                 draft.push_computed_target(TargetIdV1::new(id), domain, anchor, tolerance);
             }
-            4 if version == PROGRAM_WIRE_VERSION_V3 => {
+            tag @ (4 | 5) if version == PROGRAM_WIRE_VERSION_V3 => {
                 use crate::color_intent::{
-                    ColorIdentityDomainV1, IdentityOptionsV1, ToneCurveV1, ToneIntentV1,
+                    ColorIdentityDomainV1, DerivedCharacterV1, IdentityOptionsV1, ToneCurveV1,
+                    ToneIntentV1,
                 };
                 if let Some(layout) = anchors.as_deref_mut() {
                     layout.targets.insert(id, reader.offset);
                 }
-                let anchor = reader.read_rgb()?;
+                let pigment = reader.read_rgb()?;
+                let character = if tag == 5 {
+                    let strength = reader.read_f64_bits()?;
+                    let tone = match reader.read_u8()? {
+                        0 => None,
+                        1 => Some(reader.read_rgb()?),
+                        _ => return Err(reader.declaration_error(entry_offset)),
+                    };
+                    let recipe = DerivedCharacterV1::new(pigment, strength, tone)
+                        .map_err(|_| reader.declaration_error(entry_offset))?;
+                    derived_characters.insert(id, recipe);
+                    Some(recipe)
+                } else {
+                    None
+                };
+                let anchor = character.map_or(pigment, DerivedCharacterV1::anchor);
                 let neutral = match reader.read_u8()? {
                     0 => false,
                     1 => true,
@@ -420,7 +440,7 @@ fn decode_body(
                     None
                 };
                 let identity = ColorIdentityDomainV1::new(
-                    anchor,
+                    character.map_or(anchor, DerivedCharacterV1::character_anchor),
                     neutral,
                     IdentityOptionsV1 {
                         hue_deviation,
@@ -429,6 +449,11 @@ fn decode_body(
                     },
                 )
                 .map_err(|_| reader.declaration_error(entry_offset))?;
+                let identity = if character.is_some() {
+                    identity.derived()
+                } else {
+                    identity
+                };
                 let max_delta = reader.read_f64_bits()?;
                 if !(0.0..=crate::program_wire::AuthoredRoleLimits::MAX_CHANGE).contains(&max_delta)
                 {
@@ -443,6 +468,17 @@ fn decode_body(
                     4 => Some(ColorAppearanceV1::ReferenceHueChroma),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
+                if character.is_some()
+                    && !matches!(
+                        kind,
+                        Some(
+                            ColorAppearanceV1::AuthoredHueChroma
+                                | ColorAppearanceV1::ReferenceHueChroma
+                        )
+                    )
+                {
+                    return Err(reader.declaration_error(entry_offset));
+                }
                 let appearance = kind
                     .map(|kind| reader.read_u32().map(|id| (OccurrenceIdV1::new(id), kind)))
                     .transpose()?;
@@ -509,6 +545,7 @@ fn decode_body(
                     identity,
                     appearance,
                     tone,
+                    character,
                 );
             }
             _ => return Err(reader.declaration_error(entry_offset)),
@@ -593,10 +630,12 @@ fn decode_body(
                     }
                 })?;
                 for _ in 0..count {
-                    paints.push((
-                        crate::program_session::TargetId::new(reader.read_u32()?),
-                        reader.read_rgb()?,
-                    ));
+                    let target = reader.read_u32()?;
+                    let pigment = reader.read_rgb()?;
+                    let paint = derived_characters
+                        .get(&target)
+                        .map_or(pigment, |recipe| recipe.with_pigment(pigment).anchor());
+                    paints.push((crate::program_session::TargetId::new(target), paint));
                 }
                 draft.set_relation_reference_paints(paints);
             }

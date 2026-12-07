@@ -39,7 +39,7 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
     if (options.encoding === "compact" && node.source && !options.reference) {
       const original = repeated.get(node.source) ?? node.source;
       repeated.set(node, original);
-      if (original.role.adaptive && !original.role.options.prefer && original.policy.opacity !== 1) {
+      if (original.role.adaptive && !original.role.options.prefer && original.policy.character === undefined && original.policy.opacity !== 1) {
         if (direction) varyingExposure.add(original);
         else if (material === 1) opaqueRepeats.add(original);
       }
@@ -56,7 +56,7 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
     // V3 reapplication shares physical RGB. Opaque adaptive pigments retain
     // exactly their own identity and displacement at every occurrence. A
     // changing visible target or tone would require a per-state objective.
-    if (node.source === undefined && node.role.adaptive &&
+    if (node.source === undefined && (node.role.adaptive || node.policy.character !== undefined) &&
         (material !== 1 || options.reference !== undefined || node.policy.tone !== undefined)) {
       authoringError("materialField", "a varying adaptive appearance requires a per-state selection objective", "color_unsupported_context");
     }

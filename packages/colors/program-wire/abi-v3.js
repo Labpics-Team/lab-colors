@@ -34,10 +34,18 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
       invalid("hue-and-chroma preference requires a visible occurrence");
     }
     const tone = inputProperty(options, "tone", "color options");
+    const character = inputProperty(options, "character", "color options");
     const payload = new ByteSink();
     payload.u32(checkedId);
-    payload.u8(4);
+    payload.u8(character === undefined ? 4 : 5);
     payload.rgb24(checkedAnchor);
+    if (character !== undefined) {
+      if (prefer !== "hue-and-chroma" || visible === undefined) invalid("derived character requires a hue-and-chroma preference and occurrence");
+      payload.f64Bits(bounded(inputProperty(character, "strength", "character"), 1, "character strength"));
+      const at = inputProperty(character, "at", "character");
+      payload.u8(at === undefined ? 0 : 1);
+      if (at !== undefined) payload.rgb24(rgb24(at, "character tone"));
+    }
     payload.u8(domain === "neutral" ? 1 : 0);
     payload.u8((hue === undefined ? 0 : 1) | (chroma === undefined ? 0 : 2) | (lightness === undefined ? 0 : 4));
     if (hue !== undefined) payload.f64Bits(bounded(hue, 180, "identity maxHueDeviation"));

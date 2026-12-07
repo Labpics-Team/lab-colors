@@ -761,7 +761,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 target.reference_backdrop,
                 domain.identity_bytes(),
                 support,
-                target.character.as_ref().map(|_| target.declaration.anchor),
+                target.character.as_ref().map(|_| target.character_source()),
             );
             values[index] = if let Some(&minimum) = minima.get(&key) {
                 minimum

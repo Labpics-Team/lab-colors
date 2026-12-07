@@ -1,5 +1,5 @@
 import type {
-  AuthoredColor, ColorAttachOptions, ColorIdentity, ColorOpacityDomain,
+  AuthoredColor, ColorAttachOptions, ColorIdentity, ColorOpacityDomain, ColorCharacter,
   ColorResolution, ColorTonePolicy, EncodedColorSystem, ResolvedColor,
   UnresolvedColorFrame, ModeledColorFrame,
 } from "./authoring.js";
@@ -27,10 +27,10 @@ type CommonToken<Surface extends string, Material extends string> = Readonly<{
 export type ThemeToken<Palette extends string, Surface extends string, Token extends string, Material extends string> =
   | Token
   | (CommonToken<Surface | Token, Material> & Readonly<{
-      color: Palette; paint?: never; as: ColorUsage;
+      color: Palette; paint?: never; as: ColorUsage; character?: ColorCharacter;
       tone?: "reference" | (Omit<ColorTonePolicy,"from"> & {readonly from?: Surface});
     }>)
-  | (CommonToken<Surface | Token, Material> & Readonly<{paint: Token; color?: never; tone?: never}>);
+  | (CommonToken<Surface | Token, Material> & Readonly<{paint: Token; color?: never; tone?: never; character?: never}>);
 
 // Keep reference names inferred from the map keys, not from typos inside tokens.
 // This conditional tuple works on the supported TypeScript 5.2 consumer floor.
@@ -39,10 +39,10 @@ type Key<T extends string> = [T][T extends string ? 0 : never];
 /** One reusable token recipe. Patterns have one * for the member name. */
 export type ColorFamilyVariant = string
   | (CommonToken<string, string> & Readonly<{
-      color?: string; paint?: never; as: ColorUsage;
+      color?: string; paint?: never; as: ColorUsage; character?: ColorCharacter;
       tone?: "reference" | (Omit<ColorTonePolicy,"from"> & {readonly from?: string});
     }>)
-  | (CommonToken<string, string> & Readonly<{paint: string; color?: never; tone?: never}>);
+  | (CommonToken<string, string> & Readonly<{paint: string; color?: never; tone?: never; character?: never}>);
 
 type FamilyName<Pattern extends string, Member extends string> =
   Pattern extends `${infer Prefix}*${infer Suffix}` ? `${Prefix}${Member}${Suffix}` : never;
@@ -54,13 +54,20 @@ export interface ColorFamily<Palette extends PaletteMap = PaletteMap, Token exte
   readonly palette: Palette;
   readonly tokens: Readonly<Record<Token, ThemeToken<string, string, string, string>>>;
   readonly distinct: readonly (readonly Token[])[];
+  /** Within-member relations are expanded using the same Core requirements. */
+  readonly hierarchy?: readonly (readonly Token[])[];
+  readonly lightness?: readonly (readonly Token[])[];
 }
 
 export function colorFamily<const Members extends Readonly<Record<string, PaletteColor>>,
   const Variants extends Readonly<Record<string, ColorFamilyVariant>>>(
   members: Members,
   variants: Variants,
-  options?: Readonly<{distinct?: readonly (keyof Variants & string)[]}>
+  options?: Readonly<{
+    distinct?: readonly (keyof Variants & string)[];
+    hierarchy?: readonly (readonly (keyof Variants & string)[])[];
+    lightness?: readonly (readonly (keyof Variants & string)[])[];
+  }>
 ): ColorFamily<Members, FamilyName<keyof Variants & string, keyof Members & string>>;
 
 type FamilyPalette<F extends readonly ColorFamily[]> = F[number] extends infer Item

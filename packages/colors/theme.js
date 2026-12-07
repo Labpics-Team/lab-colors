@@ -60,10 +60,25 @@ export function colorFamily(members, variants, options = {}) {
   for (const pattern of rules.keys()) {
     if (pattern.split("*").length !== 2) authoringError("family.tokens." + pattern, "expected exactly one * for the member name");
   }
-  const opts = properties(options, "family.options", ["distinct"]);
+  const opts = properties(options, "family.options", ["distinct", "hierarchy", "lightness"]);
   const distinct = opts.distinct ?? [];
   if (!Array.isArray(distinct) || new Set(distinct).size !== distinct.length) authoringError("family.distinct", "expected distinct token patterns");
   for (const pattern of distinct) lookup(rules, pattern, "family.distinct");
+  // A within-member relation is declared once and uses the ordinary system
+  // relation; no color policy is inferred from a pattern's spelling.
+  const memberRelations = kind => {
+    const declarations = opts[kind];
+    if (declarations === undefined) return Object.freeze([]);
+    if (!Array.isArray(declarations)) authoringError("family." + kind, "expected groups of token patterns");
+    const result = [];
+    groups(declarations, "family." + kind,
+      new Map([...rules.keys()].map(pattern => [pattern, {use: pattern}])), patterns => {
+      for (const member of palette.keys()) {
+        result.push(Object.freeze(patterns.map(pattern => pattern.replace("*", member))));
+      }
+    });
+    return Object.freeze(result);
+  };
   const expand = (value, member, path) => {
     if (typeof value !== "string") authoringError(path, "expected a token or surface name");
     if (value.includes("*")) lookup(rules, value, path);
@@ -77,7 +92,7 @@ export function colorFamily(members, variants, options = {}) {
         insert(tokens, name, expand(rule, member, path), "family.tokens");
         continue;
       }
-      const spec = properties(rule, path, ["color", "paint", "on", "as", "opacity", "tone", "separation"]);
+      const spec = properties(rule, path, ["color", "paint", "on", "as", "opacity", "tone", "separation", "character"]);
       const on = expand(spec.on, member, path + ".on");
       const shared = Object.hasOwn(spec, "paint");
       if (shared && Object.hasOwn(spec, "color")) authoringError(path, "choose color or shared paint");
@@ -89,6 +104,8 @@ export function colorFamily(members, variants, options = {}) {
     palette: Object.freeze(Object.fromEntries(palette)),
     tokens: Object.freeze(Object.fromEntries(tokens)),
     distinct: Object.freeze(distinct.map(pattern => Object.freeze([...palette.keys()].map(member => pattern.replace("*", member)))).filter(group => group.length > 1)),
+    hierarchy: memberRelations("hierarchy"),
+    lightness: memberRelations("lightness"),
   });
 }
 
@@ -101,17 +118,23 @@ export async function createColors(definition) {
   const surfaces = new Map(Object.keys(reference).map(name => [name, graph.surface(name)]));
   const palette = new Map(entries(d.palette, "palette"));
   const declaredTokens = new Map(entries(d.tokens, "tokens"));
-  if (d.distinct !== undefined && !Array.isArray(d.distinct)) authoringError("distinct", "expected groups");
-  const distinct = d.distinct === undefined ? [] : [...d.distinct];
+  const relations = new Map(["distinct", "hierarchy", "lightness"].map(kind => {
+    if (d[kind] !== undefined && !Array.isArray(d[kind])) authoringError(kind, "expected groups");
+    return [kind, [...(d[kind] ?? [])]];
+  }));
   if (d.families !== undefined) {
     if (!Array.isArray(d.families)) authoringError("families", "expected color families");
     for (const [index, family] of d.families.entries()) {
       const path = "families[" + index + "]";
-      const fragment = properties(family, path, ["palette", "tokens", "distinct"]);
+      const fragment = properties(family, path, ["palette", "tokens", "distinct", "hierarchy", "lightness"]);
       for (const [name, value] of entries(fragment.palette, path + ".palette")) insert(palette, name, value, path + ".palette");
       for (const [name, value] of entries(fragment.tokens, path + ".tokens")) insert(declaredTokens, name, value, path + ".tokens");
-      if (!Array.isArray(fragment.distinct)) authoringError(path + ".distinct", "expected groups");
-      distinct.push(...fragment.distinct);
+      for (const [kind, declarations] of relations) {
+        const members = fragment[kind];
+        if (members === undefined) continue;
+        if (!Array.isArray(members)) authoringError(path + "." + kind, "expected groups");
+        declarations.push(...members);
+      }
     }
   }
   const roles = new Map(), paletteInputs = new Set();
@@ -139,11 +162,12 @@ export async function createColors(definition) {
     const at = "tokens." + name;
     if (surfaces.has(name) || materials.has(name)) authoringError(at, "name already identifies an input");
     if (typeof value === "string") return [name, {alias: value}];
-    const spec = properties(value, at, ["color", "paint", "on", "as", "opacity", "tone", "separation"]);
+    const spec = properties(value, at, ["color", "paint", "on", "as", "opacity", "tone", "separation", "character"]);
     if (typeof spec.on !== "string" || (Object.hasOwn(spec, "color") === Object.hasOwn(spec, "paint"))) {
       authoringError(at, "declare one color or shared paint and its surface");
     }
     if (Object.hasOwn(spec, "paint") && Object.hasOwn(spec, "tone")) authoringError(at + ".tone", "the original application chooses the shared paint's tone");
+    if (Object.hasOwn(spec, "paint") && Object.hasOwn(spec, "character")) authoringError(at + ".character", "the original application chooses the shared paint's character");
     if (Object.hasOwn(spec, "color") && !Object.hasOwn(spec, "as")) authoringError(at + ".as", "declare the purpose of this application");
     return [name, spec];
   }));
@@ -186,20 +210,21 @@ export async function createColors(definition) {
         : spec.tone;
       const policy = { ...(contrast === undefined ? {} : {contrast}),
         ...(opacity === undefined ? {} : {opacity}), ...(tone === undefined ? {} : {tone}),
+        ...(spec.character === undefined ? {} : {character: spec.character}),
         ...(spec.separation === undefined ? {} : {separation: spec.separation}) };
       tokens.set(name, { use: shared ? graph.reapply(shared.use, on, policy) : role.on(on, policy), usage });
     }
   }
   const ids = new Map([...new Set([...tokens.values()].map(v => v.use))].map((use, i) => [use, i]));
   const pairs = new Set();
-  groups(distinct, "distinct", tokens, members => {
+  groups(relations.get("distinct"), "distinct", tokens, members => {
     for (let i=0; i<members.length; i++) for (let j=i+1; j<members.length; j++) {
       const key = [ids.get(members[i]), ids.get(members[j])].sort((a,b) => a-b).join(":");
       if (!pairs.has(key)) { pairs.add(key); graph.separate(members[i], members[j]); }
     }
   });
-  groups(d.hierarchy, "hierarchy", tokens, members => graph.preserveTonalHierarchy(members));
-  groups(d.lightness, "lightness", tokens, members => graph.orderByLightness(members));
+  groups(relations.get("hierarchy"), "hierarchy", tokens, members => graph.preserveTonalHierarchy(members));
+  groups(relations.get("lightness"), "lightness", tokens, members => graph.orderByLightness(members));
   const outputs = Object.fromEntries([...declarations.keys()].map(name => [name, tokens.get(name).use]));
   const program = await graph.compile(outputs);
   const {colorProgramSource} = await import("./authoring-program.js");

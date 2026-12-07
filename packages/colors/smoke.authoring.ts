@@ -287,8 +287,9 @@ async function familyColors() {
     surfaces: { canvas: "#ffffff" }, palette: { ink: "#111111" }, tokens: {},
     families: [colorFamily({ brand: {color:"#007aff", input:true}, warning:"#ffa100" }, {
       "fill-*": {on:"canvas", as:"surface"},
-      "label-*": {color:"ink",on:"fill-*",as:"text"},
-    }, {distinct:["fill-*"]})],
+      "label-*": {on:"fill-*",as:"text",character:{strength:.12,at:"#101012"}},
+      "icon-*": {on:"fill-*",as:"graphic",character:{strength:.32,at:"#303030"}},
+    }, {distinct:["fill-*"],hierarchy:[["label-*","icon-*"]]})],
   });
   const result = ui.resolve({palette:{brand:"#8855dd"}});
   if (result.ok) {

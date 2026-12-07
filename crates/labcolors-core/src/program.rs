@@ -2055,6 +2055,7 @@ impl DraftV1 {
             crate::program_session::computed_assignment::ColorAppearanceV1,
         )>,
         tone: Option<crate::color_intent::ToneIntentV1>,
+        character: Option<crate::color_intent::DerivedCharacterV1>,
     ) {
         use crate::program_session::computed_assignment::{ColorUseIntentV1, ComputedTargetV1};
         self.inner.push_target(Target::new(
@@ -2069,7 +2070,8 @@ impl DraftV1 {
                         tone,
                     },
                 )
-                .with_appearance(appearance.map(|(_, kind)| kind)),
+                .with_appearance(appearance.map(|(_, kind)| kind))
+                .with_derived_character(character),
             ),
         ));
     }
