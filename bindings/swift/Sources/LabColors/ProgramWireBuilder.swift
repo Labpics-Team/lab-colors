@@ -522,8 +522,21 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
 
     @discardableResult public func visibleSeparationHard(_ id: UInt32, occurrence: UInt32, minimum: Double, maximum: Double) throws -> Self {
         let (lower, upper) = try separationBounds(minimum, maximum)
+        return try appendBackdropSeparation(id, occurrence, 11, lower, upper)
+    }
+
+    /// Множители различия с подложкой в исходной композиции: 0 ≤ minimumFactor ≤ 1 ≤ maximumFactor.
+    @discardableResult public func referenceBackdropSeparationHard(_ id: UInt32, occurrence: UInt32, minimumFactor: Double, maximumFactor: Double) throws -> Self {
+        let lower = try bounded(minimumFactor, maximum: 1)
+        guard maximumFactor.isFinite, maximumFactor >= 1 else {
+            throw ProgramWireError.invalidDeclaration("reference separation maximum factor must be finite and at least 1")
+        }
+        return try appendBackdropSeparation(id, occurrence, 17, lower, maximumFactor)
+    }
+
+    private func appendBackdropSeparation(_ id: UInt32, _ occurrence: UInt32, _ tag: UInt8, _ lower: Double, _ upper: Double) throws -> Self {
         try append(11) { b in
-            b.u32(id); b.u8(11); b.u32(occurrence); b.f64(lower); b.f64(upper)
+            b.u32(id); b.u8(tag); b.u32(occurrence); b.f64(lower); b.f64(upper)
         }
         return self
     }

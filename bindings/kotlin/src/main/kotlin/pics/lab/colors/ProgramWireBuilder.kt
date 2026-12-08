@@ -394,9 +394,19 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         if (lower > upper) throw ProgramWireException.InvalidDeclaration("visible separation bounds must be increasing")
         out.f64(lower); out.f64(upper)
     }
-    internal fun visibleSeparationV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) = v3Entry(11) {
-        it.u32(id); it.u8(11); it.u32(occurrence); writeSeparationBounds(it, minimum, maximum)
+    private inline fun backdropSeparationV3(id: UInt, occurrence: UInt, tag: Int, crossinline bounds: (WireBytes) -> Unit) = v3Entry(11) {
+        it.u32(id); it.u8(tag); it.u32(occurrence); bounds(it)
     }
+    internal fun visibleSeparationV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) =
+        backdropSeparationV3(id, occurrence, 11) { writeSeparationBounds(it, minimum, maximum) }
+    internal fun referenceBackdropSeparationV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) =
+        backdropSeparationV3(id, occurrence, 17) {
+            val lower = bounded(minimum, 1.0, "reference separation minimum factor")
+            if (!maximum.isFinite() || maximum < 1.0) {
+                throw ProgramWireException.InvalidDeclaration("reference separation maximum factor must be finite and at least 1")
+            }
+            it.f64(lower); it.f64(maximum)
+        }
     internal fun visiblePairSeparationV3(id: UInt, left: UInt, right: UInt, bounds: Pair<Double, Double>?) = v3Entry(11) {
         if (left == right) throw ProgramWireException.InvalidDeclaration("pair occurrences must be distinct")
         it.u32(id); it.u8(if (bounds == null) 15 else 14); it.u32(left); it.u32(right)
@@ -584,6 +594,11 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
     }
     fun visibleSeparationHard(id: UInt, occurrence: UInt, minimum: Double, maximum: Double): ProgramWireBuilderV3 {
         visibleSeparationV3(id, occurrence, minimum, maximum)
+        return this
+    }
+    /** Множители различия с подложкой в исходной композиции: 0 ≤ minimumFactor ≤ 1 ≤ maximumFactor. */
+    fun referenceBackdropSeparationHard(id: UInt, occurrence: UInt, minimumFactor: Double, maximumFactor: Double): ProgramWireBuilderV3 {
+        referenceBackdropSeparationV3(id, occurrence, minimumFactor, maximumFactor)
         return this
     }
     fun visiblePairSeparationHard(id: UInt, left: UInt, right: UInt, minimum: Double, maximum: Double): ProgramWireBuilderV3 {

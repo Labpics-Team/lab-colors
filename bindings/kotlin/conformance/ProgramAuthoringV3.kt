@@ -955,7 +955,23 @@ private fun verifyDerivedCharacterWire(fixtures: Map<String, String>) {
     }
 }
 
+fun verifyReferenceBackdropSeparationWire(fixture: String) {
+    val builder = ProgramWireBuilderV3()
+        .referenceBackdropSeparationHard(0x01020304u, 0x10203040u, 0.375, 3.25)
+        .referenceBackdropSeparationHard(UInt.MAX_VALUE, 0x80706050u, -0.0, 1.0)
+        .referenceBackdropSeparationHard(0u, UInt.MAX_VALUE, 1.0, Double.MAX_VALUE)
+    val before = fixture.wireBytes()
+    bytesEqual(before, builder.finish())
+    for ((lower, upper) in listOf(-0.01 to 1.0, 1.01 to 2.0, 0.0 to 0.99, Double.NaN to 1.0,
+        0.0 to Double.NaN, 0.0 to Double.POSITIVE_INFINITY)) {
+        check(runCatching { builder.referenceBackdropSeparationHard(3u, 61u, lower, upper) }
+            .exceptionOrNull() is ProgramWireException.InvalidDeclaration)
+        bytesEqual(before, builder.finish())
+    }
+}
+
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    verifyReferenceBackdropSeparationWire(fixtures.getValue("referenceBackdropSeparation"))
     verifyDerivedCharacterWire(fixtures)
     verifyStableReferenceRelations()
     verifyDerivedCharacterUsesTheCurrentPigment()

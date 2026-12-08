@@ -29,6 +29,7 @@ struct AuthoringV3Fixture: Decodable {
     let composeReferenceEmpty: String
     let visiblePairSeparation: String
     let referencePairSeparation: String
+    let referenceBackdropSeparation: String
     let mixedPairSeparations: String
     let visibleLightnessOrder: String
 }
@@ -92,6 +93,20 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             try builder.wcag22VisibleUnary(true, id: 16, occurrence: 15, criterion: .sc143TextDefault).output(17, paint: 13)
         }
         return try builder.finish()
+    }
+
+    func testReferenceBackdropSeparationWire() throws {
+        let builder = try ProgramWireBuilderV3()
+            .referenceBackdropSeparationHard(0x01020304, occurrence: 0x10203040, minimumFactor: 0.375, maximumFactor: 3.25)
+            .referenceBackdropSeparationHard(.max, occurrence: 0x80706050, minimumFactor: -0.0, maximumFactor: 1)
+            .referenceBackdropSeparationHard(0, occurrence: .max, minimumFactor: 1, maximumFactor: .greatestFiniteMagnitude)
+        let before = try bytes(fixtureV3().referenceBackdropSeparation)
+        XCTAssertEqual(try builder.finish(), before)
+        let invalid: [(Double, Double)] = [(-0.01, 1), (1.01, 2), (0, 0.99), (.nan, 1), (0, .nan), (0, .infinity)]
+        for (lower, upper) in invalid {
+            XCTAssertThrowsError(try builder.referenceBackdropSeparationHard(3, occurrence: 61, minimumFactor: lower, maximumFactor: upper))
+            XCTAssertEqual(try builder.finish(), before)
+        }
     }
 
     func testIndependentV3VectorsCoverEveryFieldAndEmptyAssignment() throws {

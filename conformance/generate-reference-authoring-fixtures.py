@@ -140,6 +140,14 @@ if __name__ == "__main__":
     fixture["visiblePairSeparation"] = encode(pair).hex()
     pair[11] = [struct.pack("<IBII", 0x01020304, 15, 0x10203040, 0xFFFFFFFF)]
     fixture["referencePairSeparation"] = encode(pair).hex()
+    backdrop = [[] for _ in range(14)]
+    for constraint, occurrence, lower, upper in [
+        (0x01020304, 0x10203040, 0.375, 3.25),
+        (0xFFFFFFFF, 0x80706050, 0.0, 1.0),
+        (0, 0xFFFFFFFF, 1.0, float.fromhex("0x1.fffffffffffffp+1023")),
+    ]:
+        backdrop[11].append(struct.pack("<IBIdd", constraint, 17, occurrence, lower, upper))
+    fixture["referenceBackdropSeparation"] = encode(backdrop).hex()
     fixture["mixedPairSeparations"] = mixed_pair_program().hex()
     order = [[] for _ in range(14)]
     dark, middle, light = 0x10203040, 0xFFFFFFFF, 0x80706050

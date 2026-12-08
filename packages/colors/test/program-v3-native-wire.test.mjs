@@ -29,6 +29,10 @@ const contextual = {
 
 test("V3 independent wire vectors cover native and JavaScript authoring", () => {
   assert.equal(fixture.schemaVersion, 1);
+  assert.equal(hex(new ProgramWireBuilderV3()
+    .referenceBackdropSeparationHard(0x01020304, 0x10203040, 0.375, 3.25)
+    .referenceBackdropSeparationHard(0xffffffff, 0x80706050, -0, 1)
+    .referenceBackdropSeparationHard(0, 0xffffffff, 1, Number.MAX_VALUE)), fixture.referenceBackdropSeparation);
   assert.equal(hex(new ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304, 0x10203040, 0xffffffff, -0, 0.75)),
     fixture.visiblePairSeparation);
   assert.equal(hex(new ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304, 0x10203040, 0xffffffff)),
