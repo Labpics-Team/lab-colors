@@ -212,7 +212,7 @@ fn native_swatch_draws_only_frames_that_keep_the_local_contrast() -> Result<(), 
 
 #[test]
 fn native_advisory_swatch_can_be_previewed_but_never_replaces_the_ordinary_frame()
--> Result<(), LabColorsError> {
+-> Result<(), Box<dyn std::error::Error>> {
     let ordinary = ProgramRgb8 {
         red: 70,
         green: 106,
@@ -256,10 +256,10 @@ fn native_advisory_swatch_can_be_previewed_but_never_replaces_the_ordinary_frame
             (Some(ordinary), Some(rgb))
         );
         assert_eq!(
-            choice.image.unwrap().rgba,
+            choice.image.ok_or("ready preview has no image")?.rgba,
             [rgb.red, rgb.green, rgb.blue, 255].repeat(2)
         );
-        let input = choice.rendering.unwrap();
+        let input = choice.rendering.ok_or("ready preview has no rendering")?;
         assert_eq!(
             input.paint(ink.clone())?.rgb,
             pigment,
@@ -270,12 +270,12 @@ fn native_advisory_swatch_can_be_previewed_but_never_replaces_the_ordinary_frame
             program
                 .resolve(context(ordinary).surfaces)?
                 .paint(ink)?
-                .unwrap()
+                .ok_or("ordinary frame has no ink")?
                 .opacity,
             0.
         );
         assert_eq!(
-            *opacities.lock().unwrap(),
+            *opacities.lock().map_err(|_| "opacity log poisoned")?,
             if alpha == 0. { vec![0.] } else { vec![0., 1.] }
         );
     }

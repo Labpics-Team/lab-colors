@@ -408,7 +408,8 @@ mod tests {
     }
 
     #[test]
-    fn advisory_comparison_needs_ready_opaque_complete_patches_and_can_keep_no_move() {
+    fn advisory_comparison_needs_ready_opaque_complete_patches_and_can_keep_no_move()
+    -> Result<(), &'static str> {
         const ORDINARY: [u8; 4] = [0x46, 0x6a, 0x90, 255];
         const BETTER: [u8; 4] = [0x39, 0x8e, 0xd9, 255];
         const OTHER_DIRECTION: [u8; 4] = [0x31, 0x89, 0x9d, 255];
@@ -465,7 +466,7 @@ mod tests {
                 domains,
                 |trial| {
                     let change = trial.ports().any(|(_, v)| v > 0.);
-                    Ok::<_, ()>(if change && !render_trial {
+                    Ok(if change && !render_trial {
                         RasterPreparation::NotReady
                     } else {
                         RasterPreparation::Ready(change)
@@ -474,10 +475,9 @@ mod tests {
                 |&change| {
                     drawn.push(change);
                     let pixels = if change { after } else { [before; 2] };
-                    Ok(SwatchRaster::new(2, 1, pixels.concat()).unwrap())
+                    SwatchRaster::new(2, 1, pixels.concat()).ok_or("expected two RGBA pixels")
                 },
-            )
-            .unwrap();
+            )?;
             assert_eq!(chosen.decision, expected, "{before:?} -> {after:?}");
             let suggested = expected == SwatchDecision::Suggested;
             assert_eq!(chosen.frame, suggested);
@@ -494,6 +494,7 @@ mod tests {
                 }
             );
         }
+        Ok(())
     }
 
     #[test]
