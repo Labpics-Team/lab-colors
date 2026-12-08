@@ -546,9 +546,11 @@ export function init(input) {
     if (input === undefined && import.meta.url.startsWith("file:")
         && typeof globalThis.process?.getBuiltinModule === "function") {
       const fs = globalThis.process.getBuiltinModule("node:fs");
-      input = { module_or_path: fs.promises.readFile(new URL("./pkg/labcolors_bg.wasm", import.meta.url)) };
+      pending = fs.promises.readFile(new URL("./pkg/labcolors_bg.wasm", import.meta.url))
+        .then(bytes => initWasm({ module_or_path: bytes }));
+    } else {
+      pending = initWasm(input);
     }
-    pending = initWasm(input);
   } catch (error) {
     initState = "idle";
     initFlight = undefined;

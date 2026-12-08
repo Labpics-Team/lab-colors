@@ -19,7 +19,7 @@ function exampleUnder(heading) {
   return example;
 }
 
-function runReadme(declaration) {
+function runReadme(declaration, usage) {
   const result = execFileSync(process.execPath, ["--input-type=module"], {
     cwd: new URL("../", import.meta.url),
     encoding: "utf8",
@@ -27,9 +27,8 @@ function runReadme(declaration) {
     input: `
       const outputs = [];
       console.log = (...row) => outputs.push(row);
-      ${exampleUnder("Node.js")}
       ${exampleUnder(declaration)}
-      ${exampleUnder("Результат без DOM")}
+      ${exampleUnder(usage)}
       process.stdout.write(JSON.stringify(outputs, (_, value) => typeof value === "bigint" ? value.toString() : value));
     `,
   });
@@ -47,7 +46,11 @@ test("README starts with local roles and retains the direct Program reference", 
 });
 
 test("README first route runs in a fresh Node module and adapts one identity across local uses", () => {
-  const frames = runReadme("Объявление ролей");
+  const frames = runReadme("Объявление ролей", "Node.js").map(result => {
+    assert.equal(result.ok, true);
+    assert.equal(result.css["--link"], result.values.link.css);
+    return result.frame;
+  });
   assert.equal(frames.length, 2);
   for (const frame of frames) {
     assert.equal(frame.state, "ready");
@@ -60,7 +63,8 @@ test("README first route runs in a fresh Node module and adapts one identity acr
 });
 
 test("README reusable surface policy runs two client topologies and preserves its fixed island", () => {
-  const frames = runReadme("Одно правило для разных композиций");
+  const frames = runReadme("Одно правило для разных композиций", "Результат без DOM");
+  assert.equal(frames.length, 2);
   for (const frame of frames) {
     assert.equal(frame.state, "ready");
     assert.equal(textPasses(frame.values.panelText.rgb, frame.values.panel.rgb), true);

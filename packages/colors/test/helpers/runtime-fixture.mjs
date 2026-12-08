@@ -21,6 +21,7 @@ export function copyRuntimeFixture(destination, { generatedBinding } = {}) {
     cpSync(join(packageRoot, "pkg"), generated, { recursive: true });
   } else {
     mkdirSync(generated, { recursive: true });
+    copyFileSync(join(packageRoot, "pkg/labcolors_bg.wasm"), join(generated, "labcolors_bg.wasm"));
     writeFileSync(join(generated, "labcolors.js"), generatedBinding);
   }
 }

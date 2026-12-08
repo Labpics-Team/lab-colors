@@ -18,7 +18,7 @@ Cleanliness входит в замысел системы как самосто�
 ## Установка
 
 ```sh
-npm install @labpics/colors@^1.2
+npm install @labpics/colors
 ```
 
 JavaScript и TypeScript, ESM. Ядро на Rust/WASM включено в пакет.
@@ -176,21 +176,21 @@ RGB-краску. Назначение и opacity наследуются; лок
 
 ## Node.js
 
-В Node.js 22.11+ тот же `createColors` загружает поставляемый WASM
-автоматически. `resolve` не зависит от предыдущих вызовов:
+В Node.js 22.11+ выполните [объявление ролей](#объявление-ролей) без вызова
+`attach`. `createColors` сам загружает WASM из установленного пакета.
+Для статической темы или SSR запросите нужное окружение:
 
 ```js
-const result = ui.resolve({ surfaces: { canvas: "#283548" } });
-if (result.ok) {
-  console.log(result.css);       // CSS custom properties с --prefix
-  console.log(result.values);    // физические RGB, opacity, CSS
+for (const canvas of ["#e6ddd0", "#283548"]) {
+  const result = ui.resolve({ surfaces: { canvas } });
+  console.log(result); // при ok: css для stylesheet, values для renderer
 }
-const portable = ui.encode();   // одна декларация для web и native
 ui.dispose();
 ```
 
 Непереданные значения берутся из исходной декларации. Для независимого
-бренда передайте `palette: { accent: "#8055cc" }`. Обновления view, напротив,
+бренда передайте `palette: { accent: "#8055cc" }`. Чтобы передать ту же
+декларацию в native SDK, вызовите `ui.encode()` до `dispose()`. Обновления view, напротив,
 патчат последнюю принятую композицию. При отказе результат не содержит
 готовых CSS-переменных.
 
@@ -282,6 +282,21 @@ const islandText = ink.on(island, text);
 
 const program = await c.compile({ panel, panelText, notice, noticeText, island, islandText });
 ```
+
+### Результат без DOM
+
+У расширенного графа `program.resolve` принимает контекст напрямую:
+
+```js
+for (const canvas of ["#e6ddd0", "#283548"]) {
+  console.log(program.resolve({ canvas }));
+}
+program.dispose();
+```
+
+Для динамического применения такого графа используйте `program.attach` и
+передавайте полный новый контекст в `view.set`. В отличие от `ui.attach`,
+подключения расширенного API освобождаются владельцем через `view.dispose()`.
 
 Кривая `tone` связывает светлоту входа с предпочтительной светлотой роли.
 Каждая координата принимает число Oklab L в `0..1` или цветовой образец в
