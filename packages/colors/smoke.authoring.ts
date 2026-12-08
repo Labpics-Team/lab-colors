@@ -248,16 +248,21 @@ async function simpleColors(element: HTMLElement) {
   const ui = await createColors({
     surfaces: { canvas: "#ffffff", card: "#eeeeee" },
     palette: { brand: {color:"#007aff",input:true}, ink: { color: "#111111", fixed: true } },
-    materials: { tint: 0.2 },
+    materials: { tint: 0.2, coating: {preferred: 0.6, alternatives: [0.8]} },
     tokens: {
       text: { color: "ink", on: "button", as: "text" },
       button: { color: "brand", on: "canvas", as:"surface" },
       badge: { paint: "button", on: "card", opacity: "tint" },
+      glaze: { paint: "button", on: "canvas", opacity: "coating" },
       alias: "button",
     },
     distinct: [["button", "badge"]],
   });
   const result = ui.resolve({ surfaces: { canvas: "#eeeeee" } });
+  type Update = NonNullable<Parameters<typeof ui.resolve>[0]>;
+  const allowedMaterial: keyof NonNullable<Update["materials"]> = "tint";
+  const onlyObserved: Exclude<keyof NonNullable<Update["materials"]>, "tint"> extends never ? true : false = true;
+  void allowedMaterial; void onlyObserved;
   const field = ui.preferCleaner({surfaces:{canvas:"#dddddd"}}, {reference:"authored", draw(input) {
     const paint: string = input.values.badge.css;
     void paint;

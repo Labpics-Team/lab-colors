@@ -49,6 +49,8 @@ type FamilyName<Pattern extends string, Member extends string> =
 
 type PaletteMap = Readonly<Record<string, PaletteColor>>;
 type PaletteInputs<P extends PaletteMap> = { [K in keyof P]: P[K] extends { readonly input: true } ? K : never }[keyof P] & string;
+type MaterialMap = Readonly<Record<string, number | ColorOpacityDomain>>;
+type ObservedMaterials<M extends MaterialMap> = { [K in keyof M]: M[K] extends number ? K : never }[keyof M] & string;
 
 export interface ColorFamily<Palette extends PaletteMap = PaletteMap, Token extends string = string> {
   readonly palette: Palette;
@@ -77,12 +79,12 @@ type FamilyInputs<F extends readonly ColorFamily[]> = F[number] extends infer It
 type FamilyToken<F extends readonly ColorFamily[]> = F[number] extends infer Item
   ? Item extends ColorFamily ? keyof Item["tokens"] & string : never : never;
 
-export interface ColorThemeDefinition<Surface extends string, Palette extends PaletteMap, Token extends string, Material extends string,
+export interface ColorThemeDefinition<Surface extends string, Palette extends PaletteMap, Token extends string, Materials extends MaterialMap,
   Families extends readonly ColorFamily[] = readonly []> {
   readonly surfaces: Readonly<Record<Surface, AuthoredColor>>;
   readonly palette?: Palette;
-  readonly materials?: Readonly<Record<Material, number | ColorOpacityDomain>>;
-  readonly tokens?: Readonly<Record<Token, ThemeToken<Key<keyof Palette & string> | FamilyPalette<Families>, Key<Surface>, Key<Token> | FamilyToken<Families>, Key<Material>>>>;
+  readonly materials?: Materials;
+  readonly tokens?: Readonly<Record<Token, ThemeToken<Key<keyof Palette & string> | FamilyPalette<Families>, Key<Surface>, Key<Token> | FamilyToken<Families>, Key<keyof Materials & string>>>>;
   readonly families?: Families;
   /** Retain the reference visible separation of every distinct pair in each group. */
   readonly distinct?: readonly (readonly (Key<Token> | FamilyToken<Families>)[])[];
@@ -95,7 +97,7 @@ export interface ColorThemeDefinition<Surface extends string, Palette extends Pa
 export interface ColorThemeChanges<Surface extends string, Palette extends string, Material extends string> {
   readonly surfaces?: Readonly<Partial<Record<Surface, AuthoredColor>>>;
   readonly palette?: [Palette] extends [never] ? never : Readonly<Partial<Record<Palette, AuthoredColor>>>;
-  readonly materials?: Readonly<Partial<Record<Material, number>>>;
+  readonly materials?: [Material] extends [never] ? never : Readonly<Partial<Record<Material, number>>>;
 }
 
 export type ColorThemeReady<Surface extends string, Token extends string> = Readonly<{
@@ -128,7 +130,7 @@ export interface ColorTheme<Surface extends string, Palette extends string, Toke
   dispose(): void;
 }
 export function createColors<const Surface extends string, const Palette extends PaletteMap = Record<never, never>,
-  const Token extends string = never, const Material extends string = never,
+  const Token extends string = never, const Materials extends MaterialMap = Record<never, never>,
   const Families extends readonly ColorFamily[] = readonly []>(
-  definition: ColorThemeDefinition<Surface, Palette, Token, Material, Families>
-): Promise<ColorTheme<Surface, PaletteInputs<Palette> | FamilyInputs<Families>, Token | FamilyToken<Families>, Material>>;
+  definition: ColorThemeDefinition<Surface, Palette, Token, Materials, Families>
+): Promise<ColorTheme<Surface, PaletteInputs<Palette> | FamilyInputs<Families>, Token | FamilyToken<Families>, ObservedMaterials<Materials>>>;
