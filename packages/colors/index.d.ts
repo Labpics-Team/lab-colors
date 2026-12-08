@@ -11,7 +11,7 @@ export type {
   ColorContext, ColorResolveOptions, ColorAttachOptions, ColorViewUpdate, ColorViewReplacement, ColorView, ColorProgram, ColorSystem, EncodedColorSystem,
   ColorSystemOptions, ReferencedColorSystem, ColorCleanlinessAssessment, ColorReferenceSelection, ColorSelectionComponent, ColorRasterResult, ColorRasterReference,
   ColorMaterialRasterRenderer, ColorMaterialRasterResult, ColorMaterialRasterSample, ColorMaterialRendering,
-  ColorSourceOverPass, ColorCompositionMatch, ColorCleanlinessChoice, ColorFieldPresentation, ColorFieldRenderInput,
+  ColorSourceOverPass, ColorCompositionMatch, ColorCleanlinessChoice, ColorFieldObservation, ColorFieldPresentation, ColorFieldRenderInput,
   ColorAffineSrgb8Field, ResolvedColorAffineSrgb8Field, ColorLinearSrgb8Field, ResolvedColorLinearSrgb8Field, ResolvedColorContext,
   ColorPixelGrid, ColorPixelArea, ColorPixelSurface, ColorPixelRegion, ObservedPixelColorFrame,
   ColorGradientEvent, ColorGradientRegion, ColorFieldWitness, ColorFieldAssessment, ColorFieldModelScope, ModeledColorFrame,

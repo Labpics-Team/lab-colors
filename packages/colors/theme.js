@@ -400,6 +400,12 @@ export async function createColors(definition) {
   }
   return Object.freeze({
     resolve, attach,
+    preferCleaner(changes, observation) {
+      return operation(() => {
+        const {context, anchors} = proposal(defaults, changes);
+        return colorProgramSource(program).chooseCleaner(context, observation, new Map(Object.entries(anchors)));
+      });
+    },
     encode() { ensureLive(); return graph.encode(outputs); },
     dispose() {
       if (disposed) return;

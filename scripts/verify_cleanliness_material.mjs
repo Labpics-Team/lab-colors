@@ -19,7 +19,7 @@ try {
   });
   await page.goto("http://swatch.test/");
   const report = await page.evaluate(async () => {
-    const {colors} = await import("/index.js");
+    const {colors, createColors} = await import("/index.js");
     const rgb = a => "rgb(" + a.join(" ") + ")";
     document.body.style.background = "#797979";
     const preview = document.createElement("canvas");
@@ -82,6 +82,28 @@ try {
           sample, uniform, ...verification};
       } finally { p.dispose(); }
     }
+    async function palettePreview() {
+      const theme = await createColors({
+        surfaces: {base: blue}, palette: {brand: {color:blue, fixed:true, input:true}},
+        materials: {coat: {preferred:0, alternatives:[1]}},
+        tokens: {field: {color:"brand", on:"base", as:"surface", opacity:"coat"}},
+      });
+      const observation = {presentation:gray, draw({context, values}) {
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = rgb(context.base);
+        ctx.fillRect(0,0,canvas.width,canvas.height);
+        ctx.globalAlpha = values.field.opacity;
+        ctx.fillStyle = rgb(values.field.rgb);
+        ctx.fillRect(0,0,canvas.width,canvas.height);
+        return ctx.getImageData(0,0,canvas.width,canvas.height);
+      }};
+      try {
+        const edited = theme.preferCleaner({palette:{brand:brighterBlue}}, observation);
+        const initial = theme.preferCleaner({}, observation);
+        return {decision:edited.decision, selected:edited.selectedRgb, ordinary:edited.ordinaryRgb,
+          next:initial.decision, original:theme.resolve().values.field.rgb};
+      } finally { theme.dispose(); }
+    }
     async function layers(shared) {
       const c = colors(), base = c.surface("base");
       const first = c.opacity({preferred:0, alternatives:[1]});
@@ -114,6 +136,7 @@ try {
         throw Error("replaying a hidden layer changed the selected image after disposal");
     }
     return {
+      palettePreview:await palettePreview(),
       up:await run(white,brown,0,255), down:await run(brown,white,255,0),
       mixture:await run([254,243,0],[181,115,93],16,255),
       scene:await run(white,brown,0,255,{presentation:"scene"}),
@@ -131,6 +154,8 @@ try {
       advisoryWrongContext:await run(brighterBlue,blue,0,255,{presentation:"scene",endpoints:true}),
     };
   });
+  assert.deepEqual(report.palettePreview, {decision:"suggested", selected:[57,142,217],
+    ordinary:[70,106,144], next:"identical", original:[70,106,144]});
   for (const [key,opacity] of [["up",1],["down",0]]) {
     const result = report[key];
     assert.equal(result.decision, "improved");

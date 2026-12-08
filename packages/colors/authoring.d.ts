@@ -567,12 +567,14 @@ export type ColorCleanlinessChoice<Name extends string = string> =
   | Readonly<{state:"unavailable"; decision:"unavailable"; model:string | null; frame:UnresolvedColorFrame;
       image:null; rendering:null; ordinaryRgb:null; selectedRgb:null}>;
 
+export interface ColorFieldObservation<Name extends string = string> {
+  readonly presentation?: ColorFieldPresentation;
+  readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
+}
+
 export interface ColorProgram<Name extends string = string> {
   /** Compare a separately shown swatch with feasible materials. A suggestion is only a preview, never applied. */
-  preferCleaner(current: ColorContext, observation: {
-    readonly presentation?: ColorFieldPresentation;
-    readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
-  }): ColorCleanlinessChoice<Name>;
+  preferCleaner(current: ColorContext, observation: ColorFieldObservation<Name>): ColorCleanlinessChoice<Name>;
   /** Подбирает краски для повторения объявленных source-over нанесений во всех позициях исходного поля. */
   matchComposition(reference: GradientColorContext, current: GradientColorContext): ColorCompositionMatch<Name>;
   /** Capture the authored reference using the application's complete opaque bitmap renderer.
