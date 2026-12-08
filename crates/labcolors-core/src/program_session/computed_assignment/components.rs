@@ -1339,7 +1339,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
-            b"labcolors.role-preference.hue-and-chroma.v1\0",
+            b"labcolors.role-preference.hue-and-chroma.v1.first-frame-refinement.v2.exact-source-boxes.v1\0",
         );
     }
     if selection.components.iter().any(|component| {
@@ -1362,7 +1362,19 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
-            b"labcolors.visible-pair-separation.authored-range-first.tonal-start.v2\0",
+            b"labcolors.visible-pair-separation.authored-range-first.conditioned-start.v3\0",
+        );
+    }
+    if constraints.iter().any(|constraint| {
+        constraint.derived_from_reference
+            && matches!(
+                constraint.body,
+                CompiledProgramConstraintBodyV1::VisibleUnary { .. }
+            )
+    }) {
+        selection.execution_profile = contextual::profile_with_policy(
+            selection.execution_profile,
+            b"labcolors.reference-backdrop-separation.composed-local-repair.v1\0",
         );
     }
     if selection.has_material_choices() {

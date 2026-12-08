@@ -179,6 +179,106 @@ fn source_tone_step(tones: &mut Vec<Srgb8>, anchor: Srgb8, step: u8) -> Result<S
     Ok(tones[index])
 }
 
+/// The bounding box of an exact finite source slice. Splitting its longest
+/// nonconstant axis partitions the represented sources; both children retain
+/// their own extrema. A singleton contains an actual source, not a relaxed
+/// point. Grey domains retain their original diagonal restriction.
+fn exact_source_box(domain: AssignmentDomainV1, sources: &[Srgb8]) -> Option<AssignmentDomainV1> {
+    let (lo, hi) = domain.bounds();
+    let first = sources.partition_point(|value| value.bytes()[0] < lo[0]);
+    let end = sources.partition_point(|value| value.bytes()[0] <= hi[0]);
+    let mut lower = [255; 3];
+    let mut upper = [0; 3];
+    let mut found = false;
+    for &source in &sources[first..end] {
+        if !domain.contains(source) {
+            continue;
+        }
+        found = true;
+        let rgb = source.bytes();
+        for axis in 0..3 {
+            lower[axis] = lower[axis].min(rgb[axis]);
+            upper[axis] = upper[axis].max(rgb[axis]);
+        }
+    }
+    found.then(|| match domain {
+        AssignmentDomainV1::Gray { .. } => AssignmentDomainV1::Gray {
+            lower: lower[0],
+            upper: upper[0],
+        },
+        AssignmentDomainV1::Cube { .. } => AssignmentDomainV1::Cube { lower, upper },
+    })
+}
+
+#[test]
+fn exact_source_boxes_partition_sparse_and_gray_domains_without_phantom_points() {
+    fn check(domain: AssignmentDomainV1, sources: &[Srgb8], leaves: &mut Vec<Srgb8>) {
+        let Some(tight) = exact_source_box(domain, sources) else {
+            return;
+        };
+        let expected = sources
+            .iter()
+            .copied()
+            .filter(|&rgb| domain.contains(rgb))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            expected,
+            sources
+                .iter()
+                .copied()
+                .filter(|&rgb| tight.contains(rgb))
+                .collect::<Vec<_>>()
+        );
+        if tight.split_depth() == 0 {
+            assert_eq!(expected, vec![Srgb8::new(tight.bounds().0)]);
+            leaves.push(expected[0]);
+            return;
+        }
+        let (left, right) = tight.split();
+        assert!(exact_source_box(left, sources).is_some());
+        assert!(exact_source_box(right, sources).is_some());
+        check(left, sources, leaves);
+        check(right, sources, leaves);
+    }
+    let mut sources = vec![];
+    for red in 0..=15 {
+        for green in 0..=15 {
+            for blue in 0..=15 {
+                if (red * 3_u16 + green * 5 + blue * 7) % 17 == 0 {
+                    sources.push(Srgb8::new([red as u8, green as u8, blue as u8]));
+                }
+            }
+        }
+    }
+    sources.sort_unstable();
+    for domain in [
+        AssignmentDomainV1::Cube {
+            lower: [2, 3, 4],
+            upper: [12, 13, 14],
+        },
+        AssignmentDomainV1::Gray {
+            lower: 0,
+            upper: 15,
+        },
+        AssignmentDomainV1::Cube {
+            lower: [250; 3],
+            upper: [255; 3],
+        },
+    ] {
+        let mut leaves = vec![];
+        check(domain, &sources, &mut leaves);
+        leaves.sort_unstable();
+        assert_eq!(
+            leaves,
+            sources
+                .iter()
+                .copied()
+                .filter(|&rgb| domain.contains(rgb))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
 fn sign(value: TonalPolarityV1) -> i8 {
     match value {
         TonalPolarityV1::Darker => -1,
@@ -463,7 +563,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let mut best = anchor;
         let mut distance = distance_to(anchor);
         for step in 0..=u8::MAX {
-            let source = source_tone_step(tones, anchor, step)?;
+            let source = source_tone_step(tones, compiled.character_source(), step)?;
             let next = distance_to(source);
             if next < distance {
                 distance = next;
@@ -950,8 +1050,14 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         if alpha == 0.0 {
             return compiled.declaration.anchor;
         }
+        // The context selects a tone; the characterization of the paint is
+        // independent of gamut compression on the authored tone swatch.
+        let anchor = compiled
+            .character
+            .as_ref()
+            .map_or(compiled.effective_anchor(), |_| compiled.character_source());
         let desired = if let Some(curve) = compiled.backdrop_curve() {
-            curve.preferred_color(compiled.effective_anchor(), backdrop)
+            curve.preferred_color(anchor, backdrop)
         } else if let Some(model) = self.models[target].filter(|_| !compiled.has_explicit_tone()) {
             let side = model.reference_polarity();
             // Compare the obtainable strength on the two sides of this
@@ -967,7 +1073,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 side
             };
             let aim = model.target_for(backdrop, direction);
-            color_at_lightness(compiled.effective_anchor(), aim.lab[0].clamp(0.0, 1.0))
+            color_at_lightness(anchor, aim.lab[0].clamp(0.0, 1.0))
         } else {
             self.context.preferred_rgb[case * self.context.targets.len() + target]
         };
@@ -1037,10 +1143,10 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
         }
         let failures = self.assess_tuple(runtime, epoch, scenarios, proposal, arena)?;
-        if failures.is_some_and(|count| count != 0)
-            && self.repair_sources(proposal, order, runtime, epoch, scenarios, work)?
-        {
-            self.assess_tuple(runtime, epoch, scenarios, proposal, arena)?;
+        if failures.is_some_and(|count| count != 0) {
+            self.repair_sources(
+                proposal, order, runtime, epoch, scenarios, work, arena, None,
+            )?;
         }
         Ok(())
     }
@@ -1427,6 +1533,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
         arena: &mut ProgramEvaluationArenaV1<E>,
+        work: &mut u64,
     ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
         struct Split {
@@ -1436,6 +1543,54 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         }
         let mut domains = cloned(&self.context.domains).map_err(allocation)?;
         let count = domains.len();
+        // Restrict only after a fully checked incumbent attains the exact
+        // earlier objective tier. This is branch-and-bound, not a hue ray
+        // heuristic. A failed preparation leaves the full RGB domain open.
+        let mut exact = buffer(count, None::<Arc<SourceCharacterV1>>).map_err(allocation)?;
+        if self
+            .peers
+            .as_ref()
+            .is_some_and(|peers| peers.zero_character_prefix(&self.context))
+        {
+            let mut available = (*work).min(self.budget.saturating_sub(self.evidence.visited));
+            let original = available;
+            // The compiled character cache is shared by every application
+            // of the same authored source. Charge a logical enumeration once
+            // per distinct source, regardless of cache warmth and role count.
+            let mut admitted = HashMap::<Srgb8, bool>::new();
+            for local in 0..count {
+                if !self.context.represents_target(local) {
+                    continue;
+                }
+                let Some(character) = self.context.targets[local].character.as_ref() else {
+                    continue;
+                };
+                let anchor = self.context.targets[local].character_source();
+                let admitted = if let Some(&known) = admitted.get(&anchor) {
+                    known
+                } else {
+                    let complete = character
+                        .exact_sources_within(&mut available)
+                        .map_err(allocation)?
+                        .is_some();
+                    admitted.try_reserve(1).map_err(|_| allocation(()))?;
+                    admitted.insert(anchor, complete);
+                    complete
+                };
+                if !admitted {
+                    continue;
+                }
+                let sources = &character
+                    .exact
+                    .get()
+                    .expect("complete shared source set")
+                    .colors;
+                domains[local] = exact_source_box(domains[local], sources)
+                    .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                exact[local] = Some(Arc::clone(character));
+            }
+            *work -= original - available;
+        }
         let depth = domains
             .iter()
             .enumerate()
@@ -1507,7 +1662,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                                 .enumerate()
                                 .filter(|(index, _)| self.context.represents_target(*index))
                                 .map(|(index, (target, &domain))| {
-                                    (index, target.declaration.anchor, domain)
+                                    (index, target.character_source(), domain)
                                 }),
                             usize::try_from(maximum_polish_work).map_err(|_| allocation(()))?,
                         )
@@ -1554,7 +1709,18 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             self.evidence.regions += 2;
             self.evidence.open_regions += 2;
             self.evidence.close_region().map_err(allocation)?;
-            let (left, right) = parent.split();
+            let (mut left, mut right) = parent.split();
+            if let Some(character) = &exact[target] {
+                let sources = &character
+                    .exact
+                    .get()
+                    .expect("complete exact source domain")
+                    .colors;
+                left = exact_source_box(left, sources)
+                    .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                right = exact_source_box(right, sources)
+                    .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+            }
             domains[target] = left;
             let left_possible = self.joint_region(bounds, runtime, epoch, scenarios, &domains)?;
             if left_possible {
@@ -1809,6 +1975,91 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             // exactly what the scheduler reserves; each visit is assessed.
             values[target] = source;
             self.assess_tuple_inner(runtime, epoch, scenarios, &mut values, arena, true)?;
+        }
+        Ok(())
+    }
+
+    // The projected source is a feasibility hint, not an optimal pigment.
+    // Once a complete frame exists, move each explicitly preferred character
+    // towards its authored tone, retaining the existing joint profile order.
+    // Subdivision is only a proposal order: neither gamut mapping nor the
+    // simultaneous hard predicates are assumed monotone.
+    #[allow(clippy::too_many_arguments)]
+    fn polish_character(
+        &mut self,
+        values: &mut [Srgb8],
+        work: &mut u64,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+        arena: &mut ProgramEvaluationArenaV1<E>,
+    ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        if self.peers.is_none() {
+            return Ok(());
+        }
+        if self.best.is_none() {
+            return Ok(());
+        }
+        let uses = self
+            .context
+            .constraint_indices
+            .map_or(0, <[_]>::len)
+            .saturating_add(values.len());
+        let cases = self.context.local_cases.order.len();
+        for local in 0..values.len() {
+            let target = &self.context.targets[local];
+            let Some(character) = target.character.as_ref().map(|c| c.reference) else {
+                continue;
+            };
+            if self.context.target_representative(local) != local || target.has_explicit_tone() {
+                continue;
+            }
+            let anchor = target.character_source();
+            let domain = self.context.domains[local];
+            let current = self.pending[self.best.expect("feasible frame")].values[local];
+            let current_lab = lab(current);
+            if character.loss(current, current_lab) == 0.0 {
+                continue;
+            }
+            let tone = |lightness: f64| (lightness.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let mut near = tone(current_lab[0]);
+            let mut far = tone(lab(anchor)[0]);
+            let mut next = anchor;
+            let mut step = far;
+            loop {
+                let best = self.best.expect("feasible frame");
+                let incumbent = self.pending[best].values[local];
+                let loss = character.loss(incumbent, lab(incumbent));
+                if loss == 0.0 {
+                    break;
+                }
+                let improved_character =
+                    domain.contains(next) && character.loss(next, lab(next)) < loss;
+                let feasible = if improved_character {
+                    if self.evidence.visited >= self.budget
+                        || !self.reserve_projection(work, runtime, epoch, cases, uses)
+                    {
+                        return Ok(());
+                    }
+                    values.copy_from_slice(&self.pending[best].values);
+                    values[local] = next;
+                    self.assess_tuple_inner(runtime, epoch, scenarios, values, arena, true)?
+                        == Some(0)
+                } else {
+                    false
+                };
+                if feasible {
+                    near = step;
+                } else {
+                    far = step;
+                }
+                // The endpoints delimit proposals, not a feasibility proof.
+                if near.abs_diff(far) <= 1 {
+                    break;
+                }
+                step = ((u16::from(near) + u16::from(far)) / 2) as u8;
+                next = color_at_lightness(anchor, f64::from(step) / 255.0);
+            }
         }
         Ok(())
     }
@@ -2099,6 +2350,9 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             working.copy_from_slice(&authored);
             search.compose_start(&mut working, &order, work, runtime, epoch, scenarios, arena)?;
         }
+        if !used_retained_fallback && !search.authored_exact() && *work != 0 {
+            search.polish_character(&mut working, work, runtime, epoch, scenarios, arena)?;
+        }
         return finish(
             search,
             component,
@@ -2176,7 +2430,17 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                         CompiledPreferredIntentV1::ImplicitReference
                     ))
         });
-        if dependent_preference {
+        let relative_separation = search.context.constraint_indices.is_some_and(|indices| {
+            indices.iter().any(|&index| {
+                let constraint = &epoch.constraints[index];
+                constraint.derived_from_reference
+                    && matches!(
+                        constraint.body,
+                        CompiledProgramConstraintBodyV1::VisibleUnary { .. }
+                    )
+            })
+        });
+        if dependent_preference || (relative_separation && search.best.is_none()) {
             // Build one proposal along the physical dependencies. When the
             // reference polarity clips, try its attainable opposite locally.
             // The candidate still goes through the joint objective and all constraints.
@@ -2280,7 +2544,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                     if search.context.targets[target].declaration.intent.is_none() {
                         continue;
                     }
-                    let anchor = search.context.targets[target].declaration.anchor;
+                    let anchor = search.context.targets[target].character_source();
                     let mut previous = None;
                     for step in 0..=u8::MAX {
                         if search.evidence.visited >= limit {
@@ -2391,6 +2655,8 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let constraints =
             region_constraints(epoch, search.context.constraint_indices).map_err(allocation)?;
         let mut bounds = BoundsV1 {
+            constraint_memo: buffer(constraints.len(), BoundMemo::new()).map_err(allocation)?,
+            target_memo: buffer(count, BoundMemo::new()).map_err(allocation)?,
             constraint_lower: buffer(constraints.len(), None).map_err(allocation)?,
             constraints,
             lower: buffer(count, [0; 3]).map_err(allocation)?,
@@ -2404,7 +2670,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             ),
         };
         if search.peers.is_some() {
-            search.joint_search(&mut bounds, runtime, epoch, scenarios, arena)?;
+            search.joint_search(&mut bounds, runtime, epoch, scenarios, arena, work)?;
         } else {
             let initial = if let Some(best) = search.best {
                 cloned(&search.pending[best].values)
@@ -2449,7 +2715,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                                     .zip(&search.context.domains)
                                     .enumerate()
                                     .map(|(index, (target, &domain))| {
-                                        (index, target.declaration.anchor, domain)
+                                        (index, target.character_source(), domain)
                                     }),
                                 usize::try_from(maximum_polish_work).map_err(|_| allocation(()))?,
                             )

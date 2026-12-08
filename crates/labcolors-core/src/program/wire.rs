@@ -12,6 +12,7 @@
 //! Дубликаты ID ловит `compile()` — декодер не дублирует его закон.
 
 use crate::Srgb8;
+use crate::program_session::computed_assignment::{ColorUseIntentV1, ComputedTargetV1};
 
 pub(crate) mod authoring;
 mod material_choices;
@@ -38,6 +39,7 @@ pub(crate) const PROGRAM_WIRE_VERSION_V3: u16 = 3;
 /// намеренно фатальное для hostile length-полей.
 pub(super) const MATERIAL_PORTS_FLAG_V3: u16 = 0x10;
 pub(super) const MATERIAL_CHOICES_FLAG_V3: u16 = 0x20;
+const RELATION_REFERENCE_FLAG_V3: u16 = 0x40;
 pub(crate) const MAX_SECTION_ENTRIES_V1: u32 = 4096;
 
 /// Секция, в которой декодер зафиксировал отказ. Нумерация — порядок секций
@@ -331,7 +333,11 @@ fn decode_body(
         draft.push_source(SourceIdV1::new(id), rgb);
     }
 
-    // Targets: tag u8 (1=fixed{source u32} | 2=finite{candidates}).
+    // A derived target edits its original pigment at the same byte offset
+    // as a normal anchor. Stable relation references use the same derivation.
+    let mut derived_characters = std::collections::BTreeMap::new();
+
+    // Targets: fixed, finite, computed, color, derived-character color.
     reader.enter(WireSectionV1::Targets);
     for _ in 0..reader.read_count()? {
         let entry_offset = reader.offset;
@@ -384,16 +390,35 @@ fn decode_body(
                 };
                 let anchor = reader.read_rgb()?;
                 let tolerance = reader.read_f64_bits()?;
-                draft.push_computed_target(TargetIdV1::new(id), domain, anchor, tolerance);
+                draft.push_computed_target(
+                    TargetIdV1::new(id),
+                    ComputedTargetV1::declared(domain, anchor, tolerance),
+                );
             }
-            4 if version == PROGRAM_WIRE_VERSION_V3 => {
+            tag @ (4 | 5) if version == PROGRAM_WIRE_VERSION_V3 => {
                 use crate::color_intent::{
-                    ColorIdentityDomainV1, IdentityOptionsV1, ToneCurveV1, ToneIntentV1,
+                    ColorIdentityDomainV1, DerivedCharacterV1, IdentityOptionsV1, ToneCurveV1,
+                    ToneIntentV1,
                 };
                 if let Some(layout) = anchors.as_deref_mut() {
                     layout.targets.insert(id, reader.offset);
                 }
-                let anchor = reader.read_rgb()?;
+                let pigment = reader.read_rgb()?;
+                let character = if tag == 5 {
+                    let strength = reader.read_f64_bits()?;
+                    let tone = match reader.read_u8()? {
+                        0 => None,
+                        1 => Some(reader.read_rgb()?),
+                        _ => return Err(reader.declaration_error(entry_offset)),
+                    };
+                    let recipe = DerivedCharacterV1::new(pigment, strength, tone)
+                        .map_err(|_| reader.declaration_error(entry_offset))?;
+                    derived_characters.insert(id, recipe);
+                    Some(recipe)
+                } else {
+                    None
+                };
+                let anchor = character.map_or(pigment, DerivedCharacterV1::anchor);
                 let neutral = match reader.read_u8()? {
                     0 => false,
                     1 => true,
@@ -419,7 +444,7 @@ fn decode_body(
                     None
                 };
                 let identity = ColorIdentityDomainV1::new(
-                    anchor,
+                    character.map_or(anchor, DerivedCharacterV1::character_anchor),
                     neutral,
                     IdentityOptionsV1 {
                         hue_deviation,
@@ -428,6 +453,11 @@ fn decode_body(
                     },
                 )
                 .map_err(|_| reader.declaration_error(entry_offset))?;
+                let identity = if character.is_some() {
+                    identity.derived()
+                } else {
+                    identity
+                };
                 let max_delta = reader.read_f64_bits()?;
                 if !(0.0..=crate::program_wire::AuthoredRoleLimits::MAX_CHANGE).contains(&max_delta)
                 {
@@ -442,6 +472,17 @@ fn decode_body(
                     4 => Some(ColorAppearanceV1::ReferenceHueChroma),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
+                if character.is_some()
+                    && !matches!(
+                        kind,
+                        Some(
+                            ColorAppearanceV1::AuthoredHueChroma
+                                | ColorAppearanceV1::ReferenceHueChroma
+                        )
+                    )
+                {
+                    return Err(reader.declaration_error(entry_offset));
+                }
                 let appearance = kind
                     .map(|kind| reader.read_u32().map(|id| (OccurrenceIdV1::new(id), kind)))
                     .transpose()?;
@@ -501,13 +542,19 @@ fn decode_body(
                     }
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
-                draft.push_color_target(
+                draft.push_computed_target(
                     TargetIdV1::new(id),
-                    anchor,
-                    max_delta,
-                    identity,
-                    appearance,
-                    tone,
+                    ComputedTargetV1::color(
+                        anchor,
+                        max_delta,
+                        ColorUseIntentV1 {
+                            identity,
+                            appearance: appearance.map(|(id, _)| id.into_core()),
+                            tone,
+                        },
+                    )
+                    .with_appearance(kind)
+                    .with_derived_character(character),
                 );
             }
             _ => return Err(reader.declaration_error(entry_offset)),
@@ -538,7 +585,12 @@ fn decode_body(
             let wire_tag = reader.read_u16()?;
             let managed = wire_tag & MATERIAL_PORTS_FLAG_V3 != 0;
             let selectable = wire_tag & MATERIAL_CHOICES_FLAG_V3 != 0;
-            let tag = wire_tag & !(MATERIAL_PORTS_FLAG_V3 | MATERIAL_CHOICES_FLAG_V3);
+            let stable_relations = wire_tag & RELATION_REFERENCE_FLAG_V3 != 0;
+            let tag = wire_tag
+                & !(MATERIAL_PORTS_FLAG_V3 | MATERIAL_CHOICES_FLAG_V3 | RELATION_REFERENCE_FLAG_V3);
+            if stable_relations && tag != 7 {
+                return Err(reader.declaration_error(joint_offset));
+            }
             if (managed || selectable) && !matches!(tag, 5..=7) {
                 return Err(reader.declaration_error(joint_offset));
             }
@@ -577,6 +629,24 @@ fn decode_body(
                     ));
                 }
                 draft.set_reference_inputs(inputs);
+            }
+            if stable_relations {
+                let count = reader.read_count()?;
+                let mut paints = Vec::new();
+                paints.try_reserve_exact(count as usize).map_err(|_| {
+                    ProgramWireErrorV1::AssignmentResourceExhausted {
+                        section: reader.section,
+                    }
+                })?;
+                for _ in 0..count {
+                    let target = reader.read_u32()?;
+                    let pigment = reader.read_rgb()?;
+                    let paint = derived_characters
+                        .get(&target)
+                        .map_or(pigment, |recipe| recipe.with_pigment(pigment).anchor());
+                    paints.push((crate::program_session::TargetId::new(target), paint));
+                }
+                draft.set_relation_reference_paints(paints);
             }
             if managed {
                 let count = reader.read_count()?;
@@ -811,6 +881,7 @@ const KIND_TONAL_HIERARCHY: u8 = 13;
 const KIND_VISIBLE_PAIR_SEPARATION: u8 = 14;
 const KIND_REFERENCE_PAIR_SEPARATION: u8 = 15;
 const KIND_VISIBLE_LIGHTNESS_ORDER: u8 = 16;
+const KIND_REFERENCE_BACKDROP_SEPARATION: u8 = 17;
 
 fn decode_constraint(
     reader: &mut WireReader<'_>,
@@ -823,6 +894,15 @@ fn decode_constraint(
     let kind = reader.read_u8()?;
     let hard = matches!(mode, ConstraintModeV1::Hard);
     match kind {
+        KIND_REFERENCE_BACKDROP_SEPARATION if hard && version == PROGRAM_WIRE_VERSION_V3 => {
+            let occurrence = OccurrenceIdV1::new(reader.read_u32()?);
+            let minimum = reader.read_f64_bits()?;
+            let maximum = reader.read_f64_bits()?;
+            let factors =
+                crate::program_session::ReferenceSeparationFactorsV1::new(minimum, maximum)
+                    .ok_or_else(|| reader.declaration_error(entry_offset))?;
+            draft.push_reference_backdrop_separation_hard(id, occurrence, factors);
+        }
         KIND_VISIBLE_LIGHTNESS_ORDER if hard && version == PROGRAM_WIRE_VERSION_V3 => {
             let darker = crate::appearance::OccurrenceId::new(reader.read_u32()?);
             let lighter = crate::appearance::OccurrenceId::new(reader.read_u32()?);

@@ -479,24 +479,63 @@ impl ProgramRuntime {
         prepare: Box<dyn crate::ProgramFieldPreparer>,
         draw: Box<dyn crate::ProgramFieldRenderer>,
     ) -> Result<crate::ProgramFieldChoice, LabColorsError> {
-        const OP: &str = "preferCleanerMaterial";
-        let domains = enter(&self.inner, OP, "program_busy")?.raster_opacities();
-        let observed = ordered_opacities(observed, OP)?;
+        self.choose_rendered_field(
+            core::CleanlinessPresentation::from(presentation).into(),
+            ordinary,
+            observed,
+            prepare,
+            draw,
+            "preferCleanerMaterial",
+        )
+    }
+
+    /// Preview progress toward a complete reference retained by this renderer.
+    pub fn prefer_reference_material(
+        &self,
+        reference: Arc<crate::RasterReference>,
+        ordinary: u32,
+        observed: HashMap<u32, f64>,
+        prepare: Box<dyn crate::ProgramFieldPreparer>,
+        draw: Box<dyn crate::ProgramFieldRenderer>,
+    ) -> Result<crate::ProgramFieldChoice, LabColorsError> {
+        self.choose_rendered_field(
+            core::MaterialFieldPreference::TowardReference(&reference.bitmap),
+            ordinary,
+            observed,
+            prepare,
+            draw,
+            "preferReferenceMaterial",
+        )
+    }
+}
+
+impl ProgramRuntime {
+    fn choose_rendered_field(
+        &self,
+        preference: core::MaterialFieldPreference<'_>,
+        ordinary: u32,
+        observed: HashMap<u32, f64>,
+        prepare: Box<dyn crate::ProgramFieldPreparer>,
+        draw: Box<dyn crate::ProgramFieldRenderer>,
+        op: &'static str,
+    ) -> Result<crate::ProgramFieldChoice, LabColorsError> {
+        let domains = enter(&self.inner, op, "program_busy")?.raster_opacities();
+        let observed = ordered_opacities(observed, op)?;
         let selected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             core::prefer_cleaner(
-                presentation.into(),
+                preference,
                 ordinary,
                 domains,
                 |trial| {
                     let ports = trial
                         .bind_observed(observed.clone())
-                        .map_err(|e| runtime_error(e, OP))?;
+                        .map_err(|e| runtime_error(e, op))?;
                     Ok(prepare.prepare(ports.into_iter().collect())?.into())
                 },
-                |key| draw.draw(*key)?.into_swatch(OP),
+                |key| draw.draw(*key)?.into_field(op),
             )
         }))
-        .map_err(|_| LabColorsError::new("program_host_protocol", OP))??;
+        .map_err(|_| LabColorsError::new("program_host_protocol", op))??;
         Ok(crate::ProgramFieldChoice {
             input: selected.frame,
             decision: selected.decision.as_str().into(),
@@ -505,7 +544,10 @@ impl ProgramRuntime {
             image: selected.image.into(),
         })
     }
+}
 
+#[uniffi::export]
+impl ProgramRuntime {
     /// Prepare a model result using the same atomic acceptance protocol as points.
     pub fn update_declared_field_with(
         &self,

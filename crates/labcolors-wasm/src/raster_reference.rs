@@ -1,18 +1,17 @@
 use super::ProgramRuntime;
 use labcolors_core::program_wire::{
-    OpaqueRasterReference, ProgramRuntimeErrorV1, RasterOpacityDomains, RasterPreparation,
-    RasterSelection, RasterTrial, SwatchRaster, raster_paint_proposal, select_material_rasters,
+    CleanlinessPresentation, MaterialFieldPreference, OpaqueRasterReference, ProgramRuntimeErrorV1,
+    RasterOpacityDomains, RasterPreparation, RasterSelection, RasterTrial, SwatchRaster,
+    raster_paint_proposal, select_material_rasters,
 };
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
-fn presentation(
-    value: &str,
-) -> Result<labcolors_core::program_wire::CleanlinessPresentation, JsValue> {
-    use labcolors_core::program_wire::CleanlinessPresentation;
+fn presentation(value: &str) -> Result<CleanlinessPresentation, JsValue> {
     match value {
         "scene" => Ok(CleanlinessPresentation::Scene),
         "isolated-swatch" => Ok(CleanlinessPresentation::IsolatedSwatch),
+        "gray-surround-swatch" => Ok(CleanlinessPresentation::GraySurroundSwatch),
         _ => Err(JsValue::from_str("unknown field presentation")),
     }
 }
@@ -75,15 +74,19 @@ fn copy_pixels(pixels: js_sys::Uint8ClampedArray, storage: &mut Vec<u8>) -> Resu
     Ok(())
 }
 
-struct SwatchReadback {
+struct FieldReadback {
     width: u32,
     height: u32,
     pixels: js_sys::Uint8ClampedArray,
 }
 
-impl SwatchReadback {
+impl FieldReadback {
     fn draw(renderer: &js_sys::Function, frame: &JsValue) -> Result<Self, JsValue> {
-        let (extent, pixels) = renderer_row(renderer.call1(&JsValue::UNDEFINED, frame)?)?;
+        Self::from_row(renderer.call1(&JsValue::UNDEFINED, frame)?)
+    }
+
+    fn from_row(row: JsValue) -> Result<Self, JsValue> {
+        let (extent, pixels) = renderer_row(row)?;
         let (width, height) = extent.ok_or_else(|| JsValue::from_str("invalid raster extent"))?;
         if SwatchRaster::byte_len(width, height) != Some(pixels.length() as usize) {
             return Err(JsValue::from_str("invalid complete RGBA8 raster"));
@@ -102,9 +105,13 @@ impl SwatchReadback {
             .ok_or_else(|| JsValue::from_str("invalid complete RGBA8 raster"))
     }
 
-    fn trial(self, ordinary: &SwatchRaster) -> Result<Option<SwatchRaster>, JsValue> {
+    fn trial(
+        self,
+        ordinary: &SwatchRaster,
+        preference: MaterialFieldPreference<'_>,
+    ) -> Result<Option<SwatchRaster>, JsValue> {
         let first = std::array::from_fn(|channel| self.pixels.get_index(channel as u32));
-        if ordinary.admits_trial_pixel(self.width, self.height, first) {
+        if ordinary.admits_trial_pixel_for(preference, self.width, self.height, first) {
             self.complete().map(Some)
         } else {
             Ok(None)
@@ -138,12 +145,48 @@ impl ProgramRuntime {
         prepare: &js_sys::Function,
         draw: &js_sys::Function,
     ) -> Result<js_sys::Array, JsValue> {
+        self.choose_rendered_field(
+            presentation(field)?.into(),
+            ordinary,
+            observed,
+            prepare,
+            draw,
+        )
+    }
+
+    #[wasm_bindgen(js_name = preferReferenceMaterial)]
+    pub fn prefer_reference_material(
+        &self,
+        reference: &RasterReference,
+        ordinary: JsValue,
+        observed: Option<Vec<f64>>,
+        prepare: &js_sys::Function,
+        draw: &js_sys::Function,
+    ) -> Result<js_sys::Array, JsValue> {
+        self.choose_rendered_field(
+            MaterialFieldPreference::TowardReference(&reference.bitmap),
+            ordinary,
+            observed,
+            prepare,
+            draw,
+        )
+    }
+}
+
+impl ProgramRuntime {
+    fn choose_rendered_field(
+        &self,
+        preference: MaterialFieldPreference<'_>,
+        ordinary: JsValue,
+        observed: Option<Vec<f64>>,
+        prepare: &js_sys::Function,
+        draw: &js_sys::Function,
+    ) -> Result<js_sys::Array, JsValue> {
         let operation = super::ProgramOperation::OpacityTrial;
         let observed = super::material_inputs(observed, operation)?;
-        let presentation = presentation(field)?;
-        let image = SwatchReadback::draw(draw, &ordinary)?.complete()?;
+        let image = FieldReadback::draw(draw, &ordinary)?.complete()?;
         let selected = image.select_material(
-            presentation,
+            preference,
             ordinary,
             self.inner.raster_opacities(),
             |trial| {
@@ -168,7 +211,9 @@ impl ProgramRuntime {
                     _ => return Err(JsValue::from_str("invalid material preparation")),
                 })
             },
-            |frame, ordinary_image| SwatchReadback::draw(draw, frame)?.trial(ordinary_image),
+            |frame, ordinary_image| {
+                FieldReadback::draw(draw, frame)?.trial(ordinary_image, preference)
+            },
         )?;
         let result = js_sys::Array::new();
         let rgb = |value: Option<labcolors_core::Srgb8>| {
@@ -187,7 +232,10 @@ impl ProgramRuntime {
         ));
         Ok(result)
     }
+}
 
+#[wasm_bindgen]
+impl ProgramRuntime {
     /// Open a private trial over the accepted graph. Each pair is a stable
     /// target id and its packed RGB24 pigment; all material ports retain their ids.
     #[wasm_bindgen(js_name = compositionTrial)]

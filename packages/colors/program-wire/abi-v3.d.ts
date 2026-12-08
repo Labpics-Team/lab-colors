@@ -10,6 +10,7 @@ export type ProgramWireDomainV3 =
   | Readonly<{ kind: "gray"; lower: number; upper: number }>;
 
 export interface ProgramWireColorOptionsV3 {
+  readonly character?: Readonly<{strength: number; at?: ProgramWireRgbV1}>;
   /** После обязательных условий и явной tone предпочитает Oklab a/b исходной краски до наложения. */
   readonly prefer?: "hue-and-chroma";
   readonly domain?: "srgb" | "neutral";
@@ -50,6 +51,8 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
   pointOccurrence(id: number, paint: number, surface: number): this;
   /** Включённые границы 0..2 расстояния Oklab: final visible против actual backdrop. Порог задаёт клиент. */
   visibleSeparationHard(id: number, occurrence: number, minimum: number, maximum: number): this;
+  /** Множители нижней и верхней границ различия с фактической подложкой в исходном окружении. */
+  referenceBackdropSeparationHard(id: number, occurrence: number, minimumFactor: number, maximumFactor: number): this;
   /** Включённый диапазон 0..2 расстояния Oklab между двумя разными конечными видимыми применениями. */
   visiblePairSeparationHard(id: number, left: number, right: number, minimum: number, maximum: number): this;
   /** Core выводит нижнюю границу из двух нанесений в исходной композиции. Требует reference. */
@@ -66,6 +69,6 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
    * порядок деклараций сохраняется только для совместимости implicit-reference компонентов. */
   compose(targets: readonly number[], options?: ProgramWireComposeOptionsV3): this;
   /** Core совместно подбирает связанные применения с учётом физических подложек, включая адаптивные. */
-  composeReference(targets: readonly number[], reference: NonNullable<ProgramWireComposeOptionsV3["reference"]>, opacities?: readonly number[], selectedOpacities?: ProgramWireComposeOptionsV3["selectedOpacities"]): this;
+  composeReference(targets: readonly number[], reference: NonNullable<ProgramWireComposeOptionsV3["reference"]>, opacities?: readonly number[], selectedOpacities?: ProgramWireComposeOptionsV3["selectedOpacities"], relationReference?: readonly (readonly [target: number, rgb: readonly [number, number, number]])[]): this;
   finish(): Uint8Array;
 }

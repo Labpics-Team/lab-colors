@@ -6,6 +6,7 @@
 
 mod composition_input;
 mod error;
+mod lcs;
 mod observed_pixels;
 mod program_diagnostics_projection;
 mod program_report_projection;

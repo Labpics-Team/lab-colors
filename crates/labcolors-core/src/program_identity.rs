@@ -93,6 +93,7 @@ mod release_tag {
     pub(super) const PAIR_SEPARATION_FAMILY_V1: u8 = 12;
     pub(super) const REFERENCE_PAIR_SEPARATION_FAMILY_V1: u8 = 13;
     pub(super) const VISIBLE_LIGHTNESS_ORDER_FAMILY_V1: u8 = 14;
+    pub(super) const REFERENCE_BACKDROP_SEPARATION_FAMILY_V1: u8 = 15;
     pub(super) const NOMINAL_SRGB8_VISIBLE_FAMILY_V1: u8 = 11;
     pub(super) const VISIBLE_SEPARATION_IDENTITY_V1: u8 = 1;
     pub(super) const VISIBLE_SEPARATION_RELEASE_V1: u8 = 1;
@@ -257,6 +258,7 @@ mod vertex_tag {
     pub(super) const TARGET_COMPUTED: u8 = 30;
     pub(super) const TARGET_COLOR: u8 = 31;
     pub(super) const TONAL_HIERARCHY_ENDPOINT: u8 = 32;
+    pub(super) const TARGET_RELATION_REFERENCE: u8 = 33;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1078,6 +1080,14 @@ where
         ProgramConstraintBodyV1::VisibleUnary { invocation, .. } => {
             constraint_color(mode_tag, context.evaluator.constraint_content(*invocation))?
         }
+        ProgramConstraintBodyV1::ReferenceBackdropSeparation { factors, .. } => {
+            let mut color = VertexColorV1::new(mode_tag);
+            color.push_u8(release_tag::REFERENCE_BACKDROP_SEPARATION_FAMILY_V1)?;
+            for factor in factors.values() {
+                color.push_u64(factor.to_bits())?;
+            }
+            color
+        }
         ProgramConstraintBodyV1::IntrinsicUnary { invocation, .. } => {
             constraint_color(mode_tag, invocation.content())?
         }
@@ -1111,7 +1121,8 @@ where
                 )?;
             }
         }
-        ProgramConstraintBodyV1::VisibleUnary { occurrence, .. } => {
+        ProgramConstraintBodyV1::VisibleUnary { occurrence, .. }
+        | ProgramConstraintBodyV1::ReferenceBackdropSeparation { occurrence, .. } => {
             graph.add_edge(
                 vertex,
                 context.occurrences.get(*occurrence)?,
@@ -1277,7 +1288,7 @@ where
     }
     for target in &program.targets {
         let target_id = target.id();
-        let target_color = match target.intent() {
+        let mut target_color = match target.intent() {
             TargetIntentV1::FixedSource(_) => VertexColorV1::new(vertex_tag::TARGET_FIXED),
             TargetIntentV1::Finite(_) => VertexColorV1::new(vertex_tag::TARGET_FINITE),
             TargetIntentV1::Computed(target) => {
@@ -1310,6 +1321,19 @@ where
                 color
             }
         };
+        if let Some(paints) = &program.relation_reference_paints {
+            let index = paints
+                .binary_search_by_key(&target_id, |entry| entry.0)
+                .map_err(|_| ProgramCompileError::InternalInvariant)?;
+            // Bind the previous complete target identity and original paint in
+            // one hash-sized vertex; do not enlarge every graph color key.
+            let mut digest = crate::sha256::Hasher::new();
+            digest.update(b"labcolors.target-relation-reference.v1\0");
+            digest.update(target_color.as_slice());
+            digest.update(&paints[index].1.bytes());
+            target_color = VertexColorV1::new(vertex_tag::TARGET_RELATION_REFERENCE);
+            target_color.push_bytes(digest.finalize().as_bytes())?;
+        }
         let target_vertex = graph.add_member(target_color)?;
         targets.insert(target.id(), target_vertex)?;
         if (preferences.is_some() || joint_opacities)

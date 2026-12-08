@@ -1,17 +1,19 @@
 //! Канонический V3 для семантической декларации. Адреса назначаются только
 //! достижимым применениям, после выбора экспортов и замыкания отношений.
 use super::{
-    KIND_REFERENCE_PAIR_SEPARATION, KIND_TONAL_HIERARCHY, KIND_VISIBLE_LIGHTNESS_ORDER,
-    KIND_VISIBLE_PAIR_SEPARATION, MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_VERSION_V3,
-    ProgramWireBuilderV1, push_f64_bits, push_u32,
+    KIND_REFERENCE_BACKDROP_SEPARATION, KIND_REFERENCE_PAIR_SEPARATION, KIND_TONAL_HIERARCHY,
+    KIND_VISIBLE_LIGHTNESS_ORDER, KIND_VISIBLE_PAIR_SEPARATION, MAX_SECTION_ENTRIES_V1,
+    PROGRAM_WIRE_VERSION_V3, ProgramWireBuilderV1, RELATION_REFERENCE_FLAG_V3, push_f64_bits,
+    push_u32,
 };
-use crate::program_session::OpacityAlternativesV1;
 use crate::program_session::computed_assignment::ColorAppearanceV1;
+use crate::program_session::{OpacityAlternativesV1, ReferenceSeparationFactorsV1};
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
-    AuthoredColorGraph, AuthoredColorNode, AuthoredColorOptions, AuthoredColorOrigin,
-    AuthoredColorRelation, AuthoredColorRole, AuthoredRoleLimits, AuthoredToneCurve,
-    ColorRolePreference, ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
+    AuthoredColorCharacter, AuthoredColorGraph, AuthoredColorNode, AuthoredColorOptions,
+    AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole, AuthoredRoleLimits,
+    AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate, EncodedColorComposition,
+    EncodedColorGraph,
 };
 use crate::wcag22::Wcag22CriterionV1;
 use std::collections::HashMap;
@@ -26,12 +28,16 @@ struct ApplicationAppearance<'a> {
     occurrence: u32,
     kind: ColorAppearanceV1,
     tone: ApplicationTone<'a>,
+    character: Option<AuthoredColorCharacter>,
 }
 
 impl AuthoredColorRelation {
     fn members(&self) -> &[usize] {
         match self {
             Self::Separate { members, .. } | Self::SeparateFromReference { members } => members,
+            Self::BackdropSeparationFromReference { application, .. } => {
+                std::slice::from_ref(application)
+            }
             Self::Hierarchy(members) | Self::LightnessOrder { members, .. } => members,
         }
     }
@@ -170,6 +176,13 @@ impl AuthoredColorGraph {
                     .ok_or(Error::Compile)?;
                 limits.validate(role.anchor, role.neutral)?;
             }
+            for node in options.characters.keys() {
+                if !matches!(self.nodes.get(*node), Some(AuthoredColorNode::Use { .. }))
+                    || options.shared_paints.contains_key(node)
+                {
+                    return Err(Error::Compile);
+                }
+            }
             for node in &options.reference_tones {
                 let Some(AuthoredColorNode::Use {
                     role, tone: None, ..
@@ -178,7 +191,10 @@ impl AuthoredColorGraph {
                     return Err(Error::Compile);
                 };
                 if !reference
-                    || self.roles.get(*role).is_none_or(|role| role.fixed)
+                    || self
+                        .roles
+                        .get(*role)
+                        .is_none_or(|role| role.fixed && !options.characters.contains_key(node))
                     || options.shared_paints.contains_key(node)
                 {
                     return Err(Error::Compile);
@@ -199,6 +215,21 @@ impl AuthoredColorGraph {
             return Err(Error::Compile);
         }
         let reachable = self.reachable(outputs, shared_paints)?;
+        let mut relation_reference = (reference
+            && options.is_some_and(|o| o.stable_relations)
+            && self
+                .relations
+                .iter()
+                .zip(&reachable.relations)
+                .any(|(relation, &used)| {
+                    used && matches!(
+                        relation,
+                        AuthoredColorRelation::BackdropSeparationFromReference { .. }
+                            | AuthoredColorRelation::SeparateFromReference { .. }
+                            | AuthoredColorRelation::Hierarchy(_)
+                    )
+                }))
+        .then(Vec::new);
         let mut next_id = 0u32;
         let mut id = || {
             next_id += 1;
@@ -244,7 +275,9 @@ impl AuthoredColorGraph {
                     tone,
                 } => {
                     let source = self.roles.get(*role).ok_or(Error::Compile)?;
-                    if !(0.0..=1.0).contains(opacity) || (source.fixed && tone.is_some()) {
+                    let character = options.and_then(|o| o.characters.get(&node)).copied();
+                    let fixed = source.fixed && character.is_none();
+                    if !(0.0..=1.0).contains(opacity) || (fixed && tone.is_some()) {
                         return Err(Error::Compile);
                     }
                     let (base, occurrence) = if let Some(original) =
@@ -257,7 +290,13 @@ impl AuthoredColorGraph {
                         let occurrence = id();
                         origins.push((target, AuthoredColorOrigin::Use(node)));
                         anchor_targets.push((*role, target));
-                        if source.fixed {
+                        if let Some(paints) = &mut relation_reference {
+                            if paints.len() == MAX_SECTION_ENTRIES_V1 as usize {
+                                return Err(Error::ResourceExhausted);
+                            }
+                            paints.push((target, source.anchor));
+                        }
+                        if fixed {
                             let anchor = *sources[*role].get_or_insert_with(|| {
                                 let anchor = id();
                                 wire.source(anchor, source.anchor);
@@ -276,8 +315,13 @@ impl AuthoredColorGraph {
                                     occurrence,
                                     kind: ColorAppearanceV1::new(
                                         reference,
-                                        preferences.and_then(|p| p.get(role)).copied(),
+                                        if character.is_some() {
+                                            Some(ColorRolePreference::HueAndChroma)
+                                        } else {
+                                            preferences.and_then(|p| p.get(role)).copied()
+                                        },
                                     ),
+                                    character,
                                     tone: if options
                                         .is_some_and(|o| o.reference_tones.contains(&node))
                                     {
@@ -390,6 +434,15 @@ impl AuthoredColorGraph {
                     }
                     continue;
                 }
+                AuthoredColorRelation::BackdropSeparationFromReference { application, .. } => {
+                    if !reference {
+                        return Err(Error::Compile);
+                    }
+                    (
+                        KIND_REFERENCE_BACKDROP_SEPARATION,
+                        AuthoredColorOrigin::BackdropSeparation(*application),
+                    )
+                }
                 AuthoredColorRelation::Separate { members, .. } => (
                     KIND_VISIBLE_PAIR_SEPARATION,
                     AuthoredColorOrigin::Separation(*members),
@@ -415,12 +468,26 @@ impl AuthoredColorGraph {
             };
             let constraint = id();
             let entry = wire.authored_relation(constraint, tag, relation.members(), &addresses)?;
-            if let AuthoredColorRelation::Separate {
-                minimum, maximum, ..
-            } = relation
-            {
-                push_f64_bits(entry, *minimum);
-                push_f64_bits(entry, *maximum);
+            match relation {
+                AuthoredColorRelation::Separate {
+                    minimum, maximum, ..
+                } => {
+                    push_f64_bits(entry, *minimum);
+                    push_f64_bits(entry, *maximum);
+                }
+                AuthoredColorRelation::BackdropSeparationFromReference {
+                    minimum_factor,
+                    maximum_factor,
+                    ..
+                } => {
+                    let factors =
+                        ReferenceSeparationFactorsV1::new(*minimum_factor, *maximum_factor)
+                            .ok_or(Error::Compile)?;
+                    for factor in factors.values() {
+                        push_f64_bits(entry, factor);
+                    }
+                }
+                _ => {}
             }
             origins.push((constraint, origin));
         }
@@ -430,6 +497,9 @@ impl AuthoredColorGraph {
         }
         if !selected_opacities.is_empty() {
             selection_tag |= super::MATERIAL_CHOICES_FLAG_V3;
+        }
+        if relation_reference.is_some() {
+            selection_tag |= RELATION_REFERENCE_FLAG_V3;
         }
         let mut selection = selection_tag.to_le_bytes().to_vec();
         push_u32(&mut selection, targets.len() as u32);
@@ -441,6 +511,13 @@ impl AuthoredColorGraph {
             for (port, value) in references {
                 push_u32(&mut selection, port);
                 selection.extend_from_slice(&value.bytes());
+            }
+        }
+        if let Some(paints) = relation_reference {
+            push_u32(&mut selection, paints.len() as u32);
+            for (target, pigment) in paints {
+                push_u32(&mut selection, target);
+                selection.extend_from_slice(&pigment.bytes());
             }
         }
         if !opacity_ports.is_empty() {
@@ -534,8 +611,15 @@ impl ProgramWireBuilderV1 {
     ) -> Result<(), Error> {
         let out = &mut self.targets;
         push_u32(out, target);
-        out.push(4);
+        out.push(if appearance.character.is_some() { 5 } else { 4 });
         out.extend_from_slice(&role.anchor.bytes());
+        if let Some(character) = appearance.character {
+            push_f64_bits(out, character.strength);
+            out.push(u8::from(character.at.is_some()));
+            if let Some(at) = character.at {
+                out.extend_from_slice(&at.bytes());
+            }
+        }
         out.push(u8::from(role.neutral));
         let identity = limits.identity;
         out.push(

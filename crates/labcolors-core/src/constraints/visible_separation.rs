@@ -95,6 +95,28 @@ impl ProgramVisibleSeparationMeasurementV1 {
         measurement
     }
 
+    pub(crate) fn against_backdrop(
+        target: ProgramPointTargetV1,
+        bounds: VisibleSeparationBoundsV1,
+    ) -> Self {
+        let encoded = target.encoded();
+        let emission = target.emission();
+        let mut measurement = Self::between(
+            Srgb8::new(encoded.visible()),
+            Srgb8::new(encoded.backdrop()),
+            if emission.same_as_backdrop {
+                [0; 2]
+            } else {
+                [emission.visible_radius, emission.backdrop_radius]
+            },
+            bounds,
+        );
+        if emission.same_as_backdrop {
+            measurement.distance_bounds_bits = [0.0_f64.to_bits(); 2];
+        }
+        measurement
+    }
+
     /// Конечные encoded цвета в порядке объявления сравнения.
     #[must_use]
     pub const fn colors(self) -> [Srgb8; 2] {
@@ -200,22 +222,10 @@ impl Evaluator<ProgramPointTargetV1> for VisibleSeparationV1 {
         target: &ProgramPointTargetV1,
         invocation: &Self::Invocation,
     ) -> Result<Self::Measurement, Self::Error> {
-        let encoded = target.encoded();
-        let emission = target.emission();
-        let mut measurement = ProgramVisibleSeparationMeasurementV1::between(
-            Srgb8::new(encoded.visible()),
-            Srgb8::new(encoded.backdrop()),
-            if emission.same_as_backdrop {
-                [0; 2]
-            } else {
-                [emission.visible_radius, emission.backdrop_radius]
-            },
+        Ok(ProgramVisibleSeparationMeasurementV1::against_backdrop(
+            *target,
             *invocation,
-        );
-        if emission.same_as_backdrop {
-            measurement.distance_bounds_bits = [0.0_f64.to_bits(); 2];
-        }
-        Ok(measurement)
+        ))
     }
 }
 

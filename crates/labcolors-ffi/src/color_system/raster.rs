@@ -180,6 +180,7 @@ impl ColorProgram {
         let source = self
             .raster
             .as_ref()
+            .filter(|_| self.applications.material_coordinate.is_some())
             .ok_or_else(|| LabColorsError::new("color_invalid_definition", OP))?;
         let current = Arc::new(ColorCompositionContext {
             surfaces,

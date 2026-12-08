@@ -1,15 +1,17 @@
 /// <reference lib="esnext.disposable" />
 
 export { colors, pixelGrid, ColorAuthoringError } from "./authoring.js";
+export { createColors, colorFamily } from "./theme.js";
+export type { PaletteColor, ColorUsage, ThemeToken, ColorFamily, ColorFamilyVariant, ColorThemeDefinition, ColorThemeChanges, ColorThemeReady, ColorThemeRejected, ColorThemeResult, ColorThemeScope, ColorTheme } from "./theme.js";
 export type {
   AuthoredColor, ColorAuthoringErrorCode, ColorIdentity, ColorRoleOptions, ColorMaterialField, ColorCompileOptions, ColorEncodeOptions, ColorMaterialFieldAssessment,
-  ColorInputSurface, ColorOpacityInput, ColorOpacityDomain, ColorSelectedOpacity, ColorSurface, ColorTonePolicy, ColorUsePolicy, ColorMaterialPolicy, ColorRole,
+  ColorInputSurface, ColorOpacityInput, ColorOpacityDomain, ColorSelectedOpacity, ColorSurface, ColorTonePolicy, ColorCharacter, ColorSeparation, ColorUsePolicy, ColorMaterialPolicy, ColorRole,
   ColorAdaptiveRole, ColorFixedUsePolicy, ColorFixedRole, ColorFixedUse,
   ColorUse, ResolvedColor, ColorDiagnostic, UnresolvedColorFrame, ColorResolution,
   ColorContext, ColorResolveOptions, ColorAttachOptions, ColorViewUpdate, ColorViewReplacement, ColorView, ColorProgram, ColorSystem, EncodedColorSystem,
   ColorSystemOptions, ReferencedColorSystem, ColorCleanlinessAssessment, ColorReferenceSelection, ColorSelectionComponent, ColorRasterResult, ColorRasterReference,
   ColorMaterialRasterRenderer, ColorMaterialRasterResult, ColorMaterialRasterSample, ColorMaterialRendering,
-  ColorSourceOverPass, ColorCompositionMatch, ColorCleanlinessChoice, ColorFieldPresentation, ColorFieldRenderInput,
+  ColorSourceOverPass, ColorCompositionMatch, ColorCleanlinessChoice, ColorFieldObservation, ColorFieldPresentation, ColorFieldRenderInput,
   ColorAffineSrgb8Field, ResolvedColorAffineSrgb8Field, ColorLinearSrgb8Field, ResolvedColorLinearSrgb8Field, ResolvedColorContext,
   ColorPixelGrid, ColorPixelArea, ColorPixelSurface, ColorPixelRegion, ObservedPixelColorFrame,
   ColorGradientEvent, ColorGradientRegion, ColorFieldWitness, ColorFieldAssessment, ColorFieldModelScope, ModeledColorFrame,
@@ -21,6 +23,28 @@ export type {
 import type { Wcag22AssessmentV1 } from "./pkg/labcolors.js";
 import type { ProgramAttachment } from "./pkg/labcolors.js";
 import type { Wcag22CriterionV1 } from "./wcag22.js";
+import type { AuthoredColor } from "./authoring.js";
+
+/** CAM16 viewing conditions; independent of the product's light/dark theme. */
+export type LcsViewing = "average" | "dim";
+export interface LcsPoint {
+  readonly jp: number;
+  readonly u: number;
+  readonly v: number;
+  readonly viewing: LcsViewing;
+}
+/** Relative D65 XYZ with white Y = 1, not mapped to a display gamut. */
+export interface LcsXyz {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+export function lcsFromSrgb(color: AuthoredColor, viewing?: LcsViewing): Promise<LcsPoint>;
+export function lcsInterpolate(start: LcsPoint, end: LcsPoint, fraction: number): Promise<LcsPoint>;
+/** Null means the request is outside the inverse model domain, not just outside the sRGB gamut. */
+export function lcsToXyz(point: LcsPoint): Promise<LcsXyz | null>;
+/** Project to the sRGB gamut and encode as a normal palette color. */
+export function lcsProjectSrgb(point: LcsPoint): Promise<readonly [number, number, number]>;
 
 export {
   compileProgramWire,

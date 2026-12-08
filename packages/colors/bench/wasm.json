@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "artifact": "packages/colors/pkg/labcolors_bg.wasm",
   "toolchain": {
     "rust": "1.100.0",
@@ -15,7 +15,7 @@
   },
   "recipe": {
     "cargoProfile": {
-      "opt-level": "s",
+      "opt-level": "z",
       "debug": false,
       "split-debuginfo": "off",
       "strip": "symbols",
@@ -27,6 +27,7 @@
       "codegen-units": 1,
       "rpath": false
     },
+    "llvmInlineThreshold": 42,
     "rustPathRemap": [
       "GITHUB_WORKSPACE=/workspace/lab-colors",
       "CARGO_HOME=/cargo-home"

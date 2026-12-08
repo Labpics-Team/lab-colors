@@ -9,7 +9,7 @@ const pkg = JSON.parse(read("package.json"));
 test("terminal tar inventory is exact and excludes retired roots", () => {
   const required = new Set([
     "LICENSE", "NOTICE.md", "LICENSES/CC-BY-4.0.txt", "LICENSES/CC-BY-SA-4.0.txt", "build-metadata.json", "index.js", "index.d.ts", "wcag22.d.ts",
-    "authoring.js", "authoring.d.ts", "authoring-graph.js", "authoring-material-field.js", "authoring-frame.js",
+    "theme.js", "theme.d.ts", "authoring.js", "authoring.d.ts", "authoring-graph.js", "authoring-material-field.js", "authoring-frame.js",
     "authoring-program.js", "authoring-css.js", "authoring-view.js", "authoring-raster.js", "authoring-pixels.js", "program-transaction.js",
     "program-wire/abi-v1.js", "program-wire/abi-v1.d.ts",
     "program-wire/encoding.js", "program-wire/abi-v2.js", "program-wire/abi-v2.d.ts",
@@ -51,7 +51,7 @@ test("terminal package has one root and no legacy subpath", () => {
 
 test("root source exports color authoring, Program runtime and permanent capabilities", () => {
   const index = read("index.js");
-  for (const required of ["colors", "pixelGrid", "ColorAuthoringError", "compileProgramWire", "ProgramRuntime", "ProgramSnapshot", "evaluateWcag22", "numericalCapabilityManifest"]) {
+  for (const required of ["createColors", "colorFamily", "colors", "pixelGrid", "ColorAuthoringError", "compileProgramWire", "ProgramRuntime", "ProgramSnapshot", "evaluateWcag22", "numericalCapabilityManifest"]) {
     assert.match(index, new RegExp(`\\b${required}\\b`, "u"));
   }
   for (const retired of ["LabColors", "applyTheme", "watchTheme", "adaptTheme"]) {

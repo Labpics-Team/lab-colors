@@ -10,9 +10,9 @@
 
 use crate::Srgb8;
 pub use crate::appearance::raster_paints::ProgramRasterPaints;
-pub use crate::cleanliness::ordinal_swatch::{
-    CleanlinessPresentation, ORDINAL_SWATCH_MODEL, SwatchDecision, SwatchRaster, SwatchSelection,
-    prefer_cleaner,
+pub use crate::cleanliness::material_selection::{
+    CleanlinessPresentation, MaterialFieldPreference, ORDINAL_SWATCH_MODEL, SwatchDecision,
+    SwatchRaster, SwatchSelection, prefer_cleaner,
 };
 pub use crate::constraints::{
     ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
@@ -28,10 +28,10 @@ pub use crate::program_diagnostics::{
     ProgramDiagnosticV1, ProgramDiagnosticsV1, ProgramFieldCaseV1,
 };
 pub use authoring::{
-    AuthoredColorGraph, AuthoredColorIdentity, AuthoredColorNode, AuthoredColorOptions,
-    AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole, AuthoredOpacityChoice,
-    AuthoredRoleLimits, AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate,
-    EncodedColorComposition, EncodedColorGraph,
+    AuthoredColorCharacter, AuthoredColorGraph, AuthoredColorIdentity, AuthoredColorNode,
+    AuthoredColorOptions, AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole,
+    AuthoredOpacityChoice, AuthoredRoleLimits, AuthoredToneCurve, ColorRolePreference,
+    ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
 };
 pub use material_document::compile_color_program_with_byte_material;
 pub use raster_proposals::{ProgramRasterDefinition, ProgramRasterProposals};

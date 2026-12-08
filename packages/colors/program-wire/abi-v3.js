@@ -34,10 +34,18 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
       invalid("hue-and-chroma preference requires a visible occurrence");
     }
     const tone = inputProperty(options, "tone", "color options");
+    const character = inputProperty(options, "character", "color options");
     const payload = new ByteSink();
     payload.u32(checkedId);
-    payload.u8(4);
+    payload.u8(character === undefined ? 4 : 5);
     payload.rgb24(checkedAnchor);
+    if (character !== undefined) {
+      if (prefer !== "hue-and-chroma" || visible === undefined) invalid("derived character requires a hue-and-chroma preference and occurrence");
+      payload.f64Bits(bounded(inputProperty(character, "strength", "character"), 1, "character strength"));
+      const at = inputProperty(character, "at", "character");
+      payload.u8(at === undefined ? 0 : 1);
+      if (at !== undefined) payload.rgb24(rgb24(at, "character tone"));
+    }
     payload.u8(domain === "neutral" ? 1 : 0);
     payload.u8((hue === undefined ? 0 : 1) | (chroma === undefined ? 0 : 2) | (lightness === undefined ? 0 : 4));
     if (hue !== undefined) payload.f64Bits(bounded(hue, 180, "identity maxHueDeviation"));
@@ -102,12 +110,24 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
 
   /** Inclusive client-owned Oklab distance from the final visible colour to its actual backdrop. */
   visibleSeparationHard(id, occurrence, minimum, maximum) {
+    const [lower, upper] = separationBounds(minimum, maximum);
+    return this.#visibleSeparation(id, occurrence, 11, lower, upper);
+  }
+
+  /** Factors widening the distance range in the authored composition. */
+  referenceBackdropSeparationHard(id, occurrence, minimumFactor, maximumFactor) {
+    const minimum = bounded(minimumFactor, 1, "reference separation minimum factor");
+    const maximum = f64Value(maximumFactor, "reference separation maximum factor");
+    if (maximum < 1) invalid("reference separation maximum factor must be at least 1");
+    return this.#visibleSeparation(id, occurrence, 17, minimum, maximum);
+  }
+
+  #visibleSeparation(id, occurrence, tag, lower, upper) {
     const checkedId = u32Value(id, "constraint id");
     const checkedOccurrence = u32Value(occurrence, "constraint occurrence");
-    const [lower, upper] = separationBounds(minimum, maximum);
     const sink = this.constraintEntry(true);
     sink.u32(checkedId);
-    sink.u8(11);
+    sink.u8(tag);
     sink.u32(checkedOccurrence);
     sink.f64Bits(lower);
     sink.f64Bits(upper);
@@ -213,9 +233,9 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     return selection(this, targets, options, 5, "compose");
   }
 
-  composeReference(targets, reference, opacities, selectedOpacities) {
+  composeReference(targets, reference, opacities, selectedOpacities, relationReference) {
     if (reference === undefined) invalid("composeReference requires a reference environment");
-    return selection(this, targets, { reference, opacities, selectedOpacities }, 6, "composeReference");
+    return selection(this, targets, { reference, opacities, selectedOpacities, relationReference }, 6, "composeReference");
   }
 
   finish() {
@@ -243,6 +263,19 @@ function selection(builder, declaredTargets, options, tag, operation) {
     });
     if (new Set(reference.map(([port]) => port)).size !== reference.length) invalid("reference input ports must be distinct");
   }
+  const rawRelationReference = inputProperty(options, "relationReference", operation + " options");
+  let relationReference;
+  if (rawRelationReference !== undefined) {
+    if (tag !== 6 || reference === undefined) invalid("stable relations require composeReference");
+    const count = inputArrayLength(rawRelationReference, "relation reference");
+    if (count > MAX_SECTION_ENTRIES_V1) invalid("too many reference paints");
+    relationReference = indexedValues(rawRelationReference, count, "relation reference").map(entry => {
+      if (inputArrayLength(entry, "reference paint") !== 2) invalid("expected a target and RGB");
+      const [target, rgb] = indexedValues(entry, 2, "reference paint");
+      return [u32Value(target, "reference target"), rgb24(rgb, "reference paint RGB")];
+    });
+    if (new Set(relationReference.map(([id]) => id)).size !== count) invalid("duplicate reference target");
+  }
   const ports = tag >= 5 ? inputProperty(options, "opacities", operation + " options") : undefined;
   let materials = [];
   if (ports !== undefined) {
@@ -254,7 +287,7 @@ function selection(builder, declaredTargets, options, tag, operation) {
   const selected = tag >= 5 ? inputProperty(options, "selectedOpacities", operation + " options") : undefined;
   const choices = selectedOpacityRecords(selected, materials);
   const payload = new ByteSink();
-  payload.u8((reference === undefined ? tag : tag + 1) | (materials.length ? 0x10 : 0) | (choices.length ? 0x20 : 0));
+  payload.u8((reference === undefined ? tag : tag + 1) | (materials.length ? 0x10 : 0) | (choices.length ? 0x20 : 0) | (relationReference === undefined ? 0 : 0x40));
   payload.u8(0);
   payload.u32(targets.length);
   for (const target of targets) payload.u32(target);
@@ -264,6 +297,10 @@ function selection(builder, declaredTargets, options, tag, operation) {
       payload.u32(port);
       payload.rgb24(rgb);
     }
+  }
+  if (relationReference !== undefined) {
+    payload.u32(relationReference.length);
+    for (const [target, rgb] of relationReference) { payload.u32(target); payload.rgb24(rgb); }
   }
   if (materials.length) {
     payload.u32(materials.length);

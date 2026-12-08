@@ -52,27 +52,25 @@ npm install @labpics/colors
 ```
 
 ```js
-import { colors } from "@labpics/colors";
+import { createColors } from "@labpics/colors";
 
-const original = { canvas: "#f5f3ed" };
-const c = colors({ reference: original });
-const canvas = c.surface("canvas");
-const accent = c.role("accent", "#0067f4");
-const ink = c.role("ink", "#ffffff");
-const action = accent.on(canvas);
-
-const program = await c.compile({
-  action,
-  actionLabel: ink.on(action, { contrast: "wcag22-text" }),
-  link: accent.on(canvas, { contrast: "wcag22-text" }),
+const ui = await createColors({
+  surfaces: { canvas: "#f5f3ed" },
+  palette: { accent: { color: "#0067f4", input: true }, ink: "#ffffff" },
+  tokens: {
+    action: { color: "accent", on: "canvas", as: "surface" },
+    actionLabel: { color: "ink", on: "action", as: "text" },
+    link: { color: "accent", on: "canvas", as: "text" },
+  },
 });
-const view = program.attach(document.querySelector(".app"), original);
-view.set({ canvas: "#44515f" });
+
+const view = ui.attach(document.querySelector(".app"));
+view.update({ surfaces: { canvas: "#44515f" } });
 ```
 
 Кнопка получает фон из `var(--action)` и цвет надписи из `var(--actionLabel)`,
 ссылка — из `var(--link)`. Ядро на Rust поставляется в пакете как WASM.
-При обновлении через `view.set` фон и связанные цвета применяются вместе;
+При обновлении через `view.update` фон и связанные цвета применяются вместе;
 если новый контекст не принят, интерфейс сохраняет прежнее состояние.
 [Полный пример с HTML и CSS](packages/colors/README.md#первый-запуск-в-браузере).
 

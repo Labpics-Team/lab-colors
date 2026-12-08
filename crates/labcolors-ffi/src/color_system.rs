@@ -55,11 +55,25 @@ pub struct ColorSystem {
 
 #[uniffi::export(default(reference = None))]
 pub fn colors(reference: Option<HashMap<String, ProgramRgb8>>) -> Arc<ColorSystem> {
-    Arc::new(ColorSystem {
-        declaration: Default::default(),
-        reference,
-        identity: Arc::new(()),
-    })
+    ColorSystem::new(reference, false)
+}
+
+/// Keep reference-derived separation and tonal hierarchy tied to the original palette.
+#[uniffi::export]
+pub fn colors_with_stable_relations(reference: HashMap<String, ProgramRgb8>) -> Arc<ColorSystem> {
+    ColorSystem::new(Some(reference), true)
+}
+
+impl ColorSystem {
+    fn new(reference: Option<HashMap<String, ProgramRgb8>>, stable_relations: bool) -> Arc<Self> {
+        let mut draft = Declaration::default();
+        draft.options.stable_relations = stable_relations;
+        Arc::new(Self {
+            declaration: Mutex::new(draft),
+            reference,
+            identity: Arc::new(()),
+        })
+    }
 }
 
 #[derive(uniffi::Object)]
@@ -72,6 +86,7 @@ pub struct ColorSurface {
 pub struct ColorRole {
     system: Arc<ColorSystem>,
     role: usize,
+    character: Option<core::AuthoredColorCharacter>,
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
@@ -297,6 +312,7 @@ impl ColorSystem {
         Ok(Arc::new(ColorRole {
             system: self.clone(),
             role,
+            character: None,
         }))
     }
 }
@@ -375,6 +391,31 @@ impl ColorSystem {
                 minimum,
                 maximum,
             });
+        Ok(())
+    }
+
+    pub fn preserve_backdrop_separation(
+        &self,
+        application: Arc<ColorUse>,
+        minimum_factor: f64,
+        maximum_factor: f64,
+    ) -> Result<()> {
+        let op = "preserveBackdropSeparation";
+        self.local(&application.identity, op)?;
+        if self.reference.is_none()
+            || !(0.0..=1.0).contains(&minimum_factor)
+            || !maximum_factor.is_finite()
+            || maximum_factor < 1.0
+        {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+        self.edit(op)?.graph.relations.push(
+            core::AuthoredColorRelation::BackdropSeparationFromReference {
+                application: application.node,
+                minimum_factor,
+                maximum_factor,
+            },
+        );
         Ok(())
     }
 
@@ -484,7 +525,7 @@ impl ColorSystem {
             } else {
                 let (name, alpha) = &draft.opacity_names[&port];
                 opacity_inputs.push((name.clone(), id));
-                if material_field.is_some() && self.reference.is_some() {
+                if self.reference.is_some() {
                     reference_opacities.insert(name.clone(), *alpha);
                 }
             }
@@ -492,19 +533,15 @@ impl ColorSystem {
         if !directions.is_empty() {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
-        let raster = self
-            .reference
-            .as_ref()
-            .filter(|_| material_field.is_some())
-            .map(|source| {
-                ColorCompositionContext::reference(
-                    inputs
-                        .iter()
-                        .map(|name| (name.clone(), source[name]))
-                        .collect(),
-                    reference_opacities,
-                )
-            });
+        let raster = self.reference.as_ref().map(|source| {
+            ColorCompositionContext::reference(
+                inputs
+                    .iter()
+                    .map(|name| (name.clone(), source[name]))
+                    .collect(),
+                reference_opacities,
+            )
+        });
         let applications = CompiledApplications::new(
             self.identity.clone(),
             &draft.graph,
@@ -532,6 +569,19 @@ impl ColorSystem {
 
 #[uniffi::export]
 impl ColorRole {
+    /// Reuses the original pigment for subsequent applications without changing the role.
+    /// `at` supplies only the reference lightness; the local tone policy still applies.
+    #[uniffi::method(default(at = None))]
+    pub fn with_character(&self, strength: f64, at: Option<ProgramRgb8>) -> Result<Arc<ColorRole>> {
+        let character = core::AuthoredColorCharacter::new(strength, at.map(Into::into))
+            .map_err(|_| LabColorsError::new("color_invalid_definition", "withCharacter"))?;
+        Ok(Arc::new(Self {
+            system: self.system.clone(),
+            role: self.role,
+            character: Some(character),
+        }))
+    }
+
     #[uniffi::method(default(opacity = 1.0, contrast = None, tone = None))]
     pub fn on(
         &self,
@@ -576,7 +626,10 @@ impl ColorRole {
         self.system.local(&surface.identity, op)?;
         let (opacity, port) = opacity.resolve(&self.system, op)?;
         let mut draft = self.system.edit(op)?;
-        if !matches!(tone, ApplicationTone::Automatic) && draft.graph.roles[self.role].fixed {
+        if !matches!(tone, ApplicationTone::Automatic)
+            && draft.graph.roles[self.role].fixed
+            && self.character.is_none()
+        {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
         let node = draft.graph.nodes.len();
@@ -611,6 +664,9 @@ impl ColorRole {
         };
         if let Some(port) = port {
             draft.options.opacity_ports.insert(node, port);
+        }
+        if let Some(character) = self.character {
+            draft.options.characters.insert(node, character);
         }
         draft.graph.nodes.push(core::AuthoredColorNode::Use {
             role: self.role,

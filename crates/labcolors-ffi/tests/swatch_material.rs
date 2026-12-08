@@ -1,4 +1,4 @@
-use ColorFieldPresentation::{IsolatedSwatch, Scene};
+use ColorFieldPresentation::{GraySurroundSwatch, IsolatedSwatch, Scene};
 use labcolors::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -71,7 +71,7 @@ struct CoatingProgram {
 fn program(
     pigment: ProgramRgb8,
     preferred: f64,
-    label: bool,
+    label: Option<Wcag22Criterion>,
 ) -> Result<CoatingProgram, LabColorsError> {
     let c = colors(None);
     let paper = c.clone().surface("paper".into())?;
@@ -89,18 +89,17 @@ fn program(
         None,
         None,
     )?;
-    let output = if label {
-        c.clone().fixed("label".into(), WHITE)?.on(
+    let mut outputs = vec![ink.clone()];
+    if let Some(criterion) = label {
+        outputs.push(c.clone().fixed("label".into(), WHITE)?.on(
             ink.surface(),
             1.,
-            Some(Wcag22Criterion::Sc143TextLargeScale),
+            Some(criterion),
             None,
-        )?
-    } else {
-        ink.clone()
-    };
+        )?);
+    }
     Ok(CoatingProgram {
-        program: c.compile(vec![output])?,
+        program: c.compile(outputs)?,
         ink,
         coverage,
     })
@@ -114,7 +113,7 @@ fn native_swatch_returns_the_drawn_image_and_its_admitted_frame() -> Result<(), 
             program,
             ink,
             coverage,
-        } = program(pigment, preferred, false)?;
+        } = program(pigment, preferred, None)?;
         let opacities = Arc::new(Mutex::new(Vec::new()));
         let renderer = |marked| {
             Box::new(Draw {
@@ -183,7 +182,7 @@ fn native_swatch_draws_only_frames_that_keep_the_local_contrast() -> Result<(), 
         program,
         ink,
         coverage,
-    } = program(WHITE, 0., true)?;
+    } = program(WHITE, 0., Some(Wcag22Criterion::Sc143TextLargeScale))?;
     let opacities = Arc::new(Mutex::new(Vec::new()));
     let result = program.prefer_cleaner(
         context(BROWN),
@@ -207,6 +206,187 @@ fn native_swatch_draws_only_frames_that_keep_the_local_contrast() -> Result<(), 
     assert_eq!(
         opacities.lock().expect("renderer opacity log").as_slice(),
         &[0.]
+    );
+    Ok(())
+}
+
+#[test]
+fn native_advisory_swatch_can_be_previewed_but_never_replaces_the_ordinary_frame()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ordinary = ProgramRgb8 {
+        red: 70,
+        green: 106,
+        blue: 144,
+    };
+    let pigment = ProgramRgb8 {
+        red: 57,
+        green: 142,
+        blue: 217,
+    };
+    for (label, decision, alpha, rgb) in [
+        (None, "suggested", 1., pigment),
+        (
+            Some(Wcag22Criterion::Sc143TextDefault),
+            "no-alternative",
+            0.,
+            ordinary,
+        ),
+    ] {
+        let CoatingProgram {
+            program,
+            ink,
+            coverage,
+        } = program(pigment, 0., label)?;
+        let opacities = Arc::new(Mutex::new(Vec::new()));
+        let choice = program.prefer_cleaner(
+            context(ordinary),
+            GraySurroundSwatch,
+            Box::new(Draw {
+                program: program.clone(),
+                ink: ink.clone(),
+                coverage: coverage.clone(),
+                opacities: opacities.clone(),
+                marked: false,
+            }),
+        )?;
+        assert_eq!(choice.model, presentation_model(GraySurroundSwatch));
+        assert_eq!(choice.decision, decision);
+        assert_eq!(
+            (choice.ordinary_rgb, choice.selected_rgb),
+            (Some(ordinary), Some(rgb))
+        );
+        assert_eq!(
+            choice.image.ok_or("ready preview has no image")?.rgba,
+            [rgb.red, rgb.green, rgb.blue, 255].repeat(2)
+        );
+        let input = choice.rendering.ok_or("ready preview has no rendering")?;
+        assert_eq!(
+            input.paint(ink.clone())?.rgb,
+            pigment,
+            "fixed pigment never changes"
+        );
+        assert_eq!(input.opacity(coverage)?, alpha);
+        assert_eq!(
+            program
+                .resolve(context(ordinary).surfaces)?
+                .paint(ink)?
+                .ok_or("ordinary frame has no ink")?
+                .opacity,
+            0.
+        );
+        assert_eq!(
+            *opacities.lock().map_err(|_| "opacity log poisoned")?,
+            if alpha == 0. { vec![0.] } else { vec![0., 1.] }
+        );
+    }
+    Ok(())
+}
+
+struct Series {
+    west: Arc<ColorUse>,
+    east: Arc<ColorUse>,
+}
+
+impl ColorFieldRenderer for Series {
+    fn draw(
+        &self,
+        input: Arc<ColorMaterialRenderInput>,
+    ) -> Result<MaterialRasterImage, LabColorsError> {
+        let mut rgba = Vec::new();
+        for (name, app) in [("west", &self.west), ("east", &self.east)] {
+            let paint = input.paint(app.clone())?;
+            let base = input
+                .surface(name.into())
+                .ok_or_else(|| LabColorsError::Refused {
+                    code: "missing_surface".into(),
+                    operation: name.into(),
+                })?;
+            let channels = |c: ProgramRgb8| [c.red, c.green, c.blue];
+            for (b, p) in channels(base).into_iter().zip(channels(paint.rgb)) {
+                rgba.push(
+                    (f64::from(b) + (f64::from(p) - f64::from(b)) * paint.opacity).round() as u8,
+                );
+            }
+            rgba.push(255);
+        }
+        Ok(MaterialRasterImage {
+            width: 2,
+            height: 1,
+            rgba,
+        })
+    }
+}
+
+#[test]
+fn native_field_uses_the_authored_render_and_selects_a_nonidentical_material()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (a, b) = (
+        ProgramRgb8 {
+            red: 64,
+            green: 128,
+            blue: 192,
+        },
+        ProgramRgb8 {
+            red: 192,
+            green: 128,
+            blue: 64,
+        },
+    );
+    let surfaces = |west, east| HashMap::from([("west".into(), west), ("east".into(), east)]);
+    let c = colors(Some(surfaces(b, a)));
+    let coverage = select_color_opacity(
+        c.clone(),
+        ColorOpacityDomain::Values {
+            preferred: 0.5,
+            alternatives: vec![0.25, 0.75],
+        },
+    )?;
+    let bar = |name: &str, rgb, ground: &str| {
+        apply_color_with_opacity(
+            c.clone().fixed(name.into(), rgb)?,
+            c.clone().surface(ground.into())?,
+            coverage.clone(),
+            None,
+            None,
+        )
+    };
+    let west = bar("warm", b, "west")?;
+    let east = bar("cool", a, "east")?;
+    let p = c.compile(vec![west.clone(), east.clone()])?;
+    let run = |w, e| {
+        p.prefer_authored_field(
+            ColorCompositionContext {
+                surfaces: surfaces(w, e),
+                ..Default::default()
+            },
+            Box::new(Series {
+                west: west.clone(),
+                east: east.clone(),
+            }),
+        )
+    };
+    let result = run(a, b)?;
+    assert_eq!(result.decision, "toward-reference");
+    assert_eq!(result.model, None);
+    assert_eq!((result.ordinary_rgb, result.selected_rgb), (None, None));
+    assert_eq!(
+        result
+            .rendering
+            .ok_or("no selected rendering")?
+            .opacity(coverage)?,
+        0.75
+    );
+    assert_eq!(
+        result.image.ok_or("no selected image")?.rgba,
+        [160, 128, 96, 255, 96, 128, 160, 255]
+    );
+    assert_eq!(run(b, a)?.decision, "at-reference");
+    assert_eq!(
+        p.resolve(surfaces(a, b))?
+            .paint(west.clone())?
+            .ok_or("ordinary frame has no west series")?
+            .opacity,
+        0.5
     );
     Ok(())
 }
@@ -319,5 +499,18 @@ fn native_wire_selects_the_actual_prepared_input_and_complete_image() -> Result<
         (Some(BROWN), Some(WHITE))
     );
     assert_eq!(chosen.image.rgba, [255; 8]);
+    let reference = capture_raster_reference(2, 1, vec![255; 8]).expect("opaque authored image");
+    let toward = runtime.prefer_reference_material(
+        reference,
+        27,
+        HashMap::new(),
+        Box::new(WireField(runtime.clone())),
+        Box::new(WireField(runtime.clone())),
+    )?;
+    assert_eq!(
+        (toward.decision.as_str(), toward.input),
+        ("toward-reference", 34)
+    );
+    assert_eq!((toward.ordinary_rgb, toward.selected_rgb), (None, None));
     Ok(())
 }
