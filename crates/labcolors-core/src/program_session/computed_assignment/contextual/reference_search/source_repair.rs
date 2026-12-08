@@ -110,6 +110,46 @@ enum Repair {
     Unsupported(MovableBackdrops),
 }
 
+/// A pigment probe cannot consume work retained for changing its support.
+/// Unspent work is returned, including on a successful early exit.
+fn spend_above<T>(work: &mut u64, reserve: u64, search: impl FnOnce(&mut u64) -> T) -> T {
+    let allowance = work.saturating_sub(reserve);
+    let mut available = allowance;
+    let outcome = search(&mut available);
+    *work -= allowance - available;
+    outcome
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::composition::source_over_channel_srgb8;
+
+    #[test]
+    fn a_failed_pigment_ray_leaves_work_to_try_a_different_support() {
+        let origin = Srgb8::new([125; 3]);
+        let domain = AssignmentDomainV1::Gray {
+            lower: 0,
+            upper: 255,
+        };
+        let seek = |support, remaining: &mut u64| {
+            source_on_tonal_ray(origin, origin, domain, |rgb| {
+                *remaining = remaining.checked_sub(2)?;
+                Some(source_over_channel_srgb8(rgb.bytes()[0], 0.5, support) == 190)
+            })
+        };
+        // No 50%-opaque pigment over black reaches 190. On white, 125 does.
+        let mut work = 128;
+        assert_eq!(spend_above(&mut work, 64, |w| seek(0, w)), None);
+        assert_eq!(work, 64);
+        assert_eq!(seek(255, &mut work), Some(origin));
+        assert_eq!(work, 62);
+        let mut fixed = 128;
+        assert_eq!(spend_above(&mut fixed, 0, |w| seek(0, w)), None);
+        assert_eq!(fixed, 0);
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct SourceEffect {
     hierarchy_member: bool,
@@ -440,46 +480,41 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 }
                 Some(count == Some(0))
             };
-            // Use one physical edge in stable case order. Each proposal is
-            // still checked at every use. Other declarations retain their path.
-            if let Some(hint) = hint.filter(|_| *work >= 4 * (uses.len() as u64 + 1)) {
-                if probe(*origin, work) == Some(true) {
-                    continue;
+            let held = if supports.movable() { reserve } else { 0 };
+            let source = spend_above(work, held, |available| {
+                // Use one physical edge in stable case order. Every proposal
+                // is still checked at every use on the current support.
+                if let Some(hint) = hint.filter(|_| *available >= 4 * (uses.len() as u64 + 1)) {
+                    if probe(*origin, available) == Some(true) {
+                        return Some(*origin);
+                    }
+                    *available -= 1; // project both trial sources
+                    if let Some(source) = hint
+                        .sources(*origin)
+                        .into_iter()
+                        .find(|&source| probe(source, available) == Some(true))
+                    {
+                        return Some(source);
+                    }
                 }
-                *work -= 1; // projection to construct both candidates
-                if let Some(source) = hint
-                    .sources(*origin)
-                    .into_iter()
-                    .find(|&source| probe(source, work) == Some(true))
+                if let Some(source) =
+                    source_on_tonal_ray(*origin, targets[local].character_source(), domain, |s| {
+                        probe(s, available)
+                    })
                 {
-                    *origin = source;
-                    continue;
+                    return Some(source);
                 }
-            }
-            if let Some(source) =
-                source_on_tonal_ray(*origin, targets[local].character_source(), domain, |s| {
-                    probe(s, work)
+                if probe(values[local], available) == Some(true) {
+                    return Some(values[local]);
+                }
+                if pin.is_some_and(|p| p.is_dependent(local)) {
+                    return None;
+                }
+                let held_for_other_pins = if pin.is_some() { reserve } else { 0 };
+                spend_above(available, held_for_other_pins, |left| {
+                    super::source_domain::nearby(domain, *origin, |s| probe(s, left))
                 })
-            {
-                *origin = source;
-                continue;
-            }
-            if probe(values[local], work) == Some(true) {
-                *origin = values[local];
-                continue;
-            }
-            // Share the bounded work across the source and its movable
-            // support, instead of exhausting it on one frozen backdrop.
-            let allowance = if pin.is_some_and(|p| p.is_dependent(local)) {
-                0
-            } else if supports.movable() || pin.is_some() {
-                work.saturating_sub(reserve)
-            } else {
-                *work
-            };
-            let mut left = allowance;
-            let source = super::source_domain::nearby(domain, *origin, |s| probe(s, &mut left));
-            *work -= allowance - left;
+            });
             if let Some(source) = source {
                 *origin = source;
             } else {
