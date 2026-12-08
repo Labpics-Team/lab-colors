@@ -1168,6 +1168,10 @@ assert.deepEqual(Object.keys(colors).sort(), [
   "isCertificateError",
   "isProgramError",
   "issueSourceCertificateEnvelope",
+  "lcsFromSrgb",
+  "lcsInterpolate",
+  "lcsProjectSrgb",
+  "lcsToXyz",
   "numericalCapabilityManifest",
   "pixelGrid",
 ]);

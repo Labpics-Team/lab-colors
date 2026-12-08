@@ -295,7 +295,12 @@ impl ColorFieldRenderer for Series {
         let mut rgba = Vec::new();
         for (name, app) in [("west", &self.west), ("east", &self.east)] {
             let paint = input.paint(app.clone())?;
-            let base = input.surface(name.into()).unwrap();
+            let base = input
+                .surface(name.into())
+                .ok_or_else(|| LabColorsError::Refused {
+                    code: "missing_surface".into(),
+                    operation: name.into(),
+                })?;
             let channels = |c: ProgramRgb8| [c.red, c.green, c.blue];
             for (b, p) in channels(base).into_iter().zip(channels(paint.rgb)) {
                 rgba.push(
@@ -314,7 +319,7 @@ impl ColorFieldRenderer for Series {
 
 #[test]
 fn native_field_uses_the_authored_render_and_selects_a_nonidentical_material()
--> Result<(), LabColorsError> {
+-> Result<(), Box<dyn std::error::Error>> {
     let (a, b) = (
         ProgramRgb8 {
             red: 64,
@@ -364,16 +369,22 @@ fn native_field_uses_the_authored_render_and_selects_a_nonidentical_material()
     assert_eq!(result.decision, "toward-reference");
     assert_eq!(result.model, None);
     assert_eq!((result.ordinary_rgb, result.selected_rgb), (None, None));
-    assert_eq!(result.rendering.unwrap().opacity(coverage)?, 0.75);
     assert_eq!(
-        result.image.unwrap().rgba,
+        result
+            .rendering
+            .ok_or("no selected rendering")?
+            .opacity(coverage)?,
+        0.75
+    );
+    assert_eq!(
+        result.image.ok_or("no selected image")?.rgba,
         [160, 128, 96, 255, 96, 128, 160, 255]
     );
     assert_eq!(run(b, a)?.decision, "at-reference");
     assert_eq!(
         p.resolve(surfaces(a, b))?
             .paint(west.clone())?
-            .unwrap()
+            .ok_or("ordinary frame has no west series")?
             .opacity,
         0.5
     );

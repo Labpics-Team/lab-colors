@@ -475,18 +475,25 @@ mod tests {
     }
 
     #[test]
-    fn registered_order_preserves_every_channel_in_place_and_excludes_partial_images() {
+    fn registered_order_preserves_every_channel_in_place_and_excludes_partial_images()
+    -> Result<(), &'static str> {
         use SwatchDecision::*;
         // An overshoot can reduce even the maximum and sum of absolute errors.
         // The order uses neither, and will not spend a matched accent on a larger region.
         let original = [[40, 90, 20, 255], [180, 130, 80, 255]];
         let goal = [[100, 20, 50, 255], [70, 180, 80, 255]];
         let middle = [[80, 60, 30, 255], [140, 150, 80, 255]];
-        let image = |pixels: [[u8; 4]; 2]| SwatchRaster::new(2, 1, pixels.concat()).unwrap();
-        let reference = image(goal).into_reference().unwrap();
+        let image = |pixels: [[u8; 4]; 2]| {
+            SwatchRaster::new(2, 1, pixels.concat()).ok_or("expected two RGBA pixels")
+        };
+        let reference = image(goal)?
+            .into_reference()
+            .ok_or("expected an opaque reference")?;
         let policy = MaterialFieldPreference::TowardReference(&reference);
-        let ordinary = image(original);
-        let baseline = policy.baseline(&ordinary).ok().unwrap();
+        let ordinary = image(original)?;
+        let baseline = policy
+            .baseline(&ordinary)
+            .map_err(|decision| decision.as_str())?;
         for (pixels, expected) in [
             (middle, TowardReference),
             (goal, TowardReference),
@@ -498,19 +505,21 @@ mod tests {
             ([middle[0], [140, 150, 80, 254]], OutsideModel),
         ] {
             assert_eq!(
-                baseline.compare(&ordinary, &image(pixels)),
+                baseline.compare(&ordinary, &image(pixels)?),
                 (expected, None)
             );
         }
-        let reshaped = SwatchRaster::new(1, 2, middle.concat()).unwrap();
+        let reshaped =
+            SwatchRaster::new(1, 2, middle.concat()).ok_or("expected two stacked pixels")?;
         assert_eq!(baseline.compare(&ordinary, &reshaped), (OutsideModel, None));
         assert!(matches!(policy.baseline(&reshaped), Err(OutsideModel)));
-        assert!(matches!(policy.baseline(&image(goal)), Err(AtReference)));
-        assert!(image([[0; 4], goal[1]]).into_reference().is_none());
+        assert!(matches!(policy.baseline(&image(goal)?), Err(AtReference)));
+        assert!(image([[0; 4], goal[1]])?.into_reference().is_none());
         assert!(matches!(
-            policy.baseline(&image([original[0], [1; 4]])),
+            policy.baseline(&image([original[0], [1; 4]])?),
             Err(OutsideModel)
         ));
+        Ok(())
     }
 
     #[test]
