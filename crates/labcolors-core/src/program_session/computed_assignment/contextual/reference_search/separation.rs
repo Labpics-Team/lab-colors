@@ -1,9 +1,29 @@
-//! Construct one joint starting tuple on the authored hue rays. The finite
-//! palette only guides discovery; it cannot rule out any physical RGB tuple.
+//! Discover a joint starting tuple on and near the authored hue rays. The
+//! finite palette orders proposals; it never closes a physical RGB region.
 
 use super::*;
 use crate::appearance::ResolvedOccurrence;
 use crate::constraints::{ProgramVisibleSeparationMeasurementV1, VisibleSeparationBoundsV1};
+
+type Mask = u128;
+const TONES: usize = u32::BITS as usize;
+const NEIGHBORS: usize = 6; // one step in each direction of each encoded axis
+const EXTRA_COLUMNS: usize = (TONES - 2) / 2 * NEIGHBORS;
+const _: () = assert!(TONES + EXTRA_COLUMNS <= Mask::BITS as usize);
+
+fn neighboring_source(source: Srgb8, axis_and_side: usize) -> Srgb8 {
+    // One step of a coarse 4-bit grid. Interleave it with the tonal walk;
+    // this varies hue and chroma without adding a color-space rule.
+    const STEP: u8 = u8::MAX / 15;
+    let mut rgb = source.bytes();
+    let v = &mut rgb[axis_and_side / 2];
+    *v = if axis_and_side % 2 == 0 {
+        v.saturating_sub(STEP)
+    } else {
+        v.saturating_add(STEP)
+    };
+    Srgb8::new(rgb)
+}
 
 #[derive(Clone, Copy)]
 struct Hint {
@@ -21,19 +41,18 @@ struct Peer {
 }
 
 #[derive(Clone, Copy)]
-struct LocalBound {
-    fixed: Option<CompiledOccurrenceSlotV1>,
-    bounds: VisibleSeparationBoundsV1,
-    same_pixel: bool,
+enum LocalBound<I> {
+    Pair(CompiledOccurrenceSlotV1, VisibleSeparationBoundsV1, bool),
+    Visible(I),
 }
 
 fn compatible<E: ProgramConstraintEvaluatorSetV1>(
     epoch: &ProgramEpochV1<E>,
     hints: &[Hint],
-    mut options: u32,
+    mut options: Mask,
     point: &Hint,
     edge: Peer,
-) -> u32 {
+) -> Mask {
     let mut kept = 0;
     while options != 0 {
         let i = options.trailing_zeros() as usize;
@@ -83,7 +102,7 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
     scenarios: NonEmptyScenarioSetV1<'_>,
     arena: &mut ProgramEvaluationArenaV1<E>,
 ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-    if search.best.is_some() || *work == 0 {
+    if search.best.is_some() || *work == 0 || search.evidence.visited >= limit {
         return Ok(());
     }
     let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
@@ -95,48 +114,44 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
     let [case] = *context.local_cases.order else {
         return Ok(());
     };
-    // Bound preparation and scratch before touching source rays. Remaining work
-    // bounds forward checks even when there is no compatible assignment here.
-    let setup = n.saturating_mul(n).saturating_add(
-        n.saturating_add(indices.len())
-            .saturating_mul(u32::BITS as usize),
-    );
-    let Some(left) = work.checked_sub(setup as u64) else {
-        return Ok(());
-    };
-    if context
-        .targets
-        .iter()
-        .any(|t| !t.independent_backdrop || t.appearance.is_none())
-        || (0..n).any(|t| !context.represents_target(t))
+    if (0..n).any(|t| !context.represents_target(t))
         || !indices.iter().any(|&i| is_peer(&epoch.constraints[i]))
     {
         return Ok(());
     }
-    *work = left;
+    // Only paints with immutable backdrops have a stable ray as the other
+    // sources change. Dependent uses are completed under these chosen paints.
     let mut slots = Vec::new();
-    slots
-        .try_reserve_exact(n)
-        .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-    slots.extend(
-        context
-            .targets
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.appearance.map(|s| (s, i))),
-    );
+    slots.try_reserve_exact(n).map_err(|_| allocation(()))?;
+    slots.extend(context.targets.iter().enumerate().filter_map(|(i, t)| {
+        t.appearance
+            .filter(|_| t.independent_backdrop)
+            .map(|s| (s, i))
+    }));
+    let count = slots.len();
+    if count == 0 {
+        return Ok(());
+    }
+    let conditioned = count != n;
     slots.sort_unstable();
-    let local = |slot| {
-        slots
-            .binary_search_by_key(&slot, |p| p.0)
-            .ok()
-            .map(|i| slots[i].1)
+    let local = |slot| slots.binary_search_by_key(&slot, |p| p.0).ok();
+    // Reserve physical projection, ray filtering and forward checks from the
+    // existing proposal budget. No table or cache survives this invocation.
+    let nodes = epoch
+        .graph
+        .case_node_bound(context.physical, runtime.workspace);
+    let column = n.saturating_add(nodes).saturating_add(indices.len());
+    let setup = count
+        .saturating_mul(count)
+        .saturating_add(column.saturating_mul(TONES));
+    let Some(left) = work.checked_sub(setup as u64) else {
+        return Ok(());
     };
     let inputs = scenarios
         .physical_values(case)
         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-    let mut peers = buffer(n, Vec::new()).map_err(allocation)?;
-    let mut unary = buffer(n, Vec::new()).map_err(allocation)?;
+    let mut peers = buffer(count, Vec::new()).map_err(allocation)?;
+    let mut unary = buffer(count, Vec::new()).map_err(allocation)?;
     let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection else {
         return Err(ProgramSessionEvaluationError::InternalInvariant);
     };
@@ -158,6 +173,7 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
                 let same_pixel = condition
                     .same_pixel_input
                     .is_some_and(|slot| inputs[slot].srgb8() == Srgb8::new([1; 3]));
+                let factor = selection.constraint_factor(idx);
                 for (left, right) in [(reference.slot, other.slot), (other.slot, reference.slot)] {
                     let Some(i) = local(left) else { continue };
                     if let Some(j) = local(right) {
@@ -173,42 +189,22 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
                             },
                         )
                         .map_err(allocation)?;
-                    } else if selection
-                        .constraint_factor(idx)
-                        .is_some_and(|factor| factor.targets.len() == 1)
-                    {
+                        has_relation = true;
+                    } else if factor.is_some_and(|factor| factor.targets.len() == 1) {
                         // A secondary occurrence need not be immutable. It can be
                         // measured on this single source's ray only if no other
                         // changing source contributes to the compiled relation.
-                        pushed(
-                            &mut unary[i],
-                            LocalBound {
-                                fixed: Some(right),
-                                bounds: *bounds,
-                                same_pixel,
-                            },
-                        )
-                        .map_err(allocation)?;
+                        pushed(&mut unary[i], LocalBound::Pair(right, *bounds, same_pixel))
+                            .map_err(allocation)?;
+                        has_relation = true;
                     }
-                    has_relation = true;
                 }
             }
             CompiledProgramConstraintBodyV1::VisibleUnary {
                 slot, invocation, ..
             } => {
-                if let (Some(i), ProgramConstraintContentV1::VisibleSeparation { bounds, .. }) = (
-                    local(*slot),
-                    epoch.evaluator.constraint_content(*invocation),
-                ) {
-                    pushed(
-                        &mut unary[i],
-                        LocalBound {
-                            fixed: None,
-                            bounds,
-                            same_pixel: false,
-                        },
-                    )
-                    .map_err(allocation)?;
+                if let Some(i) = local(*slot) {
+                    pushed(&mut unary[i], LocalBound::Visible(*invocation)).map_err(allocation)?;
                 }
             }
             _ => {}
@@ -217,24 +213,30 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
     if !has_relation {
         return Ok(());
     }
-    let mut hints = buffer(n, Vec::<Hint>::new()).map_err(allocation)?;
+    *work = left;
+    let mut hints = buffer(count, Vec::<Hint>::new()).map_err(allocation)?;
     for row in &mut hints {
-        row.try_reserve_exact(u32::BITS as usize)
-            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        row.try_reserve_exact(TONES).map_err(|_| allocation(()))?;
     }
     let mut values = cloned(initial).map_err(allocation)?;
-    // One authored colour and a tonal walk fit in one word. Evaluate each column
-    // through the same physical graph: source-over, opacity, coincident emissions
-    // and uncertainty of a fixed comparison paint are part of the observation.
-    for k in 0..u32::BITS {
-        for (i, t) in context.targets.iter().enumerate() {
-            values[i] = if k == 0 {
-                t.declaration.anchor
+    let mut ray = cloned(initial).map_err(allocation)?;
+    let mut sample = 0;
+    let mut variant = 0;
+    let mut wide = false;
+    // A column is the initial tuple, a tonal sample, or one RGB neighbour
+    // of that tone. All supports share the physical pass.
+    while sample < TONES {
+        for &(_, i) in &slots {
+            if sample != 0 && variant == 0 {
+                ray[i] = color_at_lightness(
+                    context.targets[i].character_source(),
+                    (sample - 1) as f64 / (TONES - 2) as f64,
+                );
+            }
+            values[i] = if variant == 0 {
+                ray[i]
             } else {
-                color_at_lightness(
-                    t.character_source(),
-                    f64::from(k - 1) / f64::from(u32::BITS - 2),
-                )
+                neighboring_source(ray[i], variant - 1)
             };
         }
         apply_targets::<E>(context.targets, runtime, &values)?;
@@ -247,7 +249,7 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
         )
         .map_err(map_program_execution_binding_error)?;
         let evaluation = paints.evaluate_physical_case(inputs);
-        for &(slot, i) in &slots {
+        for (row, &(slot, i)) in slots.iter().enumerate() {
             let source = values[i];
             let t = &context.targets[i];
             if !context.domains[i].contains(source) {
@@ -265,35 +267,37 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
                 continue;
             }
             let mut admissible = true;
-            for edge in &unary[i] {
-                let (other, radii) = if let Some(fixed) = edge.fixed {
-                    let pixel = evaluation
-                        .occurrence_at(fixed)
-                        .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-                    (
-                        Srgb8::new(pixel.visible()),
-                        epoch.relation_radii(edge.same_pixel, &sample, pixel),
-                    )
-                } else {
-                    let e = sample.emission();
-                    (
-                        Srgb8::new(sample.certificate().backdrop_rgb()),
-                        if e.same_as_backdrop {
-                            [0; 2]
-                        } else {
-                            [e.visible_radius, e.backdrop_radius]
-                        },
-                    )
+            for &edge in &unary[row] {
+                let allowed = match edge {
+                    LocalBound::Pair(fixed, bounds, same_pixel) => {
+                        let pixel = evaluation
+                            .occurrence_at(fixed)
+                            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                        ProgramVisibleSeparationMeasurementV1::between(
+                            rgb,
+                            Srgb8::new(pixel.visible()),
+                            epoch.relation_radii(same_pixel, &sample, pixel),
+                            bounds,
+                        )
+                        .satisfied()
+                    }
+                    LocalBound::Visible(invocation) => {
+                        epoch.evaluator.allows_source_hint(
+                            ProgramPointTargetV1::new(
+                                sample.modeled_srgb8_point(),
+                                sample.emission(),
+                            ),
+                            invocation,
+                        ) != Some(false)
+                    }
                 };
-                if !ProgramVisibleSeparationMeasurementV1::between(rgb, other, radii, edge.bounds)
-                    .satisfied()
-                {
+                if !allowed {
                     admissible = false;
                     break;
                 }
             }
             if admissible {
-                hints[i].push(Hint {
+                hints[row].push(Hint {
                     source,
                     sample,
                     visible,
@@ -304,9 +308,27 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
                 });
             }
         }
+
+        if sample == 0 && conditioned && hints.iter().any(Vec::is_empty) {
+            // Widen only when an initial support fails its own conditions.
+            if let Some(left) = work.checked_sub(column.saturating_mul(EXTRA_COLUMNS) as u64) {
+                *work = left;
+                for row in &mut hints {
+                    row.try_reserve_exact(TONES + EXTRA_COLUMNS - row.len())
+                        .map_err(|_| allocation(()))?;
+                }
+                wide = true;
+            }
+        }
+        if wide && sample > 0 && sample % 2 == 0 && variant < NEIGHBORS {
+            variant += 1;
+        } else {
+            variant = 0;
+            sample += 1;
+        }
     }
     apply_targets::<E>(context.targets, runtime, initial)?;
-    let mut masks = buffer(n, 0_u32).map_err(allocation)?;
+    let mut masks = buffer(count, 0 as Mask).map_err(allocation)?;
     for (i, row) in hints.iter_mut().enumerate() {
         row.sort_unstable_by(|a, b| {
             a.movement
@@ -317,18 +339,51 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
         if row.is_empty() {
             return Ok(());
         }
-        masks[i] = u32::MAX >> (u32::BITS - row.len() as u32);
+        masks[i] = Mask::MAX >> (Mask::BITS - row.len() as u32);
     }
     let mut attempts = limit
         .saturating_sub(search.evidence.visited)
-        .min(u64::from(u32::BITS));
-    assemble(epoch, &hints, &peers, &masks, values, work, |sources| {
-        if attempts == 0 {
-            return Ok(None);
-        }
-        attempts -= 1;
-        search.assess_tuple(runtime, epoch, scenarios, sources, arena)
-    })?;
+        .min(TONES as u64);
+    let mut order = if conditioned {
+        search.repair_order(epoch)?
+    } else {
+        Vec::new()
+    };
+    order.retain(|&(_, i)| {
+        !search.context.targets[i].independent_backdrop
+            || search.context.targets[i].appearance.is_none()
+    });
+    let mut completed = cloned(initial).map_err(allocation)?;
+    assemble(
+        epoch,
+        &hints,
+        &peers,
+        &masks,
+        &slots,
+        values,
+        work,
+        |sources, work| {
+            if attempts == 0 || search.evidence.visited >= limit {
+                return Ok(None);
+            }
+            attempts -= 1;
+            if conditioned {
+                completed.copy_from_slice(sources);
+                search.repair_sources(
+                    &mut completed,
+                    &order,
+                    runtime,
+                    epoch,
+                    scenarios,
+                    work,
+                    arena,
+                    Some(limit),
+                )
+            } else {
+                search.assess_tuple(runtime, epoch, scenarios, sources, arena)
+            }
+        },
+    )?;
     apply_targets::<E>(search.context.targets, runtime, initial)
 }
 
@@ -336,11 +391,13 @@ fn assemble<E: ProgramConstraintEvaluatorSetV1>(
     epoch: &ProgramEpochV1<E>,
     hints: &[Vec<Hint>],
     peers: &[Vec<Peer>],
-    masks: &[u32],
+    masks: &[Mask],
+    slots: &[(CompiledOccurrenceSlotV1, usize)],
     mut values: Vec<Srgb8>,
     work: &mut u64,
     mut assess: impl FnMut(
         &mut [Srgb8],
+        &mut u64,
     ) -> Result<
         Option<usize>,
         ProgramSessionEvaluationError<ProgramEvaluatorError<E>>,
@@ -353,10 +410,13 @@ fn assemble<E: ProgramConstraintEvaluatorSetV1>(
     // A depth owns the remaining colours of each variable. A failed extension
     // restores the preceding row, including every previously admitted option.
     // Allocation is bounded by the same quadratic work check as the variable scan.
-    let mut domains =
-        buffer(n.checked_mul(n + 1).ok_or_else(|| allocation(()))?, 0_u32).map_err(allocation)?;
+    let mut domains = buffer(
+        n.checked_mul(n + 1).ok_or_else(|| allocation(()))?,
+        0 as Mask,
+    )
+    .map_err(allocation)?;
     domains[..n].copy_from_slice(masks);
-    let mut branches = Vec::<(usize, u32)>::new();
+    let mut branches = Vec::<(usize, Mask)>::new();
     branches
         .try_reserve_exact(n)
         .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
@@ -408,9 +468,9 @@ fn assemble<E: ProgramConstraintEvaluatorSetV1>(
             }
         }
         if viable {
-            values[i] = point.source;
+            values[slots[i].1] = point.source;
             if depth + 1 == n {
-                if !matches!(assess(&mut values)?, Some(failures) if failures != 0) {
+                if !matches!(assess(&mut values, work)?, Some(failures) if failures != 0) {
                     return Ok(());
                 }
             } else {

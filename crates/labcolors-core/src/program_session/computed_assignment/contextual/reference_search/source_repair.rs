@@ -139,25 +139,37 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         scenarios: NonEmptyScenarioSetV1<'_>,
         work: &mut u64,
         arena: &mut ProgramEvaluationArenaV1<E>,
-    ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        conditioned_limit: Option<u64>,
+    ) -> Result<Option<usize>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let Some(indices) = self.context.constraint_indices else {
-            return Ok(());
+            return Ok(None);
         };
         let targets = self.context.targets;
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
         let setup = targets.len().saturating_add(indices.len());
         let Some(left) = work.checked_sub(setup as u64) else {
-            return Ok(());
+            return Ok(None);
         };
         *work = left;
-        let mut placements = buffer(targets.len(), Vec::new())
-            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        let mut placements = buffer(targets.len(), Vec::new()).map_err(allocation)?;
         let mut sources = Vec::new();
         sources
             .try_reserve_exact(targets.len())
-            .map_err(allocation)?;
+            .map_err(|_| allocation(()))?;
+        let writable = if conditioned_limit.is_some() {
+            let mut writable = buffer(targets.len(), false).map_err(allocation)?;
+            for &(_, local) in order {
+                writable[local] = true;
+            }
+            Some(writable)
+        } else {
+            None
+        };
         for (local, target) in targets.iter().enumerate() {
             let rep = self.context.target_representative(local);
+            if writable.as_ref().is_some_and(|w| !w[rep]) {
+                continue;
+            }
             sources.push((target_paint_input_id(target.id), rep));
             if let Some(slot) = target.appearance {
                 pushed(&mut placements[rep], (slot, Condition::Intent(local)))
@@ -195,6 +207,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let project = |search: &Self,
                        values: &mut [Srgb8],
                        pin: Option<BackdropPins<'_>>,
+                       authored_origin: bool,
                        runtime: &mut _,
                        work: &mut u64| {
             search.repair_on_backdrops(
@@ -209,23 +222,55 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 scenarios,
                 reserve,
                 work,
+                authored_origin,
             )
         };
-        match project(self, values, None, runtime, work)? {
+        if let Some(limit) = conditioned_limit {
+            if self.evidence.visited >= limit {
+                return Ok(None);
+            }
+            // Complete only the unassigned paints. Try their authored origins
+            // once as well as guided origins; the full joint profile decides.
+            let pin = Some(BackdropPins::conditioned());
+            let mut guided = cloned(values).map_err(allocation)?;
+            let mut result = match project(self, &mut guided, pin, false, runtime, work)? {
+                Repair::Missing => return Ok(None),
+                Repair::Unsupported(_) => Some(usize::MAX),
+                Repair::Projected(_) => {
+                    self.assess_tuple(runtime, epoch, scenarios, &mut guided, arena)?
+                }
+            };
+            // The second proposal keeps the same support colors. Use the
+            // physically authored occurrences as the origin for attached
+            // pigments, so a valid chromatic ink needn't be rediscovered
+            // from an achromatic endpoint after a support moves.
+            if guided != values
+                && self.evidence.visited < limit
+                && matches!(
+                    project(self, values, pin, true, runtime, work)?,
+                    Repair::Projected(_)
+                )
+                && self.assess_tuple(runtime, epoch, scenarios, values, arena)? == Some(0)
+            {
+                result = Some(0);
+            }
+            return Ok(result);
+        }
+        match project(self, values, None, false, runtime, work)? {
             Repair::Projected(true) => {
                 self.assess_tuple(runtime, epoch, scenarios, values, arena)?;
             }
             Repair::Unsupported(supports) => {
                 let Some(failures) = self.assess_tuple(runtime, epoch, scenarios, values, arena)?
                 else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 supports.search(values, failures, work, |values, pin, work| {
                     if self.evidence.visited >= self.budget {
                         return Ok(None);
                     }
                     if matches!(
-                        project(self, values, Some(pin), runtime, work)?,
+                        project(self, values, Some(pin), false, runtime, work)?,
                         Repair::Missing
                     ) {
                         return Ok(None);
@@ -235,7 +280,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
             Repair::Projected(false) | Repair::Missing => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     // Stage every source in the batch before changing the tuple. A bounded
@@ -253,6 +298,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         scenarios: NonEmptyScenarioSetV1<'_>,
         reserve: u64,
         work: &mut u64,
+        authored_origin: bool,
         mut changed: impl FnMut(usize),
     ) -> Result<Repair, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let targets = self.context.targets;
@@ -289,7 +335,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     let (backdrop, alpha) = context_of(&targets[local], &view)
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
                     let guided = pin.and_then(|p| p.source(local)).unwrap_or_else(|| {
-                        self.guided_source(local, case, Srgb8::new(backdrop), alpha)
+                        if authored_origin {
+                            values[local]
+                        } else {
+                            self.guided_source(local, case, Srgb8::new(backdrop), alpha)
+                        }
                     });
                     samples[index].0 = guided;
                 }
@@ -395,6 +445,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         scenarios: NonEmptyScenarioSetV1<'_>,
         reserve: u64,
         work: &mut u64,
+        authored_origin: bool,
     ) -> Result<Repair, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let mut changed = false;
         let mut incomplete = false;
@@ -412,6 +463,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 scenarios,
                 reserve,
                 work,
+                authored_origin,
                 |_| {},
             )? {
                 Repair::Projected(updated) => changed |= updated,
@@ -508,6 +560,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                         scenarios,
                         reserve,
                         work,
+                        authored_origin,
                         |local| effects[local].changed = true,
                     )? {
                         Repair::Missing => return Ok(Repair::Missing),

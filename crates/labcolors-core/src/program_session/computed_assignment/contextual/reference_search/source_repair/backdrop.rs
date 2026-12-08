@@ -11,6 +11,13 @@ pub(super) struct BackdropPins<'a> {
 }
 
 impl BackdropPins<'_> {
+    pub(super) fn conditioned() -> Self {
+        Self {
+            sources: &[],
+            dependents: &[],
+        }
+    }
+
     pub(super) fn source(self, local: usize) -> Option<Srgb8> {
         self.sources
             .binary_search_by_key(&local, |&(index, _)| index)

@@ -1050,8 +1050,14 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         if alpha == 0.0 {
             return compiled.declaration.anchor;
         }
+        // The context selects a tone; the characterization of the paint is
+        // independent of gamut compression on the authored tone swatch.
+        let anchor = compiled
+            .character
+            .as_ref()
+            .map_or(compiled.effective_anchor(), |_| compiled.character_source());
         let desired = if let Some(curve) = compiled.backdrop_curve() {
-            curve.preferred_color(compiled.effective_anchor(), backdrop)
+            curve.preferred_color(anchor, backdrop)
         } else if let Some(model) = self.models[target].filter(|_| !compiled.has_explicit_tone()) {
             let side = model.reference_polarity();
             // Compare the obtainable strength on the two sides of this
@@ -1067,7 +1073,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 side
             };
             let aim = model.target_for(backdrop, direction);
-            color_at_lightness(compiled.effective_anchor(), aim.lab[0].clamp(0.0, 1.0))
+            color_at_lightness(anchor, aim.lab[0].clamp(0.0, 1.0))
         } else {
             self.context.preferred_rgb[case * self.context.targets.len() + target]
         };
@@ -1138,7 +1144,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         }
         let failures = self.assess_tuple(runtime, epoch, scenarios, proposal, arena)?;
         if failures.is_some_and(|count| count != 0) {
-            self.repair_sources(proposal, order, runtime, epoch, scenarios, work, arena)?;
+            self.repair_sources(
+                proposal, order, runtime, epoch, scenarios, work, arena, None,
+            )?;
         }
         Ok(())
     }
