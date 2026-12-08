@@ -10,7 +10,7 @@
 //! arbitrary second context.
 
 use crate::Srgb8;
-use crate::spaces::cam16::{forward_correlates_v1, ucs_j, ucs_m};
+use crate::spaces::cam16::{forward_correlates_v1, ucs_ab, ucs_j, ucs_m};
 use crate::spaces::oklab::xyz_d65_to_oklab_v1;
 use crate::spaces::srgb::xyz_d65_from_srgb8_v1;
 use crate::spaces::vc::{Cam16SurroundV1, ViewingConditions};
@@ -1050,22 +1050,18 @@ fn derive_cam16_ucs_view_v1(
         )
     })?;
 
-    let [a_prime, b_prime] = if m_prime.get() == 0.0 {
-        // Rectangular zero has no angular dependency. This branch also keeps
-        // both coordinates canonical positive zero for exact black.
-        [0.0, 0.0]
-    } else {
-        let HueState::Defined(hue) = cam16.hue() else {
+    let [a_prime, b_prime] = match cam16.hue() {
+        HueState::Defined(hue) => ucs_ab(m_prime.get(), hue.degrees()),
+        _ if m_prime.get() == 0.0 => [0.0; 2],
+        hue => {
             return Err(
                 AppearanceStateDerivationErrorV1::InconsistentDerivedHueState {
                     release: CAM16_UCS_VIEW_RELEASE_V1,
-                    hue: cam16.hue(),
+                    hue,
                     m_prime_bits: m_prime.get().to_bits(),
                 },
             );
-        };
-        let radians = hue.degrees().to_radians();
-        [m_prime.get() * radians.cos(), m_prime.get() * radians.sin()]
+        }
     };
 
     Ok(Cam16UcsViewV1 {

@@ -5,8 +5,10 @@
 //! конечных sRGB8 значениях, в том числе после поиска и квантования.
 
 use crate::Srgb8;
+use crate::lcs::LcsCoordinates;
 use crate::spaces::oklab::{oklab_to_srgb_linear, srgb8_neutral_lightness, srgb8_to_oklab};
 use crate::spaces::srgb::srgb8_from_linear;
+use crate::spaces::vc::ViewingConditions;
 
 pub(crate) mod character;
 pub(crate) mod reference_transport;
@@ -51,8 +53,15 @@ impl DerivedCharacterV1 {
         {
             return self.pigment;
         }
-        let lightness = oklab(self.tone.unwrap_or(self.pigment))[0].clamp(0.0, 1.0);
-        source_tone(self.pigment, lightness, f64::from_bits(self.strength_bits))
+        // Authorship has one nominal point-viewing context. `at` provides a
+        // stimulus in that context, not a theme or an adapting luminance.
+        let pigment = LcsCoordinates::from_srgb8(self.pigment, &ViewingConditions::srgb());
+        let toned = self
+            .tone
+            .map_or(pigment, |tone| pigment.with_srgb8_tone(tone));
+        toned
+            .attenuate(f64::from_bits(self.strength_bits))
+            .project_srgb8()
     }
 
     /// The chromatic preference is independent of the reference sample's
@@ -540,35 +549,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn derived_character_keeps_independent_authorial_coordinates() -> Result<(), ColorIntentErrorV1>
-    {
+    fn derived_character_keeps_independent_authorial_coordinates() -> Result<(), String> {
         let pigment = Srgb8::new([255, 59, 48]);
         let tone = Srgb8::new([16, 16, 18]);
-        let derived = DerivedCharacterV1::new(pigment, 0.12, Some(tone))?;
-        let rgb = derived.anchor();
-        assert_ne!(rgb, pigment);
-        assert!(!rgb.is_achromatic());
-        let [_, a, b] = oklab(pigment);
-        let [l, x, y] = oklab(rgb);
-        assert!((l - oklab(tone)[0]).abs() < 0.005);
-        assert!((x - a * 0.12).abs() < 0.002);
-        assert!((y - b * 0.12).abs() < 0.002);
-        assert_ne!(
-            derived.identity_bytes(),
-            derived
-                .with_pigment(Srgb8::new([0, 122, 255]))
-                .identity_bytes()
-        );
+        let derived = |pigment, strength, tone| {
+            DerivedCharacterV1::new(pigment, strength, tone)
+                .map_err(|e| format!("character: {e:?}"))
+        };
+        let character = derived(pigment, 0.12, Some(tone))?;
+        // Reference fixture in tests/lcs_coordinates.rs is evaluated before
+        // any Program constraint, at the documented sRGB viewing conditions.
+        assert_eq!(character.anchor(), Srgb8::new([22, 14, 13]));
+        let changed = character.with_pigment(Srgb8::new([0, 122, 255]));
+        assert_ne!(changed.anchor(), character.anchor());
+        assert_ne!(changed.identity_bytes(), character.identity_bytes());
+        assert_eq!(derived(pigment, 1.0, None)?.anchor(), pigment);
+        assert!(derived(pigment, 0.0, Some(tone))?.anchor().is_achromatic());
+        assert!(derived(pigment, f64::NAN, Some(tone)).is_err());
+
+        let gray = Srgb8::new([111; 3]);
+        assert_eq!(derived(gray, 0.72, None)?.anchor(), gray);
         assert_eq!(
-            DerivedCharacterV1::new(pigment, 1.0, None)?.anchor(),
-            pigment
+            derived(gray, 0.72, Some(tone))?.anchor(),
+            derived(pigment, 0.0, Some(tone))?.anchor()
         );
-        assert!(
-            DerivedCharacterV1::new(pigment, 0.0, Some(tone))?
-                .anchor()
-                .is_achromatic()
-        );
-        assert!(DerivedCharacterV1::new(pigment, f64::NAN, Some(tone)).is_err());
+        let at_pigment = derived(pigment, 0.12, None)?.anchor();
+        assert!(!at_pigment.is_achromatic());
+        for extreme in [Srgb8::new([0; 3]), Srgb8::new([255; 3])] {
+            let retone = derived(pigment, 0.12, Some(extreme))?;
+            assert_eq!(retone.anchor(), extreme);
+            assert_eq!(retone.character_anchor(), at_pigment);
+        }
         Ok(())
     }
 
