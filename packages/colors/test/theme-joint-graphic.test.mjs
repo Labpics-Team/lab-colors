@@ -8,10 +8,12 @@ await init({ module_or_path: readFileSync(new URL(import.meta.resolve("@labpics/
 
 const rgb = hex => Array.from(Buffer.from(hex.slice(1), "hex"));
 const hex = bytes => "#" + Buffer.from(bytes).toString("hex");
+// Independent centred CAM16-UCS oracle: use the sample J′ and multiply the
+// pigment's (u,v) by 0.12 / 0.32 before inversion. All six anchors are in gamut.
 const reference = {
-  brand: ["#007aff", "#09111c", "#183053"],
-  warning: ["#ffa100", "#160f07", "#422a0d"],
-  success: ["#34c759", "#09130a", "#18381d"],
+  brand: ["#007aff", "#0e1015", "#273042"],
+  warning: ["#ffa100", "#140f0a", "#3d2d19"],
+  success: ["#34c759", "#0d120d", "#243525"],
 };
 const anchors = Object.fromEntries(Object.entries(reference).map(([name, [fill]]) => [name, fill]));
 const names = Object.keys(reference);
