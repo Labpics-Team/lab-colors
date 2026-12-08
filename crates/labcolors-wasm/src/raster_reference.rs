@@ -7,10 +7,7 @@ use labcolors_core::program_wire::{
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
-fn presentation(
-    value: &str,
-) -> Result<labcolors_core::program_wire::CleanlinessPresentation, JsValue> {
-    use labcolors_core::program_wire::CleanlinessPresentation;
+fn presentation(value: &str) -> Result<CleanlinessPresentation, JsValue> {
     match value {
         "scene" => Ok(CleanlinessPresentation::Scene),
         "isolated-swatch" => Ok(CleanlinessPresentation::IsolatedSwatch),
