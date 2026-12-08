@@ -13,9 +13,9 @@ export const DEFAULT_BUDGET = resolve(
   REPO_ROOT,
   "packages/colors/bench/wasm.json",
 );
-export const WASM_BUDGET_FILE_SHA256 = "e6fc45a6cb918f0a0b300ded6065a4ee6da819c84dc050ed0b289862c0803acb";
+export const WASM_BUDGET_FILE_SHA256 = "2197a9b3148fe71cf330440d135cc6d643bccacbfd5aff048e84803a97c40248";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const CANONICAL_ARTIFACT = "packages/colors/pkg/labcolors_bg.wasm";
 const CANONICAL_PLATFORM = "linux-x64";
 const TOOLCHAIN_KEYS = [
@@ -93,7 +93,7 @@ function validateBudgetValue(budget) {
   if (budget.toolchain.cargoProfile !== "release" || budget.toolchain.target !== "wasm32-unknown-unknown") {
     fail("toolchain must select the supported release WASM target");
   }
-  exactKeys(budget.recipe, ["cargoProfile", "rustPathRemap", "commands"], "recipe");
+  exactKeys(budget.recipe, ["cargoProfile", "llvmInlineThreshold", "rustPathRemap", "commands"], "recipe");
   const profile = budget.recipe.cargoProfile;
   exactKeys(profile, ["opt-level", "debug", "split-debuginfo", "strip", "debug-assertions", "overflow-checks",
     "lto", "panic", "incremental", "codegen-units", "rpath"], "recipe.cargoProfile");
@@ -106,6 +106,7 @@ function validateBudgetValue(budget) {
     fail("recipe.cargoProfile must retain the supported WASM link and debug settings");
   }
   positiveSafeInteger(profile["codegen-units"], "recipe.cargoProfile.codegen-units");
+  positiveSafeInteger(budget.recipe.llvmInlineThreshold, "recipe.llvmInlineThreshold");
   if (
     !Array.isArray(budget.recipe.rustPathRemap) ||
     budget.recipe.rustPathRemap.length === 0 ||

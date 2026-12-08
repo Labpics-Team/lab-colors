@@ -108,6 +108,7 @@ test("different builds, source, recipe, tools and non-CI contexts cannot produce
     [(input) => { input.build.sourceSha = "2".repeat(40); input.firstBuild = structuredClone(input.build); }, /different source/u],
     [(input) => { input.build.profile.opt_level = "2"; input.firstBuild = structuredClone(input.build); }, /measured Cargo profile/u],
     [(input) => { input.build.recipe.cargoProfile["opt-level"] = 2; input.firstBuild = structuredClone(input.build); }, /declared recipe/u],
+    [(input) => { input.build.recipe.llvmInlineThreshold += 1; input.firstBuild = structuredClone(input.build); }, /declared recipe/u],
     [(input) => { input.build.tools.node = "0.0.0"; input.firstBuild = structuredClone(input.build); }, /measured node|built node/u],
   ];
   for (const [edit, reason] of changes) {
@@ -120,7 +121,7 @@ test("different builds, source, recipe, tools and non-CI contexts cannot produce
 test("one WASM recipe supplies every Cargo profile argument without changing native manifests", () => {
   const args = wasmCargoProfileArgs(budget);
   assert.equal(args.length, Object.keys(budget.recipe.cargoProfile).length * 2);
-  assert.ok(args.includes('profile.release.opt-level="s"'));
+  assert.ok(args.includes(`profile.release.opt-level=${JSON.stringify(budget.recipe.cargoProfile["opt-level"])}`));
   const changed = structuredClone(budget);
   changed.recipe.cargoProfile["opt-level"] = 2;
   assert.ok(wasmCargoProfileArgs(changed).includes("profile.release.opt-level=2"));
@@ -134,8 +135,11 @@ test("build paths follow the requested source root while toolchain selection fol
   const actual = createWasmBuildEnvironment(budget, "/base", ambient);
   assert.equal(actual.GITHUB_WORKSPACE, resolve("/base"));
   assert.equal(actual.RUSTUP_TOOLCHAIN, budget.toolchain.rust);
-  assert.equal(actual.CARGO_ENCODED_RUSTFLAGS,
-    `--remap-path-prefix=${resolve("/base")}=/workspace/lab-colors\x1f--remap-path-prefix=${resolve("/cargo")}=/cargo-home`);
+  assert.deepEqual(actual.CARGO_ENCODED_RUSTFLAGS.split("\x1f"), [
+    `--remap-path-prefix=${resolve("/base")}=/workspace/lab-colors`,
+    `--remap-path-prefix=${resolve("/cargo")}=/cargo-home`,
+    `-Cllvm-args=--inline-threshold=${budget.recipe.llvmInlineThreshold}`,
+  ]);
   assert.equal(actual.RUSTC, "rustc");
   assert.equal(actual.RUSTC_WRAPPER, ambient.RUSTC_WRAPPER);
   assert.equal(actual.RUSTC_WORKSPACE_WRAPPER, ambient.RUSTC_WORKSPACE_WRAPPER);
@@ -162,7 +166,13 @@ test("the build owns its flags and incremental setting without rejecting ordinar
   for (const [name, value] of Object.entries(ambient)) assert.equal(actual[name], value, name);
   const changed = structuredClone(budget);
   changed.recipe.cargoProfile.incremental = true;
-  assert.equal(createWasmBuildEnvironment(changed, "/checkout", { CARGO_INCREMENTAL: "0" }).CARGO_INCREMENTAL, "1");
+  changed.recipe.llvmInlineThreshold += 1;
+  const overridden = createWasmBuildEnvironment(changed, "/checkout", {
+    CARGO_INCREMENTAL: "0", CARGO_ENCODED_RUSTFLAGS: "-Cllvm-args=--inline-threshold=1",
+  });
+  assert.equal(overridden.CARGO_INCREMENTAL, "1");
+  assert.deepEqual(overridden.CARGO_ENCODED_RUSTFLAGS.split("\x1f").filter((flag) => flag.startsWith("-Cllvm-args=")),
+    [`-Cllvm-args=--inline-threshold=${changed.recipe.llvmInlineThreshold}`]);
 });
 
 test("controlled Windows environment spellings cannot compete with the build recipe", () => {
