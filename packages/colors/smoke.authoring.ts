@@ -293,7 +293,7 @@ void simpleColors;
 
 async function familyColors() {
   const ui = await createColors({
-    surfaces: { canvas: "#ffffff" }, palette: { ink: "#111111" }, tokens: {},
+    surfaces: { canvas: "#ffffff" },
     families: [colorFamily({ brand: {color:"#007aff", input:true}, warning:"#ffa100" }, {
       "fill-*": {on:"canvas", as:"surface"},
       "label-*": {on:"fill-*",as:"text",character:{strength:.12,at:"#101012"}},

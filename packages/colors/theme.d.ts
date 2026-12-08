@@ -80,9 +80,9 @@ type FamilyToken<F extends readonly ColorFamily[]> = F[number] extends infer Ite
 export interface ColorThemeDefinition<Surface extends string, Palette extends PaletteMap, Token extends string, Material extends string,
   Families extends readonly ColorFamily[] = readonly []> {
   readonly surfaces: Readonly<Record<Surface, AuthoredColor>>;
-  readonly palette: Palette;
+  readonly palette?: Palette;
   readonly materials?: Readonly<Record<Material, number | ColorOpacityDomain>>;
-  readonly tokens: Readonly<Record<Token, ThemeToken<Key<keyof Palette & string> | FamilyPalette<Families>, Key<Surface>, Key<Token> | FamilyToken<Families>, Key<Material>>>>;
+  readonly tokens?: Readonly<Record<Token, ThemeToken<Key<keyof Palette & string> | FamilyPalette<Families>, Key<Surface>, Key<Token> | FamilyToken<Families>, Key<Material>>>>;
   readonly families?: Families;
   /** Retain the reference visible separation of every distinct pair in each group. */
   readonly distinct?: readonly (readonly (Key<Token> | FamilyToken<Families>)[])[];
@@ -127,8 +127,8 @@ export interface ColorTheme<Surface extends string, Palette extends string, Toke
   /** Releases all attached scopes and the compiled program. */
   dispose(): void;
 }
-export function createColors<const Surface extends string, const Palette extends PaletteMap,
-  const Token extends string, const Material extends string = never,
+export function createColors<const Surface extends string, const Palette extends PaletteMap = Record<never, never>,
+  const Token extends string = never, const Material extends string = never,
   const Families extends readonly ColorFamily[] = readonly []>(
   definition: ColorThemeDefinition<Surface, Palette, Token, Material, Families>
 ): Promise<ColorTheme<Surface, PaletteInputs<Palette> | FamilyInputs<Families>, Token | FamilyToken<Families>, Material>>;

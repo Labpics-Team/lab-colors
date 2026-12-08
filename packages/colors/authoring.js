@@ -249,9 +249,14 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference) {
             ? number(coordinate, coordinatePath, 0, 1)
             : authoredRgb(coordinate, coordinatePath);
         })));
-    // Ordering swatches requires their Oklab projection in Core.
+    // Black and white are exact endpoints. Only the ordering of interior
+    // swatches requires their projection in Core.
+    const endpoint = (input, end) => typeof input === "number"
+      ? input === end : input.every(channel => channel === 255 * end);
+    if (!endpoint(curve[0][0], 0) || !endpoint(curve.at(-1)[0], 1)) {
+      authoringError(`${path}.tone.curve`, "the first input must be 0 or black; the last must be 1 or white");
+    }
     if (curve.every(([input]) => typeof input === "number")) {
-      if (curve[0][0] !== 0 || curve.at(-1)[0] !== 1) authoringError(`${path}.tone.curve`, "input endpoints must be 0 and 1");
       for (let i = 1; i < curve.length; i++) {
         if (curve[i - 1][0] >= curve[i][0]) authoringError(`${path}.tone.curve`, "input coordinates must strictly increase");
       }

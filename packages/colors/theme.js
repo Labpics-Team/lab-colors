@@ -116,8 +116,8 @@ export async function createColors(definition) {
     .map(([name, value]) => [name, authoredRgb(value, "surfaces." + name)]));
   const graph = createAuthoringGraph({ reference }, true);
   const surfaces = new Map(Object.keys(reference).map(name => [name, graph.surface(name)]));
-  const palette = new Map(entries(d.palette, "palette"));
-  const declaredTokens = new Map(entries(d.tokens, "tokens"));
+  const palette = new Map(d.palette === undefined ? [] : entries(d.palette, "palette"));
+  const declaredTokens = new Map(d.tokens === undefined ? [] : entries(d.tokens, "tokens"));
   const relations = new Map(["distinct", "hierarchy", "lightness"].map(kind => {
     if (d[kind] !== undefined && !Array.isArray(d[kind])) authoringError(kind, "expected groups");
     return [kind, [...(d[kind] ?? [])]];
@@ -212,7 +212,12 @@ export async function createColors(definition) {
         ...(opacity === undefined ? {} : {opacity}), ...(tone === undefined ? {} : {tone}),
         ...(spec.character === undefined ? {} : {character: spec.character}),
         ...(spec.separation === undefined ? {} : {separation: spec.separation}) };
-      tokens.set(name, { use: shared ? graph.reapply(shared.use, on, policy) : role.on(on, policy), usage });
+      try {
+        tokens.set(name, { use: shared ? graph.reapply(shared.use, on, policy) : role.on(on, policy), usage });
+      } catch (error) {
+        if (!(error instanceof ColorAuthoringError)) throw error;
+        throw new ColorAuthoringError(error.code, at, error.message, {cause: error});
+      }
     }
   }
   const ids = new Map([...new Set([...tokens.values()].map(v => v.use))].map((use, i) => [use, i]));

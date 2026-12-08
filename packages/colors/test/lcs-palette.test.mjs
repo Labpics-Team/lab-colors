@@ -15,7 +15,7 @@ test("an edited LCS ramp supplies ordinary palette colors without runtime handle
   const family = colorFamily({mark: {color: mark, fixed: true}, mid: {color: mid, fixed: true}}, {
     "fill-*": {on: "canvas", as: "surface"},
   });
-  const palette = await createColors({surfaces: {canvas: "#ffffff"}, palette: {}, tokens: {}, families: [family]});
+  const palette = await createColors({surfaces: {canvas: "#ffffff"}, families: [family]});
   try {
     for (const canvas of ["#ffffff", "#101012"]) {
       const frame = palette.resolve({surfaces: {canvas}});

@@ -101,7 +101,6 @@ ui.dispose();
 ```js
 const statuses = await createColors({
   surfaces: { canvas: "#ffffff" },
-  palette: {},
   tokens: { pending: "fill-warning" },
   families: [
     colorFamily({
@@ -145,6 +144,7 @@ Core формирует физическую reference-краску с gamut com
 Числа примера — авторский выбор, а не значения по умолчанию для компонентов.
 
 `colorFamily` разворачивает шаблоны для каждого члена палитры.
+Если все краски и применения заданы в `families`, отдельные `palette` и `tokens` не нужны.
 `*` подставляет имя члена; без `color` используется его пигмент.
 `distinct` связывает одноимённые применения разных членов, а
 `hierarchy` и `lightness` внутри семейства — разные применения одного члена.

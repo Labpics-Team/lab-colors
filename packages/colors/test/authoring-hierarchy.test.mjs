@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import init, { colors, evaluateWcag22 } from "../index.js";
+import init, { colors, createColors, evaluateWcag22 } from "../index.js";
 import { oklab } from "./helpers/oklab.mjs";
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
@@ -73,9 +73,17 @@ test("swatches contribute only their Oklab lightness and projected inputs must i
       assert.deepEqual(frame.values.grayFromRed.rgb, [136, 136, 136]);
     }
   } finally { program.dispose(); }
-  for (const xs of [[0, "#ffffff", "#ff0000", 1], [0, "#ff0000", [255, 0, 0], 1], ["#ff0000", 1]]) {
+  for (const xs of [[0, "#ffffff", "#ff0000", 1], [0, "#ff0000", [255, 0, 0], 1]]) {
     const invalid = layer.on(canvas, { tone: { curve: xs.map((x) => [x, 0]) } });
     await assert.rejects(c.compile({ invalid }), { code: "program_wire", operation: "compileProgramWire" });
+  }
+  for (const ends of [["#ff0000", 1], [0, "#fffcf7"]]) {
+    const tone = {curve: ends.map(x => [x, 0.3])};
+    assert.throws(() => layer.on(canvas, {tone}), {code:"color_invalid_definition", path:"role.on.policy.tone.curve"});
+    await assert.rejects(createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#444444"},
+      tokens:{link:{color:"ink",on:"canvas",as:"text",tone}}}), {
+      code:"color_invalid_definition", path:"tokens.link", message:/first input must be 0 or black; the last must be 1 or white/u,
+    });
   }
 });
 
