@@ -258,6 +258,8 @@ impl<E: ProgramConstraintEvaluatorSetV1> ContinuousProfiles<'_, '_, '_, '_, E> {
     }
 }
 
+type CasePreferenceBounds = BoundMemo<(usize, [RegionPointV1; 2]), [f64; 3]>;
+
 pub(super) struct PeerProfiles<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1> {
     continuous: ContinuousProfiles<'a, 'p, 'program, 'scratch, E>,
     preferences: Vec<(usize, Preference)>,
@@ -266,7 +268,7 @@ pub(super) struct PeerProfiles<'a, 'p, 'program, 'scratch, E: ProgramConstraintE
     cases: Vec<UseCase>,
     character_memo: Vec<BoundMemo<RgbBox, f64>>,
     source_memo: Vec<BoundMemo<RgbBox, f64>>,
-    preference_memo: Vec<BoundMemo<(usize, [RegionPointV1; 2]), [f64; 3]>>,
+    preference_memo: Vec<CasePreferenceBounds>,
     // Machine lower scores rank traversal children only.
     current: Vec<f64>,
     candidate: Vec<CertifiedScalarV1>,

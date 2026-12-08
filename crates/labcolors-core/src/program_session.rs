@@ -6459,13 +6459,16 @@ where
     let observation_schema = canonicalize_observation_schema(surface_input_ports)
         .map_err(map_observation_schema_compile_error)?;
 
-    let reference = reference::compile(&mut program, &graph, &binding_template)?;
+    let authored = reference::compile(&mut program, &graph, &binding_template)?;
     // The preference reference follows the currently authored palette. The
     // requirements refer to the immutable relational reference, when declared.
     // Both are evaluated by the same physical compositor.
-    let relation_reference =
-        reference::compile_relation_reference(&mut program, &graph, &binding_template)?;
-    let relation_reference = relation_reference.as_ref().or(reference.as_ref());
+    let relation_reference = reference::compile_relation_reference(
+        &mut program,
+        &graph,
+        &binding_template,
+        authored.as_ref(),
+    )?;
     let computed_budget = program.assignment_budget();
     let mut target_selection = compile_targets(
         &graph,
@@ -6478,8 +6481,9 @@ where
         computed_budget,
     )?;
     if let CompiledTargetSelectionV1::Computed(selection) = &mut target_selection {
-        selection.compile_reference(reference.as_ref())?;
+        selection.compile_reference(authored.as_ref())?;
     }
+    let reference = relation_reference.or(authored);
     let all_occurrence_contexts = compile_occurrence_contexts(&graph, &program.occurrences)?;
     let point_presentations = compile_point_presentations(
         &graph,
@@ -6495,7 +6499,7 @@ where
         &mut dependency_scratch,
         &all_occurrence_contexts,
         &point_presentations,
-        relation_reference,
+        reference.as_ref(),
     )?;
     let mut material_ports = Vec::new();
     material_ports

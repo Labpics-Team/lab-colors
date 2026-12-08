@@ -540,16 +540,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn derived_character_keeps_independent_authorial_coordinates() {
+    fn derived_character_keeps_independent_authorial_coordinates() -> Result<(), ColorIntentErrorV1>
+    {
         let pigment = Srgb8::new([255, 59, 48]);
-        let tone = Some(Srgb8::new([16, 16, 18]));
-        let derived = DerivedCharacterV1::new(pigment, 0.12, tone).unwrap();
+        let tone = Srgb8::new([16, 16, 18]);
+        let derived = DerivedCharacterV1::new(pigment, 0.12, Some(tone))?;
         let rgb = derived.anchor();
         assert_ne!(rgb, pigment);
         assert!(!rgb.is_achromatic());
         let [_, a, b] = oklab(pigment);
         let [l, x, y] = oklab(rgb);
-        assert!((l - oklab(tone.unwrap())[0]).abs() < 0.005);
+        assert!((l - oklab(tone)[0]).abs() < 0.005);
         assert!((x - a * 0.12).abs() < 0.002);
         assert!((y - b * 0.12).abs() < 0.002);
         assert_ne!(
@@ -559,18 +560,16 @@ mod tests {
                 .identity_bytes()
         );
         assert_eq!(
-            DerivedCharacterV1::new(pigment, 1.0, None)
-                .unwrap()
-                .anchor(),
+            DerivedCharacterV1::new(pigment, 1.0, None)?.anchor(),
             pigment
         );
         assert!(
-            DerivedCharacterV1::new(pigment, 0.0, tone)
-                .unwrap()
+            DerivedCharacterV1::new(pigment, 0.0, Some(tone))?
                 .anchor()
                 .is_achromatic()
         );
-        assert!(DerivedCharacterV1::new(pigment, f64::NAN, tone).is_err());
+        assert!(DerivedCharacterV1::new(pigment, f64::NAN, Some(tone)).is_err());
+        Ok(())
     }
 
     #[test]

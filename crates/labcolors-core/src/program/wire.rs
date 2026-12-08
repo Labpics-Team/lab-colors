@@ -12,6 +12,7 @@
 //! Дубликаты ID ловит `compile()` — декодер не дублирует его закон.
 
 use crate::Srgb8;
+use crate::program_session::computed_assignment::{ColorUseIntentV1, ComputedTargetV1};
 
 pub(crate) mod authoring;
 mod material_choices;
@@ -389,7 +390,10 @@ fn decode_body(
                 };
                 let anchor = reader.read_rgb()?;
                 let tolerance = reader.read_f64_bits()?;
-                draft.push_computed_target(TargetIdV1::new(id), domain, anchor, tolerance);
+                draft.push_computed_target(
+                    TargetIdV1::new(id),
+                    ComputedTargetV1::declared(domain, anchor, tolerance),
+                );
             }
             tag @ (4 | 5) if version == PROGRAM_WIRE_VERSION_V3 => {
                 use crate::color_intent::{
@@ -538,14 +542,19 @@ fn decode_body(
                     }
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
-                draft.push_color_target(
+                draft.push_computed_target(
                     TargetIdV1::new(id),
-                    anchor,
-                    max_delta,
-                    identity,
-                    appearance,
-                    tone,
-                    character,
+                    ComputedTargetV1::color(
+                        anchor,
+                        max_delta,
+                        ColorUseIntentV1 {
+                            identity,
+                            appearance: appearance.map(|(id, _)| id.into_core()),
+                            tone,
+                        },
+                    )
+                    .with_appearance(kind)
+                    .with_derived_character(character),
                 );
             }
             _ => return Err(reader.declaration_error(entry_offset)),

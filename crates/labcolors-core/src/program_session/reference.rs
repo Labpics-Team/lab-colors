@@ -138,13 +138,13 @@ pub(super) fn compile<E: ProgramConstraintEvaluatorSetV1>(
     Ok(Some(reference))
 }
 
-/// Compile a stable relational reference. The complete reference is bound to
-/// target identity (not JS handles or a chosen solution). Fixed targets that
-/// share one authored source also share one reference paint.
+/// Validate the declared relational reference. Only a rebrand that changes
+/// its physical paints needs a second evaluation of the compositor.
 pub(super) fn compile_relation_reference<E: ProgramConstraintEvaluatorSetV1>(
     program: &mut Program<E>,
     graph: &CompiledAppearanceGraph,
     current: &AdmittedAppearanceBindings,
+    authored: Option<&ReferenceCompositionV1>,
 ) -> Result<Option<ReferenceCompositionV1>, ProgramCompileError> {
     let Some(paints) = &mut program.relation_reference_paints else {
         return Ok(None);
@@ -180,17 +180,25 @@ pub(super) fn compile_relation_reference<E: ProgramConstraintEvaluatorSetV1>(
             TargetIntentV1::Finite(_) => return Err(invalid()),
         }
     }
-    // No different numerical path, even when the palette has not changed.
-    let bindings = lower_bindings(program, program.relation_reference_paints.as_deref())?;
-    let bindings = graph
-        .admit_bindings(&bindings)
-        .map_err(map_binding_compile_error)?;
-    let admitted = if bindings.paint_inputs_canonical() == current.paint_inputs_canonical() {
-        current
+    let same_paints = paints
+        .iter()
+        .map(|(target, rgb)| {
+            (
+                target_paint_input_id(*target),
+                EncodedPointPaintValueV1::opaque(*rgb),
+            )
+        })
+        .eq(current.paint_inputs_canonical().iter().copied());
+    let alternate = if same_paints {
+        None
     } else {
-        &bindings
+        let bindings = lower_bindings(program, program.relation_reference_paints.as_deref())?;
+        let bindings = graph
+            .admit_bindings(&bindings)
+            .map_err(map_binding_compile_error)?;
+        Some(compile(program, graph, &bindings)?.ok_or_else(invalid)?)
     };
-    let reference = compile(program, graph, admitted)?.ok_or_else(invalid)?;
+    let reference = alternate.as_ref().or(authored).ok_or_else(invalid)?;
     // An explicitly distinct pair must have a positive reference lower bound.
     // An indistinguishable authored reference is an invalid declaration.
     if reference
@@ -200,7 +208,7 @@ pub(super) fn compile_relation_reference<E: ProgramConstraintEvaluatorSetV1>(
     {
         return Err(invalid());
     }
-    Ok(Some(reference))
+    Ok(alternate)
 }
 
 impl ReferenceCompositionV1 {
