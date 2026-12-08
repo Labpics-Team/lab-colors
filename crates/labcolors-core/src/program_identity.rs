@@ -93,6 +93,7 @@ mod release_tag {
     pub(super) const PAIR_SEPARATION_FAMILY_V1: u8 = 12;
     pub(super) const REFERENCE_PAIR_SEPARATION_FAMILY_V1: u8 = 13;
     pub(super) const VISIBLE_LIGHTNESS_ORDER_FAMILY_V1: u8 = 14;
+    pub(super) const REFERENCE_BACKDROP_SEPARATION_FAMILY_V1: u8 = 15;
     pub(super) const NOMINAL_SRGB8_VISIBLE_FAMILY_V1: u8 = 11;
     pub(super) const VISIBLE_SEPARATION_IDENTITY_V1: u8 = 1;
     pub(super) const VISIBLE_SEPARATION_RELEASE_V1: u8 = 1;
@@ -1079,6 +1080,14 @@ where
         ProgramConstraintBodyV1::VisibleUnary { invocation, .. } => {
             constraint_color(mode_tag, context.evaluator.constraint_content(*invocation))?
         }
+        ProgramConstraintBodyV1::ReferenceBackdropSeparation { factors, .. } => {
+            let mut color = VertexColorV1::new(mode_tag);
+            color.push_u8(release_tag::REFERENCE_BACKDROP_SEPARATION_FAMILY_V1)?;
+            for factor in factors.values() {
+                color.push_u64(factor.to_bits())?;
+            }
+            color
+        }
         ProgramConstraintBodyV1::IntrinsicUnary { invocation, .. } => {
             constraint_color(mode_tag, invocation.content())?
         }
@@ -1112,7 +1121,8 @@ where
                 )?;
             }
         }
-        ProgramConstraintBodyV1::VisibleUnary { occurrence, .. } => {
+        ProgramConstraintBodyV1::VisibleUnary { occurrence, .. }
+        | ProgramConstraintBodyV1::ReferenceBackdropSeparation { occurrence, .. } => {
             graph.add_edge(
                 vertex,
                 context.occurrences.get(*occurrence)?,

@@ -237,6 +237,10 @@ export interface ColorCharacter {
   readonly at?: AuthoredColor;
 }
 
+/** Диапазон Oklab ΔE или множители его границ для исходного видимого нанесения.
+ * Проверяется относительно фактической подложки; не читаемость и не JND. */
+export type ColorSeparation = readonly [number, number] | Readonly<{ reference: readonly [number, number] }>;
+
 export interface ColorUsePolicy {
   readonly character?: ColorCharacter;
   readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic";
@@ -244,8 +248,8 @@ export interface ColorUsePolicy {
   readonly opacity?: number | ColorOpacityInput | ColorSelectedOpacity;
   /** "reference" предпочитает видимый цвет этого применения в исходном окружении, включая его материал. */
   readonly tone?: ColorTonePolicy | "reference";
-  /** Требуемый диапазон прямого ΔE Oklab между final visible и backdrop; не JND. */
-  readonly separation?: readonly [number, number];
+  /** Обязательное геометрическое различие с фактической подложкой. */
+  readonly separation?: ColorSeparation;
 }
 
 export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character"> {

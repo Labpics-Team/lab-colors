@@ -58,7 +58,10 @@ export function lowerColorSystem(entries, options, rasterProposal) {
 
   const nodes = new Map(), sources = new Map(), constraints = new Map(), targets = new Map(), occurrences = new Map();
   const adaptive = [], materials = new Map();
-  const relationReference = options.stableReference && relations.some(r => r.requirement === "tonal-hierarchy" || (r.requirement === "visible-pair-separation" && r.bounds === undefined)) ? [] : undefined;
+  const relationReference = options.stableReference && (
+    declaredNodes.some(node => node.policy?.separation?.reference !== undefined) ||
+    relations.some(r => r.requirement === "tonal-hierarchy" || (r.requirement === "visible-pair-separation" && r.bounds === undefined))
+  ) ? [] : undefined;
   const asSurface = (node) => {
     const compiled = nodes.get(node);
     if (compiled.surface === undefined) {
@@ -150,7 +153,9 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     }
     if (policy.separation !== undefined) {
       const constraint = id();
-      builder.visibleSeparationHard(constraint, occurrence, ...policy.separation);
+      const reference = policy.separation.reference;
+      if (reference === undefined) builder.visibleSeparationHard(constraint, occurrence, ...policy.separation);
+      else builder.referenceBackdropSeparationHard(constraint, occurrence, ...reference);
       constraints.set(constraint, { node, requirement: "separation", materialByte: node.materialByte });
     }
     if (options.cleanliness !== undefined && (node.materialByte === undefined || node.materialByte === 0 || node.visibleMaterialByte !== undefined)) {

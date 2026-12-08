@@ -13,6 +13,45 @@ use backdrop::{BackdropPins, MovableBackdrops};
 enum Condition<I> {
     Intent(usize),
     Visible(I),
+    RelativeSeparation(I, VisibleSeparationBoundsV1),
+}
+
+// The pigment ray may miss the entire distance band on a tinted backdrop.
+// Project toward/away from the guided color *around the actual visible backdrop*;
+// at coincidence try both lightness directions instead. These are hints only.
+#[derive(Clone, Copy)]
+struct BackdropSeparationHint<'graph> {
+    sample: PaintOnBackdrop<'graph>,
+    backdrop: Srgb8,
+    alpha: f64,
+    bounds: VisibleSeparationBoundsV1,
+}
+
+impl BackdropSeparationHint<'_> {
+    fn sources(self, origin: Srgb8) -> [Srgb8; 2] {
+        let Self {
+            sample,
+            backdrop,
+            alpha,
+            bounds,
+        } = self;
+        let actual = lab(Srgb8::new(sample.project(origin).0.visible()));
+        let center = lab(backdrop);
+        let length = squared_distance(actual, center).sqrt();
+        let direction = if length == 0.0 {
+            [1.0, 0.0, 0.0]
+        } else {
+            std::array::from_fn(|axis| (actual[axis] - center[axis]) / length)
+        };
+        let radius = bounds.minimum().midpoint(bounds.maximum());
+        [radius, -radius].map(|radius| {
+            let desired = std::array::from_fn(|axis| center[axis] + direction[axis] * radius);
+            let rgb = crate::spaces::srgb::srgb8_from_linear(
+                crate::spaces::oklab::oklab_to_srgb_linear(desired),
+            );
+            inverse_hint(rgb, backdrop.bytes(), alpha)
+        })
+    }
 }
 
 type Uses<'g, I> = Vec<(PaintOnBackdrop<'g>, Condition<I>)>;
@@ -107,7 +146,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                         return None;
                     }
                 }
-                Condition::Visible(rule) => {
+                Condition::Visible(rule) | Condition::RelativeSeparation(rule, _) => {
                     failures += usize::from(
                         evaluator
                             .allows_source_hint(ProgramPointTargetV1::new(point, emission), rule)
@@ -195,11 +234,16 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     .and_then(|port| sources.binary_search_by_key(&port, |&(id, _)| id).ok())
                     .map(|i| sources[i].1)
                 {
-                    pushed(
-                        &mut placements[local],
-                        (slot, Condition::Visible(invocation)),
-                    )
-                    .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+                    let condition = if constraint.derived_from_reference
+                        && let ProgramConstraintContentV1::VisibleSeparation { bounds, .. } =
+                            epoch.evaluator.constraint_content(invocation)
+                    {
+                        Condition::RelativeSeparation(invocation, bounds)
+                    } else {
+                        Condition::Visible(invocation)
+                    };
+                    pushed(&mut placements[local], (slot, condition))
+                        .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
                 }
             }
         }
@@ -322,7 +366,12 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         .map_err(map_program_execution_binding_error)?;
         let mut samples = buffer(
             batch.len(),
-            (Srgb8::new([0; 3]), Uses::new(), MovableBackdrops::default()),
+            (
+                Srgb8::new([0; 3]),
+                Uses::new(),
+                MovableBackdrops::default(),
+                None,
+            ),
         )
         .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
         for &case in rows {
@@ -347,6 +396,20 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     let sample = view
                         .paint_on_backdrop(slot)
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                    if samples[index].3.is_none()
+                        && let Condition::RelativeSeparation(_, bounds) = condition
+                    {
+                        let certificate = view
+                            .occurrence_at(slot)
+                            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?
+                            .certificate();
+                        samples[index].3 = Some(BackdropSeparationHint {
+                            sample,
+                            backdrop: Srgb8::new(certificate.backdrop_rgb()),
+                            alpha: certificate.subject_opacity().value(),
+                            bounds,
+                        });
+                    }
                     pushed(&mut samples[index].1, (sample, condition))
                         .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
                     if pin.is_none()
@@ -362,7 +425,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         }
         let mut unsupported = MovableBackdrops::default();
         let mut incomplete = false;
-        for ((_, local), (origin, uses, supports)) in batch.iter().copied().zip(&mut samples) {
+        for ((_, local), (origin, uses, supports, hint)) in batch.iter().copied().zip(&mut samples)
+        {
             let domain = self.context.domains[local];
             let mut best = None;
             let mut probe = |source, remaining: &mut u64| {
@@ -375,6 +439,24 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 }
                 Some(count == Some(0))
             };
+            // Use one physical edge in stable case order. Each proposal is
+            // still checked at every use. Other declarations retain their path.
+            if *work >= 4 * (uses.len() as u64 + 1)
+                && let Some(hint) = *hint
+            {
+                if probe(*origin, work) == Some(true) {
+                    continue;
+                }
+                *work -= 1; // projection to construct both candidates
+                if let Some(source) = hint
+                    .sources(*origin)
+                    .into_iter()
+                    .find(|&source| probe(source, work) == Some(true))
+                {
+                    *origin = source;
+                    continue;
+                }
+            }
             if let Some(source) =
                 source_on_tonal_ray(*origin, targets[local].character_source(), domain, |s| {
                     probe(s, work)
@@ -417,7 +499,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
         }
         let mut updated = false;
-        for ((_, local), (source, _, _)) in batch.iter().copied().zip(samples) {
+        for ((_, local), (source, _, _, _)) in batch.iter().copied().zip(samples) {
             if values[local] != source {
                 values[local] = source;
                 changed(local);

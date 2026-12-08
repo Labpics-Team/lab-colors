@@ -100,7 +100,7 @@ pub enum AuthoredColorNode {
 }
 
 #[derive(Debug)]
-/// Условие над видимыми цветами нескольких применений.
+/// Условие над видимыми цветами применений и их подложек.
 #[non_exhaustive]
 pub enum AuthoredColorRelation {
     /// Включённый диапазон расстояния в Oklab.
@@ -116,6 +116,15 @@ pub enum AuthoredColorRelation {
     SeparateFromReference {
         /// Два различных применения.
         members: [usize; 2],
+    },
+    /// Диапазон различия с фактической подложкой, выведенный из исходного нанесения.
+    BackdropSeparationFromReference {
+        /// Применение, чьё различие с подложкой сохраняется.
+        application: usize,
+        /// Нижний множитель от 0 до 1 включительно.
+        minimum_factor: f64,
+        /// Конечный верхний множитель не меньше 1.
+        maximum_factor: f64,
     },
     /// Светлота конечных применений в порядке от тёмного к светлому.
     LightnessOrder {
@@ -270,6 +279,8 @@ pub enum AuthoredColorOrigin {
     Contrast(usize),
     /// Два участника правила видимой различимости.
     Separation([usize; 2]),
+    /// Применение, сравниваемое с собственной фактической подложкой.
+    BackdropSeparation(usize),
     /// Соседние применения в порядке от тёмного к светлому.
     LightnessOrder([usize; 2]),
     /// Участники правила исходной тональной иерархии.

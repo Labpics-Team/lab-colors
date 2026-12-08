@@ -3,10 +3,43 @@
 use super::*;
 #[cfg(test)]
 use crate::appearance::{ContinuousPointPaintValueV1, ContinuousSrgbV1};
+use crate::constraints::ProgramVisibleSeparationMeasurementV1;
+
+/// Multipliers of the two bounds of the authored separation. The corridor
+/// includes the reference interval; an absolute corridor need not do so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReferenceSeparationFactorsV1([u64; 2]);
+
+impl ReferenceSeparationFactorsV1 {
+    pub(crate) fn new(minimum: f64, maximum: f64) -> Option<Self> {
+        ((0.0..=1.0).contains(&minimum) && maximum.is_finite() && maximum >= 1.0).then(|| {
+            let minimum = if minimum == 0.0 { 0.0 } else { minimum };
+            Self([minimum.to_bits(), maximum.to_bits()])
+        })
+    }
+
+    pub(crate) fn values(self) -> [f64; 2] {
+        self.0.map(f64::from_bits)
+    }
+
+    fn bounds_for(self, point: ProgramPointTargetV1) -> Option<VisibleSeparationBoundsV1> {
+        let [minimum, maximum] = self.values();
+        let unbounded = VisibleSeparationBoundsV1::new(0.0, 2.0).expect("valid distance domain");
+        let [lower, upper] =
+            ProgramVisibleSeparationMeasurementV1::against_backdrop(point, unbounded)
+                .distance_bounds();
+        let floor = lower * minimum;
+        if minimum > 0.0 && floor == 0.0 {
+            // Coincidence or overlapping emission intervals cannot establish a positive floor.
+            return None;
+        }
+        VisibleSeparationBoundsV1::new(floor, (upper * maximum).min(2.0))
+    }
+}
 
 pub(super) struct ReferenceCompositionV1<C = Srgb8> {
     occurrences: Vec<(OccurrenceId, C, C)>,
-    pair_separations: Vec<(ConstraintId, VisibleSeparationBoundsV1)>,
+    separations: Vec<(ConstraintId, VisibleSeparationBoundsV1)>,
 }
 
 impl<C: Copy> ReferenceCompositionV1<C> {
@@ -66,7 +99,7 @@ fn collect<C>(
     occurrences.sort_unstable_by_key(|entry| entry.0);
     Ok(ReferenceCompositionV1 {
         occurrences,
-        pair_separations: Vec::new(),
+        separations: Vec::new(),
     })
 }
 
@@ -74,6 +107,7 @@ pub(super) fn compile<E: ProgramConstraintEvaluatorSetV1>(
     program: &mut Program<E>,
     graph: &CompiledAppearanceGraph,
     bindings: &AdmittedAppearanceBindings,
+    derive_relations: bool,
 ) -> Result<Option<ReferenceCompositionV1>, ProgramCompileError> {
     let Some(inputs) = validate_inputs(&mut program.reference_inputs, &program.targets, graph)?
     else {
@@ -95,57 +129,82 @@ pub(super) fn compile<E: ProgramConstraintEvaluatorSetV1>(
             Srgb8::new(point.certificate().backdrop_rgb()),
         ))
     })?;
-    // Resolve only declared pairs while the reference compositor still owns the
-    // pixel provenance and emission precision of both applications.
+    if !derive_relations {
+        return Ok(Some(reference));
+    }
+    // Resolve declared bounds before discarding pixel provenance and precision.
+    let stable = program.relation_reference_paints.is_some();
+    let invalid = || {
+        ProgramCompileError::InvalidComputedAssignment(
+            computed_assignment::ComputedAdmissionErrorV1::InvalidReferenceComposition,
+        )
+    };
     for condition in &program.constraints.hard {
-        let ProgramConstraintBodyV1::VisibleRelation {
-            relation,
-            invocation: CoreRelationInvocationV1::ReferencePairSeparation,
-        } = condition.body()
-        else {
-            continue;
+        let bounds = match condition.body() {
+            ProgramConstraintBodyV1::ReferenceBackdropSeparation {
+                occurrence,
+                factors,
+            } => {
+                let point = evaluation.occurrence(*occurrence).ok_or(
+                    ProgramCompileError::MissingConstraintOccurrence {
+                        constraint: condition.id,
+                        occurrence: *occurrence,
+                    },
+                )?;
+                let point =
+                    ProgramPointTargetV1::new(point.modeled_srgb8_point(), point.emission());
+                factors.bounds_for(point).ok_or_else(invalid)?
+            }
+            ProgramConstraintBodyV1::VisibleRelation {
+                relation,
+                invocation: CoreRelationInvocationV1::ReferencePairSeparation,
+            } => {
+                let &[right] = relation.candidates() else {
+                    return Err(ProgramCompileError::InternalInvariant);
+                };
+                let left = relation.reference();
+                let first = evaluation.occurrence(left).ok_or(
+                    ProgramCompileError::MissingVisibleRelationReference {
+                        constraint: condition.id,
+                        reference: left,
+                    },
+                )?;
+                let second = evaluation.occurrence(right).ok_or(
+                    ProgramCompileError::MissingVisibleRelationCandidate {
+                        constraint: condition.id,
+                        candidate: right,
+                    },
+                )?;
+                let bounds = VisibleSeparationBoundsV1::at_least_reference(
+                    Srgb8::new(first.visible()),
+                    Srgb8::new(second.visible()),
+                    first.comparison_radii(second),
+                );
+                // `distinct` in the stable declaration requires a positive original difference.
+                if stable && bounds.minimum() == 0.0 {
+                    return Err(invalid());
+                }
+                bounds
+            }
+            _ => continue,
         };
-        let &[right] = relation.candidates() else {
-            return Err(ProgramCompileError::InternalInvariant);
-        };
-        let left = relation.reference();
-        let first = evaluation.occurrence(left).ok_or(
-            ProgramCompileError::MissingVisibleRelationReference {
-                constraint: condition.id,
-                reference: left,
-            },
-        )?;
-        let second = evaluation.occurrence(right).ok_or(
-            ProgramCompileError::MissingVisibleRelationCandidate {
-                constraint: condition.id,
-                candidate: right,
-            },
-        )?;
-        let bounds = VisibleSeparationBoundsV1::at_least_reference(
-            Srgb8::new(first.visible()),
-            Srgb8::new(second.visible()),
-            first.comparison_radii(second),
-        );
         reference
-            .pair_separations
+            .separations
             .try_reserve(1)
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
-        reference.pair_separations.push((condition.id, bounds));
+        reference.separations.push((condition.id, bounds));
     }
-    reference
-        .pair_separations
-        .sort_unstable_by_key(|entry| entry.0);
+    reference.separations.sort_unstable_by_key(|entry| entry.0);
     Ok(Some(reference))
 }
 
 /// Validate the declared relational reference. Only a rebrand that changes
 /// its physical paints needs a second evaluation of the compositor.
-pub(super) fn compile_relation_reference<E: ProgramConstraintEvaluatorSetV1>(
+pub(super) fn distinct_relation_bindings<E: ProgramConstraintEvaluatorSetV1>(
     program: &mut Program<E>,
     graph: &CompiledAppearanceGraph,
     current: &AdmittedAppearanceBindings,
-    authored: Option<&ReferenceCompositionV1>,
-) -> Result<Option<ReferenceCompositionV1>, ProgramCompileError> {
+) -> Result<Option<AdmittedAppearanceBindings>, ProgramCompileError> {
     let Some(paints) = &mut program.relation_reference_paints else {
         return Ok(None);
     };
@@ -189,35 +248,25 @@ pub(super) fn compile_relation_reference<E: ProgramConstraintEvaluatorSetV1>(
             )
         })
         .eq(current.paint_inputs_canonical().iter().copied());
-    let alternate = if same_paints {
-        None
-    } else {
-        let bindings = lower_bindings(program, program.relation_reference_paints.as_deref())?;
-        let bindings = graph
-            .admit_bindings(&bindings)
-            .map_err(map_binding_compile_error)?;
-        Some(compile(program, graph, &bindings)?.ok_or_else(invalid)?)
-    };
-    let reference = alternate.as_ref().or(authored).ok_or_else(invalid)?;
-    // An explicitly distinct pair must have a positive reference lower bound.
-    // An indistinguishable authored reference is an invalid declaration.
-    if reference
-        .pair_separations
-        .iter()
-        .any(|(_, bounds)| bounds.minimum() == 0.0)
-    {
-        return Err(invalid());
+    if same_paints {
+        return Ok(None);
     }
-    Ok(alternate)
+    graph
+        .admit_bindings(&lower_bindings(
+            program,
+            program.relation_reference_paints.as_deref(),
+        )?)
+        .map(Some)
+        .map_err(map_binding_compile_error)
 }
 
 impl ReferenceCompositionV1 {
-    pub(super) fn pair_separation(&self, id: ConstraintId) -> Option<VisibleSeparationBoundsV1> {
+    pub(super) fn separation(&self, id: ConstraintId) -> Option<VisibleSeparationBoundsV1> {
         let index = self
-            .pair_separations
+            .separations
             .binary_search_by_key(&id, |entry| entry.0)
             .ok()?;
-        Some(self.pair_separations[index].1)
+        Some(self.separations[index].1)
     }
 }
 
@@ -373,7 +422,7 @@ mod tests {
         assert!(graph.set_raster_precision(left));
         assert!(graph.set_raster_precision(right));
         let reference =
-            compile(&mut program, &graph, &bindings)?.expect("authored nested composition");
+            compile(&mut program, &graph, &bindings, true)?.expect("authored nested composition");
         let mut workspace = graph.new_workspace().map_err(map_binding_compile_error)?;
         let mut prepared = graph
             .prepare_paints_for_surface_cases(
@@ -392,12 +441,9 @@ mod tests {
             VisibleSeparationBoundsV1::new(0.0, 2.0).expect("full interval"),
         );
         let forward = reference
-            .pair_separation(ConstraintId::new(4))
+            .separation(ConstraintId::new(4))
             .expect("first pair");
-        assert_eq!(
-            Some(forward),
-            reference.pair_separation(ConstraintId::new(3))
-        );
+        assert_eq!(Some(forward), reference.separation(ConstraintId::new(3)));
         assert!(forward.minimum() > 0.0 && forward.minimum() < actual.distance());
         assert_eq!(forward.minimum(), actual.distance_bounds()[0]);
         assert_eq!(forward.maximum(), 2.0);
@@ -411,8 +457,8 @@ mod tests {
         let (graph, bindings) = physical(&mut program)?;
         let occurrence = OccurrenceId::new(1);
         crate::appearance::reset_paint_node_evaluation_count();
-        let byte =
-            compile(&mut program, &graph, &bindings)?.expect("fixture declares reference inputs");
+        let byte = compile(&mut program, &graph, &bindings, true)?
+            .expect("fixture declares reference inputs");
         assert_eq!(
             crate::appearance::paint_node_evaluation_count(),
             4,
@@ -482,7 +528,7 @@ mod tests {
             program.reference_inputs = Some(inputs);
             crate::appearance::reset_paint_node_evaluation_count();
             assert!(invalid(
-                compile(&mut program, &graph, &bindings).map(|_| ())
+                compile(&mut program, &graph, &bindings, true).map(|_| ())
             ));
             assert!(invalid(
                 compile_continuous(&mut program, &graph, &bindings).map(|_| ())
@@ -499,14 +545,14 @@ mod tests {
             .expect("fixture declares one finite paint"),
         );
         assert!(invalid(
-            compile(&mut program, &graph, &bindings).map(|_| ())
+            compile(&mut program, &graph, &bindings, true).map(|_| ())
         ));
         assert!(invalid(
             compile_continuous(&mut program, &graph, &bindings).map(|_| ())
         ));
         assert_eq!(crate::appearance::paint_node_evaluation_count(), 0);
         program.reference_inputs = None;
-        assert!(compile(&mut program, &graph, &bindings)?.is_none());
+        assert!(compile(&mut program, &graph, &bindings, true)?.is_none());
         assert!(compile_continuous(&mut program, &graph, &bindings)?.is_none());
         assert_eq!(crate::appearance::paint_node_evaluation_count(), 0);
         Ok(())

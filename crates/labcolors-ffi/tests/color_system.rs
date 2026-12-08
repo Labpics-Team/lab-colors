@@ -307,6 +307,56 @@ fn reference_tone_preserves_the_visible_translucent_sample() -> TestResult {
 }
 
 #[test]
+fn native_backdrop_separation_rejects_a_rebrand_without_rewriting_the_original_corridor()
+-> TestResult {
+    let white = || HashMap::from([("paper".into(), gray(255))]);
+    let c = colors_with_stable_relations(white());
+    let panel = c.clone().fixed("shell".into(), gray(247))?.on(
+        c.clone().surface("paper".into())?,
+        1.0,
+        None,
+        None,
+    )?;
+    assert!(
+        c.preserve_backdrop_separation(panel.clone(), 1.1, 1.5)
+            .is_err()
+    );
+    assert!(
+        colors(Some(white()))
+            .preserve_backdrop_separation(panel.clone(), 0.7, 1.5)
+            .is_err()
+    );
+    c.preserve_backdrop_separation(panel.clone(), 0.7, 1.5)?;
+    let p = c.compile(vec![panel.clone()])?;
+    let ready = p.resolve(white())?;
+    let report = ready
+        .snapshot()
+        .assessment_report()?
+        .ok_or("expected report")?;
+    assert!(matches!(report.cells[0].assessment,
+        ProgramConstraintAssessment::VisibleSeparation {
+            verdict: ProgramAssessmentVerdict::Pass, visible, backdrop, minimum, maximum, distance, ..
+        } if visible == gray(247) && backdrop == gray(255)
+            && minimum > 0.0 && minimum < distance && distance < maximum));
+    let rejected = p.resolve_anchors(
+        white(),
+        HashMap::from([("shell".into(), gray(5))]),
+        None,
+        None,
+    )?;
+    assert_eq!(rejected.state(), "unsatisfied");
+    assert!(rejected.paint(panel.clone())?.is_none());
+    let violations = rejected.violations(Some(panel.clone()))?;
+    assert_eq!(violations.len(), 1);
+    assert_eq!(
+        violations[0].requirement,
+        ColorRequirement::BackdropSeparation
+    );
+    assert_eq!(ready.paint(panel)?.ok_or("old frame kept")?.rgb, gray(247));
+    Ok(())
+}
+
+#[test]
 fn visible_lightness_order_tracks_adjacent_pairs_on_separate_surfaces() -> TestResult {
     for allow_ties in [false, true] {
         let c = colors(None);

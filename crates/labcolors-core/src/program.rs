@@ -1903,6 +1903,20 @@ impl DraftV1 {
         self
     }
 
+    pub(crate) fn push_reference_backdrop_separation_hard(
+        &mut self,
+        id: ConstraintIdV1,
+        occurrence: OccurrenceIdV1,
+        factors: crate::program_session::ReferenceSeparationFactorsV1,
+    ) {
+        self.inner
+            .push_hard_constraint(ConstraintInvocation::reference_backdrop_separation(
+                id.into_core(),
+                occurrence.into_core(),
+                factors,
+            ));
+    }
+
     /// Измеряет ту же клиентскую policy, не влияя на выбор.
     pub(crate) fn push_visible_separation_report_only(
         &mut self,

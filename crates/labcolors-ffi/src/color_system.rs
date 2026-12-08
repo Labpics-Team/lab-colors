@@ -394,6 +394,31 @@ impl ColorSystem {
         Ok(())
     }
 
+    pub fn preserve_backdrop_separation(
+        &self,
+        application: Arc<ColorUse>,
+        minimum_factor: f64,
+        maximum_factor: f64,
+    ) -> Result<()> {
+        let op = "preserveBackdropSeparation";
+        self.local(&application.identity, op)?;
+        if self.reference.is_none()
+            || !(0.0..=1.0).contains(&minimum_factor)
+            || !maximum_factor.is_finite()
+            || maximum_factor < 1.0
+        {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+        self.edit(op)?.graph.relations.push(
+            core::AuthoredColorRelation::BackdropSeparationFromReference {
+                application: application.node,
+                minimum_factor,
+                maximum_factor,
+            },
+        );
+        Ok(())
+    }
+
     #[uniffi::method(default(allow_ties = false))]
     pub fn order_by_lightness(&self, uses: Vec<Arc<ColorUse>>, allow_ties: bool) -> Result<()> {
         let op = "orderByLightness";

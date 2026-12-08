@@ -1,12 +1,13 @@
 //! Канонический V3 для семантической декларации. Адреса назначаются только
 //! достижимым применениям, после выбора экспортов и замыкания отношений.
 use super::{
-    KIND_REFERENCE_PAIR_SEPARATION, KIND_TONAL_HIERARCHY, KIND_VISIBLE_LIGHTNESS_ORDER,
-    KIND_VISIBLE_PAIR_SEPARATION, MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_VERSION_V3,
-    ProgramWireBuilderV1, push_f64_bits, push_u32,
+    KIND_REFERENCE_BACKDROP_SEPARATION, KIND_REFERENCE_PAIR_SEPARATION, KIND_TONAL_HIERARCHY,
+    KIND_VISIBLE_LIGHTNESS_ORDER, KIND_VISIBLE_PAIR_SEPARATION, MAX_SECTION_ENTRIES_V1,
+    PROGRAM_WIRE_VERSION_V3, ProgramWireBuilderV1, RELATION_REFERENCE_FLAG_V3, push_f64_bits,
+    push_u32,
 };
-use crate::program_session::OpacityAlternativesV1;
 use crate::program_session::computed_assignment::ColorAppearanceV1;
+use crate::program_session::{OpacityAlternativesV1, ReferenceSeparationFactorsV1};
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
     AuthoredColorCharacter, AuthoredColorGraph, AuthoredColorNode, AuthoredColorOptions,
@@ -34,6 +35,9 @@ impl AuthoredColorRelation {
     fn members(&self) -> &[usize] {
         match self {
             Self::Separate { members, .. } | Self::SeparateFromReference { members } => members,
+            Self::BackdropSeparationFromReference { application, .. } => {
+                std::slice::from_ref(application)
+            }
             Self::Hierarchy(members) | Self::LightnessOrder { members, .. } => members,
         }
     }
@@ -220,7 +224,8 @@ impl AuthoredColorGraph {
                 .any(|(relation, &used)| {
                     used && matches!(
                         relation,
-                        AuthoredColorRelation::SeparateFromReference { .. }
+                        AuthoredColorRelation::BackdropSeparationFromReference { .. }
+                            | AuthoredColorRelation::SeparateFromReference { .. }
                             | AuthoredColorRelation::Hierarchy(_)
                     )
                 }))
@@ -429,6 +434,15 @@ impl AuthoredColorGraph {
                     }
                     continue;
                 }
+                AuthoredColorRelation::BackdropSeparationFromReference { application, .. } => {
+                    if !reference {
+                        return Err(Error::Compile);
+                    }
+                    (
+                        KIND_REFERENCE_BACKDROP_SEPARATION,
+                        AuthoredColorOrigin::BackdropSeparation(*application),
+                    )
+                }
                 AuthoredColorRelation::Separate { members, .. } => (
                     KIND_VISIBLE_PAIR_SEPARATION,
                     AuthoredColorOrigin::Separation(*members),
@@ -454,12 +468,26 @@ impl AuthoredColorGraph {
             };
             let constraint = id();
             let entry = wire.authored_relation(constraint, tag, relation.members(), &addresses)?;
-            if let AuthoredColorRelation::Separate {
-                minimum, maximum, ..
-            } = relation
-            {
-                push_f64_bits(entry, *minimum);
-                push_f64_bits(entry, *maximum);
+            match relation {
+                AuthoredColorRelation::Separate {
+                    minimum, maximum, ..
+                } => {
+                    push_f64_bits(entry, *minimum);
+                    push_f64_bits(entry, *maximum);
+                }
+                AuthoredColorRelation::BackdropSeparationFromReference {
+                    minimum_factor,
+                    maximum_factor,
+                    ..
+                } => {
+                    let factors =
+                        ReferenceSeparationFactorsV1::new(*minimum_factor, *maximum_factor)
+                            .ok_or(Error::Compile)?;
+                    for factor in factors.values() {
+                        push_f64_bits(entry, factor);
+                    }
+                }
+                _ => {}
             }
             origins.push((constraint, origin));
         }
@@ -471,7 +499,7 @@ impl AuthoredColorGraph {
             selection_tag |= super::MATERIAL_CHOICES_FLAG_V3;
         }
         if relation_reference.is_some() {
-            selection_tag |= super::RELATION_REFERENCE_FLAG_V3;
+            selection_tag |= RELATION_REFERENCE_FLAG_V3;
         }
         let mut selection = selection_tag.to_le_bytes().to_vec();
         push_u32(&mut selection, targets.len() as u32);

@@ -881,6 +881,7 @@ const KIND_TONAL_HIERARCHY: u8 = 13;
 const KIND_VISIBLE_PAIR_SEPARATION: u8 = 14;
 const KIND_REFERENCE_PAIR_SEPARATION: u8 = 15;
 const KIND_VISIBLE_LIGHTNESS_ORDER: u8 = 16;
+const KIND_REFERENCE_BACKDROP_SEPARATION: u8 = 17;
 
 fn decode_constraint(
     reader: &mut WireReader<'_>,
@@ -893,6 +894,15 @@ fn decode_constraint(
     let kind = reader.read_u8()?;
     let hard = matches!(mode, ConstraintModeV1::Hard);
     match kind {
+        KIND_REFERENCE_BACKDROP_SEPARATION if hard && version == PROGRAM_WIRE_VERSION_V3 => {
+            let occurrence = OccurrenceIdV1::new(reader.read_u32()?);
+            let minimum = reader.read_f64_bits()?;
+            let maximum = reader.read_f64_bits()?;
+            let factors =
+                crate::program_session::ReferenceSeparationFactorsV1::new(minimum, maximum)
+                    .ok_or_else(|| reader.declaration_error(entry_offset))?;
+            draft.push_reference_backdrop_separation_hard(id, occurrence, factors);
+        }
         KIND_VISIBLE_LIGHTNESS_ORDER if hard && version == PROGRAM_WIRE_VERSION_V3 => {
             let darker = crate::appearance::OccurrenceId::new(reader.read_u32()?);
             let lighter = crate::appearance::OccurrenceId::new(reader.read_u32()?);

@@ -110,12 +110,24 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
 
   /** Inclusive client-owned Oklab distance from the final visible colour to its actual backdrop. */
   visibleSeparationHard(id, occurrence, minimum, maximum) {
+    const [lower, upper] = separationBounds(minimum, maximum);
+    return this.#visibleSeparation(id, occurrence, 11, lower, upper);
+  }
+
+  /** Factors widening the distance range in the authored composition. */
+  referenceBackdropSeparationHard(id, occurrence, minimumFactor, maximumFactor) {
+    const minimum = bounded(minimumFactor, 1, "reference separation minimum factor");
+    const maximum = f64Value(maximumFactor, "reference separation maximum factor");
+    if (maximum < 1) invalid("reference separation maximum factor must be at least 1");
+    return this.#visibleSeparation(id, occurrence, 17, minimum, maximum);
+  }
+
+  #visibleSeparation(id, occurrence, tag, lower, upper) {
     const checkedId = u32Value(id, "constraint id");
     const checkedOccurrence = u32Value(occurrence, "constraint occurrence");
-    const [lower, upper] = separationBounds(minimum, maximum);
     const sink = this.constraintEntry(true);
     sink.u32(checkedId);
-    sink.u8(11);
+    sink.u8(tag);
     sink.u32(checkedOccurrence);
     sink.f64Bits(lower);
     sink.f64Bits(upper);

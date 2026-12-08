@@ -1,5 +1,5 @@
 import type {
-  AuthoredColor, ColorAttachOptions, ColorIdentity, ColorOpacityDomain, ColorCharacter,
+  AuthoredColor, ColorAttachOptions, ColorIdentity, ColorOpacityDomain, ColorCharacter, ColorSeparation,
   ColorCleanlinessChoice, ColorFieldObservation, ColorResolution, ColorTonePolicy, EncodedColorSystem, ResolvedColor,
   UnresolvedColorFrame, ModeledColorFrame,
 } from "./authoring.js";
@@ -21,7 +21,7 @@ type CommonToken<Surface extends string, Material extends string> = Readonly<{
   /** Text and interactive/graphical uses acquire their respective WCAG requirements. */
   as?: ColorUsage;
   opacity?: number | Material | ColorOpacityDomain;
-  separation?: readonly [number, number];
+  separation?: ColorSeparation;
 }>;
 
 export type ThemeToken<Palette extends string, Surface extends string, Token extends string, Material extends string> =

@@ -51,6 +51,8 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
   pointOccurrence(id: number, paint: number, surface: number): this;
   /** Включённые границы 0..2 расстояния Oklab: final visible против actual backdrop. Порог задаёт клиент. */
   visibleSeparationHard(id: number, occurrence: number, minimum: number, maximum: number): this;
+  /** Множители нижней и верхней границ различия с фактической подложкой в исходном окружении. */
+  referenceBackdropSeparationHard(id: number, occurrence: number, minimumFactor: number, maximumFactor: number): this;
   /** Включённый диапазон 0..2 расстояния Oklab между двумя разными конечными видимыми применениями. */
   visiblePairSeparationHard(id: number, left: number, right: number, minimum: number, maximum: number): this;
   /** Core выводит нижнюю границу из двух нанесений в исходной композиции. Требует reference. */

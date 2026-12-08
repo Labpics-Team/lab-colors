@@ -92,6 +92,7 @@ use search_probe::{SearchCell, SearchProbe};
 mod placement;
 pub(crate) mod raster_proposals;
 mod reference;
+pub(crate) use reference::ReferenceSeparationFactorsV1;
 
 #[path = "program_identity.rs"]
 mod identity;
@@ -666,6 +667,10 @@ pub(crate) enum ProgramConstraintBodyV1<Invocation> {
         occurrence: OccurrenceId,
         invocation: Invocation,
     },
+    ReferenceBackdropSeparation {
+        occurrence: OccurrenceId,
+        factors: ReferenceSeparationFactorsV1,
+    },
     IntrinsicUnary {
         target: TargetId,
         invocation: CoreIntrinsicUnaryInvocationV1,
@@ -710,6 +715,21 @@ impl<Invocation> ConstraintInvocation<Invocation, HardModeV1> {
             body: ProgramConstraintBodyV1::VisibleUnary {
                 occurrence,
                 invocation,
+            },
+            mode: PhantomData,
+        }
+    }
+
+    pub(crate) const fn reference_backdrop_separation(
+        id: ConstraintId,
+        occurrence: OccurrenceId,
+        factors: ReferenceSeparationFactorsV1,
+    ) -> Self {
+        Self {
+            id,
+            body: ProgramConstraintBodyV1::ReferenceBackdropSeparation {
+                occurrence,
+                factors,
             },
             mode: PhantomData,
         }
@@ -1008,6 +1028,10 @@ pub(crate) trait ProgramConstraintEvaluatorSetV1: Sized {
         None
     }
 
+    fn bind_backdrop_separation(_bounds: VisibleSeparationBoundsV1) -> Option<Self::Invocation> {
+        None
+    }
+
     /// An admitted numeric invocation depends only on its encoded point target.
     /// Other evaluator implementations must execute on every visit.
     fn reusable_point_verdict(_invocation: Self::Invocation) -> bool {
@@ -1187,6 +1211,10 @@ macro_rules! define_core_program_evaluators_v1 {
                 match evidence {
                     $(CoreProgramViolationEvidenceV1::$variant(evidence) => *evidence.binding()),+
                 }
+            }
+
+            fn bind_backdrop_separation(bounds: VisibleSeparationBoundsV1) -> Option<Self::Invocation> {
+                Some(CoreProgramConstraintInvocationV1::VisibleSeparation(bounds))
             }
 
             fn reusable_point_verdict(invocation: Self::Invocation) -> bool {
@@ -6459,16 +6487,14 @@ where
     let observation_schema = canonicalize_observation_schema(surface_input_ports)
         .map_err(map_observation_schema_compile_error)?;
 
-    let authored = reference::compile(&mut program, &graph, &binding_template)?;
-    // The preference reference follows the currently authored palette. The
-    // requirements refer to the immutable relational reference, when declared.
-    // Both are evaluated by the same physical compositor.
-    let relation_reference = reference::compile_relation_reference(
-        &mut program,
-        &graph,
-        &binding_template,
-        authored.as_ref(),
-    )?;
+    // Measure hard bounds only on the immutable relation paints. Before a
+    // rebrand the same render also supplies the current palette's preferences.
+    let distinct = reference::distinct_relation_bindings(&mut program, &graph, &binding_template)?;
+    let authored = reference::compile(&mut program, &graph, &binding_template, distinct.is_none())?;
+    let relation_reference = match distinct {
+        Some(bindings) => reference::compile(&mut program, &graph, &bindings, true)?,
+        None => None,
+    };
     let computed_budget = program.assignment_budget();
     let mut target_selection = compile_targets(
         &graph,
@@ -6685,11 +6711,11 @@ where
             CompiledCoreRelationInvocationV1::PairSeparation(bounds)
         }
         CoreRelationInvocationV1::ReferencePairSeparation => {
-            let bounds = reference
-                .and_then(|r| r.pair_separation(constraint))
-                .ok_or(ProgramCompileError::InvalidComputedAssignment(
+            let bounds = reference.and_then(|r| r.separation(constraint)).ok_or(
+                ProgramCompileError::InvalidComputedAssignment(
                     computed_assignment::ComputedAdmissionErrorV1::InvalidReferenceComposition,
-                ))?;
+                ),
+            )?;
             CompiledCoreRelationInvocationV1::PairSeparation(bounds)
         }
         CoreRelationInvocationV1::ExactSrgb8Distinction => {
@@ -7716,10 +7742,8 @@ where
                 }
             }
 
-            ProgramConstraintBodyV1::VisibleUnary {
-                occurrence,
-                invocation,
-            } => {
+            ProgramConstraintBodyV1::VisibleUnary { occurrence, .. }
+            | ProgramConstraintBodyV1::ReferenceBackdropSeparation { occurrence, .. } => {
                 let slot = graph.bind_occurrence(*occurrence).ok_or(
                     ProgramCompileError::MissingConstraintOccurrence {
                         constraint: constraint.id,
@@ -7732,11 +7756,21 @@ where
                 if occurrence_contexts[occurrence_context_index].slot != slot {
                     return Err(ProgramCompileError::InternalInvariant);
                 }
+                let invocation = match constraint.body {
+                    ProgramConstraintBodyV1::VisibleUnary { invocation, .. } => *invocation,
+                    ProgramConstraintBodyV1::ReferenceBackdropSeparation { .. } => reference
+                        .and_then(|r| r.separation(constraint.id))
+                        .and_then(Evaluation::bind_backdrop_separation)
+                        .ok_or(ProgramCompileError::InvalidComputedAssignment(
+                            computed_assignment::ComputedAdmissionErrorV1::InvalidReferenceComposition,
+                        ))?,
+                    _ => unreachable!("matched unary point body"),
+                };
                 CompiledProgramConstraintBodyV1::VisibleUnary {
                     occurrence: *occurrence,
                     slot,
                     occurrence_context_index,
-                    invocation: *invocation,
+                    invocation,
                 }
             }
             ProgramConstraintBodyV1::IntrinsicUnary { target, invocation } => {
@@ -7946,6 +7980,7 @@ where
             derived_from_reference: matches!(
                 constraint.body,
                 ProgramConstraintBodyV1::ComputedVisibleRelation { .. }
+                    | ProgramConstraintBodyV1::ReferenceBackdropSeparation { .. }
                     | ProgramConstraintBodyV1::VisibleRelation {
                         invocation: CoreRelationInvocationV1::ReferencePairSeparation,
                         ..

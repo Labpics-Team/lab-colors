@@ -50,6 +50,9 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
     }
     if (!direction && !visible.has(node.against)) continue;
     varying.add(node);
+    if (node.policy.separation?.reference !== undefined) {
+      authoringError("materialField", "a changing separation derived from the reference needs a per-state reference", "color_unsupported_context");
+    }
     // An opaque occurrence still tests contrast/separation against its own
     // backdrop. Its shared pigment, however, covers that backdrop for all children.
     if (direction || material !== 1) visible.add(node);

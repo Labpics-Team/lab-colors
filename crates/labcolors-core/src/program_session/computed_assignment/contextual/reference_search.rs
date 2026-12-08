@@ -2430,7 +2430,17 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                         CompiledPreferredIntentV1::ImplicitReference
                     ))
         });
-        if dependent_preference {
+        let relative_separation = search.context.constraint_indices.is_some_and(|indices| {
+            indices.iter().any(|&index| {
+                let constraint = &epoch.constraints[index];
+                constraint.derived_from_reference
+                    && matches!(
+                        constraint.body,
+                        CompiledProgramConstraintBodyV1::VisibleUnary { .. }
+                    )
+            })
+        });
+        if dependent_preference || (relative_separation && search.best.is_none()) {
             // Build one proposal along the physical dependencies. When the
             // reference polarity clips, try its attainable opposite locally.
             // The candidate still goes through the joint objective and all constraints.
