@@ -234,13 +234,14 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     .and_then(|port| sources.binary_search_by_key(&port, |&(id, _)| id).ok())
                     .map(|i| sources[i].1)
                 {
-                    let condition = if constraint.derived_from_reference
-                        && let ProgramConstraintContentV1::VisibleSeparation { bounds, .. } =
-                            epoch.evaluator.constraint_content(invocation)
+                    let condition = match constraint
+                        .derived_from_reference
+                        .then(|| epoch.evaluator.constraint_content(invocation))
                     {
-                        Condition::RelativeSeparation(invocation, bounds)
-                    } else {
-                        Condition::Visible(invocation)
+                        Some(ProgramConstraintContentV1::VisibleSeparation { bounds, .. }) => {
+                            Condition::RelativeSeparation(invocation, bounds)
+                        }
+                        _ => Condition::Visible(invocation),
                     };
                     pushed(&mut placements[local], (slot, condition))
                         .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
@@ -396,8 +397,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     let sample = view
                         .paint_on_backdrop(slot)
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-                    if samples[index].3.is_none()
-                        && let Condition::RelativeSeparation(_, bounds) = condition
+                    if let (None, Condition::RelativeSeparation(_, bounds)) =
+                        (samples[index].3, condition)
                     {
                         let certificate = view
                             .occurrence_at(slot)
@@ -441,9 +442,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             };
             // Use one physical edge in stable case order. Each proposal is
             // still checked at every use. Other declarations retain their path.
-            if *work >= 4 * (uses.len() as u64 + 1)
-                && let Some(hint) = *hint
-            {
+            if let Some(hint) = hint.filter(|_| *work >= 4 * (uses.len() as u64 + 1)) {
                 if probe(*origin, work) == Some(true) {
                     continue;
                 }

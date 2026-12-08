@@ -412,11 +412,11 @@
       "sha256": "d425b4c5bb7e2d319fdda62b29421c2b8906ab42bb2dc30d2d6b36c818af8c79"
     },
     {
-      "bytes": 26183,
+      "bytes": 26204,
       "license": "MIT",
       "path": "crates/labcolors-core/src/program_session/computed_assignment/contextual/reference_search/source_repair.rs",
       "role": "program_source_repair_source",
-      "sha256": "3a0fd08c0147fe8ab040498ef02e2e8d917417bfc679d70a384d467ccb33ef5b"
+      "sha256": "943e48ff3d14dd93271229cd1313f2f6d922d2ba1f28cd1a7f295bbd0a05d8ab"
     },
     {
       "bytes": 21892,
