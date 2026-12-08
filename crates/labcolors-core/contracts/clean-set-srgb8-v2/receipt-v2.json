@@ -76,11 +76,11 @@
       "sha256": "5b6c6d8be89789961a39f579ff6c631d4da46ea6d56cf1603345cc149ae57cff"
     },
     {
-      "bytes": 32243,
+      "bytes": 33148,
       "license": "MIT",
       "path": "crates/labcolors-core/src/color_intent.rs",
       "role": "color_intent_source",
-      "sha256": "1a62105d6e4f53e8d3be6a21c425c806c06db53b28a3272ff26189d7a732984e"
+      "sha256": "be0e1804cf54fbd8c9fe399836adf69e50a63da574034c2418dd5caef87547ea"
     },
     {
       "bytes": 141188,
