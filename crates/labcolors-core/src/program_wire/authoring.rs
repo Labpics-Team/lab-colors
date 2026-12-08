@@ -191,10 +191,34 @@ impl AuthoredOpacityChoice {
     }
 }
 
+/// Хроматический вклад опоры в одном применении, независимо от его светлоты.
+#[derive(Debug, Clone, Copy)]
+pub struct AuthoredColorCharacter {
+    pub(crate) strength: f64,
+    pub(crate) at: Option<Srgb8>,
+}
+
+impl AuthoredColorCharacter {
+    /// `at` задаёт только исходную светлоту. Без образца используется светлота опоры.
+    pub fn new(strength: f64, at: Option<Srgb8>) -> Result<Self, ProgramRuntimeErrorV1> {
+        if !(0.0..=1.0).contains(&strength) {
+            return Err(ProgramRuntimeErrorV1::Compile);
+        }
+        Ok(Self {
+            strength: if strength == 0.0 { 0.0 } else { strength },
+            at,
+        })
+    }
+}
+
 /// Параметры выбора краски, привязанные к ролям и применениям графа.
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct AuthoredColorOptions {
+    /// Выводить неявные отношения из исходной палитры даже после замены опор.
+    pub stable_relations: bool,
+    /// Рецепты производного характера по индексам исходных применений (не повторных нанесений).
+    pub characters: HashMap<usize, AuthoredColorCharacter>,
     /// Явные границы выбора по индексам адаптивных ролей.
     pub role_limits: HashMap<usize, AuthoredRoleLimits>,
     /// Индексы адаптивных применений, сохраняющих свой видимый цвет исходной композиции.

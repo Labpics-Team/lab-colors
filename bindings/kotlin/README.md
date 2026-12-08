@@ -91,6 +91,33 @@ val tint = ink.on(page, opacity = 0.5)
 У полупрозрачного `tint` её видимый цвет определяется наложением. Обязательные
 условия применения и явная локальная кривая `tone` сохраняют приоритет.
 
+Чтобы вывести оттенок надписи из краски заливки, переиспользуйте опору через
+`withCharacter(strength, at)`. Даже закреплённая опора может дать отдельное
+адаптивное нанесение, не меняя саму заливку:
+
+```kotlin
+val reference = mapOf("page" to ProgramRgb8(255u, 255u, 255u))
+val c = colorsWithStableRelations(reference)
+val page = c.surface("page")
+val brand = c.fixed("brand", ProgramRgb8(255u, 59u, 48u))
+val fill = brand.on(page)
+val label = brand.withCharacter(0.12, ProgramRgb8(16u, 16u, 18u)).use { tint ->
+    tint.on(fill.surface(), contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+}
+c.compile(listOf(fill, label)).use { program ->
+    program.resolve(reference, anchors = mapOf("brand" to ProgramRgb8(52u, 199u, 89u))).use { frame ->
+        frame.paint(label)?.let { println(it.rgb) }
+    }
+}
+```
+
+`strength` от `0` до `1` задаёт долю хроматического характера. Необязательный
+`at` задаёт только опорную светлоту. Замена `anchors` обновляет пигмент всех
+применений роли, в том числе производного текста. `colorsWithStableRelations`
+сохраняет исходную базу `separate(left, right)` без числовых границ и
+`preserveTonalHierarchy(uses)`, даже когда опоры меняются. Обычный
+`colors(reference)` сохраняет прежнее поведение: база следует палитре.
+
 Можно задать обязательные границы всей роли, например
 `c.role("ink", anchor, ColorRoleOptions(chroma = ColorRange(0.04, 0.07)))`.
 `maxHueDeviation` задаёт угол в градусах, `chroma` — цветность Oklch,
@@ -217,7 +244,7 @@ compileProgramWire(wire, 1u).use { runtime ->
 `ByteArray` содержит необработанные байты, а `finish()` выдаёт независимую копию.
 JVM-вызовы `assignment` и `ProgramWireColorOptionsV3`, скомпилированные с v0.3,
 сохраняются. Прежние constructor/copy-перегрузки остаются в байткоде;
-новый Kotlin-код использует полную форму с `referenceAppearance`.
+новый Kotlin-код может передать `referenceAppearance` и `character`.
 Builder принадлежит одному вызывающему контексту; отказ не меняет принятую
 декларацию. Сессия допускает перенос между потоками, но одновременная запись
 и повторный вход получают явный отказ, не скрытую очередь.
@@ -237,9 +264,15 @@ Builder принадлежит одному вызывающему контек�
 | `appearance` | ID occurrence, на котором оценивается характер видимого цвета. |
 | `referenceAppearance` | ID occurrence с исходным видом на объявленной опорной поверхности; не совмещается с `appearance`. |
 | `tone` | `ProgramWireToneV3(from, curve)`: предпочтительная светлота относительно входной поверхности. Кривая содержит минимум две пары, начинается с входа `0`, заканчивается `1`; входы строго возрастают, обе координаты в `0..1`. |
+| `character` | `ProgramWireColorCharacterV3(strength, at)` для производного характера. Требует `prefer = HUE_AND_CHROMA` и occurrence в `appearance` или `referenceAppearance`. `anchor` остаётся исходным пигментом. |
 
 Аргумент `opacities` у `compose` и `composeReference` принимает идентификаторы
 управляемых `opacityInput`. При обновлении передавайте значения в `Map<UInt, Double>` по этим идентификаторам.
+В `composeReference(targets, reference, opacities, selectedOpacities, relationReference)`
+последний аргумент задаёт исходные пигменты `ProgramWireReferencePaintV3` по ID
+всех targets, включая фиксированные. Эти краски используются только для
+исходных отношений; подбор получает текущие опоры. Обычно список составляет
+Core из `colorsWithStableRelations`.
 
 Для кривой от видимой подложки используйте
 `colorTarget(id, anchor, options, backdropTone = curve)` с `compose` или

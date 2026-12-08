@@ -302,6 +302,12 @@ public enum ProgramWireToneCoordinateV3 {
 
 public typealias ProgramWireColorPreferenceV3 = ColorRolePreference
 
+public struct ProgramWireColorCharacterV3 {
+    public let strength: Double
+    public let at: [UInt8]?
+    public init(strength: Double, at: [UInt8]? = nil) { self.strength = strength; self.at = at }
+}
+
 public struct ProgramWireColorOptionsV3 {
     public let domain: ProgramWireColorDomainV3
     public let identity: ProgramWireColorIdentityV3?
@@ -309,12 +315,26 @@ public struct ProgramWireColorOptionsV3 {
     public let appearance: UInt32?
     public let tone: ProgramWireToneV3?
     public let referenceAppearance: UInt32?
+    public let character: ProgramWireColorCharacterV3?
     public init(domain: ProgramWireColorDomainV3 = .srgb, identity: ProgramWireColorIdentityV3? = nil,
                 maxChange: Double = 2, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
                 referenceAppearance: UInt32? = nil) {
+        self.init(domain: domain, identity: identity, maxChange: maxChange, appearance: appearance,
+                  tone: tone, referenceAppearance: referenceAppearance, character: nil)
+    }
+    public init(domain: ProgramWireColorDomainV3 = .srgb, identity: ProgramWireColorIdentityV3? = nil,
+                maxChange: Double = 2, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
+                referenceAppearance: UInt32? = nil, character: ProgramWireColorCharacterV3?) {
         self.domain = domain; self.identity = identity; self.maxChange = maxChange
         self.appearance = appearance; self.tone = tone; self.referenceAppearance = referenceAppearance
+        self.character = character
     }
+}
+
+public struct ProgramWireReferencePaintV3 {
+    public let target: UInt32
+    public let rgb: [UInt8]
+    public init(target: UInt32, rgb: [UInt8]) { self.target = target; self.rgb = rgb }
 }
 
 public struct ProgramWireReferenceInputV3 {
@@ -391,7 +411,16 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
                                    coordinates: [(ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3)]? = nil,
                                    from: UInt32? = nil, prefer: ProgramWireColorPreferenceV3? = nil, toneMode: ColorTone? = nil) throws -> Self {
         try append(1) { b in
-            b.u32(id); b.u8(4); try b.rgb(anchor)
+            let character = options.character
+            b.u32(id); b.u8(character == nil ? 4 : 5); try b.rgb(anchor)
+            if let character {
+                guard prefer == .hueAndChroma, options.appearance != nil || options.referenceAppearance != nil else {
+                    throw ProgramWireError.invalidDeclaration("derived character requires a hue-and-chroma preference and occurrence")
+                }
+                b.f64(try bounded(character.strength, maximum: 1))
+                b.u8(character.at == nil ? 0 : 1)
+                if let at = character.at { try b.rgb(at) }
+            }
             b.u8(options.domain == .neutral ? 1 : 0)
             let identity = options.identity
             let flags: UInt8 = (identity?.maxHueDeviation == nil ? 0 : 1)
@@ -595,16 +624,27 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
         try selectionV3(targets, reference: reference, tag: 6, opacities: opacities, selected: selectedOpacities)
     }
 
+    /// Supplies the original pigment for every target; only reference-derived requirements use these paints.
+    @discardableResult public func composeReference(_ targets: [UInt32], reference: [ProgramWireReferenceInputV3],
+        opacities: [UInt32] = [], selectedOpacities: [UInt32: ProgramWireOpacityAlternativesV3] = [:],
+        relationReference: [ProgramWireReferencePaintV3]) throws -> Self {
+        try selectionV3(targets, reference: reference, tag: 6, opacities: opacities, selected: selectedOpacities,
+                        relationReference: relationReference)
+    }
+
     private func selectionV3(_ targets: [UInt32], reference: [ProgramWireReferenceInputV3]?,
-        tag: UInt8, opacities: [UInt32] = [], selected: [UInt32: ProgramWireOpacityAlternativesV3] = [:]) throws -> Self {
-        guard targets.count <= maximumEntries, opacities.count <= maximumEntries, selected.count <= maximumEntries else { throw ProgramWireError.tooManyEntries }
+        tag: UInt8, opacities: [UInt32] = [], selected: [UInt32: ProgramWireOpacityAlternativesV3] = [:],
+        relationReference: [ProgramWireReferencePaintV3]? = nil) throws -> Self {
+        guard targets.count <= maximumEntries, opacities.count <= maximumEntries, selected.count <= maximumEntries,
+              (relationReference?.count ?? 0) <= maximumEntries else { throw ProgramWireError.tooManyEntries }
         let materials = opacities.sorted()
         guard !zip(materials, materials.dropFirst()).contains(where: { $0.0 == $0.1 }) else {
             throw ProgramWireError.invalidDeclaration("duplicate material port")
         }
         try selection { b in
             let selectionTag = reference == nil ? tag : tag + 1
-            b.u8(selectionTag | (materials.isEmpty ? 0 : 0x10) | (selected.isEmpty ? 0 : 0x20))
+            b.u8(selectionTag | (materials.isEmpty ? 0 : 0x10) | (selected.isEmpty ? 0 : 0x20)
+                | (relationReference == nil ? 0 : 0x40))
             b.u8(0); b.u32(UInt32(targets.count))
             for target in targets { b.u32(target) }
             if let reference = reference {
@@ -616,6 +656,16 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
                         throw ProgramWireError.invalidDeclaration("reference input ports must be distinct")
                     }
                     b.u32(input.port); try b.rgb(input.rgb)
+                }
+            }
+            if let relationReference {
+                var targets = Set<UInt32>()
+                b.u32(UInt32(relationReference.count))
+                for paint in relationReference {
+                    guard targets.insert(paint.target).inserted else {
+                        throw ProgramWireError.invalidDeclaration("duplicate reference target")
+                    }
+                    b.u32(paint.target); try b.rgb(paint.rgb)
                 }
             }
             if !materials.isEmpty {

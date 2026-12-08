@@ -12,6 +12,8 @@ struct AuthoringV3Fixture: Decodable {
     let backdropTone: String
     let referenceVisibleTone: String
     let referenceVisibleToneHueChroma: String
+    let derivedCharacter: String
+    let derivedCharacterReferenceTone: String
     let encodingOnly: String
     let fixedOnly: String
     let referenceSingleton: String
@@ -20,6 +22,7 @@ struct AuthoringV3Fixture: Decodable {
     let compose: String
     let composeReference: String
     let composeOpacityChoices: String
+    let composeStableRelations: String
     let composeMaterials: String
     let composeMaterialsReference: String
     let composeEmpty: String
@@ -155,6 +158,32 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         XCTAssertThrowsError(try builder.colorTarget(21, anchor: [68, 68, 68], options: .init(appearance: 61), tone: .reference))
     }
 
+    func testDerivedCharacterUsesTheIndependentTargetTagAndRejectsBadRecipes() throws {
+        let fixture = try fixtureV3(), pigment: [UInt8] = [255, 59, 48]
+        let reference: [ProgramWireReferenceInputV3] = [.init(port: 31, rgb: [255, 255, 255])]
+        let ordinary = try graph(ProgramWireBuilderV3().colorTarget(21, anchor: pigment,
+            options: .init(appearance: 61, character: .init(strength: 0.12, at: [16, 16, 18])),
+            prefer: .hueAndChroma), contrast: false).compose([21]).finish()
+        let referenceTone = try graph(ProgramWireBuilderV3().colorTarget(21, anchor: pigment,
+            options: .init(referenceAppearance: 61, character: .init(strength: 0.7)),
+            tone: .reference, prefer: .hueAndChroma), contrast: false).composeReference([21], reference: reference).finish()
+        for (wire, expected) in [(ordinary, fixture.derivedCharacter), (referenceTone, fixture.derivedCharacterReferenceTone)] {
+            XCTAssertEqual(wire, try bytes(expected))
+            let frame = try compileProgramWire(bytes: wire, streamId: 1).updateObserved(
+                revision: 1, scenarioIds: [1], surfaces: Data([255, 255, 255]), surfaceCount: 1)
+            XCTAssertEqual(frame.state(), "ready")
+        }
+        let builder = ProgramWireBuilderV3(), before = try builder.finish()
+        for character in [ProgramWireColorCharacterV3(strength: .nan), .init(strength: 1.1),
+                          .init(strength: 0.12, at: [16, 16])] {
+            XCTAssertThrowsError(try builder.colorTarget(21, anchor: pigment,
+                options: .init(appearance: 61, character: character), prefer: .hueAndChroma))
+        }
+        XCTAssertThrowsError(try builder.colorTarget(21, anchor: pigment,
+            options: .init(appearance: 61, character: .init(strength: 0.12))))
+        XCTAssertEqual(try builder.finish(), before)
+    }
+
     func testBackdropToneMatchesSharedWireAndFollowsTheObservedSurface() throws {
         let curve: [[Double]] = [[0, 1], [1, 0]]
         let builder = try graph(ProgramWireBuilderV3().colorTarget(21, anchor: [68, 68, 68],
@@ -207,6 +236,11 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         let selected: [UInt32: ProgramWireOpacityAlternativesV3] = [9: .throughByte(42), 4: .values([0.90123, 0.5])]
         XCTAssertEqual(try ProgramWireBuilderV3().compose(targets, options: .init(reference: reference),
             opacities: materials, selectedOpacities: selected).finish(), try bytes(expected.composeOpacityChoices))
+        let pigments = [ProgramWireReferencePaintV3(target: .max, rgb: [200, 70, 0]),
+                        .init(target: 0x01020304, rgb: [10, 170, 140]), .init(target: 0, rgb: [53, 78, 210])]
+        let stable = try ProgramWireBuilderV3().composeReference(targets, reference: reference, opacities: materials,
+            selectedOpacities: selected, relationReference: pigments).finish()
+        XCTAssertEqual(stable, try bytes(expected.composeStableRelations))
         var materialPeers = try builder.composeReference(targets, reference: reference, opacities: materials).finish()
         XCTAssertEqual(materialPeers[26], 23)
         materialPeers[26] = 22
@@ -244,6 +278,14 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             (0...4096).map { ProgramWireReferenceInputV3(port: UInt32($0), rgb: [1, 2, 3]) },
         ] {
             XCTAssertThrowsError(try builder.compose([], options: ProgramWireComposeOptionsV3(reference: inputs)))
+            XCTAssertEqual(try builder.finish(), before)
+        }
+        for pigments in [
+            [ProgramWireReferencePaintV3(target: 0, rgb: [1, 2])],
+            Array(repeating: ProgramWireReferencePaintV3(target: 0, rgb: [1, 2, 3]), count: 2),
+            (0...4096).map { ProgramWireReferencePaintV3(target: UInt32($0), rgb: [1, 2, 3]) },
+        ] {
+            XCTAssertThrowsError(try builder.composeReference([], reference: [], relationReference: pigments))
             XCTAssertEqual(try builder.finish(), before)
         }
         var targets: [UInt32] = [1], rgb: [UInt8] = [255, 255, 255]

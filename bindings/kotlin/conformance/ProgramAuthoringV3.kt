@@ -381,6 +381,66 @@ private fun verifyChangedAnchors() {
     }
 }
 
+private fun verifyStableReferenceRelations() {
+    fun gray(code: UByte) = ProgramRgb8(code, code, code)
+    val reference = mapOf("page" to gray(255u))
+    for (hierarchy in listOf(false, true)) for (stable in listOf(false, true)) {
+        val declaration = if (stable) colorsWithStableRelations(reference) else colors(reference)
+        declaration.use { c ->
+            val page = c.surface("page")
+            val strong = c.fixed("strong", gray(32u)).on(page)
+            val weak = c.fixed("weak", gray(120u)).on(page)
+            if (hierarchy) c.preserveTonalHierarchy(listOf(strong, weak)) else c.separate(strong, weak)
+            c.compile(listOf(strong)).use { program ->
+                program.resolve(reference).use { check(it.state() == "ready") }
+                val edits = mapOf("strong" to gray(if (hierarchy) 80u else 120u))
+                if (stable) {
+                    val declined = program.resolveWith(reference, anchors = edits, host = object : ColorUpdateHost {
+                        override fun accept(frame: ColorFrame): Boolean = error("a conflicting frame reached the installer")
+                    })
+                    declined.frame.use { frame ->
+                        check(!declined.accepted && frame.state() == "unsatisfied")
+                        val requirement = if (hierarchy) ColorRequirement.TONAL_HIERARCHY else ColorRequirement.PAIR_SEPARATION
+                        check(frame.violations(strong).first().requirement == requirement)
+                    }
+                    program.resolve(reference).use { check(it.paint(strong)?.rgb == gray(32u)) }
+                } else {
+                    program.resolve(reference, anchors = edits).use { frame ->
+                        check(frame.state() == "ready" && frame.paint(strong)?.rgb == edits.getValue("strong"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun verifyDerivedCharacterUsesTheCurrentPigment() {
+    val red = ProgramRgb8(255u, 59u, 48u)
+    val green = ProgramRgb8(52u, 199u, 89u)
+    val reference = mapOf("page" to ProgramRgb8(255u, 255u, 255u))
+    colorsWithStableRelations(reference).use { c ->
+        val page = c.surface("page")
+        val brand = c.fixed("brand", red)
+        check(runCatching { brand.withCharacter(Double.NaN) }.exceptionOrNull() is LabColorsException)
+        val fill = brand.on(page)
+        val alpha = c.opacity("label-alpha", 1.0)
+        val label = brand.withCharacter(0.12, ProgramRgb8(16u, 16u, 18u)).use { tinted ->
+            tinted.on(fill.surface(), alpha, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        }
+        val repeated = c.reapply(label, page)
+        c.compile(listOf(fill, label, repeated)).use { program ->
+            for (pigment in listOf(red, green)) {
+                program.resolve(reference, anchors = mapOf("brand" to pigment), opacities = mapOf("label-alpha" to 1.0)).use { frame ->
+                    check(frame.state() == "ready" && frame.paint(fill)?.rgb == pigment)
+                    val ink = requireNotNull(frame.paint(label))
+                    check(ink == frame.paint(repeated) && ink.opacity == 1.0)
+                    check(if (pigment == red) ink.rgb.red > ink.rgb.green else ink.rgb.green > ink.rgb.red)
+                }
+            }
+        }
+    }
+}
+
 private fun verifyVisibleLightnessOrder() {
     fun gray(code: UByte) = ProgramRgb8(code, code, code)
     for (allowTies in listOf(false, true)) {
@@ -877,7 +937,28 @@ private fun verifyContinuousComposition() {
     }
 }
 
+private fun verifyDerivedCharacterWire(fixtures: Map<String, String>) {
+    val pigment = rgb(255, 59, 48)
+    val prefer = ProgramWireColorPreferenceV3.HUE_AND_CHROMA
+    val reference = listOf(ProgramWireReferenceInputV3(31u, rgb(255, 255, 255)))
+    val ordinary = graph(ProgramWireBuilderV3().colorTarget(21u, pigment,
+        ProgramWireColorOptionsV3(appearance = 61u, character = ProgramWireColorCharacterV3(0.12, rgb(16, 16, 18))),
+        prefer), contrast = false).compose(listOf(21u)).finish()
+    val referenceTone = graph(ProgramWireBuilderV3().colorTarget(21u, pigment,
+        ProgramWireColorOptionsV3(referenceAppearance = 61u, character = ProgramWireColorCharacterV3(0.7)),
+        tone = ColorTone.REFERENCE, prefer = prefer), contrast = false).composeReference(listOf(21u), reference).finish()
+    for ((name, wire) in listOf("derivedCharacter" to ordinary, "derivedCharacterReferenceTone" to referenceTone)) {
+        bytesEqual(requireNotNull(fixtures[name]).wireBytes(), wire)
+        compileProgramWire(wire, 1u).use { runtime ->
+            runtime.updateObserved(1uL, listOf(1u), reference.single().rgb, 1u).use { check(it.state() == "ready") }
+        }
+    }
+}
+
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    verifyDerivedCharacterWire(fixtures)
+    verifyStableReferenceRelations()
+    verifyDerivedCharacterUsesTheCurrentPigment()
     verifyContinuousComposition()
     verifyJointOpacityChoices()
     verifyDistinctMaterialRanks()
@@ -980,6 +1061,10 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
         4u to ProgramWireOpacityAlternativesV3.Values(listOf(0.90123, 0.5)))
     bytesEqual(requireNotNull(fixtures["composeOpacityChoices"]).wireBytes(), ProgramWireBuilderV3().compose(
         composeTargets, ProgramWireComposeOptionsV3(composeReference), materials, selected).finish())
+    val pigments = listOf(ProgramWireReferencePaintV3(UInt.MAX_VALUE, rgb(200, 70, 0)),
+        ProgramWireReferencePaintV3(0x01020304u, rgb(10, 170, 140)), ProgramWireReferencePaintV3(0u, rgb(53, 78, 210)))
+    bytesEqual(requireNotNull(fixtures["composeStableRelations"]).wireBytes(), ProgramWireBuilderV3().composeReference(
+        composeTargets, composeReference, materials, selected, pigments).finish())
     val materialPeers = materialBuilder.composeReference(composeTargets, composeReference, materials).finish()
     check(materialPeers[26].toInt() == 23)
     materialPeers[26] = 22
@@ -1028,6 +1113,14 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
         bytesEqual(before, builder.finish())
     }
     rejects { builder.colorTarget(2u, rgb(1, 2)) }
+    val recipes = listOf(ProgramWireColorCharacterV3(Double.NaN), ProgramWireColorCharacterV3(1.1),
+        ProgramWireColorCharacterV3(0.12, rgb(16, 16)))
+    for (recipe in recipes) {
+        rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(appearance = 61u, character = recipe),
+            ProgramWireColorPreferenceV3.HUE_AND_CHROMA) }
+    }
+    rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(appearance = 61u,
+        character = ProgramWireColorCharacterV3(0.12))) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(), backdropTone = inverseTone) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), contextualOptions(), backdropTone = inverseTone) }
     rejects { builder.colorTarget(21u, rgb(68, 68, 68), ProgramWireColorOptionsV3(appearance = 61u),
@@ -1056,6 +1149,10 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     bytesEqual(zeroPair(0.0), zeroPair(-0.0))
     rejects { builder.assignment(List(4097) { 1u }) }
     rejects { builder.compose(List(4097) { 1u }) }
+    for (bad in listOf(listOf(ProgramWireReferencePaintV3(0u, rgb(1, 2))), List(2) { pigments.first() },
+        List(4097) { ProgramWireReferencePaintV3(it.toUInt(), rgb(1, 2, 3)) })) {
+        rejects { builder.composeReference(emptyList(), emptyList(), relationReference = bad) }
+    }
     rejects { builder.preserveTonalHierarchy(7u, emptyList()) }
     rejects { builder.preserveTonalHierarchy(7u, listOf(3u)) }
     rejects { builder.preserveTonalHierarchy(7u, listOf(3u, 3u)) }
