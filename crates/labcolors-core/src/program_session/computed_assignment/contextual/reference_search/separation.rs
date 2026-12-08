@@ -328,8 +328,7 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
         }
     }
     apply_targets::<E>(context.targets, runtime, initial)?;
-    let mut masks = buffer(count, 0 as Mask).map_err(allocation)?;
-    for (i, row) in hints.iter_mut().enumerate() {
+    for row in &mut hints {
         row.sort_unstable_by(|a, b| {
             a.movement
                 .total_cmp(&b.movement)
@@ -339,7 +338,6 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
         if row.is_empty() {
             return Ok(());
         }
-        masks[i] = Mask::MAX >> (Mask::BITS - row.len() as u32);
     }
     let mut attempts = limit
         .saturating_sub(search.evidence.visited)
@@ -358,7 +356,6 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
         epoch,
         &hints,
         &peers,
-        &masks,
         &slots,
         values,
         work,
@@ -391,7 +388,6 @@ fn assemble<E: ProgramConstraintEvaluatorSetV1>(
     epoch: &ProgramEpochV1<E>,
     hints: &[Vec<Hint>],
     peers: &[Vec<Peer>],
-    masks: &[Mask],
     slots: &[(CompiledOccurrenceSlotV1, usize)],
     mut values: Vec<Srgb8>,
     work: &mut u64,
@@ -406,7 +402,7 @@ fn assemble<E: ProgramConstraintEvaluatorSetV1>(
     let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
     // Other hard conditions may invalidate a ray-compatible combination. A
     // bounded number of full physical attempts may revisit earlier choices.
-    let n = masks.len();
+    let n = hints.len();
     // A depth owns the remaining colours of each variable. A failed extension
     // restores the preceding row, including every previously admitted option.
     // Allocation is bounded by the same quadratic work check as the variable scan.
@@ -415,7 +411,9 @@ fn assemble<E: ProgramConstraintEvaluatorSetV1>(
         0 as Mask,
     )
     .map_err(allocation)?;
-    domains[..n].copy_from_slice(masks);
+    for (domain, row) in domains[..n].iter_mut().zip(hints) {
+        *domain = Mask::MAX >> (Mask::BITS - row.len() as u32);
+    }
     let mut branches = Vec::<(usize, Mask)>::new();
     branches
         .try_reserve_exact(n)
