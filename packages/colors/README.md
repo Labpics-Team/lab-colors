@@ -245,6 +245,8 @@ ui.dispose();
 она подключается одной настройкой и участвует в обычном автоматическом поиске:
 
 ```js
+import { colors } from "@labpics/colors";
+
 const c = colors({ cleanliness: "nominal-srgb8-v2" });
 const canvas = c.surface("canvas");
 const material = c.role("material", "#00c740", { maxChange: 0.01 }).on(canvas);

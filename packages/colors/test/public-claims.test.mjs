@@ -19,7 +19,7 @@ function exampleUnder(heading) {
   return example;
 }
 
-function runReadme(declaration, usage) {
+function runReadme(...sections) {
   const result = execFileSync(process.execPath, ["--input-type=module"], {
     cwd: new URL("../", import.meta.url),
     encoding: "utf8",
@@ -27,12 +27,11 @@ function runReadme(declaration, usage) {
     input: `
       const outputs = [];
       console.log = (...row) => outputs.push(row);
-      ${exampleUnder(declaration)}
-      ${exampleUnder(usage)}
+      ${sections.map(exampleUnder).join("\n")}
       process.stdout.write(JSON.stringify(outputs, (_, value) => typeof value === "bigint" ? value.toString() : value));
     `,
   });
-  return JSON.parse(result).map(([frame]) => frame);
+  return JSON.parse(result);
 }
 
 test("README starts with local roles and retains the direct Program reference", () => {
@@ -46,7 +45,7 @@ test("README starts with local roles and retains the direct Program reference", 
 });
 
 test("README first route runs in a fresh Node module and adapts one identity across local uses", () => {
-  const frames = runReadme("Объявление ролей", "Node.js").map(result => {
+  const frames = runReadme("Объявление ролей", "Node.js").map(([result]) => {
     assert.equal(result.ok, true);
     assert.equal(result.css["--link"], result.values.link.css);
     return result.frame;
@@ -63,7 +62,7 @@ test("README first route runs in a fresh Node module and adapts one identity acr
 });
 
 test("README reusable surface policy runs two client topologies and preserves its fixed island", () => {
-  const frames = runReadme("Одно правило для разных композиций", "Результат без DOM");
+  const frames = runReadme("Одно правило для разных композиций", "Результат без DOM").map(([frame]) => frame);
   assert.equal(frames.length, 2);
   for (const frame of frames) {
     assert.equal(frame.state, "ready");
@@ -73,6 +72,15 @@ test("README reusable surface policy runs two client topologies and preserves it
     assert.deepEqual(frame.values.island.rgb, [244, 234, 219]);
   }
   assert.notDeepEqual(frames[0].values.panel.rgb, frames[1].values.panel.rgb);
+});
+
+test("the standalone README Cleanliness example evaluates the declared convention", () => {
+  const rows = runReadme("Cleanliness в рабочем пути");
+  assert.equal(rows.length, 1);
+  const [[paint, assessment]] = rows;
+  assert.equal(paint.opacity, 1);
+  assert.equal(assessment.profile, "nominal-srgb8-v2");
+  assert.equal(assessment.status, "conforms");
 });
 
 test("пакет 1.x предоставляет authoring и Program API", async () => {
