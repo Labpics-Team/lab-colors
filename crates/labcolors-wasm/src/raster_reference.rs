@@ -147,23 +147,46 @@ impl ProgramRuntime {
         observed: Option<Vec<f64>>,
         prepare: &js_sys::Function,
         draw: &js_sys::Function,
-        reference: Option<js_sys::Array>,
+    ) -> Result<js_sys::Array, JsValue> {
+        self.choose_rendered_field(
+            presentation(field)?.into(),
+            ordinary,
+            observed,
+            prepare,
+            draw,
+        )
+    }
+
+    #[wasm_bindgen(js_name = preferReferenceMaterial)]
+    pub fn prefer_reference_material(
+        &self,
+        reference: &RasterReference,
+        ordinary: JsValue,
+        observed: Option<Vec<f64>>,
+        prepare: &js_sys::Function,
+        draw: &js_sys::Function,
+    ) -> Result<js_sys::Array, JsValue> {
+        self.choose_rendered_field(
+            MaterialFieldPreference::TowardReference(&reference.bitmap),
+            ordinary,
+            observed,
+            prepare,
+            draw,
+        )
+    }
+}
+
+impl ProgramRuntime {
+    fn choose_rendered_field(
+        &self,
+        preference: MaterialFieldPreference<'_>,
+        ordinary: JsValue,
+        observed: Option<Vec<f64>>,
+        prepare: &js_sys::Function,
+        draw: &js_sys::Function,
     ) -> Result<js_sys::Array, JsValue> {
         let operation = super::ProgramOperation::OpacityTrial;
         let observed = super::material_inputs(observed, operation)?;
-        let presentation = presentation(field)?;
-        if reference.is_some() && presentation != CleanlinessPresentation::Scene {
-            return Err(JsValue::from_str("a reference field requires a scene"));
-        }
-        // Own the authenticated reference before invoking a renderer that may reuse its buffer.
-        let reference = reference
-            .map(|row| FieldReadback::from_row(row.into())?.complete())
-            .transpose()?
-            .and_then(SwatchRaster::into_reference);
-        let preference = reference.as_ref().map_or_else(
-            || presentation.into(),
-            MaterialFieldPreference::TowardReference,
-        );
         let image = FieldReadback::draw(draw, &ordinary)?.complete()?;
         let selected = image.select_material(
             preference,
@@ -212,7 +235,10 @@ impl ProgramRuntime {
         ));
         Ok(result)
     }
+}
 
+#[wasm_bindgen]
+impl ProgramRuntime {
     /// Open a private trial over the accepted graph. Each pair is a stable
     /// target id and its packed RGB24 pigment; all material ports retain their ids.
     #[wasm_bindgen(js_name = compositionTrial)]

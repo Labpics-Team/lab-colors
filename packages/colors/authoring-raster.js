@@ -315,18 +315,19 @@ export function preferCleaner(values, observation, graph, runtime, constrained, 
     const image = readBitmap(draw(choice.input));
     return [image.width, image.height, image.data];
   };
+  let referenceField;
   try {
-    let referenceImage;
     if (originalContext && ordinary.frame.state === "ready") {
       const original = rasterFrame(runtime, graph, registration, originalContext, 2n, false);
-      if (original.frame.state === "ready") referenceImage = render(original);
+      if (original.frame.state === "ready") referenceField = runtime.captureRasterReference(...render(original));
     }
-    const [selected,decision,original,chosen,width,height,data] =
-      runtime.preferCleanerMaterial(observedPresentation, ordinary, current.opacities, prepare, render, referenceImage);
+    const [selected,decision,original,chosen,width,height,data] = referenceField
+      ? runtime.preferReferenceMaterial(referenceField, ordinary, current.opacities, prepare, render)
+      : runtime.preferCleanerMaterial(observedPresentation, ordinary, current.opacities, prepare, render);
     const rgb = value => value === null ? null : Object.freeze(Array.from(value));
     return Object.freeze({state:"ready", model, decision, frame:selected.frame, rendering:selected.input,
       ordinaryRgb:rgb(original), selectedRgb:rgb(chosen), image:new ImageData(data,width,height,{colorSpace:"srgb"})});
-  } finally { session?.runtime.free(); }
+  } finally { referenceField?.free(); session?.runtime.free(); }
 }
 
 /** Compare the two renderer inputs now, at each common physical material byte. */

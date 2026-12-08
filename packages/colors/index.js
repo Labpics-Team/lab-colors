@@ -605,27 +605,27 @@ export async function lcsFromSrgb(color, viewing = "average") {
 
 export async function lcsInterpolate(start, end, fraction) {
   const operation = "lcsInterpolate";
-  const [left, viewing] = lcsInput(start, operation);
-  const [right, endViewing] = lcsInput(end, operation);
+  const left = lcsInput(start, operation);
+  const right = lcsInput(end, operation);
   if (typeof fraction !== "number") throw lcsError("invalid_lcs_fraction", operation);
   await init();
-  return lcsPoint(lcsInterpolateValue(left, viewing, right, endViewing, fraction), viewing);
+  return lcsPoint(lcsInterpolateValue(left, right, fraction), left[3]);
 }
 
 export async function lcsToXyz(point) {
-  const [coordinates, viewing] = lcsInput(point, "lcsToXyz");
+  const coordinates = lcsInput(point, "lcsToXyz");
   await init();
-  const xyz = lcsToXyzValue(coordinates, viewing);
+  const xyz = lcsToXyzValue(coordinates);
   if (xyz === undefined) return null;
   const [x, y, z] = xyz;
   return Object.freeze({x, y, z});
 }
 
 export async function lcsProjectSrgb(point) {
-  const [coordinates, viewing] = lcsInput(point, "lcsProjectSrgb");
+  const coordinates = lcsInput(point, "lcsProjectSrgb");
   await init();
   // An ordinary RGB tuple, not a typed array or a new kind of palette value.
-  return Object.freeze(Array.from(lcsProjectSrgbValue(coordinates, viewing)));
+  return Object.freeze(Array.from(lcsProjectSrgbValue(coordinates)));
 }
 
 function lcsError(code, operation) {
@@ -643,7 +643,7 @@ function lcsInput(point, operation) {
   if (typeof jp !== "number" || typeof u !== "number" || typeof v !== "number") {
     throw lcsError("invalid_lcs_point", operation);
   }
-  return [Float64Array.of(jp, u, v), lcsViewing(viewing, operation)];
+  return [jp, u, v, lcsViewing(viewing, operation)];
 }
 
 function lcsPoint([jp, u, v], viewing) {
