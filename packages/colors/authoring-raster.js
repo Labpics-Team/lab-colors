@@ -272,10 +272,15 @@ function rasterFrame(runtime, graph, registration, context, revision, commit, en
 
 export function preferCleaner(values, observation, graph, runtime, constrained) {
   const {presentation = "scene", draw} = observation ?? {};
-  if (typeof draw !== "function" || (presentation !== "scene" && presentation !== "isolated-swatch")) {
+  if (typeof draw !== "function" || typeof presentation !== "string") {
     authoringError("preferCleaner", "expected a renderer and a registered presentation", "color_invalid_context");
   }
-  const model = cleanlinessPresentationModel(presentation) ?? null;
+  let model;
+  try { model = cleanlinessPresentationModel(presentation) ?? null; }
+  catch (error) {
+    if (error !== "unknown field presentation") throw error;
+    authoringError("preferCleaner", error, "color_invalid_context");
+  }
   const registration = rasterLayout(graph), current = parseColorContext(graph, values);
   // Include raw material ports in physical equality: a shared port can be
   // hidden in every occurrence while remaining a distinct material choice.
@@ -285,6 +290,8 @@ export function preferCleaner(values, observation, graph, runtime, constrained) 
     return Object.freeze({state:"unavailable", decision:"unavailable", model, frame:ordinary.frame,
       ordinaryRgb:null, selectedRgb:null, image:null, rendering:null});
   }
+  const advisory = presentation === "gray-surround-swatch";
+  const observedPresentation = advisory && ordinary.frame.state !== "ready" ? "scene" : presentation;
   let session;
   const prepare = ports => {
     // Lower the same authored graph with its selected ports supplied by Core.
@@ -294,18 +301,19 @@ export function preferCleaner(values, observation, graph, runtime, constrained) 
     const trial = rasterFrame(session.runtime, session.graph, registration,
       {...current, opacities:ports}, 1n, false, ordinary.rendering, true);
     if (!trial.rendering) return trial.failure ?? "not-ready";
+    if (advisory && trial.frame.state !== "ready") return "not-ready";
     // Every physical paint the draw callback can read is present in these rows.
     return trial.rows.every((v,i) => v === ordinary.rows[i]) ? ordinary : trial;
   };
   const render = choice => {
-    const {context, values, opacities} = choice.rendering;
-    choice.input = Object.freeze({context, values, opacities, paint:choice.rendering.sample(0).paint});
+    const {context, opacities} = choice.rendering;
+    choice.input = Object.freeze({context, values:choice.frame.values, opacities, paint:choice.rendering.sample(0).paint});
     const image = readBitmap(draw(choice.input));
     return [image.width, image.height, image.data];
   };
   try {
     const [selected,decision,original,chosen,width,height,data] =
-      runtime.preferCleanerMaterial(presentation, ordinary, current.opacities, prepare, render);
+      runtime.preferCleanerMaterial(observedPresentation, ordinary, current.opacities, prepare, render);
     const rgb = value => value === null ? null : Object.freeze(Array.from(value));
     return Object.freeze({state:"ready", model, decision, frame:selected.frame, rendering:selected.input,
       ordinaryRgb:rgb(original), selectedRgb:rgb(chosen), image:new ImageData(data,width,height,{colorSpace:"srgb"})});

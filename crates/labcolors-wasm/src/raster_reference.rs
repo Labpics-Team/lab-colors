@@ -13,6 +13,7 @@ fn presentation(
     match value {
         "scene" => Ok(CleanlinessPresentation::Scene),
         "isolated-swatch" => Ok(CleanlinessPresentation::IsolatedSwatch),
+        "gray-surround-swatch" => Ok(CleanlinessPresentation::GraySurroundSwatch),
         _ => Err(JsValue::from_str("unknown field presentation")),
     }
 }
@@ -102,9 +103,13 @@ impl SwatchReadback {
             .ok_or_else(|| JsValue::from_str("invalid complete RGBA8 raster"))
     }
 
-    fn trial(self, ordinary: &SwatchRaster) -> Result<Option<SwatchRaster>, JsValue> {
+    fn trial(
+        self,
+        ordinary: &SwatchRaster,
+        presentation: labcolors_core::program_wire::CleanlinessPresentation,
+    ) -> Result<Option<SwatchRaster>, JsValue> {
         let first = std::array::from_fn(|channel| self.pixels.get_index(channel as u32));
-        if ordinary.admits_trial_pixel(self.width, self.height, first) {
+        if ordinary.admits_trial_pixel_for(presentation, self.width, self.height, first) {
             self.complete().map(Some)
         } else {
             Ok(None)
@@ -168,7 +173,9 @@ impl ProgramRuntime {
                     _ => return Err(JsValue::from_str("invalid material preparation")),
                 })
             },
-            |frame, ordinary_image| SwatchReadback::draw(draw, frame)?.trial(ordinary_image),
+            |frame, ordinary_image| {
+                SwatchReadback::draw(draw, frame)?.trial(ordinary_image, presentation)
+            },
         )?;
         let result = js_sys::Array::new();
         let rgb = |value: Option<labcolors_core::Srgb8>| {

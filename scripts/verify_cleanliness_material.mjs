@@ -21,7 +21,13 @@ try {
   const report = await page.evaluate(async () => {
     const {colors} = await import("/index.js");
     const rgb = a => "rgb(" + a.join(" ") + ")";
-    const swatch = "isolated-swatch", brown = [185,122,87], white = [255,255,255];
+    document.body.style.background = "#797979";
+    const preview = document.createElement("canvas");
+    preview.width = 37;
+    preview.height = 29;
+    document.body.append(preview);
+    const swatch = "isolated-swatch", gray = "gray-surround-swatch";
+    const brown = [185,122,87], white = [255,255,255], blue = [70,106,144], brighterBlue = [57,142,217];
     const canvas = new OffscreenCanvas(37,29);
     const ctx = canvas.getContext("2d", {alpha:false, colorSpace:"srgb", willReadFrequently:true});
     async function run(ink, base, from, through, {presentation = swatch, defect, hard = false, endpoints = false} = {}) {
@@ -29,14 +35,20 @@ try {
       const opacity = c.opacity(endpoints ? {preferred: from/255, alternatives:[through/255]} : {fromByte:from, throughByte:through});
       const field = c.fixed("paint", ink).on(surface, {opacity});
       const outputs = {field};
-      if (hard) outputs.label = c.fixed("label", white).on(field, {contrast:"wcag22-large-text"});
+      if (hard) outputs.label = c.fixed("label", white).on(field, {
+        contrast: typeof hard === "string" ? hard : "wcag22-large-text",
+      });
       const p = await c.compile(outputs);
       try {
         let draws = 0;
         const before = p.resolve({base});
         const start = performance.now();
-        const result = p.preferCleaner({base}, {presentation, draw(input) {
-          const paint = input.paint(field);
+        const draw = input => {
+          const paint = input.values.field;
+          const physical = input.paint(field);
+          if (paint.opacity !== physical.opacity || paint.rgb.some((v,i) => v !== physical.rgb[i])) {
+            throw Error("named renderer values must describe the same physical trial as the ColorUse");
+          }
           draws++;
           ctx.globalAlpha = 1;
           ctx.fillStyle = rgb(input.context.base);
@@ -47,16 +59,27 @@ try {
           if (defect && paint.opacity !== before.values.field.opacity) {
             ctx.globalAlpha = 1;
             ctx.fillStyle = "#000";
-            ctx.fillRect(0,0,1,1);
+            ctx.fillRect(canvas.width-1,canvas.height-1,1,1);
           }
           return ctx.getImageData(0,0,canvas.width,canvas.height);
-        }});
+        };
+        const result = p.preferCleaner({base}, {presentation, draw});
         const elapsedMs = performance.now()-start;
         if (result.state !== "ready") throw Error(result.decision);
         const sample = [...result.image.data.slice(0,4)];
         const uniform = result.image.data.every((v,i) => v === sample[i%4]);
+        const verification = {draws, elapsedMs};
+        assertPixels(draw(result.rendering).data, result.image.data);
+        if (result.decision === "suggested") {
+          const presenter = preview.getContext("2d", { alpha:false, colorSpace:"srgb" });
+          presenter.putImageData(result.image,0,0);
+          assertPixels(presenter.getImageData(0,0,preview.width,preview.height).data,result.image.data);
+        }
+        const resolved = p.resolve({base}).values.field;
         return {decision:result.decision, model:result.model, ordinaryRgb:result.ordinaryRgb,
-          selectedRgb:result.selectedRgb, opacity:result.frame.values.field.opacity, sample, uniform, draws, elapsedMs};
+          selectedRgb:result.selectedRgb, opacity:result.frame.values.field.opacity, pigment:result.frame.values.field.rgb,
+          unmodified:resolved.opacity === before.values.field.opacity && resolved.rgb.every((v,i) => v === ink[i]),
+          sample, uniform, ...verification};
       } finally { p.dispose(); }
     }
     async function layers(shared) {
@@ -100,6 +123,12 @@ try {
       incomparable:await run([254,242,0],white,0,255,{endpoints:true}),
       identical:await run(white,white,0,255,{endpoints:true}),
       separate:await layers(false), shared:await layers(true),
+      advisory:await run(brighterBlue,blue,0,255,{presentation:gray,endpoints:true}),
+      advisoryOnNewBackdrop:await run(brighterBlue,[57,95,135],0,255,{presentation:gray,endpoints:true}),
+      advisoryReverse:await run(blue,brighterBlue,0,255,{presentation:gray,endpoints:true}),
+      advisoryProtected:await run(brighterBlue,blue,0,255,{presentation:gray,endpoints:true,hard:"wcag22-text"}),
+      advisoryPartial:await run(brighterBlue,blue,0,255,{presentation:gray,endpoints:true,defect:true}),
+      advisoryWrongContext:await run(brighterBlue,blue,0,255,{presentation:"scene",endpoints:true}),
     };
   });
   for (const [key,opacity] of [["up",1],["down",0]]) {
@@ -131,5 +160,26 @@ try {
   assert.equal(report.shared.decision,"improved");
   assert.deepEqual(report.shared.selected,[0,163,232]);
   assert.deepEqual(report.shared.values,[1,1]);
+  for (const [key, base] of [["advisory", [70,106,144]], ["advisoryOnNewBackdrop", [57,95,135]]]) {
+    const result = report[key];
+    assert.equal(result.decision,"suggested");
+    assert.equal(result.model,"sato-gray-swatch-direction-v1");
+    assert.deepEqual(result.ordinaryRgb,base);
+    assert.deepEqual(result.selectedRgb,[57,142,217]);
+    assert.deepEqual(result.pigment,[57,142,217]);
+    assert.equal(result.opacity,1);
+    assert.equal(result.uniform,true);
+    assert.equal(result.unmodified,true);
+  }
+  for (const [key, decision, draws] of [
+    ["advisoryReverse","ordinary-preferred",2], ["advisoryProtected","no-alternative",1],
+    ["advisoryPartial","outside-model",2], ["advisoryWrongContext","outside-model",1],
+  ]) {
+    const result = report[key];
+    assert.equal(result.decision,decision);
+    assert.equal(result.opacity,0);
+    assert.equal(result.draws,draws);
+    assert.equal(result.unmodified,true);
+  }
   console.log(JSON.stringify({browser:browser.version(),pixels:37*29, ...report},null,2));
 } finally {await browser.close();}

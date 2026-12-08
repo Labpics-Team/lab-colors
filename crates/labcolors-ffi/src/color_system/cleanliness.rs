@@ -11,6 +11,8 @@ const DRAW: &str = "ColorFieldRenderer.draw";
 pub enum ColorFieldPresentation {
     Scene,
     IsolatedSwatch,
+    /// Advisory mode for a complete patch presented separately on a fixed medium-gray surround.
+    GraySurroundSwatch,
 }
 
 impl From<ColorFieldPresentation> for core::CleanlinessPresentation {
@@ -18,11 +20,12 @@ impl From<ColorFieldPresentation> for core::CleanlinessPresentation {
         match value {
             ColorFieldPresentation::Scene => Self::Scene,
             ColorFieldPresentation::IsolatedSwatch => Self::IsolatedSwatch,
+            ColorFieldPresentation::GraySurroundSwatch => Self::GraySurroundSwatch,
         }
     }
 }
 
-/// The registered observational model for this field presentation.
+/// The registered observational or advisory model for this field presentation.
 #[uniffi::export]
 pub fn presentation_model(presentation: ColorFieldPresentation) -> Option<String> {
     core::CleanlinessPresentation::from(presentation)
@@ -80,6 +83,12 @@ impl ColorProgram {
         let revision = session.1;
         drop(session);
 
+        let advisory = matches!(presentation, ColorFieldPresentation::GraySurroundSwatch);
+        let observed_presentation = if advisory && ordinary.frame.state() != "ready" {
+            ColorFieldPresentation::Scene
+        } else {
+            presentation
+        };
         let observed = self
             .opacity_inputs
             .iter()
@@ -87,7 +96,7 @@ impl ColorProgram {
             .collect::<Vec<_>>();
         let mut runtime = None;
         let selection = core::prefer_cleaner(
-            presentation.into(),
+            observed_presentation.into(),
             ordinary,
             domains,
             |trial| {
@@ -104,13 +113,15 @@ impl ColorProgram {
                     Some(&ports),
                     OP,
                 )?;
-                Ok(if next.paints.is_some() {
-                    RasterPreparation::Ready(next)
-                } else if next.frame.snapshot.inner.reason() == Some("limit") {
-                    RasterPreparation::SearchLimit
-                } else {
-                    RasterPreparation::NotReady
-                })
+                Ok(
+                    if next.paints.is_some() && (!advisory || next.frame.state() == "ready") {
+                        RasterPreparation::Ready(next)
+                    } else if next.frame.snapshot.inner.reason() == Some("limit") {
+                        RasterPreparation::SearchLimit
+                    } else {
+                        RasterPreparation::NotReady
+                    },
+                )
             },
             |input| {
                 // Only scalar materials reach this operation. The sample byte has no effect.

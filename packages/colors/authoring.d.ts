@@ -556,10 +556,10 @@ export type ColorCompositionMatch<Name extends string = string> =
 export type ColorFieldRenderInput<Name extends string = string> = MaterialRendererFrame<Name> &
   Readonly<{paint(use: ColorUse): ResolvedColor}>;
 
-export type ColorFieldPresentation = "scene" | "isolated-swatch";
+export type ColorFieldPresentation = "scene" | "isolated-swatch" | "gray-surround-swatch";
 export type ColorCleanlinessChoice<Name extends string = string> =
   | Readonly<{state:"ready"; model:string | null;
-      decision:"improved" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
+      decision:"improved" | "suggested" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
         "no-alternative" | "ambiguous-material" | "search-limit" | "proposal-limit";
       frame:Extract<ColorResolution<Name>, {state:"ready" | "modeled"}>; image:ImageData;
       rendering:ColorFieldRenderInput<Name>;
@@ -568,7 +568,7 @@ export type ColorCleanlinessChoice<Name extends string = string> =
       image:null; rendering:null; ordinaryRgb:null; selectedRgb:null}>;
 
 export interface ColorProgram<Name extends string = string> {
-  /** Prefer a verified improvement in the applicable empirical model for the entire rendered field. */
+  /** Compare a separately shown swatch with feasible materials. A suggestion is only a preview, never applied. */
   preferCleaner(current: ColorContext, observation: {
     readonly presentation?: ColorFieldPresentation;
     readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;

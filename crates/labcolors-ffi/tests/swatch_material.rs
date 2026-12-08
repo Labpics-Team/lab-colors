@@ -1,4 +1,4 @@
-use ColorFieldPresentation::{IsolatedSwatch, Scene};
+use ColorFieldPresentation::{GraySurroundSwatch, IsolatedSwatch, Scene};
 use labcolors::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -71,7 +71,7 @@ struct CoatingProgram {
 fn program(
     pigment: ProgramRgb8,
     preferred: f64,
-    label: bool,
+    label: Option<Wcag22Criterion>,
 ) -> Result<CoatingProgram, LabColorsError> {
     let c = colors(None);
     let paper = c.clone().surface("paper".into())?;
@@ -89,18 +89,17 @@ fn program(
         None,
         None,
     )?;
-    let output = if label {
-        c.clone().fixed("label".into(), WHITE)?.on(
+    let mut outputs = vec![ink.clone()];
+    if let Some(criterion) = label {
+        outputs.push(c.clone().fixed("label".into(), WHITE)?.on(
             ink.surface(),
             1.,
-            Some(Wcag22Criterion::Sc143TextLargeScale),
+            Some(criterion),
             None,
-        )?
-    } else {
-        ink.clone()
-    };
+        )?);
+    }
     Ok(CoatingProgram {
-        program: c.compile(vec![output])?,
+        program: c.compile(outputs)?,
         ink,
         coverage,
     })
@@ -114,7 +113,7 @@ fn native_swatch_returns_the_drawn_image_and_its_admitted_frame() -> Result<(), 
             program,
             ink,
             coverage,
-        } = program(pigment, preferred, false)?;
+        } = program(pigment, preferred, None)?;
         let opacities = Arc::new(Mutex::new(Vec::new()));
         let renderer = |marked| {
             Box::new(Draw {
@@ -183,7 +182,7 @@ fn native_swatch_draws_only_frames_that_keep_the_local_contrast() -> Result<(), 
         program,
         ink,
         coverage,
-    } = program(WHITE, 0., true)?;
+    } = program(WHITE, 0., Some(Wcag22Criterion::Sc143TextLargeScale))?;
     let opacities = Arc::new(Mutex::new(Vec::new()));
     let result = program.prefer_cleaner(
         context(BROWN),
@@ -208,6 +207,78 @@ fn native_swatch_draws_only_frames_that_keep_the_local_contrast() -> Result<(), 
         opacities.lock().expect("renderer opacity log").as_slice(),
         &[0.]
     );
+    Ok(())
+}
+
+#[test]
+fn native_advisory_swatch_can_be_previewed_but_never_replaces_the_ordinary_frame()
+-> Result<(), LabColorsError> {
+    let ordinary = ProgramRgb8 {
+        red: 70,
+        green: 106,
+        blue: 144,
+    };
+    let pigment = ProgramRgb8 {
+        red: 57,
+        green: 142,
+        blue: 217,
+    };
+    for (label, decision, alpha, rgb) in [
+        (None, "suggested", 1., pigment),
+        (
+            Some(Wcag22Criterion::Sc143TextDefault),
+            "no-alternative",
+            0.,
+            ordinary,
+        ),
+    ] {
+        let CoatingProgram {
+            program,
+            ink,
+            coverage,
+        } = program(pigment, 0., label)?;
+        let opacities = Arc::new(Mutex::new(Vec::new()));
+        let choice = program.prefer_cleaner(
+            context(ordinary),
+            GraySurroundSwatch,
+            Box::new(Draw {
+                program: program.clone(),
+                ink: ink.clone(),
+                coverage: coverage.clone(),
+                opacities: opacities.clone(),
+                marked: false,
+            }),
+        )?;
+        assert_eq!(choice.model, presentation_model(GraySurroundSwatch));
+        assert_eq!(choice.decision, decision);
+        assert_eq!(
+            (choice.ordinary_rgb, choice.selected_rgb),
+            (Some(ordinary), Some(rgb))
+        );
+        assert_eq!(
+            choice.image.unwrap().rgba,
+            [rgb.red, rgb.green, rgb.blue, 255].repeat(2)
+        );
+        let input = choice.rendering.unwrap();
+        assert_eq!(
+            input.paint(ink.clone())?.rgb,
+            pigment,
+            "fixed pigment never changes"
+        );
+        assert_eq!(input.opacity(coverage)?, alpha);
+        assert_eq!(
+            program
+                .resolve(context(ordinary).surfaces)?
+                .paint(ink)?
+                .unwrap()
+                .opacity,
+            0.
+        );
+        assert_eq!(
+            *opacities.lock().unwrap(),
+            if alpha == 0. { vec![0.] } else { vec![0., 1.] }
+        );
+    }
     Ok(())
 }
 
