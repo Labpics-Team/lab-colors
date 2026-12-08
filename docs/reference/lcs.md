@@ -42,6 +42,31 @@ CAM16-UCS `(J′, a′, b′)`. Пусть `n(J′)` — `(a′, b′)` физи
 
 ## Использование в цветовой системе
 
+JS/WASM, Swift и Kotlin предоставляют `lcsFromSrgb`, `lcsInterpolate`,
+`lcsToXyz` и `lcsProjectSrgb`. Их `LcsPoint` содержит `jp`, `u`, `v` и
+`viewing` (`average` или `dim`), без указателя и обязанности освобождать
+ресурс. При редактировании сохраняйте `viewing`: смена поля интерпретирует
+те же числа в другой модели, а не переносит физический цвет. Интерполяция
+отклоняет разные условия просмотра. JS инициализирует WASM сам; четыре
+операции асинхронны. В нативных SDK они синхронны и возвращают обычные значения.
+
+```js
+import { colorFamily, lcsFromSrgb, lcsInterpolate, lcsProjectSrgb } from "@labpics/colors";
+
+const pigment = await lcsFromSrgb("#ff3b30");
+const shadow = await lcsFromSrgb("#101012");
+const mid = await lcsInterpolate(pigment, shadow, 0.5);
+const soft = await lcsProjectSrgb({ ...mid, u: mid.u * 0.5, v: mid.v * 0.5 });
+const palette = colorFamily({ soft }, { "fill-*": { on: "canvas", as: "surface" } });
+```
+
+Передайте `palette` в `createColors({ …, families: [palette] })`. В Swift и
+Kotlin `lcsProjectSrgb` возвращает `ProgramRgb8`, который передаётся в
+`colors().role` или `fixed` как обычная опора. `lcsToXyz` возвращает
+`{x, y, z}` без отображения в gamut или `null`/`nil`, если инверсии нет.
+Некорректное численное значение — ошибка, а не отсутствие инверсии.
+Отрицательный канал XYZ возможен; проекция выполняется только по запросу.
+
 `character.strength` масштабирует `(u, v)`, `character.at` предоставляет
 независимый образец `J′` в номинальных условиях. При отсутствии `at` сохраняется
 `J′` источника. Изменённая опора проецируется в sRGB и квантуется. Отдельная

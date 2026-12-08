@@ -5,6 +5,7 @@
 
 export { colors, ColorAuthoringError, pixelGrid } from "./authoring.js";
 export { createColors, colorFamily } from "./theme.js";
+import { authoredRgb } from "./authoring.js";
 import { borrowForAcceptance, checkSnapshotFree, programIngressError, withRuntimeOperation } from "./program-transaction.js";
 
 import initWasm, {
@@ -13,6 +14,10 @@ import initWasm, {
   attachProgramWire as attachProgramWireWasm,
   decodeCertificateEnvelope as decodeCertificateEnvelopeWasm,
   issueSourceCertificateEnvelope as issueSourceCertificateEnvelopeWasm,
+  lcsFromSrgbValue,
+  lcsInterpolateValue,
+  lcsProjectSrgbValue,
+  lcsToXyzValue,
   ProgramAttachment,
   ProgramRuntime,
   ProgramSnapshot,
@@ -589,6 +594,61 @@ export function initSync(input) {
 
 export default init;
 
+/** Extract a coordinate point from ordinary authored sRGB, without a runtime handle. */
+export async function lcsFromSrgb(color, viewing = "average") {
+  const operation = "lcsFromSrgb";
+  const rgb = authoredRgb(color, operation);
+  const context = lcsViewing(viewing, operation);
+  await init();
+  return lcsPoint(lcsFromSrgbValue(Uint8Array.from(rgb), context), context);
+}
+
+export async function lcsInterpolate(start, end, fraction) {
+  const operation = "lcsInterpolate";
+  const [left, viewing] = lcsInput(start, operation);
+  const [right, endViewing] = lcsInput(end, operation);
+  if (typeof fraction !== "number") throw lcsError("invalid_lcs_fraction", operation);
+  await init();
+  return lcsPoint(lcsInterpolateValue(left, viewing, right, endViewing, fraction), viewing);
+}
+
+export async function lcsToXyz(point) {
+  const [coordinates, viewing] = lcsInput(point, "lcsToXyz");
+  await init();
+  const xyz = lcsToXyzValue(coordinates, viewing);
+  if (xyz === undefined) return null;
+  const [x, y, z] = xyz;
+  return Object.freeze({x, y, z});
+}
+
+export async function lcsProjectSrgb(point) {
+  const [coordinates, viewing] = lcsInput(point, "lcsProjectSrgb");
+  await init();
+  // An ordinary RGB tuple, not a typed array or a new kind of palette value.
+  return Object.freeze(Array.from(lcsProjectSrgbValue(coordinates, viewing)));
+}
+
+function lcsError(code, operation) {
+  return Object.assign(new Error(`${operation}: ${code}`), {code, operation});
+}
+
+function lcsViewing(value, operation) {
+  if (value !== "average" && value !== "dim") throw lcsError("invalid_lcs_viewing", operation);
+  return value;
+}
+
+function lcsInput(point, operation) {
+  if (!point || typeof point !== "object") throw lcsError("invalid_lcs_point", operation);
+  const {jp, u, v, viewing} = point;
+  if (typeof jp !== "number" || typeof u !== "number" || typeof v !== "number") {
+    throw lcsError("invalid_lcs_point", operation);
+  }
+  return [Float64Array.of(jp, u, v), lcsViewing(viewing, operation)];
+}
+
+function lcsPoint([jp, u, v], viewing) {
+  return Object.freeze({jp, u, v, viewing});
+}
 
 /** Читает закрытую пару операции и причины без преобразований и разбора message. */
 export function isBindingError(error) {

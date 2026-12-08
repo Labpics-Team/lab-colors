@@ -3,6 +3,7 @@
 
 mod color_system;
 mod composition;
+mod lcs;
 mod metadata;
 mod program;
 mod program_gradients;
@@ -10,6 +11,7 @@ mod program_reports;
 mod raster_reference;
 pub use color_system::*;
 pub use composition::*;
+pub use lcs::*;
 pub use metadata::*;
 pub use program::*;
 pub use program_gradients::ProgramGradientField;

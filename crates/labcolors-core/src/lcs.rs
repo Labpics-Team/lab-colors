@@ -10,6 +10,9 @@ use crate::spaces::srgb::{
 use crate::spaces::{cam16, oklab, vc::ViewingConditions};
 use crate::{CurvePosition, Srgb8};
 
+mod sdk;
+pub use sdk::{LcsPoint, LcsViewing};
+
 /// D65-relative sRGB geometry in the viewing conditions used to form the point.
 /// `J′` is CAM16-UCS lightness; `(u, v)` is its rectangular chromatic vector
 /// measured from the physical D65 gray at the same `J′`. No source RGB, second
@@ -32,6 +35,8 @@ pub enum LcsCoordinateError {
     OutsideModelDomain,
     /// Interpolation requires two points expressed under the same conditions.
     DifferentViewingConditions,
+    /// A raw interpolation fraction was non-finite or outside [0, 1].
+    InvalidInterpolationPosition,
 }
 
 impl std::fmt::Display for LcsCoordinateError {
@@ -43,6 +48,7 @@ impl std::fmt::Display for LcsCoordinateError {
             Self::DifferentViewingConditions => {
                 "cannot interpolate between different viewing conditions"
             }
+            Self::InvalidInterpolationPosition => "LCS interpolation requires a fraction in [0, 1]",
         })
     }
 }

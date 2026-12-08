@@ -23,6 +23,28 @@ export type {
 import type { Wcag22AssessmentV1 } from "./pkg/labcolors.js";
 import type { ProgramAttachment } from "./pkg/labcolors.js";
 import type { Wcag22CriterionV1 } from "./wcag22.js";
+import type { AuthoredColor } from "./authoring.js";
+
+/** CAM16 viewing conditions; independent of the product's light/dark theme. */
+export type LcsViewing = "average" | "dim";
+export interface LcsPoint {
+  readonly jp: number;
+  readonly u: number;
+  readonly v: number;
+  readonly viewing: LcsViewing;
+}
+/** Relative D65 XYZ with white Y = 1, not mapped to a display gamut. */
+export interface LcsXyz {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+export function lcsFromSrgb(color: AuthoredColor, viewing?: LcsViewing): Promise<LcsPoint>;
+export function lcsInterpolate(start: LcsPoint, end: LcsPoint, fraction: number): Promise<LcsPoint>;
+/** Null means the request is outside the inverse model domain, not just outside the sRGB gamut. */
+export function lcsToXyz(point: LcsPoint): Promise<LcsXyz | null>;
+/** Project to the sRGB gamut and encode as a normal palette color. */
+export function lcsProjectSrgb(point: LcsPoint): Promise<readonly [number, number, number]>;
 
 export {
   compileProgramWire,
