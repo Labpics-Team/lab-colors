@@ -1,6 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { posix, resolve } from "node:path";
-import ts from "../packages/colors/node_modules/typescript/lib/typescript.js";
+import { createRequire } from "node:module";
+
+// Parse the public declarations with the minimum supported consumer compiler.
+// The current type-checker can be native and need not expose the JavaScript API.
+const requireFromColors = createRequire(new URL("../packages/colors/package.json", import.meta.url));
+const ts = requireFromColors("typescript-floor");
 const fail = (message) => { throw new Error(message); };
 
 export function authoringSurface(documents) {
