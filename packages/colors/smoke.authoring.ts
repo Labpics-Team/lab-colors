@@ -258,6 +258,15 @@ async function simpleColors(element: HTMLElement) {
     distinct: [["button", "badge"]],
   });
   const result = ui.resolve({ surfaces: { canvas: "#eeeeee" } });
+  const field = ui.preferCleaner({surfaces:{canvas:"#dddddd"}}, {reference:"authored", draw(input) {
+    const paint: string = input.values.badge.css;
+    void paint;
+    return new ImageData(2,1);
+  }});
+  if (field.decision === "toward-reference") {
+    const image: ImageData = field.image;
+    void image;
+  }
   if (result.ok) {
     const css: string = result.css["--button"];
     const rgb: readonly [number, number, number] = result.values.text.rgb;

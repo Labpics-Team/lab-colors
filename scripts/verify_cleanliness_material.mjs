@@ -104,6 +104,100 @@ try {
           next:initial.decision, original:theme.resolve().values.field.rgb};
       } finally { theme.dispose(); }
     }
+    async function referenceField() {
+      // Two series share one ink coverage. Their new papers swap places;
+      // the legend, frame and readable label belong to the same bitmap.
+      const a = [64,128,192], b = [192,128,64];
+      const theme = await createColors({
+        surfaces:{paper:"#f4f4f4", west:b, east:a},
+        palette:{warm:{color:b, fixed:true}, cool:{color:a, fixed:true}, ink:{color:"#161616", fixed:true}},
+        materials:{coverage:{preferred:0.5, alternatives:[0.25,0.75]}},
+        tokens:{warmBar:{color:"warm",on:"west",as:"surface",opacity:"coverage"},
+          coolBar:{color:"cool",on:"east",as:"surface",opacity:"coverage"},
+          caption:{color:"ink",on:"paper",as:"text"}},
+      });
+      const changes = {surfaces:{west:a, east:b, paper:"#ededed"}};
+      const draw = ({context, values}, spill = false) => {
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = rgb(context.paper);
+        ctx.fillRect(0,0,37,29);
+        ctx.fillStyle = values.caption.css;
+        ctx.font = "10px sans-serif";
+        ctx.fillText("A / B",2,10);
+        for (const [x,paper,ink] of [[2,context.west,values.warmBar],[20,context.east,values.coolBar]]) {
+          ctx.fillStyle = rgb(paper); ctx.fillRect(x,13,15,12);
+          ctx.fillStyle = ink.css; ctx.fillRect(x,13,15,12);
+        }
+        if (spill && values.warmBar.opacity !== 0.5) {
+          ctx.fillStyle = "#161616"; ctx.fillRect(36,28,1,1);
+        }
+        return ctx.getImageData(0,0,37,29);
+      };
+      try {
+        const reference = draw(theme.resolve().frame), ordinary = draw(theme.resolve(changes).frame);
+        const trials = [];
+        const start = performance.now();
+        const result = theme.preferCleaner(changes, {reference:"authored", draw(input) {
+          const image = draw(input);
+          trials.push({opacity:input.values.warmBar.opacity, image});
+          return image;
+        }});
+        const elapsedMs = performance.now() - start;
+        if (result.decision !== "toward-reference") throw Error("expected toward-reference, received " + result.decision);
+        assertPixels(draw(result.rendering).data,result.image.data);
+        const screen = preview.getContext("2d",{alpha:false,colorSpace:"srgb"});
+        screen.putImageData(result.image,0,0);
+        assertPixels(screen.getImageData(0,0,37,29).data,result.image.data);
+        const before = ordinary.data, target = reference.data;
+        const changed = field => field.data.filter((v,i) => v !== before[i]).length;
+        const residual = field => field.data.reduce((sum,v,i) => sum + Math.abs(v-target[i]),0);
+        const distance = field => field.data.reduce((sum,v,i) => sum + Math.abs(v-before[i]),0);
+        const histogram = field => {
+          const bins = new Map();
+          for (let i=0;i<field.data.length;i+=4) {
+            const key = field.data.slice(i,i+4).join(",");
+            bins.set(key,(bins.get(key) ?? 0)+1);
+          }
+          return JSON.stringify([...bins].sort());
+        };
+        const low = trials.find(t=>t.opacity===0.25).image, high = trials.find(t=>t.opacity===0.75).image;
+        const spill = theme.preferCleaner(changes, {reference:"authored",draw:input=>draw(input,true)});
+        const reused = new ImageData(37,29);
+        const replay = theme.preferCleaner(changes, {reference:"authored",draw(input) {
+          reused.data.set(draw(input).data);
+          return reused;
+        }});
+        assertPixels(replay.image.data,result.image.data);
+        const at = theme.preferCleaner({}, {reference:"authored",draw});
+        const scene = theme.preferCleaner(changes, {draw});
+        return {decision:result.decision, model:result.model, opacity:result.frame.values.warmBar.opacity,
+          matchedHistograms:histogram(low)===histogram(high), changedChannels:[changed(low),changed(high)],
+          cost:[distance(low),distance(high)], error:[residual(ordinary),residual(low),residual(high)],
+          bounded:result.image.data.every((v,i)=>Math.min(before[i],target[i])<=v && v<=Math.max(before[i],target[i])),
+          spill:spill.decision, at:at.decision, noReference:scene.decision,
+          stillOrdinary:theme.resolve(changes).values.warmBar.opacity, draws:trials.length,elapsedMs};
+      } finally { theme.dispose(); }
+    }
+    async function fieldLabel(usage) {
+      // The same fixed ink passes 4.5:1 on both endpoint papers, not on a gray mix.
+      const theme = await createColors({surfaces:{paper:"#000000"},palette:{
+        coat:{color:"#000000",fixed:true}, label:{color:"#757575",fixed:true}, key:{color:"#134080",fixed:true}},
+        materials:{coverage:{preferred:0, alternatives:[0.5]}},tokens:{
+          plate:{color:"coat",on:"paper",as:"surface",opacity:"coverage"},
+          text:{color:"label",on:"plate",as:usage}, key:{color:"key",on:"plate",as:"decorative"}}});
+      try {
+        const drawn = [];
+        const result = theme.preferCleaner({surfaces:{paper:"#ffffff"}},{reference:"authored",draw({context,values}){
+          drawn.push(values.plate.opacity);
+          ctx.fillStyle=rgb(context.paper); ctx.fillRect(0,0,37,29);
+          ctx.fillStyle=values.plate.css; ctx.fillRect(0,0,37,29);
+          ctx.fillStyle=values.text.css; ctx.fillText("Label",2,12);
+          ctx.fillStyle=values.key.css; ctx.fillRect(2,20,12,5);
+          return ctx.getImageData(0,0,37,29);
+        }});
+        return {decision:result.decision,opacity:result.frame.values.plate.opacity,drawn};
+      } finally {theme.dispose();}
+    }
     async function layers(shared) {
       const c = colors(), base = c.surface("base");
       const first = c.opacity({preferred:0, alternatives:[1]});
@@ -136,6 +230,8 @@ try {
         throw Error("replaying a hidden layer changed the selected image after disposal");
     }
     return {
+      referenceField:await referenceField(),
+      freeField:await fieldLabel("decorative"), protectedField:await fieldLabel("text"),
       palettePreview:await palettePreview(),
       up:await run(white,brown,0,255), down:await run(brown,white,255,0),
       mixture:await run([254,243,0],[181,115,93],16,255),
@@ -154,6 +250,22 @@ try {
       advisoryWrongContext:await run(brighterBlue,blue,0,255,{presentation:"scene",endpoints:true}),
     };
   });
+  const field = report.referenceField;
+  assert.equal(field.decision,"toward-reference");
+  assert.equal(field.model,null);
+  assert.equal(field.opacity,0.75);
+  assert.equal(field.matchedHistograms,true);
+  assert.equal(field.cost[0],field.cost[1]);
+  assert.ok(field.cost[0]>0);
+  assert.equal(field.changedChannels[0],field.changedChannels[1]);
+  assert.ok(0<field.error[2] && field.error[2]<field.error[0] && field.error[0]<field.error[1]);
+  assert.equal(field.bounded,true);
+  assert.equal(field.spill,"incomparable");
+  assert.equal(field.at,"at-reference");
+  assert.equal(field.noReference,"outside-model");
+  assert.equal(field.stillOrdinary,0.5);
+  assert.deepEqual(report.freeField,{decision:"toward-reference",opacity:0.5,drawn:[0,0,0.5]});
+  assert.deepEqual(report.protectedField,{decision:"no-alternative",opacity:0,drawn:[0,0]});
   assert.deepEqual(report.palettePreview, {decision:"suggested", selected:[57,142,217],
     ordinary:[70,106,144], next:"identical", original:[70,106,144]});
   for (const [key,opacity] of [["up",1],["down",0]]) {

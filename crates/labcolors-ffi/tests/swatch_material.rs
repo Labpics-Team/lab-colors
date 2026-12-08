@@ -282,6 +282,104 @@ fn native_advisory_swatch_can_be_previewed_but_never_replaces_the_ordinary_frame
     Ok(())
 }
 
+struct Series {
+    west: Arc<ColorUse>,
+    east: Arc<ColorUse>,
+}
+
+impl ColorFieldRenderer for Series {
+    fn draw(
+        &self,
+        input: Arc<ColorMaterialRenderInput>,
+    ) -> Result<MaterialRasterImage, LabColorsError> {
+        let mut rgba = Vec::new();
+        for (name, app) in [("west", &self.west), ("east", &self.east)] {
+            let paint = input.paint(app.clone())?;
+            let base = input.surface(name.into()).unwrap();
+            let channels = |c: ProgramRgb8| [c.red, c.green, c.blue];
+            for (b, p) in channels(base).into_iter().zip(channels(paint.rgb)) {
+                rgba.push(
+                    (f64::from(b) + (f64::from(p) - f64::from(b)) * paint.opacity).round() as u8,
+                );
+            }
+            rgba.push(255);
+        }
+        Ok(MaterialRasterImage {
+            width: 2,
+            height: 1,
+            rgba,
+        })
+    }
+}
+
+#[test]
+fn native_field_uses_the_authored_render_and_selects_a_nonidentical_material()
+-> Result<(), LabColorsError> {
+    let (a, b) = (
+        ProgramRgb8 {
+            red: 64,
+            green: 128,
+            blue: 192,
+        },
+        ProgramRgb8 {
+            red: 192,
+            green: 128,
+            blue: 64,
+        },
+    );
+    let surfaces = |west, east| HashMap::from([("west".into(), west), ("east".into(), east)]);
+    let c = colors(Some(surfaces(b, a)));
+    let coverage = select_color_opacity(
+        c.clone(),
+        ColorOpacityDomain::Values {
+            preferred: 0.5,
+            alternatives: vec![0.25, 0.75],
+        },
+    )?;
+    let bar = |name: &str, rgb, ground: &str| {
+        apply_color_with_opacity(
+            c.clone().fixed(name.into(), rgb)?,
+            c.clone().surface(ground.into())?,
+            coverage.clone(),
+            None,
+            None,
+        )
+    };
+    let west = bar("warm", b, "west")?;
+    let east = bar("cool", a, "east")?;
+    let p = c.compile(vec![west.clone(), east.clone()])?;
+    let run = |w, e| {
+        p.prefer_authored_field(
+            ColorCompositionContext {
+                surfaces: surfaces(w, e),
+                ..Default::default()
+            },
+            Box::new(Series {
+                west: west.clone(),
+                east: east.clone(),
+            }),
+        )
+    };
+    let result = run(a, b)?;
+    assert_eq!(result.decision, "toward-reference");
+    assert_eq!(result.model, None);
+    assert_eq!((result.ordinary_rgb, result.selected_rgb), (None, None));
+    assert_eq!(result.rendering.unwrap().opacity(coverage)?, 0.75);
+    assert_eq!(
+        result.image.unwrap().rgba,
+        [160, 128, 96, 255, 96, 128, 160, 255]
+    );
+    assert_eq!(run(b, a)?.decision, "at-reference");
+    assert_eq!(
+        p.resolve(surfaces(a, b))?
+            .paint(west.clone())?
+            .unwrap()
+            .opacity,
+        0.5
+    );
+    Ok(())
+}
+
 struct WireField(Arc<ProgramRuntime>);
 
 impl ProgramFieldPreparer for WireField {
@@ -390,5 +488,18 @@ fn native_wire_selects_the_actual_prepared_input_and_complete_image() -> Result<
         (Some(BROWN), Some(WHITE))
     );
     assert_eq!(chosen.image.rgba, [255; 8]);
+    let reference = capture_raster_reference(2, 1, vec![255; 8]).expect("opaque authored image");
+    let toward = runtime.prefer_reference_material(
+        reference,
+        27,
+        HashMap::new(),
+        Box::new(WireField(runtime.clone())),
+        Box::new(WireField(runtime.clone())),
+    )?;
+    assert_eq!(
+        (toward.decision.as_str(), toward.input),
+        ("toward-reference", 34)
+    );
+    assert_eq!((toward.ordinary_rgb, toward.selected_rgb), (None, None));
     Ok(())
 }

@@ -270,10 +270,13 @@ function rasterFrame(runtime, graph, registration, context, revision, commit, en
   } finally { snapshot?.free(); }
 }
 
-export function preferCleaner(values, observation, graph, runtime, constrained) {
-  const {presentation = "scene", draw} = observation ?? {};
+export function preferCleaner(values, observation, graph, runtime, constrained, authoredReference) {
+  const {presentation = "scene", draw, reference} = observation ?? {};
   if (typeof draw !== "function" || typeof presentation !== "string") {
     authoringError("preferCleaner", "expected a renderer and a registered presentation", "color_invalid_context");
+  }
+  if (reference !== undefined && (reference !== "authored" || presentation !== "scene")) {
+    authoringError("preferCleaner.reference", "expected an authored reference for the complete scene", "color_invalid_context");
   }
   let model;
   try { model = cleanlinessPresentationModel(presentation) ?? null; }
@@ -282,6 +285,7 @@ export function preferCleaner(values, observation, graph, runtime, constrained) 
     authoringError("preferCleaner", error, "color_invalid_context");
   }
   const registration = rasterLayout(graph), current = parseColorContext(graph, values);
+  const originalContext = reference === "authored" ? authoredContext(authoredReference, graph) : null;
   // Include raw material ports in physical equality: a shared port can be
   // hidden in every occurrence while remaining a distinct material choice.
   registration.includeOpacities = true;
@@ -301,7 +305,7 @@ export function preferCleaner(values, observation, graph, runtime, constrained) 
     const trial = rasterFrame(session.runtime, session.graph, registration,
       {...current, opacities:ports}, 1n, false, ordinary.rendering, true);
     if (!trial.rendering) return trial.failure ?? "not-ready";
-    if (advisory && trial.frame.state !== "ready") return "not-ready";
+    if ((advisory || originalContext) && trial.frame.state !== "ready") return "not-ready";
     // Every physical paint the draw callback can read is present in these rows.
     return trial.rows.every((v,i) => v === ordinary.rows[i]) ? ordinary : trial;
   };
@@ -312,8 +316,13 @@ export function preferCleaner(values, observation, graph, runtime, constrained) 
     return [image.width, image.height, image.data];
   };
   try {
+    let referenceImage;
+    if (originalContext && ordinary.frame.state === "ready") {
+      const original = rasterFrame(runtime, graph, registration, originalContext, 2n, false);
+      if (original.frame.state === "ready") referenceImage = render(original);
+    }
     const [selected,decision,original,chosen,width,height,data] =
-      runtime.preferCleanerMaterial(observedPresentation, ordinary, current.opacities, prepare, render);
+      runtime.preferCleanerMaterial(observedPresentation, ordinary, current.opacities, prepare, render, referenceImage);
     const rgb = value => value === null ? null : Object.freeze(Array.from(value));
     return Object.freeze({state:"ready", model, decision, frame:selected.frame, rendering:selected.input,
       ordinaryRgb:rgb(original), selectedRgb:rgb(chosen), image:new ImageData(data,width,height,{colorSpace:"srgb"})});

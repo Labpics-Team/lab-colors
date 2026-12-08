@@ -563,7 +563,7 @@ export type ColorFieldRenderInput<Name extends string = string> = MaterialRender
 export type ColorFieldPresentation = "scene" | "isolated-swatch" | "gray-surround-swatch";
 export type ColorCleanlinessChoice<Name extends string = string> =
   | Readonly<{state:"ready"; model:string | null;
-      decision:"improved" | "suggested" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
+      decision:"improved" | "suggested" | "toward-reference" | "at-reference" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
         "no-alternative" | "ambiguous-material" | "search-limit" | "proposal-limit";
       frame:Extract<ColorResolution<Name>, {state:"ready" | "modeled"}>; image:ImageData;
       rendering:ColorFieldRenderInput<Name>;
@@ -571,13 +571,16 @@ export type ColorCleanlinessChoice<Name extends string = string> =
   | Readonly<{state:"unavailable"; decision:"unavailable"; model:string | null; frame:UnresolvedColorFrame;
       image:null; rendering:null; ordinaryRgb:null; selectedRgb:null}>;
 
-export interface ColorFieldObservation<Name extends string = string> {
-  readonly presentation?: ColorFieldPresentation;
+export type ColorFieldObservation<Name extends string = string> = {
   readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
-}
+} & (
+  | {readonly presentation?: ColorFieldPresentation; readonly reference?: never}
+  /** Compare co-registered complete renders; not a prediction of human cleanliness. */
+  | {readonly presentation?: "scene"; readonly reference: "authored"}
+);
 
 export interface ColorProgram<Name extends string = string> {
-  /** Compare a separately shown swatch with feasible materials. A suggestion is only a preview, never applied. */
+  /** Preview a feasible material against a supported swatch observation or the author's registered field. */
   preferCleaner(current: ColorContext, observation: ColorFieldObservation<Name>): ColorCleanlinessChoice<Name>;
   /** Подбирает краски для повторения объявленных source-over нанесений во всех позициях исходного поля. */
   matchComposition(reference: GradientColorContext, current: GradientColorContext): ColorCompositionMatch<Name>;

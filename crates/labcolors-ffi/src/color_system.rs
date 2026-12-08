@@ -525,7 +525,7 @@ impl ColorSystem {
             } else {
                 let (name, alpha) = &draft.opacity_names[&port];
                 opacity_inputs.push((name.clone(), id));
-                if material_field.is_some() && self.reference.is_some() {
+                if self.reference.is_some() {
                     reference_opacities.insert(name.clone(), *alpha);
                 }
             }
@@ -533,19 +533,15 @@ impl ColorSystem {
         if !directions.is_empty() {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
-        let raster = self
-            .reference
-            .as_ref()
-            .filter(|_| material_field.is_some())
-            .map(|source| {
-                ColorCompositionContext::reference(
-                    inputs
-                        .iter()
-                        .map(|name| (name.clone(), source[name]))
-                        .collect(),
-                    reference_opacities,
-                )
-            });
+        let raster = self.reference.as_ref().map(|source| {
+            ColorCompositionContext::reference(
+                inputs
+                    .iter()
+                    .map(|name| (name.clone(), source[name]))
+                    .collect(),
+                reference_opacities,
+            )
+        });
         let applications = CompiledApplications::new(
             self.identity.clone(),
             &draft.graph,

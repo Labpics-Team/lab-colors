@@ -57,13 +57,13 @@ export async function compileColorSystem(entries, options) {
   }
   function chooseCleaner(values, observation, anchors) {
     ensureLive();
-    if (graph.materialField) authoringError("preferCleaner", "one swatch cannot represent a material transition", "color_unsupported_context");
+    if (graph.materialField) authoringError("preferCleaner", "one bitmap cannot represent a material transition", "color_unsupported_context");
     if (busy) authoringError("preferCleaner", "program is already updating", "color_busy");
     busy = true;
     let session;
     try {
       session = rasterSession(anchors);
-      return preferCleaner(values, observation, session.graph, session.runtime, session.constrained);
+      return preferCleaner(values, observation, session.graph, session.runtime, session.constrained, options.reference);
     } finally {
       try { session?.runtime.free(); } finally { busy = false; }
     }

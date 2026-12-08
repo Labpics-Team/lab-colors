@@ -1,7 +1,8 @@
 use super::ProgramRuntime;
 use labcolors_core::program_wire::{
-    OpaqueRasterReference, ProgramRuntimeErrorV1, RasterOpacityDomains, RasterPreparation,
-    RasterSelection, RasterTrial, SwatchRaster, raster_paint_proposal, select_material_rasters,
+    CleanlinessPresentation, MaterialFieldPreference, OpaqueRasterReference, ProgramRuntimeErrorV1,
+    RasterOpacityDomains, RasterPreparation, RasterSelection, RasterTrial, SwatchRaster,
+    raster_paint_proposal, select_material_rasters,
 };
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
@@ -76,15 +77,19 @@ fn copy_pixels(pixels: js_sys::Uint8ClampedArray, storage: &mut Vec<u8>) -> Resu
     Ok(())
 }
 
-struct SwatchReadback {
+struct FieldReadback {
     width: u32,
     height: u32,
     pixels: js_sys::Uint8ClampedArray,
 }
 
-impl SwatchReadback {
+impl FieldReadback {
     fn draw(renderer: &js_sys::Function, frame: &JsValue) -> Result<Self, JsValue> {
-        let (extent, pixels) = renderer_row(renderer.call1(&JsValue::UNDEFINED, frame)?)?;
+        Self::from_row(renderer.call1(&JsValue::UNDEFINED, frame)?)
+    }
+
+    fn from_row(row: JsValue) -> Result<Self, JsValue> {
+        let (extent, pixels) = renderer_row(row)?;
         let (width, height) = extent.ok_or_else(|| JsValue::from_str("invalid raster extent"))?;
         if SwatchRaster::byte_len(width, height) != Some(pixels.length() as usize) {
             return Err(JsValue::from_str("invalid complete RGBA8 raster"));
@@ -106,10 +111,10 @@ impl SwatchReadback {
     fn trial(
         self,
         ordinary: &SwatchRaster,
-        presentation: labcolors_core::program_wire::CleanlinessPresentation,
+        preference: MaterialFieldPreference<'_>,
     ) -> Result<Option<SwatchRaster>, JsValue> {
         let first = std::array::from_fn(|channel| self.pixels.get_index(channel as u32));
-        if ordinary.admits_trial_pixel_for(presentation, self.width, self.height, first) {
+        if ordinary.admits_trial_pixel_for(preference, self.width, self.height, first) {
             self.complete().map(Some)
         } else {
             Ok(None)
@@ -142,13 +147,26 @@ impl ProgramRuntime {
         observed: Option<Vec<f64>>,
         prepare: &js_sys::Function,
         draw: &js_sys::Function,
+        reference: Option<js_sys::Array>,
     ) -> Result<js_sys::Array, JsValue> {
         let operation = super::ProgramOperation::OpacityTrial;
         let observed = super::material_inputs(observed, operation)?;
         let presentation = presentation(field)?;
-        let image = SwatchReadback::draw(draw, &ordinary)?.complete()?;
+        if reference.is_some() && presentation != CleanlinessPresentation::Scene {
+            return Err(JsValue::from_str("a reference field requires a scene"));
+        }
+        // Own the authenticated reference before invoking a renderer that may reuse its buffer.
+        let reference = reference
+            .map(|row| FieldReadback::from_row(row.into())?.complete())
+            .transpose()?
+            .and_then(SwatchRaster::into_reference);
+        let preference = reference.as_ref().map_or_else(
+            || presentation.into(),
+            MaterialFieldPreference::TowardReference,
+        );
+        let image = FieldReadback::draw(draw, &ordinary)?.complete()?;
         let selected = image.select_material(
-            presentation,
+            preference,
             ordinary,
             self.inner.raster_opacities(),
             |trial| {
@@ -174,7 +192,7 @@ impl ProgramRuntime {
                 })
             },
             |frame, ordinary_image| {
-                SwatchReadback::draw(draw, frame)?.trial(ordinary_image, presentation)
+                FieldReadback::draw(draw, frame)?.trial(ordinary_image, preference)
             },
         )?;
         let result = js_sys::Array::new();

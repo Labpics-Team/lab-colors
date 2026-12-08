@@ -7,7 +7,7 @@
 
 pub(crate) mod assessment;
 mod gray_swatch;
-pub(crate) mod ordinal_swatch;
+pub(crate) mod material_selection;
 pub(crate) mod raster_reference;
 
 #[allow(
