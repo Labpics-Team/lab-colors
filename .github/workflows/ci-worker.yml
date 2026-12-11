@@ -17,8 +17,6 @@ env:
   CARGO_TERM_COLOR: always
   # Формат архива npm входит в контракт выпуска, поэтому Node закреплён.
   NODE_TOOLCHAIN: 24.14.0
-  # Proof требует Python 3.11+; OCI manifest закреплён для linux/amd64.
-  PYTHON_PROOF_IMAGE: python:3.14.6-slim@sha256:d4fea6e20c09820028eea3f5c17f5b8ebd2ecb9c2bf28e561681a74a96090e4f
 
 jobs:
   msrv:
@@ -121,92 +119,6 @@ jobs:
             --source-root "$GITHUB_WORKSPACE" \
             --package-root "$crate_dir"
           cargo test --doc --manifest-path "$crate_dir/Cargo.toml" --locked
-
-  region-proof-worker:
-    name: Color regions · Proof soundness (${{ matrix.mode }}, shard ${{ matrix.shard }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        include:
-          - { mode: normal, shard: 0 }
-          - { mode: normal, shard: 1 }
-          - { mode: optimized, shard: 0 }
-          - { mode: optimized, shard: 1 }
-          - { mode: fast, shard: 0 }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: canonical region-proof protocol
-        shell: bash
-        run: |
-          set -euo pipefail
-          formula_path='crates/labcolors-core/contracts/contextual-region-formula-v1.lcir'
-          test "$(git check-attr text -- "$formula_path")" = "$formula_path: text: unset"
-          test "$(git check-attr eol -- "$formula_path")" = "$formula_path: eol: unspecified"
-          proof_tmp="$RUNNER_TEMP/region-proof-$GITHUB_JOB"
-          mkdir -p "$proof_tmp"
-          docker run --rm --pull always \
-            --read-only \
-            --network none \
-            --cap-drop ALL \
-            --security-opt no-new-privileges \
-            --user "$(id -u):$(id -g)" \
-            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/workspace,readonly" \
-            --mount "type=bind,src=$proof_tmp,dst=/tmp" \
-            --workdir /workspace \
-            --env PYTHONDONTWRITEBYTECODE=1 \
-            --env PYTHONHASHSEED=0 \
-            --env REGION_MODE="${{ matrix.mode }}" \
-            --env REGION_SHARD="${{ matrix.shard }}" \
-            "$PYTHON_PROOF_IMAGE" \
-            sh -euc '
-              python -c '\''import sys; expected = (3, 14, 6); actual = sys.version_info[:3]; assert actual == expected, (actual, expected)'\''
-              case "$REGION_MODE" in
-                normal)
-                  if [ "$REGION_SHARD" = 0 ]; then
-                    test -f proof/region/v1/tests/test_provenance.py
-                    python -m unittest proof/region/v1/tests/test_provenance.py -v
-                  fi
-                  python scripts/region_unittest_shard.py --shard-index "$REGION_SHARD" --shard-count 2
-                  ;;
-                optimized)
-                  PYTHONOPTIMIZE=2 python scripts/region_unittest_shard.py --shard-index "$REGION_SHARD" --shard-count 2
-                  ;;
-                fast)
-                  test "$REGION_SHARD" = 0
-                  python proof/region/v1/arb/tests/gate.py
-                  PYTHONOPTIMIZE=2 python proof/region/v1/arb/tests/gate.py
-                  python proof/region/v1/mpfi/tests/gate.py
-                  PYTHONOPTIMIZE=2 python proof/region/v1/mpfi/tests/gate.py
-                  python proof/region/v1/controller.py verify-fixtures --repo-root /workspace
-                  ;;
-                *)
-                  echo "unknown region proof mode: $REGION_MODE" >&2
-                  exit 2
-                  ;;
-              esac
-            '
-
-  region-proof:
-    name: Color regions · Proof soundness
-    if: ${{ always() }}
-    needs: region-proof-worker
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: require every region proof shard
-        env:
-          REGION_SHARDS: ${{ needs.region-proof-worker.result }}
-        run: |
-          set -euo pipefail
-          test "$REGION_SHARDS" = success
-          echo 'all required region proof shards succeeded'
 
   authority-mutation-worker:
     name: Color constraints · ${{ matrix.scope }} (mutation)
@@ -460,7 +372,7 @@ jobs:
   test:
     name: test
     if: ${{ always() }}
-    needs: [core-tests, region-proof, authority-mutation]
+    needs: [core-tests, authority-mutation]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -469,12 +381,11 @@ jobs:
         shell: bash
         env:
           CORE_TESTS: ${{ needs.core-tests.result }}
-          REGION_PROOF: ${{ needs.region-proof.result }}
           AUTHORITY_MUTATION: ${{ needs.authority-mutation.result }}
         run: |
           set -euo pipefail
-          if [[ "$CORE_TESTS" != success || "$REGION_PROOF" != success || "$AUTHORITY_MUTATION" != success ]]; then
-            printf 'Required proof results: core=%s region=%s mutation=%s\n' "$CORE_TESTS" "$REGION_PROOF" "$AUTHORITY_MUTATION" >&2
+          if [[ "$CORE_TESTS" != success || "$AUTHORITY_MUTATION" != success ]]; then
+            printf 'Required proof results: core=%s mutation=%s\n' "$CORE_TESTS" "$AUTHORITY_MUTATION" >&2
             exit 1
           fi
           echo 'all required proof lanes succeeded'

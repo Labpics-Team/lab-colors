@@ -39,7 +39,6 @@ scripts/test_verify_clean_set_receipt.py text eol=lf
 # Formula releases are identified by their exact repository bytes. They remain
 # human-readable, but Git must never rewrite line endings before admission.
 crates/labcolors-core/contracts/*.lcir -text !eol
-proof/region/v1/fixtures/*.bin binary
 
 # Rust source files are scanned byte-for-byte by architecture guards using
 # include_str! with exact LF needles. Pin all .rs files to LF to prevent
