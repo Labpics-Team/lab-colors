@@ -2024,16 +2024,6 @@ class MutationTruthTest(unittest.TestCase):
                 "          - { lane: private-fixture, property: ",
                 "          - { lane: proof-contracts, property: ",
             ),
-            "region-proof-worker": (
-                "    timeout-minutes: 15\n",
-                "      max-parallel: 5\n",
-                "        include:\n",
-                "          - { mode: normal, shard: 0 }\n",
-                "          - { mode: normal, shard: 1 }\n",
-                "          - { mode: optimized, shard: 0 }\n",
-                "          - { mode: optimized, shard: 1 }\n",
-                "          - { mode: fast, shard: 0 }\n",
-            ),
             "authority-mutation-worker": (
                 "    timeout-minutes: 20\n",
                 "      max-parallel: 8\n",
@@ -2060,7 +2050,6 @@ class MutationTruthTest(unittest.TestCase):
                     self.assertIn(needle, block)
 
         owners = {
-            "canonical region-proof protocol": "region-proof-worker",
             "AUTH-01 semantic mutation gate": "authority-mutation-worker",
             "cargo test": "core-tests-worker",
             "cargo test private-fixture feature": "core-tests-worker",
@@ -2075,13 +2064,6 @@ class MutationTruthTest(unittest.TestCase):
             'run: python3 scripts/check_authority_mutations.py --scope "${{ matrix.scope }}"',
             jobs["authority-mutation-worker"],
         )
-        self.assertIn("case \"$REGION_MODE\" in", jobs["region-proof-worker"])
-        self.assertIn("python scripts/region_unittest_shard.py", jobs["region-proof-worker"])
-        self.assertIn("PYTHONOPTIMIZE=2 python scripts/region_unittest_shard.py",
-                      jobs["region-proof-worker"])
-        self.assertIn("--shard-count 2", jobs["region-proof-worker"])
-        self.assertIn('test "$REGION_SHARD" = 0', jobs["region-proof-worker"])
-        self.assertIn("python proof/region/v1/controller.py verify-fixtures", jobs["region-proof-worker"])
         self.assertIn("--phase positive", jobs["formal-positive"])
         self.assertIn("--shard-count 5", jobs["formal-positive"])
         self.assertIn("--phase mutants", jobs["formal-mutants"])
@@ -2089,7 +2071,6 @@ class MutationTruthTest(unittest.TestCase):
 
         for aggregate, worker in (
             ("core-tests", "core-tests-worker"),
-            ("region-proof", "region-proof-worker"),
             ("authority-mutation", "authority-mutation-worker"),
         ):
             with self.subTest(aggregate=aggregate):
@@ -2119,11 +2100,10 @@ class MutationTruthTest(unittest.TestCase):
         aggregate = jobs["test"]
         self.assertIn("    name: test\n", aggregate)
         self.assertIn("    if: ${{ always() }}\n", aggregate)
-        self.assertIn("    needs: [core-tests, region-proof, authority-mutation]\n", aggregate)
+        self.assertIn("    needs: [core-tests, authority-mutation]\n", aggregate)
         self.assertIn("    permissions: {}\n", aggregate)
         self.assertNotIn("continue-on-error:", aggregate)
         for variable, lane in (("CORE_TESTS", "core-tests"),
-                               ("REGION_PROOF", "region-proof"),
                                ("AUTHORITY_MUTATION", "authority-mutation")):
             self.assertIn(f"          {variable}: ${{{{ needs.{lane}.result }}}}\n", aggregate)
 
@@ -2134,7 +2114,7 @@ class MutationTruthTest(unittest.TestCase):
         self.assertEqual(aggregate.count("        run: |\n"), 1)
         body = aggregate.split("        run: |\n", 1)[1]
         script = "\n".join(line[10:] for line in body.splitlines() if line.startswith(" " * 10))
-        good = {"CORE_TESTS": "success", "REGION_PROOF": "success",
+        good = {"CORE_TESTS": "success",
                 "AUTHORITY_MUTATION": "success"}
         environment = {key: value for key, value in os.environ.items()
                        if key not in (*good, "BASH_ENV", "ENV")}

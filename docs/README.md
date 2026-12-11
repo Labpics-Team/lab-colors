@@ -48,8 +48,7 @@
   публичного API на разных декларациях и контекстах.
 - [Производительность](how-to/benchmark-program.md): время и ресурсы от
   компиляции до обновлённых цветов.
-- [Математическое ядро](how-to/formal-core.md) и
-  [область входных данных](how-to/full-domain-dual-proof.md): численные проверки.
+- [Математическое ядро](how-to/formal-core.md): численные проверки Core.
 - [Номинальная модель clean-set](how-to/reproduce-nominal-clean-set.md):
   первичные данные и повторный расчёт конкретной модели.
 - [Человеческие оценки Sato и Inoue](contracts/human-ratings.md): исходные
@@ -62,3 +61,5 @@
 - [Исходники и артефакты](how-to/source-audit.md) и
   [проверки перед слиянием](contracts/ci-evidence.md): воспроизводимость сборки
   и проверяемого изменения.
+
+История экспериментального протокола областей: [Arb/MPFI](https://github.com/Labpics-Team/lab-colors/tree/db39fc443105f8d837c2eb1b2b2435b4677e6999/proof/region/v1).
