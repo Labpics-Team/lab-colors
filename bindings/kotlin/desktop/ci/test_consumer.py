@@ -2,22 +2,24 @@
 """Run a separate JVM application using only the distribution's Maven repository."""
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 import zipfile
 
 from build_native import ROOT, digest, run
-from package import gradle
 
 
 def bytes_literal(values):
     return "byteArrayOf(" + ",".join(str(value if value < 128 else value - 256) for value in values) + ")"
 
 
-def main(distribution, output):
+def build_consumer(distribution, output, executable=None):
     if output.exists():
         raise ValueError("consumer output must be new")
     manifest = json.loads((distribution / "desktop-release-manifest.json").read_text(encoding="utf-8"))
@@ -33,6 +35,14 @@ def main(distribution, output):
                 raise ValueError("unsafe distribution path")
         bundle.extractall(repository)
     vectors = json.loads((ROOT / "conformance/program-runtime-v1.json").read_text(encoding="utf-8"))
+    authoring = json.loads((ROOT / "conformance/program-authoring-v3.json").read_text(encoding="utf-8"))
+    if authoring["schemaVersion"] != 1:
+        raise ValueError("unknown Program authoring fixture")
+    authoring_rows = [f'    "{name}" to "{wire}"' for name, wire in authoring.items()
+                      if name not in ("schemaVersion", "provenance")]
+    authoring_tests = project / "src/main/kotlin/pics/lab/colors/conformance"
+    authoring_tests.mkdir(parents=True)
+    shutil.copy2(ROOT / "bindings/kotlin/conformance/ProgramAuthoringV3.kt", authoring_tests)
     rows = []
     for row in vectors["history"]:
         background = row.get("backgrounds", [])
@@ -45,14 +55,55 @@ def main(distribution, output):
               'data class Frame(val revision: ULong, val ids: List<UInt>, val background: ByteArray, '
               'val reason: UInt?, val state: String, val rgb: ByteArray?)\n'
               f'val fixedWire = "{vectors["fixed"]}"\nval adaptiveWire = "{vectors["adaptive"]}"\n'
-              'val history = listOf(\n' + ',\n'.join(rows) + '\n)\n')
+              'val history = listOf(\n' + ',\n'.join(rows) + '\n)\n'
+              'val authoringV3Wires = mapOf(\n' + ',\n'.join(authoring_rows) + '\n)\n')
     (project / "src/main/kotlin/consumer/Vectors.kt").write_text(source, encoding="utf-8")
+    if executable is None:
+        sys.path.insert(0, str(ROOT / "bindings/kotlin/ci"))
+        from gradle_distribution import gradle
+        executable = gradle(output / "tools")
+    run(str(executable), "--no-daemon", "--max-workers=2", "distZip",
+        "-PcolorsVersion=" + manifest["version"], "-PcolorsRepository=" + str(repository / "repository"),
+        cwd=project)
+    # Gradle resolved the SDK through the external project's Maven dependency.
+    # Compare its runtime JAR in the portable application with the published one.
+    version = manifest["version"]
+    jar = repository / "repository/pics/lab/colors-desktop" / version / f"colors-desktop-{version}.jar"
+    built, = (project / "build/distributions").glob("*.zip")
+    with zipfile.ZipFile(built) as application:
+        resolved = application.read(f"{built.stem}/lib/{jar.name}")
+    if hashlib.sha256(resolved).hexdigest() != digest(jar):
+        raise ValueError("installed SDK JAR differs from the published Maven artifact")
+    return built.rename(output / "desktop-consumer.zip")
+
+
+def run_consumer(archive, expected_sha256=None, platform=None):
+    if expected_sha256 is not None and digest(archive) != expected_sha256:
+        raise ValueError("consumer distribution checksum mismatch")
     environment = dict(os.environ)
     environment.pop("JNA_LIBRARY_PATH", None)
-    run(str(gradle(output / "tools")), "--no-daemon", "--max-workers=2", "run",
-        "-PcolorsVersion=" + manifest["version"], "-PcolorsRepository=" + str(repository / "repository"),
-        cwd=project, env=environment)
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(directory)
+        windows_launcher, = directory.glob("*/bin/*.bat")
+        command = [str(windows_launcher)] if os.name == "nt" else ["sh", str(windows_launcher.with_suffix(""))]
+        if platform is not None:
+            command.append(platform)
+        run(*command, cwd=directory, env=environment)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    if sys.argv[1:2] == ["--run-installed"]:
+        parser = argparse.ArgumentParser(description="Run the verified Gradle application on its target JVM.")
+        parser.add_argument("archive", type=Path)
+        parser.add_argument("sha256")
+        parser.add_argument("platform")
+        args = parser.parse_args(sys.argv[2:])
+        run_consumer(args.archive, args.sha256, args.platform)
+    else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("distribution", type=Path)
+        parser.add_argument("output", type=Path)
+        args = parser.parse_args()
+        run_consumer(build_consumer(args.distribution.resolve(), args.output.resolve()))

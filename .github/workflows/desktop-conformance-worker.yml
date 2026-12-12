@@ -2,6 +2,11 @@ name: Desktop Colors distribution
 
 on:
   workflow_call:
+    inputs:
+      retain_release_sdk:
+        description: Preserve the tested SDK for the separate native release workflow
+        type: boolean
+        default: false
     outputs:
       checks:
         description: Desktop package and its installed consumers
@@ -12,7 +17,7 @@ permissions:
 
 jobs:
   native:
-    name: native library (${{ matrix.platform }})
+    name: Build the native library (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     timeout-minutes: 30
@@ -30,12 +35,31 @@ jobs:
     steps:
       - name: prepare minimum Linux userspace
         if: runner.os == 'Linux'
-        run: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git python3 build-essential pkg-config
+        env:
+          SDK_PACKAGES: build-essential pkg-config
+        run: &install-linux-packages |
+          set -eu
+          export DEBIAN_FRONTEND=noninteractive
+          set -- ca-certificates curl git python3 $SDK_PACKAGES
+          if [ "$(dpkg --print-architecture)" = amd64 ]; then
+            sources=/etc/apt/sources.list
+            cp "$sources" "$sources.image"
+            sed -i -E 's@(archive|security)\.ubuntu\.com/ubuntu@azure.archive.ubuntu.com/ubuntu@g' "$sources"
+            # Bound the whole download. A slow mirror can keep every HTTP connection alive.
+            if timeout -k 5s 120s sh -ec 'apt-get update && apt-get -y --download-only install "$@"' sh "$@"; then
+              exec apt-get -y --no-download install "$@"
+            fi
+            echo "Retrying the download from the Ubuntu image archives" >&2
+            mv "$sources.image" "$sources"
+          fi
+          apt-get update
+          exec apt-get -y install "$@"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -45,18 +69,18 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: '. -> ${{ runner.temp }}/desktop-native/target'
           key: ${{ matrix.platform }}-ubuntu20
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '24.14.0'
           package-manager-cache: false
       - name: build native library and matching Kotlin API
         shell: bash
         run: python3 bindings/kotlin/desktop/ci/build_native.py "$RUNNER_TEMP/desktop-native"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: desktop-native-${{ matrix.platform }}-${{ github.sha }}
           path: ${{ runner.temp }}/desktop-native/LabColors.*.zip
@@ -64,32 +88,50 @@ jobs:
           retention-days: 3
 
   package:
-    name: assemble desktop Maven package
+    name: Install the desktop SDK in a Gradle app
     needs: native
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      consumer_sha256: ${{ steps.assemble.outputs.consumer_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+          cache: gradle
+          cache-dependency-path: |
+            bindings/kotlin/ci/gradle_distribution.py
+            bindings/kotlin/desktop/**/*.gradle.kts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: desktop-native-*-${{ github.sha }}
           path: ${{ runner.temp }}/desktop-parts
           merge-multiple: true
-      - name: assemble all platforms from the same revision
-        run: python3 bindings/kotlin/desktop/ci/package.py "$RUNNER_TEMP/desktop-parts" "$RUNNER_TEMP/desktop-distribution"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - name: assemble the SDK and resolve it from an external Gradle application
+        id: assemble
+        run: |
+          python3 bindings/kotlin/desktop/ci/package.py "$RUNNER_TEMP/desktop-parts" "$RUNNER_TEMP/desktop-distribution" --consumer "$RUNNER_TEMP/desktop-consumer"
+          echo "consumer_sha256=$(sha256sum "$RUNNER_TEMP/desktop-consumer/desktop-consumer.zip" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: retain the tested desktop SDK for native release
+        if: inputs.retain_release_sdk
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: desktop-sdk-${{ github.sha }}
           path: |
             ${{ runner.temp }}/desktop-distribution/LabColors.desktop.zip
             ${{ runner.temp }}/desktop-distribution/desktop-release-manifest.json
             ${{ runner.temp }}/desktop-distribution/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 3
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-consumer-${{ github.sha }}
+          path: ${{ runner.temp }}/desktop-consumer/desktop-consumer.zip
           if-no-files-found: error
           retention-days: 3
 
@@ -111,7 +153,7 @@ jobs:
           test "$CONSUMER_RESULT" = success
 
   consumer:
-    name: installed desktop Program (${{ matrix.platform }})
+    name: Run the installed SDK (${{ matrix.platform }})
     needs: package
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
@@ -122,20 +164,24 @@ jobs:
     steps:
       - name: prepare minimum Linux userspace
         if: runner.os == 'Linux'
-        run: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git python3 libfreetype6 libfontconfig1
+        env:
+          SDK_PACKAGES: libfreetype6 libfontconfig1
+        run: *install-linux-packages
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: ${{ matrix.java }}
           java-version: '17'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: desktop-sdk-${{ github.sha }}
-          path: ${{ runner.temp }}/desktop-distribution
+          name: desktop-consumer-${{ github.sha }}
+          path: ${{ runner.temp }}/desktop-consumer
       - name: run exact published bytes with automatic JNA loading
         shell: bash
+        env:
+          CONSUMER_SHA256: ${{ needs.package.outputs.consumer_sha256 }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then git config --global --add safe.directory "$GITHUB_WORKSPACE"; fi
-          python3 bindings/kotlin/desktop/ci/test_consumer.py "$RUNNER_TEMP/desktop-distribution" "$RUNNER_TEMP/desktop-consumer"
+          python3 bindings/kotlin/desktop/ci/test_consumer.py --run-installed "$RUNNER_TEMP/desktop-consumer/desktop-consumer.zip" "$CONSUMER_SHA256" "$PLATFORM"

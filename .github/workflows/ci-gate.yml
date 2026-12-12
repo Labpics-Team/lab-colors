@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   workflow-policy:
-    name: CI workflow contracts
+    name: CI workflow coverage
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -31,20 +31,20 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_ci_*.py'
 
   ci:
-    name: CI
+    name: Color system
     uses: ./.github/workflows/ci-worker.yml
 
   formal:
-    name: Formal qualification
+    name: Color proofs
     if: ${{ always() && github.event_name != 'pull_request' }}
     uses: ./.github/workflows/formal-worker.yml
 
   native:
-    name: Native conformance
+    name: Native SDKs
     uses: ./.github/workflows/native-conformance-worker.yml
 
   admission:
-    name: code-admission-public
+    name: Security
     uses: ./.github/workflows/code-admission-public.yml
 
   gate:
@@ -59,7 +59,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - run: python3 -m pip install --disable-pip-version-check --no-deps -r scripts/ci/requirements.txt
-      - name: Require every result from this native dependency graph
+      - name: Require every result from the selected checks
         env:
           GATE_EVENT: ${{ github.event_name }}
           CI_NEEDS: ${{ toJSON(needs) }}

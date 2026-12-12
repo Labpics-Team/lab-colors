@@ -64,7 +64,7 @@ function matrixRows(matrix) {
 
 // References follow local calls; job names retain caller depth and multiplicity.
 function producerGraph(entry, readWorkflow = workflow) {
-  const names = [], references = new Set(), documents = new Map();
+  const names = [], jobKeys = new Set(), references = new Set(), documents = new Map();
   function visit(file, callers, ancestors) {
     assert.ok(!ancestors.includes(file), "recursive workflow call: " + [...ancestors, file].join(" -> "));
     if (!documents.has(file)) {
@@ -98,6 +98,7 @@ function producerGraph(entry, readWorkflow = workflow) {
           visit(local[1], [...callers, name], [...ancestors, file]);
         } else {
           assert.ok(job["runs-on"] && Array.isArray(job.steps) && job.steps.length > 0, "producer lacks an executable job: " + id);
+          jobKeys.add(`${file}:${id}`);
           names.push([...callers, name].join(" / "));
         }
       }
@@ -105,12 +106,14 @@ function producerGraph(entry, readWorkflow = workflow) {
   }
   visit(entry, [], []);
   assert.ok(names.length > 0, "producer fixture must contain actual jobs");
-  return { names, references: [...references] };
+  return { names, jobKeys, references: [...references] };
 }
 
 function evidence(readWorkflow = workflow) {
   const ciGraph = producerGraph("ci.yml", readWorkflow), nativeGraph = producerGraph("native-conformance.yml", readWorkflow);
-  assert.ok(ciGraph.names.some((name) => name.endsWith(" / core tests and artifact contracts")), "healthy control lacks the Core aggregate");
+  for (const id of ["core-tests-worker", "authority-mutation-worker"]) {
+    assert.ok(ciGraph.jobKeys.has(`ci-worker.yml:${id}`), `healthy control lacks ${id}`);
+  }
   assert.ok(ciGraph.names.some((name) => name.endsWith(" / test")), "healthy control lacks the full verification aggregate");
   const run = (id, file, references) => ({
     id, run_attempt: 1, path: ".github/workflows/" + file,
@@ -230,7 +233,7 @@ test("publication refuses duplicate actual reusable calls instead of deduplicati
   assertRefused(await admit(record), /expected one job/u);
 });
 
-for (const condition of ["missing", "duplicate", "foreign-run", "failure", "skipped", "in-progress"]) {
+for (const condition of ["missing", "duplicate", "foreign-run", "failure", "cancelled", "skipped", "in-progress"]) {
   test("publication refuses " + condition + " verification aggregate without partial outputs", async () => {
     const record = evidence();
     const jobs = record.jobs[101];
@@ -314,7 +317,8 @@ test("publication repacking controls remain canonical and preserve zero-filled p
       "NOTICE.md": Buffer.from("synthetic attribution\n"),
       "payload.bin": Buffer.alloc(size),
     };
-    execFileSync("python3", ["-c", `import base64, io, json, sys, tarfile
+    const python = process.platform === "win32" ? "python" : "python3";
+    execFileSync(python, ["-c", `import base64, io, json, sys, tarfile
 with tarfile.open(sys.argv[1], 'w:gz', format=tarfile.USTAR_FORMAT) as target:
     for name, encoded in json.load(sys.stdin).items():
         data = base64.b64decode(encoded)
@@ -331,7 +335,7 @@ with tarfile.open(sys.argv[1], 'w:gz', format=tarfile.USTAR_FORMAT) as target:
       const expected = Object.keys(files).filter((name) => mode !== "missing" || name !== "NOTICE.md");
       if (mode === "extra") expected.push("unreviewed.js");
       writeFileSync(inventory, JSON.stringify({ schemaVersion: 1, files: expected.sort() }));
-      const result = spawnSync("python3", [inspector,
+      const result = spawnSync(python, [inspector,
         "--tarball", repacked, "--declared-inventory-json", inventory,
       ], { env, encoding: "utf8" });
       assert.ifError(result.error);
@@ -349,7 +353,7 @@ with tarfile.open(sys.argv[1], 'w:gz', format=tarfile.USTAR_FORMAT) as target:
         writeFileSync(repacked, gzipSync(Buffer.concat([
           gunzipSync(readFileSync(repacked)), Buffer.alloc(512),
         ])));
-        const padded = spawnSync("python3", [inspector,
+        const padded = spawnSync(python, [inspector,
           "--tarball", repacked, "--declared-inventory-json", inventory,
         ], { env, encoding: "utf8" });
         assert.ifError(padded.error);

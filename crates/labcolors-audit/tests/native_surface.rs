@@ -24,17 +24,103 @@ fn test_only(attributes: &[Attribute]) -> bool {
     })
 }
 
-fn insert(output: &mut Surface, owner: &str, signature: &Signature) {
-    let key = format!("{owner}::{}", signature.ident);
-    let arity = signature
-        .inputs
-        .iter()
-        .filter(|arg| matches!(arg, FnArg::Typed(_)))
-        .count();
+fn insert(output: &mut Surface, owner: &str, name: &str, arity: usize) {
+    let key = format!("{owner}::{name}");
     assert!(
         output.insert(key.clone(), arity).is_none(),
         "ambiguous exported operation: {key}"
     );
+}
+
+fn optional_name(argument: &FnArg) -> Option<&syn::Ident> {
+    let FnArg::Typed(argument) = argument else {
+        return None;
+    };
+    let syn::Pat::Ident(name) = argument.pat.as_ref() else {
+        return None;
+    };
+    let Type::Path(ty) = argument.ty.as_ref() else {
+        return None;
+    };
+    if !ty
+        .path
+        .segments
+        .last()
+        .is_some_and(|part| part.ident == "Option")
+    {
+        return None;
+    }
+    Some(&name.ident)
+}
+
+// A legacy JS call can still supply a removed optional argument. An unconditional
+// typed refusal at function entry gives this argument no supported native operation.
+fn refused_on_presence(name: &syn::Ident, body: &syn::Block) -> bool {
+    use quote::{ToTokens, quote};
+    let Some(syn::Stmt::Expr(syn::Expr::If(guard), _)) = body.stmts.first() else {
+        return false;
+    };
+    if guard.cond.to_token_stream().to_string() != quote!(#name.is_some()).to_string() {
+        return false;
+    }
+    let [syn::Stmt::Expr(syn::Expr::Return(exit), _)] = guard.then_branch.stmts.as_slice() else {
+        return false;
+    };
+    matches!(exit.expr.as_deref(), Some(syn::Expr::Call(call)) if
+        matches!(call.func.as_ref(), syn::Expr::Path(path) if path.path.is_ident("Err")))
+}
+
+fn native_option(name: &syn::Ident) -> Option<&'static str> {
+    if name == "opacities" {
+        Some("opacities")
+    } else if name == "priority" {
+        Some("priority")
+    } else {
+        None
+    }
+}
+
+fn operation(
+    output: &mut Surface,
+    binding: &str,
+    owner: &str,
+    signature: &Signature,
+    body: &syn::Block,
+    primary_constructor: bool,
+) {
+    let name = if primary_constructor {
+        "init".to_string()
+    } else {
+        signature.ident.to_string()
+    };
+    let mut arity = signature
+        .inputs
+        .iter()
+        .filter(|arg| matches!(arg, FnArg::Typed(_)))
+        .count();
+    // Each optional JS suffix adds an operation while UniFFI retains the
+    // original non-optional signatures for already compiled clients.
+    if binding == "wasm_bindgen" {
+        for argument in signature.inputs.iter().rev() {
+            let Some(parameter) = optional_name(argument) else {
+                break;
+            };
+            if refused_on_presence(parameter, body) {
+                arity -= 1;
+                continue;
+            }
+            let Some(option) = native_option(parameter) else {
+                break;
+            };
+            let extended = match name.strip_suffix("_with") {
+                Some(base) => format!("{base}_with_{option}_and_host"),
+                None => format!("{name}_with_{option}"),
+            };
+            insert(output, owner, &extended, arity);
+            arity -= 1;
+        }
+    }
+    insert(output, owner, &name, arity);
 }
 
 fn exported_items(items: &[Item], binding: &str, output: &mut Surface) {
@@ -45,7 +131,7 @@ fn exported_items(items: &[Item], binding: &str, output: &mut Surface) {
                     && !test_only(&function.attrs)
                     && matches!(function.vis, Visibility::Public(_)) =>
             {
-                insert(output, "fn", &function.sig);
+                operation(output, binding, "fn", &function.sig, &function.block, false);
             }
             Item::Impl(implementation)
                 if attribute(&implementation.attrs, binding)
@@ -65,7 +151,19 @@ fn exported_items(items: &[Item], binding: &str, output: &mut Surface) {
                     if let ImplItem::Fn(method) = item {
                         if matches!(method.vis, Visibility::Public(_)) && !test_only(&method.attrs)
                         {
-                            insert(output, &owner, &method.sig);
+                            // Both bindings expose a primary constructor in the target language.
+                            let primary = method.sig.ident == "new"
+                                && method.attrs.iter().any(|attr| {
+                                    attr.path()
+                                        .segments
+                                        .last()
+                                        .is_some_and(|part| part.ident == "constructor")
+                                        || (attr.path().is_ident("wasm_bindgen")
+                                            && attr
+                                                .parse_args::<syn::Ident>()
+                                                .is_ok_and(|name| name == "constructor"))
+                                });
+                            operation(output, binding, &owner, &method.sig, &method.block, primary);
                         }
                     }
                 }
@@ -139,6 +237,10 @@ fn native_surface_covers_every_exported_wasm_operation() {
         "canonical product root is missing"
     );
     assert_eq!(portable.get("ProgramRuntime::update_observed"), Some(&4));
+    assert_eq!(
+        portable.get("ProgramRuntime::update_observed_with_opacities"),
+        Some(&5)
+    );
     let missing = missing_operations(&portable, &native);
     assert!(
         missing.is_empty(),
@@ -158,6 +260,43 @@ fn native_surface_covers_every_exported_wasm_operation() {
             &serde_json::json!({"schemaVersion": 1, "operations": native}),
         )
         .expect("native operation inventory must be serializable");
+    }
+}
+
+#[test]
+fn optional_material_and_priority_inputs_require_each_native_signature() {
+    let wasm = syn::parse_file(
+        r#"
+        #[wasm_bindgen] pub fn load(bytes: Vec<u8>, legacy: Option<Vec<u32>>) {
+            if legacy.is_some() { return Err("retired"); }
+            compile(bytes)
+        }
+        #[wasm_bindgen] impl Runtime {
+            pub fn update_with(&self, accept: Function, opacities: Option<Vec<f64>>, priority: Option<String>) {}
+        }
+    "#,
+    )
+    .expect("the optional WASM signature is valid Rust");
+    let ffi = syn::parse_file(
+        r#"
+        #[uniffi::export] pub fn load(bytes: Vec<u8>) {}
+        #[uniffi::export] impl Runtime {
+            pub fn update_with(&self, accept: Host) {}
+            pub fn update_with_opacities_and_host(&self, opacities: Map, accept: Host) {}
+            pub fn update_with_priority_and_host(&self, opacities: Map, priority: Priority, accept: Host) {}
+        }
+    "#,
+    )
+    .expect("the native callback and material signatures are valid Rust");
+    let mut portable = Surface::new();
+    let mut native = Surface::new();
+    exported_items(&wasm.items, "wasm_bindgen", &mut portable);
+    exported_items(&ffi.items, "export", &mut native);
+    assert_eq!(native, portable);
+    for (name, arity) in &portable {
+        let mut wrong = native.clone();
+        wrong.insert(name.clone(), arity + 1);
+        assert_eq!(missing_operations(&portable, &wrong), [name.as_str()]);
     }
 }
 

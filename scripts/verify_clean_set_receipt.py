@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Офлайн-верификатор точного product receipt для clean-set sRGB8.
+"""Офлайн-проверка научных входов и конечного clean-set sRGB8.
 
-Квитанция связывает один source-cone продукта с новым научным выпуском. Его
-минимальная публичная proof capsule поставляется вместе с исходниками: полное
-воспроизведение не требует частного репозитория, сети или чужого checkout.
-Режим product проверяет идентичности; full действительно исполняет доказательство.
+Manifest связывает кодек и binary64-входы с научным выпуском. Публичная proof
+capsule поставляется вместе с исходниками; воспроизведение не требует сети
+или частного checkout. Текущую версию Core идентифицирует сборочный
+source_descriptor, а поведение классификатора проверяется по конечной таблице.
+Режим product проверяет идентичности данных; full исполняет доказательство.
 """
 
 from __future__ import annotations
@@ -36,9 +37,9 @@ RESEARCH_CAPSULE_PATH = (
     "plans/lab-colors/evidence/nominal-source-release-v2-20261007/public-proof-capsule"
 )
 RESEARCH_RELEASE_PATH = f"{RESEARCH_CAPSULE_PATH}/release-v2.json"
-RESEARCH_COMMIT = "0adb410a92e943dad67161ce616e9f8c701d8a51"
+RESEARCH_COMMIT = "d07484abcaaac5367c07cd1a75830fd0dc725ae9"
 RESEARCH_RELEASE_SHA256 = (
-    "5f8cebddf16b133d617c079146de47b5f7185c7f415b2f5b6b8e851416e2359c"
+    "a8143b9eec6ec715ee4abdb0605ca57d109b271d0552e80fb81ae5cd44481674"
 )
 
 RELEASE_ID = "exact-nominal-srgb8-point-clean-set-v2"
@@ -77,35 +78,17 @@ EXCLUDED_CLAIMS = (
     "independent human holdout validation of the fitted frontier",
 )
 
-# Первый точный product receipt намеренно связывает файлы целиком. После
-# разделения исходников схему надо выпустить заново, а не ослаблять замыкание
-# незаметно.
+# Это ровно входы научного binary64-моста и его конечный runtime-кодек.
+# Program, адаптеры, тесты и проверяющий код не становятся входами научной
+# модели от того, что используют её. Версия всего Core уже имеет отдельный
+# автоматически построенный source descriptor.
 PRODUCT_ARTIFACT_PATHS = {
-    "appearance_executor_source": "crates/labcolors-core/src/appearance.rs",
-    "classifier_source": "crates/labcolors-core/src/clean_set.rs",
-    "classifier_tests": "crates/labcolors-core/src/clean_set_tests.rs",
-    "composition_executor_source": "crates/labcolors-core/src/composition.rs",
-    "content_digest_source": "crates/labcolors-core/src/sha256.rs",
-    "joint_selection_source": "crates/labcolors-core/src/joint.rs",
-    "module_registration_source": "crates/labcolors-core/src/lib.rs",
-    "observation_runtime_source": "crates/labcolors-core/src/observation.rs",
-    "point_attachment_allocator_oracle": "crates/labcolors-core/src/test_support.rs",
-    "point_attachment_source": "crates/labcolors-core/src/program/attachment.rs",
-    "point_attachment_test_support": "crates/labcolors-core/src/program/attachment/support.rs",
-    "point_attachment_tests": "crates/labcolors-core/src/program/attachment/tests.rs",
-    "program_facade_source": "crates/labcolors-core/src/program.rs",
-    "program_identity_source": "crates/labcolors-core/src/program_identity.rs",
-    "program_source": "crates/labcolors-core/src/program_session.rs",
-    "program_tests": "crates/labcolors-core/src/program_clean_set_tests.rs",
     "runtime_codec": CODEC_PATH,
-    "session_runtime_source": "crates/labcolors-core/src/session.rs",
-    "signal_transport_source": "crates/labcolors-core/src/lcs_occurrence.rs",
     "srgb_decode_source": "crates/labcolors-core/src/spaces/srgb/gamma_data.rs",
     "srgb_matrix_source": "crates/labcolors-core/src/spaces/srgb.rs",
-    "srgb8_source": "crates/labcolors-core/src/srgb8.rs",
-    "verifier_source": "scripts/verify_clean_set_receipt.py",
-    "verifier_tests": "scripts/test_verify_clean_set_receipt.py",
 }
+
+CLASSIFIER_PATH = "crates/labcolors-core/src/clean_set.rs"
 
 PRODUCT_ARTIFACT_LICENSES = {
     role: DATA_LICENSE_EXPRESSION if role == "runtime_codec" else "MIT"
@@ -116,7 +99,6 @@ LEGAL_FILE_PATHS = {
     "attribution_notice": "crates/labcolors-core/NOTICE.md",
     "cc_by_4_0_text": "crates/labcolors-core/LICENSES/CC-BY-4.0.txt",
     "cc_by_sa_4_0_text": "crates/labcolors-core/LICENSES/CC-BY-SA-4.0.txt",
-    "core_manifest": "crates/labcolors-core/Cargo.toml",
     "mit_text": "LICENSE",
 }
 
@@ -644,7 +626,7 @@ def verify_receipt(
     expected_roles = tuple(sorted(PRODUCT_ARTIFACT_PATHS))
     actual_roles = tuple(item.get("role") if type(item) is dict else None for item in artifacts)
     if actual_roles != expected_roles:
-        _fail("receipt artifact roles must equal the exact sorted product source cone")
+        _fail("receipt artifact roles must equal the scientific inputs and runtime codec")
     paths: set[str] = set()
     casefold_paths: set[str] = set()
     product_codec: bytes | None = None
@@ -686,7 +668,6 @@ def verify_receipt(
         item.get("role") if type(item) is dict else None for item in legal_files
     ) != expected_legal_roles:
         _fail("receipt legal files must equal the exact sorted license closure")
-    core_manifest: bytes | None = None
     notice: bytes | None = None
     for index, (role, item) in enumerate(zip(expected_legal_roles, legal_files)):
         data = _verify_file_metadata(
@@ -699,11 +680,11 @@ def verify_receipt(
         )
         if role == "attribution_notice":
             notice = data
-        elif role == "core_manifest":
-            core_manifest = data
-    if core_manifest is None:
-        _fail("receipt lacks the core package manifest")
-    _package_license(core_manifest)
+    # Проверяется смысл SPDX metadata; смена package version или зависимости
+    # не меняет идентичность научной модели.
+    _package_license(_read_regular_file_once(
+        product, "crates/labcolors-core/Cargo.toml", "core package manifest"
+    ))
     if notice is None:
         _fail("receipt lacks the attribution notice")
     _validate_notice(notice, "product attribution notice")
@@ -869,7 +850,7 @@ def main(argv: list[str] | None = None) -> int:
 
     product_parser = subparsers.add_parser(
         "product",
-        help="verify the caller-pinned product cone without claiming research replay",
+        help="verify scientific inputs, runtime codec and licenses without proof replay",
     )
     product_parser.add_argument("--product-root", required=True, type=Path)
 
@@ -892,7 +873,7 @@ def main(argv: list[str] | None = None) -> int:
         if arguments.command == "product":
             result = verify_product_receipt(arguments.product_root)
             print(
-                "clean-set product receipt: PRODUCT_IDENTITY_VERIFIED; "
+                "clean-set product receipt: NOMINAL_DATA_IDENTITY_VERIFIED; "
                 "RESEARCH_REPLAY_NOT_EXECUTED; "
                 f"receipt_sha256={result.receipt_sha256}"
             )
@@ -905,7 +886,7 @@ def main(argv: list[str] | None = None) -> int:
                 replay=True,
             )
             print(
-                "clean-set product receipt: PRODUCT_AND_EXACT_NOMINAL_REPLAY_VERIFIED; "
+                "clean-set product receipt: NOMINAL_DATA_AND_EXACT_REPLAY_VERIFIED; "
                 f"receipt_sha256={result.receipt_sha256}"
             )
         else:

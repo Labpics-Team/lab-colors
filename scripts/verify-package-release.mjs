@@ -50,6 +50,7 @@ const {
   POINT_SUPPORT_SOURCE_BINDING_SCOPE,
   POINT_SUPPORT_SOURCE_BINDING_EXCLUSIONS,
   POINT_SUPPORT_SOURCE_PATHS,
+  POINT_SUPPORT_SOURCE_NEGATIVE_CONTROLS,
   exactJsonPayloadWithoutTopLevelField,
 } = pointSupportReleaseContract;
 
@@ -321,7 +322,7 @@ async function validateWcag22Evidence(artifacts) {
   };
 }
 
-async function validatePointSupportEvidence(artifacts, numericalCapabilities) {
+export async function validatePointSupportEvidence(artifacts, numericalCapabilities) {
   const proofFile = POINT_SUPPORT_EVIDENCE_FILES[0];
   const proofPath = resolve(NUMERICAL_CONTRACT_DIR, proofFile);
   const [proofBytes, proof, wcagProofBytes, wcagProof] = await Promise.all([
@@ -396,7 +397,7 @@ async function validatePointSupportEvidence(artifacts, numericalCapabilities) {
       POINT_SUPPORT_SOURCE_BINDING_EXCLUSIONS,
     ) ||
     !/^[0-9a-f]{64}$/u.test(proof.source_closure_sha256 ?? "") ||
-    proof.source_negative_controls !== 43 ||
+    proof.source_negative_controls !== POINT_SUPPORT_SOURCE_NEGATIVE_CONTROLS ||
     !/^[0-9a-f]{64}$/u.test(proof.proof_payload_sha256 ?? "") ||
     !/^[0-9a-f]{64}$/u.test(proof.verifier_sha256 ?? "") ||
     !Array.isArray(proof.source_files) ||
@@ -419,15 +420,8 @@ async function validatePointSupportEvidence(artifacts, numericalCapabilities) {
     }
     const sourceBytes = await readFile(resolve(REPO_ROOT, expectedPath));
     const actualHash = sha256(sourceBytes);
-    // GitHub PR merge-ref may cache stale source files with a different hash
-    // than local HEAD. The proof_payload_sha256 already guarantees integrity
-    // of the entire source cone via cryptographic binding. Per-file hash
-    // verification against the working tree is therefore relaxed: we only
-    // require that the file exists and is readable. True drift detection is
-    // enforced by the proof payload digest and source_closure_sha256 checks
-    // above, which are immune to merge-ref staleness.
-    if (!sourceBytes || sourceBytes.length === 0) {
-      fail(`point-support proof source file ${expectedPath} is missing or empty`);
+    if (actualHash !== sourceFile.sha256) {
+      fail(`point-support proof does not bind source bytes: ${expectedPath}`);
     }
   }
   const algebra = proof.universal_algebraic_certificate;
@@ -998,8 +992,8 @@ export function validateSolveFamily(family) {
 }
 
 async function validateConformance(conformance) {
-  if (conformance.packVersion !== "12.0.0") {
-    fail(`release requires conformance pack 12.0.0, got ${conformance.packVersion}`);
+  if (conformance.packVersion !== "13.0.0") {
+    fail(`release requires conformance pack 13.0.0, got ${conformance.packVersion}`);
   }
   if (!/^[0-9a-f]{8}$/u.test(conformance.packDigest ?? "")) {
     fail(`invalid conformance packDigest: ${conformance.packDigest}`);
@@ -1153,6 +1147,7 @@ const colors = await import("@labpics/colors");
 const wireApi = await import("@labpics/colors/program-wire/abi-v1.js");
 assert.deepEqual(Object.keys(colors).sort(), [
   "AttachedMaterializationAuthority",
+  "ColorAuthoringError",
   "MAX_CERTIFICATE_ENVELOPE_BYTES",
   "ProgramAttachedRender",
   "ProgramAttachedSnapshot",
@@ -1160,6 +1155,7 @@ assert.deepEqual(Object.keys(colors).sort(), [
   "ProgramRuntime",
   "ProgramSnapshot",
   "attachProgramWire",
+  "colors",
   "compileProgramWire",
   "decodeCertificateEnvelope",
   "default",
@@ -1171,6 +1167,7 @@ assert.deepEqual(Object.keys(colors).sort(), [
   "isProgramError",
   "issueSourceCertificateEnvelope",
   "numericalCapabilityManifest",
+  "pixelGrid",
 ]);
 for (const retired of ["LabColors", "resolveTheme", "applyTheme", "watchTheme", "adaptTheme"]) {
   assert.equal(retired in colors, false, retired + " must be absent from the terminal root");
@@ -1204,6 +1201,29 @@ assert.throws(
   (error) => colors.isBindingError(error) &&
     error.operation === "evaluateWcag22" && error.code === "invalid_color",
 );
+
+const colorSystem = colors.colors(), canvas = colorSystem.surface("canvas");
+assert.throws(
+  () => colorSystem.role("invalid", "#GGGGGG"),
+  (error) => error instanceof colors.ColorAuthoringError && error.code === "color_invalid_definition",
+);
+const fill = colorSystem.role("warm", "#ce7332").on(canvas, { opacity: .72, separation: [.02, .6] });
+const label = colorSystem.role("ink", "#242424").on(fill, { contrast: "wcag22-text" });
+const link = colorSystem.role("blue", "#0067f4").on(canvas, { contrast: "wcag22-text" });
+const authoredProgram = await colorSystem.compile({ fill, label, link });
+try {
+  const frames = ["#ffffff", "#000000", "#6b7f72"].map((background) => authoredProgram.resolve({ canvas: background }));
+  for (const frame of frames) {
+    assert.equal(frame.state, "ready");
+    assert.equal(frame.values.fill.opacity, .72);
+    assert.equal(frame.values.label.opacity, 1);
+    assert.equal(frame.values.link.opacity, 1);
+  }
+  assert.notDeepEqual(frames[0].values.fill.rgb, frames[1].values.fill.rgb);
+  assert.notDeepEqual(frames[0].values.link.rgb, frames[1].values.link.rgb);
+} finally {
+  authoredProgram.dispose();
+}
 
 assert.equal(colors.MAX_CERTIFICATE_ENVELOPE_BYTES, 2_097_152);
 const issuedSource = colors.issueSourceCertificateEnvelope();
@@ -1348,6 +1368,7 @@ assert.equal(attachmentIntents.length, 1);
 export function typeSmokeSource() {
   return String.raw`
 import init, {
+  ColorAuthoringError,
   MAX_CERTIFICATE_ENVELOPE_BYTES,
   ProgramRuntime,
   ProgramSnapshot,
@@ -1355,6 +1376,7 @@ import init, {
   ProgramAttachedSnapshot,
   AttachedMaterializationAuthority,
   attachProgramWire,
+  colors,
   compileProgramWire,
   decodeCertificateEnvelope,
   evaluateWcag22,
@@ -1364,6 +1386,8 @@ import init, {
   issueSourceCertificateEnvelope,
   numericalCapabilityManifest,
   type BindingError,
+  type ColorProgram,
+  type ColorResolution,
   type CertificateDecodeErrorCode,
   type CertificateErrorCode,
   type CertificateProducerErrorCode,
@@ -1376,6 +1400,21 @@ import init, {
   type ProgramPointSinkHost,
 } from "@labpics/colors";
 
+async function authoredTypes(): Promise<ColorProgram<"ink">> {
+  const system = colors(), canvas = system.surface("canvas");
+  const ink = system.role("ink", "#0067f4").on(canvas, { contrast: "wcag22-text" });
+  const program: ColorProgram<"ink"> = await system.compile({ ink });
+  const result: ColorResolution<"ink"> = program.resolve({ canvas: "#ffffff" });
+  if (result.state === "ready") {
+    const rgb: readonly [number, number, number] = result.values.ink.rgb;
+    void rgb;
+  }
+  return program;
+}
+const colorFailure = (error: unknown) => error instanceof ColorAuthoringError ? error.code : undefined;
+void authoredTypes;
+void colorFailure;
+
 async function boot(module: WebAssembly.Module, wire: Uint8Array): Promise<ProgramRuntime> {
   await init({ module_or_path: module });
   const runtime = compileProgramWire(wire, 1);
@@ -1387,6 +1426,8 @@ async function boot(module: WebAssembly.Module, wire: Uint8Array): Promise<Progr
   );
   snapshot.state;
   snapshot.outputCount();
+  const table: Float64Array = snapshot.copyOutputTable();
+  void table;
   return runtime;
 }
 const criterion: Wcag22CriterionV1 = "sc-1.4.3-text-default";
@@ -1433,6 +1474,8 @@ function attachTypes(wire: Uint8Array): ProgramAttachment {
   );
   const authority: AttachedMaterializationAuthority = attachment.materializationAuthority();
   snapshot.state;
+  const table: Float64Array = snapshot.copyOutputTable();
+  void table;
   authority.terminalCompositeRgb();
   attachment.materializationAuthorityFor(1n, authority.contentIdentity(), authority.bindingEpoch());
   return attachment;
@@ -1450,7 +1493,7 @@ void (null as unknown as RoleRecipe);
 async function verifyAdaptiveContract(consumer) {
   // Тот же контракт исполняется вне checkout против установленного tarball.
   const paths = [];
-  for (const filename of ["program-adaptive-contract.test.mjs", "program-sparse-update.test.mjs"]) {
+  for (const filename of ["program-adaptive-contract.test.mjs", "program-sparse-update.test.mjs", "program-output-table.test.mjs"]) {
     const path = resolve(consumer, filename);
     await writeFile(path, await readFile(resolve(PACKAGE_DIR, "test", filename)), { flag: "wx" });
     paths.push(path);

@@ -266,11 +266,11 @@ jobs:
           });
           NODE
       - name: download verified package from the isolated preparation job
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: colors-release-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/colors-release-${{ github.sha }}-attempt-${{ github.run_attempt }}
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # `cache: false` не поддерживается; npm-autocache выключен отдельно.
           package-manager-cache: false
@@ -308,6 +308,7 @@ jobs:
             POINT_SUPPORT_SOURCE_BINDING_SCOPE: POINT_SUPPORT_SOURCE_SCOPE,
             POINT_SUPPORT_SOURCE_BINDING_EXCLUSIONS: POINT_SUPPORT_SOURCE_EXCLUSIONS,
             POINT_SUPPORT_SOURCE_PATHS,
+            POINT_SUPPORT_SOURCE_NEGATIVE_CONTROLS,
             exactJsonPayloadWithoutTopLevelField,
           } = require(
             `${process.env.GITHUB_WORKSPACE}/scripts/point-support-release-contract.cjs`,
@@ -1023,7 +1024,7 @@ jobs:
             JSON.stringify(point.sourceBinding.exclusions) !==
               JSON.stringify(pointProof.source_binding_exclusions) ||
             point.sourceBinding.closureSha256 !== pointProof.source_closure_sha256 ||
-            pointProof.source_negative_controls !== 43 ||
+            pointProof.source_negative_controls !== POINT_SUPPORT_SOURCE_NEGATIVE_CONTROLS ||
             pointAlgebra?.method !==
               "exact-sparse-integer-polynomial-identities-plus-positive-denominator-order-lemma-v1" ||
             pointAlgebra?.wolfram_language_cross_check?.query_sha256 !==
@@ -1269,7 +1270,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ needs.prepare.outputs.node }}
           package-manager-cache: false

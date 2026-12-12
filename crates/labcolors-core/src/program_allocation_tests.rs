@@ -83,6 +83,66 @@ fn observation_shape_is_checked_without_allocating_or_reading_missing_values() {
 }
 
 #[test]
+fn public_multicase_update_prepares_paints_only_for_a_fresh_candidate_pass() -> Result<(), String> {
+    let mut builder = ProgramWireBuilderV1::new();
+    builder
+        .source(1, Srgb8::new([0; 3]))
+        .fixed_target(2, 1)
+        .surface_input_port(6)
+        .opacity_input(5, 0.5)
+        .solid_paint(3, 2)
+        .opacity_paint(4, 3, 5)
+        .input_surface(7, 6)
+        .source_over_occurrence(8, 4, 7, 64.0, 0.2, 2)
+        .presentation_root(9, 8)
+        .presentation_target(9, 8)
+        .wcag22_visible_unary(true, 10, 8, 3)
+        .output(17, 4);
+    let mut session =
+        compile_program_wire_v1(&builder.finish().map_err(|error| format!("{error:?}"))?)
+            .map_err(|error| format!("{error:?}"))?
+            .instantiate(100)
+            .map_err(|error| format!("{error:?}"))?;
+    let ids = [1, 2, 3];
+    let mut first = None;
+    for (revision, grays, paint_nodes, expected_state) in [
+        (1, [200, 210, 220], 2, ProgramSnapshotStateV1::Ready),
+        (2, [200, 210, 220], 0, ProgramSnapshotStateV1::Ready),
+        (3, [200, 211, 220], 2, ProgramSnapshotStateV1::Ready),
+        (4, [200, 211, 220], 0, ProgramSnapshotStateV1::Ready),
+        (5, [202, 213, 222], 2, ProgramSnapshotStateV1::Ready),
+        (6, [0, 213, 222], 2, ProgramSnapshotStateV1::Failed),
+        (7, [204, 215, 224], 2, ProgramSnapshotStateV1::Ready),
+    ] {
+        let rgb = grays.map(|gray| [gray; 3]).concat();
+        crate::appearance::reset_paint_node_evaluation_count();
+        let snapshot = session
+            .update_observed_view(
+                revision,
+                ProgramObservationV1::from_rgb8(&ids, &rgb, 1)
+                    .map_err(|error| format!("{error:?}"))?,
+            )
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(snapshot.state(), expected_state, "revision={revision}");
+        assert_eq!(
+            crate::appearance::paint_node_evaluation_count(),
+            paint_nodes,
+            "revision={revision}"
+        );
+        assert_eq!(snapshot.outputs()[0].source(), Srgb8::new([0; 3]));
+        assert_eq!(snapshot.outputs()[0].opacity(), 0.5);
+        if first.is_none() {
+            first = Some(snapshot);
+        }
+    }
+    let retained = first.ok_or("the first successful snapshot must be retained")?;
+    assert_eq!(retained.state(), ProgramSnapshotStateV1::Ready);
+    assert_eq!(retained.outputs()[0].source(), Srgb8::new([0; 3]));
+    assert_eq!(retained.outputs()[0].opacity(), 0.5);
+    Ok(())
+}
+
+#[test]
 fn warmed_single_output_update_needs_no_heap() {
     for count in [1, 8, 32] {
         let mut session = compile_program_wire_v1(&wire())
@@ -145,7 +205,7 @@ fn attachment_snapshot_is_inline_and_independent() {
                 .update_observed(revision, &input)
                 .expect("the valid update must return an owned snapshot");
         }
-        let mut previous = None;
+        let mut previous: Option<crate::program_wire::ProgramSnapshotV1> = None;
         for revision in [5, 5, 6, 7] {
             let (snapshot, events) = measured_allocator_events(|| {
                 if borrowed {
@@ -160,6 +220,7 @@ fn attachment_snapshot_is_inline_and_independent() {
                 .expect("the valid update must return an owned snapshot")
             });
             assert_eq!(snapshot.snapshot().state(), ProgramSnapshotStateV1::Ready);
+            assert_eq!(snapshot.snapshot().revision(), revision);
             assert_eq!(
                 snapshot
                     .render()
@@ -172,7 +233,8 @@ fn attachment_snapshot_is_inline_and_independent() {
                 "borrowed={borrowed}, revision={revision}"
             );
             if let Some(old) = previous.as_ref() {
-                assert_eq!(old, snapshot.snapshot());
+                assert_eq!(old.outputs(), snapshot.snapshot().outputs());
+                assert_eq!(old.state(), snapshot.snapshot().state());
             }
             previous = Some(snapshot.snapshot().clone());
         }
@@ -344,11 +406,64 @@ fn multiple_outputs_use_one_exact_owned_buffer_without_reallocation() {
         let second = session
             .update_observed_view(6, input)
             .expect("the valid update must return an owned snapshot");
-        assert_eq!(snapshot, second);
+        assert_eq!(snapshot.outputs(), second.outputs());
+        assert_eq!(snapshot.state(), second.state());
+        assert_eq!((snapshot.revision(), second.revision()), (5, 6));
         drop(session);
         for (index, output) in snapshot.outputs().iter().enumerate() {
             assert_eq!(output.slot(), 17 + index as u32);
             assert_eq!(output.source(), Srgb8::new([0x40; 3]));
         }
     }
+}
+
+#[test]
+fn prepared_commit_does_not_repeat_solving_or_allocate_after_host_acceptance() -> Result<(), String>
+{
+    let mut session = crate::program_wire::compile_program_wire(include_bytes!(
+        "../tests/fixtures/computed-coupled.lcpw"
+    ))
+    .expect("the computed fixture must compile")
+    .instantiate(100)
+    .expect("the computed fixture must instantiate");
+    let input = ProgramObservationV1::from_rgb8(&[7], &[255; 3], 1)
+        .map_err(|error| format!("observation: {error:?}"))?;
+    let prepared = session
+        .prepare_observed_view(1, input)
+        .map_err(|error| format!("prepare: {error:?}"))?;
+    assert_eq!(prepared.snapshot().state(), ProgramSnapshotStateV1::Ready);
+    assert_eq!(prepared.snapshot().outputs().len(), 2);
+    let mut retained = None;
+    let failure = crate::program_session::fail_program_preflight_reservation_for_test(0);
+    crate::appearance::reset_paint_node_evaluation_count();
+    let (accepted, events) = measured_allocator_events(|| {
+        prepared.commit_with(|snapshot| {
+            retained = Some(snapshot);
+            Ok::<_, ()>(true)
+        })
+    });
+    assert_eq!(accepted, Ok(true));
+    assert_eq!(events.alloc, 0);
+    assert_eq!(events.realloc, 0);
+    assert_eq!(crate::appearance::paint_node_evaluation_count(), 0);
+    assert_eq!(
+        crate::program_session::program_preflight_failure_remaining_for_test(),
+        Some(0),
+        "commit must not enter preparation again"
+    );
+    drop(failure);
+    let conflicting = ProgramObservationV1::from_rgb8(&[7], &[254; 3], 1)
+        .map_err(|error| format!("conflicting observation: {error:?}"))?;
+    assert_eq!(
+        session.update_observed_view(1, conflicting),
+        Err(ProgramRuntimeErrorV1::Update),
+        "host acceptance must already commit the observation revision"
+    );
+    assert_eq!(
+        session
+            .update_observed_view(1, input)
+            .map_err(|error| format!("replay: {error:?}"))?,
+        retained.ok_or("commit callback must retain its snapshot")?
+    );
+    Ok(())
 }

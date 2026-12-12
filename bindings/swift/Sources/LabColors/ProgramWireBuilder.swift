@@ -1,5 +1,8 @@
 import Foundation
 
+/// Светлота видимого нанесения берётся из исходной композиции.
+public enum ColorTone { case reference }
+
 /// Ошибки авторинга не меняют ранее принятую декларацию. Семантику графа проверяет Core.
 public enum ProgramWireError: Error, Equatable {
     case invalidDeclaration(String)
@@ -62,7 +65,7 @@ public class ProgramWireBuilderV1 {
 
     // Секция владеет единственным растущим буфером. Неудачное объявление
     // откатывает только собственный хвост; прежние снимки остаются независимыми.
-    private func append(_ index: Int, _ encode: (inout WireBytes) throws -> Void) throws {
+    fileprivate func append(_ index: Int, _ encode: (inout WireBytes) throws -> Void) throws {
         guard sections[index].count < UInt32(maximumEntries) else { throw ProgramWireError.tooManyEntries }
         let previous = sections[index].payload.bytes.count
         do {
@@ -209,6 +212,12 @@ public class ProgramWireBuilderV1 {
         }
         return self
     }
+    @discardableResult public func nominalSrgb8Visible(_ hard: Bool, id: UInt32, occurrence: UInt32) throws -> Self {
+        try append(hard ? 11 : 12) { b in
+            b.u32(id); b.u8(12); b.u32(occurrence)
+        }
+        return self
+    }
     @discardableResult public func exactIntrinsicRelationHard(_ id: UInt32, reference: UInt32, candidates: [UInt32]) throws -> Self {
         try append(11) { b in
             b.u32(id); b.u8(4); b.u32(reference); b.u32(try boundedCount(candidates.count))
@@ -251,6 +260,388 @@ public final class ProgramWireBuilderV2: ProgramWireBuilderV1 {
                     b.u32(state.id); b.u32(try boundedCount(state.choices.count)); choices += state.choices.count
                     guard choices <= maximumEntries else { throw ProgramWireError.tooManyEntries }
                     for choice in state.choices { b.u32(choice.target); b.u32(choice.candidate) }
+                }
+            }
+        }
+        return self
+    }
+}
+
+/// Включённые границы конечного encoded-sRGB8 domain. Серая ось содержит [g, g, g].
+public enum ProgramWireDomainV3 {
+    case box(lower: [UInt8], upper: [UInt8])
+    case gray(lower: UInt8, upper: UInt8)
+}
+
+public enum ProgramWireColorDomainV3: Equatable { case srgb, neutral }
+
+/// Отсутствующая граница сохраняет пакетную политику Core; adapter её не вычисляет.
+public struct ProgramWireColorIdentityV3 {
+    public let maxHueDeviation: Double?
+    public let chroma: [Double]?
+    public let lightness: [Double]?
+    public init(maxHueDeviation: Double? = nil, chroma: [Double]? = nil, lightness: [Double]? = nil) {
+        self.maxHueDeviation = maxHueDeviation; self.chroma = chroma; self.lightness = lightness
+    }
+}
+
+public struct ProgramWireToneV3 {
+    public let from: UInt32
+    public let curve: [[Double]]
+    public init(from: UInt32, curve: [[Double]]) { self.from = from; self.curve = curve }
+}
+public enum ProgramWireToneCoordinateV3 {
+    case lightness(Double)
+    case swatch([UInt8])
+
+    fileprivate var isSwatch: Bool {
+        if case .swatch = self { return true }
+        return false
+    }
+}
+
+public typealias ProgramWireColorPreferenceV3 = ColorRolePreference
+
+public struct ProgramWireColorOptionsV3 {
+    public let domain: ProgramWireColorDomainV3
+    public let identity: ProgramWireColorIdentityV3?
+    public let maxChange: Double
+    public let appearance: UInt32?
+    public let tone: ProgramWireToneV3?
+    public let referenceAppearance: UInt32?
+    public init(domain: ProgramWireColorDomainV3 = .srgb, identity: ProgramWireColorIdentityV3? = nil,
+                maxChange: Double = 2, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
+                referenceAppearance: UInt32? = nil) {
+        self.domain = domain; self.identity = identity; self.maxChange = maxChange
+        self.appearance = appearance; self.tone = tone; self.referenceAppearance = referenceAppearance
+    }
+}
+
+public struct ProgramWireReferenceInputV3 {
+    public let port: UInt32
+    public let rgb: [UInt8]
+    public init(port: UInt32, rgb: [UInt8]) { self.port = port; self.rgb = rgb }
+}
+
+public struct ProgramWireAssignmentOptionsV3 {
+    /// nil omits the reference; an empty array explicitly declares a reference without input ports.
+    public let reference: [ProgramWireReferenceInputV3]?
+    public init(reference: [ProgramWireReferenceInputV3]? = nil) { self.reference = reference }
+}
+
+/// Предпочтительная доля задана соответствующим opacityInput.
+public enum ProgramWireOpacityAlternativesV3 {
+    case values([Double])
+    case throughByte(UInt8)
+}
+
+public struct ProgramWireComposeOptionsV3 {
+    /// nil omits the reference; an empty array explicitly declares a reference without input ports.
+    public let reference: [ProgramWireReferenceInputV3]?
+    public init(reference: [ProgramWireReferenceInputV3]? = nil) { self.reference = reference }
+}
+
+/// LCPW v3 передаёт domain, опоры и предпочтения. Выбор и композицию выполняет Core.
+public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
+    fileprivate override var wireVersion: UInt16 { 3 }
+
+    private func bounded(_ value: Double, maximum: Double) throws -> Double {
+        guard value.isFinite, value >= 0, value <= maximum else {
+            throw ProgramWireError.invalidDeclaration("number is outside the declared domain")
+        }
+        return value == 0 ? 0 : value
+    }
+
+    private func pair(_ values: [Double]) throws -> [Double] {
+        guard values.count == 2 else { throw ProgramWireError.invalidDeclaration("range requires two bounds") }
+        let lower = try bounded(values[0], maximum: 1), upper = try bounded(values[1], maximum: 1)
+        guard lower <= upper else { throw ProgramWireError.invalidDeclaration("range bounds must be increasing") }
+        return [lower, upper]
+    }
+
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3()) throws -> Self {
+        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil)
+    }
+
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               prefer: ProgramWireColorPreferenceV3, backdropTone: [[Double]]? = nil) throws -> Self {
+        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: backdropTone, prefer: prefer)
+    }
+
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               prefer: ProgramWireColorPreferenceV3,
+                                               tone: [(ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3)],
+                                               from: UInt32? = nil) throws -> Self {
+        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil, coordinates: tone, from: from, prefer: prefer)
+    }
+
+    /// Кривая от видимой подложки occurrence в options.appearance или options.referenceAppearance.
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               backdropTone: [[Double]]) throws -> Self {
+        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: backdropTone)
+    }
+
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               tone: ColorTone, prefer: ProgramWireColorPreferenceV3? = nil) throws -> Self {
+        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil, prefer: prefer, toneMode: tone)
+    }
+
+    private func appendColorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                   backdropTone: [[Double]]?,
+                                   coordinates: [(ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3)]? = nil,
+                                   from: UInt32? = nil, prefer: ProgramWireColorPreferenceV3? = nil, toneMode: ColorTone? = nil) throws -> Self {
+        try append(1) { b in
+            b.u32(id); b.u8(4); try b.rgb(anchor)
+            b.u8(options.domain == .neutral ? 1 : 0)
+            let identity = options.identity
+            let flags: UInt8 = (identity?.maxHueDeviation == nil ? 0 : 1)
+                | (identity?.chroma == nil ? 0 : 2) | (identity?.lightness == nil ? 0 : 4)
+            b.u8(flags)
+            if let hue = identity?.maxHueDeviation { b.f64(try bounded(hue, maximum: 180)) }
+            if let chroma = identity?.chroma { for value in try pair(chroma) { b.f64(value) } }
+            if let lightness = identity?.lightness { for value in try pair(lightness) { b.f64(value) } }
+            b.f64(try bounded(options.maxChange, maximum: 2))
+            guard options.appearance == nil || options.referenceAppearance == nil else {
+                throw ProgramWireError.invalidDeclaration("appearance and referenceAppearance are mutually exclusive")
+            }
+            let appearance = options.referenceAppearance ?? options.appearance
+            guard prefer == nil || appearance != nil else {
+                throw ProgramWireError.invalidDeclaration("hue-and-chroma requires an appearance")
+            }
+            let appearanceTag: UInt8 = options.referenceAppearance != nil ? 2 : options.appearance != nil ? 1 : 0
+            b.u8(appearanceTag + (prefer == .hueAndChroma ? 2 : 0))
+            if let appearance { b.u32(appearance) }
+            if case .reference? = toneMode {
+                guard options.referenceAppearance != nil, options.tone == nil else {
+                    throw ProgramWireError.invalidDeclaration("reference tone requires a reference appearance and a single tone source")
+                }
+                b.u8(5)
+                return
+            }
+            if let coordinates {
+                guard options.tone == nil, from != nil || appearance != nil else {
+                    throw ProgramWireError.invalidDeclaration("declare one tone source and an appearance for backdrop tone")
+                }
+                guard coordinates.count >= 2 else { throw ProgramWireError.invalidDeclaration("tone requires two or more stops") }
+                let count = try boundedCount(coordinates.count)
+                let sampled = coordinates.contains { $0.0.isSwatch || $0.1.isSwatch }
+                let numericInputs = coordinates.allSatisfy { !$0.0.isSwatch }
+                b.u8((from == nil ? 2 : 1) + (sampled ? 2 : 0))
+                if let from { b.u32(from) }
+                b.u32(count)
+                var previous: Double = -1
+                for (i, point) in coordinates.enumerated() {
+                    if numericInputs, case let .lightness(x) = point.0 {
+                        guard x > previous, i != 0 || x == 0, i != coordinates.count - 1 || x == 1 else {
+                            throw ProgramWireError.invalidDeclaration("tone inputs must increase from 0 to 1")
+                        }
+                        previous = x
+                    }
+                    if sampled { b.u8((point.0.isSwatch ? 1 : 0) | (point.1.isSwatch ? 2 : 0)) }
+                    func write(_ coordinate: ProgramWireToneCoordinateV3) throws {
+                        switch coordinate {
+                        case .lightness(let value): b.f64(try bounded(value, maximum: 1))
+                        case .swatch(let rgb): try b.rgb(rgb)
+                        }
+                    }
+                    try write(point.0); try write(point.1)
+                }
+                return
+            }
+            if backdropTone != nil && (appearance == nil || options.tone != nil) {
+                throw ProgramWireError.invalidDeclaration("backdrop tone requires an appearance and only one tone source")
+            }
+            b.u8(backdropTone != nil ? 2 : options.tone == nil ? 0 : 1)
+            if let tone = options.tone { b.u32(tone.from) }
+            if let curve = backdropTone ?? options.tone?.curve {
+                guard curve.count >= 2 else { throw ProgramWireError.invalidDeclaration("tone requires two or more stops") }
+                b.u32(try boundedCount(curve.count))
+                var previous: Double?
+                for (index, point) in curve.enumerated() {
+                    guard point.count == 2 else { throw ProgramWireError.invalidDeclaration("tone stop requires two coordinates") }
+                    let x = try bounded(point[0], maximum: 1), y = try bounded(point[1], maximum: 1)
+                    guard (index != 0 || x == 0), (index != curve.count - 1 || x == 1),
+                          previous.map({ x > $0 }) ?? true else {
+                        throw ProgramWireError.invalidDeclaration("tone inputs must increase from 0 to 1")
+                    }
+                    b.f64(x); b.f64(y); previous = x
+                }
+            }
+        }
+        return self
+    }
+
+    /// Координата кривой задаётся Oklab L или образцом sRGB8, который проектирует Core.
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               tone: [(ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3)],
+                                               from: UInt32? = nil) throws -> Self {
+        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil, coordinates: tone, from: from)
+    }
+
+    @discardableResult public func pointOccurrence(_ id: UInt32, paint: UInt32, surface: UInt32) throws -> Self {
+        try append(8) { b in
+            b.u32(id); b.u32(paint); b.u32(surface); b.f64(0); b.f64(0); b.u8(0)
+        }
+        return self
+    }
+
+    private func separationBounds(_ minimum: Double, _ maximum: Double) throws -> (Double, Double) {
+        let lower = try bounded(minimum, maximum: 2), upper = try bounded(maximum, maximum: 2)
+        guard lower <= upper else { throw ProgramWireError.invalidDeclaration("separation bounds must be increasing") }
+        return (lower, upper)
+    }
+
+    @discardableResult public func visibleSeparationHard(_ id: UInt32, occurrence: UInt32, minimum: Double, maximum: Double) throws -> Self {
+        let (lower, upper) = try separationBounds(minimum, maximum)
+        try append(11) { b in
+            b.u32(id); b.u8(11); b.u32(occurrence); b.f64(lower); b.f64(upper)
+        }
+        return self
+    }
+
+    @discardableResult public func visiblePairSeparationHard(_ id: UInt32, left: UInt32, right: UInt32, minimum: Double, maximum: Double) throws -> Self {
+        try appendPairSeparation(id, left: left, right: right, bounds: separationBounds(minimum, maximum))
+    }
+
+    @discardableResult public func visiblePairSeparationHard(_ id: UInt32, left: UInt32, right: UInt32) throws -> Self {
+        try appendPairSeparation(id, left: left, right: right, bounds: nil)
+    }
+
+    @discardableResult public func visibleLightnessOrderHard(_ id: UInt32, darker: UInt32, lighter: UInt32, allowTies: Bool = false) throws -> Self {
+        guard darker != lighter else { throw ProgramWireError.invalidDeclaration("ordered occurrences must be distinct") }
+        try append(11) { b in
+            b.u32(id); b.u8(16); b.u32(darker); b.u32(lighter); b.u8(allowTies ? 1 : 0)
+        }
+        return self
+    }
+
+    private func appendPairSeparation(_ id: UInt32, left: UInt32, right: UInt32, bounds: (Double, Double)?) throws -> Self {
+        guard left != right else { throw ProgramWireError.invalidDeclaration("pair occurrences must be distinct") }
+        try append(11) { b in
+            b.u32(id); b.u8(bounds == nil ? 15 : 14); b.u32(left); b.u32(right)
+            if let (lower, upper) = bounds { b.f64(lower); b.f64(upper) }
+        }
+        return self
+    }
+
+    @discardableResult public func computedTarget(_ id: UInt32, domain: ProgramWireDomainV3, anchor: [UInt8], maxDelta: Double) throws -> Self {
+        guard maxDelta.isFinite, maxDelta >= 0, (maxDelta * maxDelta).isFinite else {
+            throw ProgramWireError.invalidDeclaration("maxDelta must be nonnegative with a finite square")
+        }
+        try append(1) { b in
+            b.u32(id); b.u8(3)
+            switch domain {
+            case let .box(lower, upper):
+                guard lower.count == 3, upper.count == 3, zip(lower, upper).allSatisfy({ $0.0 <= $0.1 }) else {
+                    throw ProgramWireError.invalidDeclaration("box requires ordered RGB bounds")
+                }
+                b.u8(1); try b.rgb(lower); try b.rgb(upper)
+            case let .gray(lower, upper):
+                guard lower <= upper else { throw ProgramWireError.invalidDeclaration("gray bounds must be increasing") }
+                b.u8(2); b.u8(lower); b.u8(upper)
+            }
+            try b.rgb(anchor); b.f64(maxDelta == 0 ? 0 : maxDelta)
+        }
+        return self
+    }
+
+    @discardableResult public func preserveTonalHierarchy(_ id: UInt32, occurrences: [UInt32]) throws -> Self {
+        guard occurrences.count >= 2 else { throw ProgramWireError.invalidDeclaration("hierarchy requires at least two occurrences") }
+        guard occurrences.count <= maximumEntries else { throw ProgramWireError.tooManyEntries }
+        guard Set(occurrences).count == occurrences.count else {
+            throw ProgramWireError.invalidDeclaration("hierarchy occurrences must be distinct")
+        }
+        try append(11) { b in
+            b.u32(id); b.u8(13); b.u32(UInt32(occurrences.count))
+            for occurrence in occurrences { b.u32(occurrence) }
+        }
+        return self
+    }
+
+    @discardableResult public func assignment(_ targetsInPreferenceOrder: [UInt32],
+        options: ProgramWireAssignmentOptionsV3 = ProgramWireAssignmentOptionsV3()) throws -> Self {
+        try selectionV3(targetsInPreferenceOrder, reference: options.reference, tag: 3)
+    }
+
+    /// Every computed target appears once. Core composes whole physical components;
+    /// declaration order only preserves compatibility for implicit-reference components.
+    @discardableResult public func compose(_ targets: [UInt32],
+        options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3()) throws -> Self {
+        try compose(targets, options: options, opacities: [])
+    }
+
+    @discardableResult public func compose(_ targets: [UInt32], options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3(),
+        opacities: [UInt32]) throws -> Self {
+        try selectionV3(targets, reference: options.reference, tag: 5, opacities: opacities)
+    }
+
+    /// Balances reference uses on physically independent backdrops.
+    @discardableResult public func composeReference(_ targets: [UInt32], reference: [ProgramWireReferenceInputV3]) throws -> Self {
+        try composeReference(targets, reference: reference, opacities: [])
+    }
+
+    @discardableResult public func composeReference(_ targets: [UInt32], reference: [ProgramWireReferenceInputV3],
+        opacities: [UInt32]) throws -> Self {
+        try selectionV3(targets, reference: reference, tag: 6, opacities: opacities)
+    }
+
+    @discardableResult public func compose(_ targets: [UInt32], options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3(),
+        opacities: [UInt32] = [], selectedOpacities: [UInt32: ProgramWireOpacityAlternativesV3]) throws -> Self {
+        try selectionV3(targets, reference: options.reference, tag: 5, opacities: opacities, selected: selectedOpacities)
+    }
+
+    @discardableResult public func composeReference(_ targets: [UInt32], reference: [ProgramWireReferenceInputV3],
+        opacities: [UInt32] = [], selectedOpacities: [UInt32: ProgramWireOpacityAlternativesV3]) throws -> Self {
+        try selectionV3(targets, reference: reference, tag: 6, opacities: opacities, selected: selectedOpacities)
+    }
+
+    private func selectionV3(_ targets: [UInt32], reference: [ProgramWireReferenceInputV3]?,
+        tag: UInt8, opacities: [UInt32] = [], selected: [UInt32: ProgramWireOpacityAlternativesV3] = [:]) throws -> Self {
+        guard targets.count <= maximumEntries, opacities.count <= maximumEntries, selected.count <= maximumEntries else { throw ProgramWireError.tooManyEntries }
+        let materials = opacities.sorted()
+        guard !zip(materials, materials.dropFirst()).contains(where: { $0.0 == $0.1 }) else {
+            throw ProgramWireError.invalidDeclaration("duplicate material port")
+        }
+        try selection { b in
+            let selectionTag = reference == nil ? tag : tag + 1
+            b.u8(selectionTag | (materials.isEmpty ? 0 : 0x10) | (selected.isEmpty ? 0 : 0x20))
+            b.u8(0); b.u32(UInt32(targets.count))
+            for target in targets { b.u32(target) }
+            if let reference = reference {
+                guard reference.count <= maximumEntries else { throw ProgramWireError.tooManyEntries }
+                var ports = Set<UInt32>()
+                b.u32(UInt32(reference.count))
+                for input in reference {
+                    guard ports.insert(input.port).inserted else {
+                        throw ProgramWireError.invalidDeclaration("reference input ports must be distinct")
+                    }
+                    b.u32(input.port); try b.rgb(input.rgb)
+                }
+            }
+            if !materials.isEmpty {
+                b.u32(UInt32(materials.count))
+                for port in materials { b.u32(port) }
+            }
+            if !selected.isEmpty {
+                guard Set(materials).isDisjoint(with: selected.keys) else {
+                    throw ProgramWireError.invalidDeclaration("duplicate material port")
+                }
+                var remaining = maximumEntries
+                b.u32(UInt32(selected.count))
+                for (port, domain) in selected.sorted(by: { $0.key < $1.key }) {
+                    b.u32(port)
+                    switch domain {
+                    case let .throughByte(byte):
+                        b.u8(2); b.u8(byte)
+                    case let .values(values):
+                        guard !values.isEmpty, values.count <= remaining else { throw ProgramWireError.tooManyEntries }
+                        remaining -= values.count
+                        guard Set(values).count == values.count, values.allSatisfy({ (0...1).contains($0) }) else {
+                            throw ProgramWireError.invalidDeclaration("invalid opacity alternatives")
+                        }
+                        b.u8(1); b.u32(UInt32(values.count))
+                        for value in values { b.f64(value == 0 ? 0 : value) }
+                    }
                 }
             }
         }

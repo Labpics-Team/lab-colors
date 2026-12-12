@@ -7,7 +7,11 @@ pub mod wcag22;
 pub mod wcag22_evidence;
 // END WCAG22_SOURCE_ROUTES_V1
 
+pub(crate) mod certified_numeric;
 pub(crate) mod clean_set;
+mod color_intent;
+mod colored_graph;
+mod emission;
 
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) mod composition;
@@ -58,6 +62,7 @@ pub mod neutral;
     reason = "the output-profile firewall is intentionally internal to registered profiles"
 )]
 pub(crate) mod output_projection;
+pub(crate) mod output_slot;
 pub mod point_evaluation;
 // Независимая численная проверка границы инверсии alpha; не ветвь runtime.
 #[cfg(test)]
@@ -79,6 +84,7 @@ mod private_fixture;
 )]
 #[deny(missing_docs)]
 pub(crate) mod program;
+mod program_diagnostics;
 #[cfg_attr(
     not(test),
     expect(
@@ -157,7 +163,7 @@ mod program_relation_tests;
 mod program_category_relation_tests;
 
 #[cfg(test)]
-mod program_v5_exit_gate_tests;
+mod program_composed_constraints_tests;
 
 #[cfg(test)]
 mod program_family_tests;
@@ -176,6 +182,9 @@ mod generic_boundary_tests;
     )
 )]
 pub(crate) mod observation;
+
+mod field_context;
+mod gradient_domain;
 
 #[cfg(test)]
 mod observation_tests;

@@ -1500,7 +1500,12 @@ fn bijective_source_target_and_candidate_renaming_preserves_joint_evidence() {
         let physical_cases = (0..observation.physical_case_count())
             .map(|case_index| {
                 (
-                    observation.physical_values(case_index).unwrap().to_vec(),
+                    observation
+                        .physical_values(case_index)
+                        .expect("case index is within the admitted physical support")
+                        .iter()
+                        .copied()
+                        .collect::<Vec<_>>(),
                     observation.provenance(case_index).unwrap().to_vec(),
                 )
             })
@@ -2193,7 +2198,10 @@ fn equivalent_recompiled_owner_is_a_new_generation_and_cannot_revive_old_session
     let SessionState::Ready { current } = old_session.commit(update(1, 0x00)).unwrap() else {
         panic!("the first owner must certify its admitted input");
     };
-    assert_eq!(current.report().content_identity(), first_content_identity);
+    assert_eq!(
+        current.report().content_identity(),
+        first_content_identity.legacy().unwrap()
+    );
 
     let replacement_evaluator = CountingProgramWcag22Srgb8V1::default();
     let replacement_calls = replacement_evaluator.clone();

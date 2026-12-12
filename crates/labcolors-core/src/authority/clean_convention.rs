@@ -35,8 +35,9 @@ use crate::program_wire::{
 };
 use crate::sha256::Hasher;
 
-// Единственный существующий pin технической квитанции. Её полноту и связь
-// с классификатором/кодеком проверяет verify_clean_set_receipt.py, не новый реестр.
+// Pin научных входов и конечного кодека проверяет verify_clean_set_receipt.py.
+// Версия всего Core имеет отдельный source descriptor; этот pin не меняется
+// от правки Program или тестов.
 const TECHNICAL_RECEIPT_PIN: &[u8] =
     include_bytes!("../../contracts/clean-set-srgb8-v2/receipt-v2.sha256");
 

@@ -6,10 +6,11 @@
 //! идентичность. Клиентский словарь, recipe-роли и perception-утверждения сюда
 //! не входят.
 //!
-//! Единственная операция композиции — версионированный exact-композитор
-//! [`crate::composition`]. `Opacity` только умножает straight
-//! alpha уже материализованного Paint и никогда не композитит промежуточный
-//! результат.
+//! Единственная операция композиции — source-over из [`crate::composition`].
+//! Закрытый numeric kernel выбирает continuous-значения либо RGB8 с точными
+//! сертификатами; compiled проход и порядок операций общие. `Opacity` только
+//! умножает straight alpha уже материализованного Paint и никогда не композитит
+//! промежуточный результат.
 //!
 //! Code-owned adapter представлен sealed borrowed IR и исполняется тем же
 //! evaluator-ом, что результат декларативной компиляции. Структурное равенство
@@ -27,6 +28,17 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+
+mod certified;
+mod continuous;
+mod execution_cone;
+mod numeric_kernel;
+pub(crate) use execution_cone::{AppearanceConeCompilerV1, CompiledAppearanceConeV1};
+use execution_cone::{AppearanceConeWorkspaceV1, AppearanceExecutionOrderV1};
+use numeric_kernel::{AppearanceNumericKernel, ByteAppearanceKernel};
+pub(crate) use numeric_kernel::{
+    ContinuousColorAdmissionErrorV1, ContinuousPointPaintValueV1, ContinuousSrgbV1,
+};
 
 use crate::Srgb8;
 pub(crate) use crate::composition::CompositionProfileV1;
@@ -209,6 +221,7 @@ pub(crate) struct OccurrenceSpec {
 /// Ошибки атомарной AOT-компиляции физической декларации.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompileError {
+    ResourceExhausted,
     DuplicatePaintInput {
         input: PaintInputId,
     },
@@ -306,6 +319,8 @@ pub(crate) enum BindingError {
     /// Scratch belongs to a different physical graph shape. Reusing storage is
     /// allowed only when every typed output domain has the same cardinality.
     IncompatibleWorkspace,
+    /// The physical subset belongs to another compiled graph generation.
+    IncompatibleEvaluationCone,
     /// A fallible allocation needed to prepare bindings, scratch or an owned
     /// result could not be satisfied. No numeric policy limit is implied.
     ResourceExhausted,
@@ -543,7 +558,7 @@ impl AppearanceGraphSpec {
                     occurrences: cyclic_occurrences,
                 }
             })?;
-        let render_topo = render_topo_indices
+        let render_topo: Vec<_> = render_topo_indices
             .into_iter()
             .map(|index| {
                 if index < surface_count {
@@ -605,18 +620,38 @@ impl AppearanceGraphSpec {
                 }
             });
         }
+        // Collapse the validated opacity chains once. A repeated application
+        // reads the same pigment input regardless of the number of coats.
+        let mut paint_roots = paint_dependencies;
+        for &paint in &paint_topo {
+            if let Some(parent) = paint_roots[paint] {
+                paint_roots[paint] = Some(paint_roots[parent].unwrap_or(parent));
+            }
+        }
         let mut compiled_occurrences: Vec<_> = occurrences
             .iter()
-            .map(|occurrence| CompiledOccurrenceSpec {
-                id: occurrence.id,
-                subject_id: occurrence.subject,
-                subject: paint_index(occurrence.subject)
-                    .unwrap_or_else(|| unreachable!("paint links were validated")),
-                against_id: occurrence.against,
-                against: surface_index(occurrence.against)
-                    .unwrap_or_else(|| unreachable!("surface links were validated")),
-                profile: occurrence.profile,
-                consumed_downstream: false,
+            .map(|occurrence| {
+                let subject = paint_index(occurrence.subject)
+                    .unwrap_or_else(|| unreachable!("paint links were validated"));
+                let PaintSpec::Input {
+                    input: source_input,
+                    ..
+                } = paints[paint_roots[subject].unwrap_or(subject)]
+                else {
+                    unreachable!("a validated paint chain begins at an input")
+                };
+                CompiledOccurrenceSpec {
+                    id: occurrence.id,
+                    subject_id: occurrence.subject,
+                    subject,
+                    source_input,
+                    against_id: occurrence.against,
+                    against: surface_index(occurrence.against)
+                        .unwrap_or_else(|| unreachable!("surface links were validated")),
+                    profile: occurrence.profile,
+                    raster_precision: false,
+                    consumed_downstream: false,
+                }
             })
             .collect();
         // Терминальность — свойство неизменяемого графа. Один проход
@@ -630,7 +665,19 @@ impl AppearanceGraphSpec {
             }
         }
 
-        Ok(CompiledAppearanceGraph {
+        let execution_order = AppearanceExecutionOrderV1::new(
+            &paint_topo,
+            &render_topo,
+            AppearanceWorkspaceShape {
+                paints: compiled_paints.len(),
+                surfaces: compiled_surfaces.len(),
+                occurrences: compiled_occurrences.len(),
+            },
+            &compiled_surfaces,
+            &compiled_occurrences,
+        )
+        .map_err(|_| CompileError::ResourceExhausted)?;
+        let mut graph = CompiledAppearanceGraph {
             instance: Arc::new(()),
             paint_inputs,
             surface_input_ports,
@@ -640,7 +687,11 @@ impl AppearanceGraphSpec {
             occurrences: compiled_occurrences,
             paint_topo,
             render_topo,
-        })
+            rgb_box_endpoints: false,
+            execution_order,
+        };
+        graph.rgb_box_endpoints = graph.calculate_rgb_box_endpoint_support();
+        Ok(graph)
     }
 }
 
@@ -784,13 +835,15 @@ impl CompiledSurfaceSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct CompiledOccurrenceSpec {
+pub(crate) struct CompiledOccurrenceSpec {
     id: OccurrenceId,
     subject_id: PaintId,
     subject: usize,
+    source_input: PaintInputId,
     against_id: SurfaceId,
     against: usize,
     profile: CompositionProfileV1,
+    raster_precision: bool,
     consumed_downstream: bool,
 }
 
@@ -803,6 +856,12 @@ struct CompiledOccurrenceSpec {
 pub(crate) struct CompiledPaintSlotV1 {
     index: usize,
     id: PaintId,
+}
+
+impl CompiledPaintSlotV1 {
+    pub(crate) const fn id(self) -> PaintId {
+        self.id
+    }
 }
 
 /// Cold-bound canonical Paint-input position used by finite Program targets.
@@ -818,7 +877,7 @@ pub(crate) struct CompiledPaintInputSlotV1 {
 /// Cold-bound canonical Occurrence position for allocation-free repeated
 /// lookup. As with [`CompiledPaintSlotV1`], construction remains sealed inside
 /// the compiled appearance graph and every use revalidates the exact ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct CompiledOccurrenceSlotV1 {
     index: usize,
     id: OccurrenceId,
@@ -911,7 +970,11 @@ pub(crate) struct CompiledAppearanceGraph {
     occurrences: Vec<CompiledOccurrenceSpec>,
     paint_topo: Vec<usize>,
     render_topo: Vec<RenderNode>,
+    rgb_box_endpoints: bool,
+    execution_order: AppearanceExecutionOrderV1,
 }
+
+pub(crate) mod raster_paints;
 
 /// Borrowed runtime-представление уже проверенного compiled IR. Оно отделяет
 /// исполнение от compiler-а, а статическим внутренним adapter-ам — исполнять
@@ -1011,9 +1074,11 @@ const POINT_OCCURRENCES: [CompiledOccurrenceSpec; 1] = [CompiledOccurrenceSpec {
     id: POINT_OCCURRENCE,
     subject_id: POINT_OPACITY_PAINT,
     subject: 1,
+    source_input: POINT_PAINT_INPUT,
     against_id: POINT_CONTEXT_SURFACE,
     against: 0,
     profile: CompositionProfileV1::EncodedSrgb8SourceOverV1,
+    raster_precision: false,
     consumed_downstream: false,
 }];
 const POINT_PAINT_TOPO: [usize; 2] = [0, 1];
@@ -1079,7 +1144,7 @@ impl PointOpacityOverSurfaceV1 {
         let mut paints = [None; 2];
         let mut surfaces = [None; 2];
         let mut occurrences = [None; 1];
-        POINT_OPACITY_OVER_SURFACE_V1.execute_into(
+        POINT_OPACITY_OVER_SURFACE_V1.execute_into::<ByteAppearanceKernel, _, _, _>(
             |input_index| {
                 debug_assert_eq!(input_index, 0);
                 EncodedPointPaintValueV1::opaque(Srgb8::new(source))
@@ -1172,12 +1237,23 @@ impl AppearanceBindings {
 /// случайное применение bindings к другому compiled input schema. Значения
 /// alpha уже представлены [`crate::composition::AdmittedOpacityV1`], поэтому
 /// steady-state evaluate не повторяет numeric admission.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct AdmittedAppearanceBindings {
+    graph_instance: Option<Arc<()>>,
     paint_inputs: Vec<(PaintInputId, EncodedPointPaintValueV1)>,
     surfaces: Vec<(SurfaceInputPortId, Srgb8)>,
     opacities: Vec<(OpacityInputId, crate::composition::AdmittedOpacityV1)>,
 }
+
+impl PartialEq for AdmittedAppearanceBindings {
+    fn eq(&self, other: &Self) -> bool {
+        self.paint_inputs == other.paint_inputs
+            && self.surfaces == other.surfaces
+            && self.opacities == other.opacities
+    }
+}
+
+impl Eq for AdmittedAppearanceBindings {}
 
 impl AdmittedAppearanceBindings {
     /// Fallibly duplicate one fully admitted value for an independent Session.
@@ -1196,6 +1272,7 @@ impl AdmittedAppearanceBindings {
         }
 
         Ok(Self {
+            graph_instance: self.graph_instance.clone(),
             paint_inputs: copy_vec(&self.paint_inputs)?,
             surfaces: copy_vec(&self.surfaces)?,
             opacities: copy_vec(&self.opacities)?,
@@ -1209,20 +1286,29 @@ impl AdmittedAppearanceBindings {
     /// any admitted value can change. After that O(N) preflight, `value_at` is
     /// called exactly once per canonical input and every destination value is
     /// overwritten exactly once. Neither pass needs lookup or allocation.
+    #[cfg(test)]
     pub(crate) fn overwrite_surface_inputs_canonical(
         &mut self,
         expected_inputs: impl IntoIterator<Item = SurfaceInputPortId>,
         mut value_at: impl FnMut(usize) -> Srgb8,
+    ) -> Result<(), BindingError> {
+        self.validate_surface_input_schema(expected_inputs)?;
+
+        for (index, (_, value)) in self.surfaces.iter_mut().enumerate() {
+            *value = value_at(index);
+        }
+        Ok(())
+    }
+
+    fn validate_surface_input_schema(
+        &self,
+        expected_inputs: impl IntoIterator<Item = SurfaceInputPortId>,
     ) -> Result<(), BindingError> {
         if !expected_inputs
             .into_iter()
             .eq(self.surfaces.iter().map(|(input, _)| *input))
         {
             return Err(BindingError::IncompatibleAdmittedBindings);
-        }
-
-        for (index, (_, value)) in self.surfaces.iter_mut().enumerate() {
-            *value = value_at(index);
         }
         Ok(())
     }
@@ -1244,6 +1330,11 @@ impl AdmittedAppearanceBindings {
         Ok(())
     }
 
+    /// Canonical position of a prebound target in this admitted binding set.
+    pub(crate) fn paint_input_index(&self, slot: CompiledPaintInputSlotV1) -> Option<usize> {
+        self.paint_input_at(slot).map(|_| slot.index)
+    }
+
     /// Читает одно заранее связанное значение Target без поиска и аллокации.
     ///
     /// Slot минтит тот же compiled graph, которому принадлежат bindings.
@@ -1257,6 +1348,13 @@ impl AdmittedAppearanceBindings {
         (*bound == slot.id).then_some(*value)
     }
 
+    /// Borrow atomic admitted Paint inputs in the compiled canonical order.
+    /// Numeric interpretations may lift these values without repeating source
+    /// selection or splitting the declared (RGB, alpha) pair.
+    pub(crate) fn paint_inputs_canonical(&self) -> &[(PaintInputId, EncodedPointPaintValueV1)] {
+        &self.paint_inputs
+    }
+
     /// Borrow the admitted Surface-input slice in its exact canonical order.
     pub(crate) fn surface_inputs_canonical(
         &self,
@@ -1264,7 +1362,19 @@ impl AdmittedAppearanceBindings {
         self.surfaces.iter().copied()
     }
 
-    #[cfg(test)]
+    pub(crate) fn set_opacity(
+        &mut self,
+        input: OpacityInputId,
+        value: crate::composition::AdmittedOpacityV1,
+    ) -> Result<(), BindingError> {
+        let index = self
+            .opacities
+            .binary_search_by_key(&input, |(bound, _)| *bound)
+            .map_err(|_| BindingError::UnexpectedOpacityBinding { input })?;
+        self.opacities[index].1 = value;
+        Ok(())
+    }
+
     pub(crate) fn opacity_bits(&self, input: OpacityInputId) -> Option<u64> {
         self.opacities
             .binary_search_by_key(&input, |(bound, _)| *bound)
@@ -1299,24 +1409,26 @@ impl AdmittedAppearanceBindings {
 /// Источник и straight alpha изменяются только вместе: это не позволяет solver-у
 /// создать не объявленную клиентом декартову комбинацию двух независимых осей.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EncodedPointPaintValueV1 {
-    source: Srgb8,
+pub(crate) struct PointPaintValueV1<C> {
+    source: C,
     opacity: crate::composition::AdmittedOpacityV1,
 }
 
-impl EncodedPointPaintValueV1 {
+pub(crate) type EncodedPointPaintValueV1 = PointPaintValueV1<Srgb8>;
+
+impl<C: Copy> PointPaintValueV1<C> {
     pub(crate) const fn from_admitted(
-        source: Srgb8,
+        source: C,
         opacity: crate::composition::AdmittedOpacityV1,
     ) -> Self {
         Self { source, opacity }
     }
 
-    pub(crate) const fn opaque(source: Srgb8) -> Self {
+    pub(crate) const fn opaque(source: C) -> Self {
         Self::from_admitted(source, crate::composition::AdmittedOpacityV1::OPAQUE)
     }
 
-    pub(crate) const fn source(self) -> Srgb8 {
+    pub(crate) const fn source(self) -> C {
         self.source
     }
 
@@ -1335,34 +1447,49 @@ impl EncodedPointPaintValueV1 {
 /// значение. Тип alpha делает повторную admission перед каждым occurrence
 /// невозможной; его биты без потерь переходят в certificate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EncodedPointPaintV1 {
+pub(crate) struct PointPaintV1<C> {
     id: PaintId,
-    value: EncodedPointPaintValueV1,
+    source: C,
+    opacity: crate::composition::AdmittedOpacityV1,
 }
 
-impl EncodedPointPaintV1 {
-    pub(crate) const fn from_value(id: PaintId, value: EncodedPointPaintValueV1) -> Self {
-        Self { id, value }
+pub(crate) type EncodedPointPaintV1 = PointPaintV1<Srgb8>;
+
+impl<C: Copy> PointPaintV1<C> {
+    fn with_material(self, id: PaintId, alpha: crate::composition::AdmittedOpacityV1) -> Self {
+        let value = self.value();
+        Self::from_value(
+            id,
+            PointPaintValueV1::from_admitted(value.source(), value.opacity().multiply(alpha)),
+        )
+    }
+
+    pub(crate) const fn from_value(id: PaintId, value: PointPaintValueV1<C>) -> Self {
+        Self {
+            id,
+            source: value.source(),
+            opacity: value.opacity(),
+        }
     }
 
     pub(crate) const fn id(self) -> PaintId {
         self.id
     }
 
-    pub(crate) const fn source(self) -> Srgb8 {
-        self.value.source()
+    pub(crate) const fn source(self) -> C {
+        self.source
     }
 
     pub(crate) const fn opacity(self) -> crate::composition::AdmittedOpacityV1 {
-        self.value.opacity()
+        self.opacity
     }
 
     pub(crate) const fn opacity_bits(self) -> u64 {
-        self.value.opacity_bits()
+        self.opacity.bits()
     }
 
-    pub(crate) const fn value(self) -> EncodedPointPaintValueV1 {
-        self.value
+    pub(crate) const fn value(self) -> PointPaintValueV1<C> {
+        PointPaintValueV1::from_admitted(self.source, self.opacity)
     }
 }
 
@@ -1462,19 +1589,19 @@ pub(crate) enum PointOccurrenceAbsenceStepV1 {
 }
 
 impl PointOccurrenceAbsenceStepV1 {
-    pub(crate) const fn occurrence(self) -> OccurrenceId {
+    pub(crate) const fn occurrence(&self) -> OccurrenceId {
         match self {
-            Self::Removed { occurrence, .. } | Self::Propagated { occurrence, .. } => occurrence,
+            Self::Removed { occurrence, .. } | Self::Propagated { occurrence, .. } => *occurrence,
         }
     }
 
-    pub(crate) const fn normal(self) -> SourceOverCertificateV1 {
+    pub(crate) const fn normal(&self) -> SourceOverCertificateV1 {
         match self {
-            Self::Removed { normal, .. } | Self::Propagated { normal, .. } => normal,
+            Self::Removed { normal, .. } | Self::Propagated { normal, .. } => *normal,
         }
     }
 
-    pub(crate) const fn counterfactual_output(self) -> [u8; 3] {
+    pub(crate) const fn counterfactual_output(&self) -> [u8; 3] {
         match self {
             Self::Removed { normal, .. } => normal.backdrop_rgb(),
             Self::Propagated { counterfactual, .. } => counterfactual.output_rgb(),
@@ -1487,32 +1614,44 @@ impl PointOccurrenceAbsenceStepV1 {
 /// у владеющего ими revision-bound отчёта.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PointOccurrenceAbsenceSummaryV1 {
-    first: PointOccurrenceAbsenceStepV1,
-    last: PointOccurrenceAbsenceStepV1,
+    target: OccurrenceId,
+    root: OccurrenceId,
+    normal_root: [u8; 3],
+    counterfactual_root: [u8; 3],
 }
 
 impl PointOccurrenceAbsenceSummaryV1 {
     pub(crate) fn from_nonempty_steps(steps: &[PointOccurrenceAbsenceStepV1]) -> Option<Self> {
+        let first = steps.first()?;
+        let last = steps.last()?;
+        let normal = match last {
+            PointOccurrenceAbsenceStepV1::Removed { normal, .. }
+            | PointOccurrenceAbsenceStepV1::Propagated { normal, .. } => normal,
+        };
+        // Сводке нужны только две координаты и конечные байты. Полные
+        // сертификаты остаются в единственной владеющей replay arena.
         Some(Self {
-            first: steps.first().copied()?,
-            last: steps.last().copied()?,
+            target: first.occurrence(),
+            root: last.occurrence(),
+            normal_root: normal.output_rgb(),
+            counterfactual_root: last.counterfactual_output(),
         })
     }
 
     pub(crate) const fn target(self) -> OccurrenceId {
-        self.first.occurrence()
+        self.target
     }
 
     pub(crate) const fn root(self) -> OccurrenceId {
-        self.last.occurrence()
+        self.root
     }
 
     pub(crate) const fn normal_root(self) -> [u8; 3] {
-        self.last.normal().output_rgb()
+        self.normal_root
     }
 
     pub(crate) const fn counterfactual_root(self) -> [u8; 3] {
-        self.last.counterfactual_output()
+        self.counterfactual_root
     }
 
     pub(crate) fn domain(self) -> ExactFinalOwnedPointDomainV1 {
@@ -1534,7 +1673,7 @@ pub(crate) struct PointOccurrenceAbsenceReplayV1<'steps> {
 }
 
 impl PointOccurrenceAbsenceReplayV1<'_> {
-    fn summary(&self) -> PointOccurrenceAbsenceSummaryV1 {
+    pub(crate) fn summary(&self) -> PointOccurrenceAbsenceSummaryV1 {
         PointOccurrenceAbsenceSummaryV1::from_nonempty_steps(self.steps)
             .unwrap_or_else(|| unreachable!("созданный компилятором пересчёт непуст"))
     }
@@ -1569,18 +1708,38 @@ impl PointOccurrenceAbsenceReplayV1<'_> {
 }
 
 /// Разрешённое применение Paint к Surface. Сертификат структурно принадлежит
-/// occurrence; `surfaceFrom` второго сертификата не создаёт.
+/// occurrence; `surfaceFrom` второго сертификата не создаёт. Видимый результат
+/// и подложка хранятся только в сертификате: физические байты и evidence не
+/// могут разойтись между двумя независимо записываемыми копиями.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ResolvedOccurrence {
+    // Nonzero raster uncertainty belongs to the nearest layer that actually
+    // contributes paint. Transparent descendants inherit that same pixel.
+    emission_origin: OccurrenceId,
     id: OccurrenceId,
     subject: PaintId,
     against: SurfaceId,
-    backdrop: [u8; 3],
-    visible: [u8; 3],
     certificate: SourceOverCertificateV1,
+    emission: crate::emission::PointEmissionV1,
 }
 
 impl ResolvedOccurrence {
+    pub(crate) const fn emission_origin(&self) -> OccurrenceId {
+        self.emission_origin
+    }
+
+    pub(crate) fn same_emission(&self, other: &Self) -> bool {
+        self.emission_origin == other.emission_origin
+    }
+
+    pub(crate) fn comparison_radii(&self, other: &Self) -> [u8; 2] {
+        if self.same_emission(other) {
+            [0; 2]
+        } else {
+            [self.emission.visible_radius, other.emission.visible_radius]
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn id(&self) -> OccurrenceId {
         self.id
@@ -1598,17 +1757,17 @@ impl ResolvedOccurrence {
 
     #[cfg(test)]
     pub(crate) fn backdrop(&self) -> [u8; 3] {
-        self.backdrop
+        self.certificate.backdrop_rgb()
     }
 
     pub(crate) fn visible(&self) -> [u8; 3] {
-        self.visible
+        self.certificate.output_rgb()
     }
 
     pub(crate) fn modeled_srgb8_point(&self) -> ModeledSrgb8PointOccurrence {
         ModeledSrgb8PointOccurrence {
-            visible: self.visible,
-            backdrop: self.backdrop,
+            visible: self.certificate.output_rgb(),
+            backdrop: self.certificate.backdrop_rgb(),
         }
     }
 
@@ -1630,12 +1789,16 @@ impl ResolvedOccurrence {
     pub(crate) fn certificate(&self) -> &SourceOverCertificateV1 {
         &self.certificate
     }
+
+    pub(crate) const fn emission(&self) -> crate::emission::PointEmissionV1 {
+        self.emission
+    }
 }
 
 /// Owned point-target для evaluator-ов финального видимого результата.
 /// Ссылки на occurrence/certificate здесь нет: evaluator структурно не может
 /// подменить скомпозитированный stimulus authored source-цветом.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ModeledSrgb8PointOccurrence {
     visible: [u8; 3],
     backdrop: [u8; 3],
@@ -1707,8 +1870,9 @@ impl AppearanceEvaluation {
 
 /// Reusable scratch для одного compiled physical graph.
 ///
-/// После первого fallible sizing повторные evaluate того же shape полностью
-/// перезаписывают slots; capacity и backing allocations остаются неизменными.
+/// После первого fallible sizing каждый pass перезаписывает все slots своей
+/// области; scoped view скрывает остальные. Capacity и backing allocations
+/// остаются неизменными.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AppearanceWorkspaceShape {
     paints: usize,
@@ -1727,14 +1891,21 @@ impl AppearanceWorkspaceShape {
 }
 
 #[derive(Debug)]
-pub(crate) struct AppearanceWorkspace {
+pub(crate) struct AppearanceWorkspace<K: AppearanceNumericKernel = ByteAppearanceKernel> {
     shape: AppearanceWorkspaceShape,
-    paints: Vec<Option<EncodedPointPaintV1>>,
-    surfaces: Vec<Option<Srgb8>>,
-    occurrences: Vec<Option<ResolvedOccurrence>>,
+    paints: Vec<Option<PointPaintV1<K::Color>>>,
+    surfaces: Vec<Option<K::Color>>,
+    occurrences: Vec<Option<K::Occurrence>>,
+    cone: AppearanceConeWorkspaceV1,
 }
 
-impl AppearanceWorkspace {
+pub(crate) type ContinuousAppearanceWorkspace =
+    AppearanceWorkspace<numeric_kernel::ContinuousAppearanceKernel>;
+
+pub(crate) type CertifiedAppearanceWorkspace =
+    AppearanceWorkspace<numeric_kernel::CertifiedAppearanceKernel>;
+
+impl<K: AppearanceNumericKernel> AppearanceWorkspace<K> {
     fn for_program(program: CompiledAppearanceProgram<'_>) -> Result<Self, BindingError> {
         let shape = AppearanceWorkspaceShape::of(program);
         let mut workspace = Self {
@@ -1742,6 +1913,7 @@ impl AppearanceWorkspace {
             paints: Vec::new(),
             surfaces: Vec::new(),
             occurrences: Vec::new(),
+            cone: AppearanceConeWorkspaceV1::new(shape)?,
         };
         initialise_workspace_slots(&mut workspace.paints, shape.paints)?;
         initialise_workspace_slots(&mut workspace.surfaces, shape.surfaces)?;
@@ -1753,8 +1925,8 @@ impl AppearanceWorkspace {
         if self.shape != AppearanceWorkspaceShape::of(program) {
             return Err(BindingError::IncompatibleWorkspace);
         }
-        // Оба topo покрывают все узлы. execute_into перезаписывает каждый slot
-        // до его чтения зависимыми узлами и не имеет частичного выхода.
+        // Полный topo и замкнутый scoped topo перезаписывают каждый включённый
+        // slot до его чтения зависимыми узлами и не имеют частичного выхода.
         Ok(())
     }
 
@@ -1782,6 +1954,74 @@ fn initialise_workspace_slots<T: Clone>(
     Ok(())
 }
 
+/// Один Paint pass для нескольких физических случаев одного input schema.
+///
+/// Заимствование bindings запрещает смену Paint и opacity до конца pass, а
+/// exclusive workspace сохраняет материализованные Paint. Surface values
+/// поступают из текущего case; старые значения в bindings не участвуют в render.
+#[derive(Debug)]
+pub(crate) struct PreparedAppearancePaints<'program, 'bindings, 'workspace> {
+    graph_instance: &'program Arc<()>,
+    program: CompiledAppearanceProgram<'program>,
+    _bindings: &'bindings AdmittedAppearanceBindings,
+    workspace: &'workspace mut AppearanceWorkspace,
+    scope: Option<&'program CompiledAppearanceConeV1>,
+}
+
+impl<'program> PreparedAppearancePaints<'program, '_, '_> {
+    /// Read the physical material before evaluating any backdrop or raster case.
+    pub(crate) fn paint_opacity(
+        &self,
+        slot: CompiledPaintSlotV1,
+    ) -> Option<crate::composition::AdmittedOpacityV1> {
+        if self.scope.is_some() && !self.workspace.cone.paint_seen.get(slot.index).copied()? {
+            return None;
+        }
+        let paint = self.workspace.paints.get(slot.index)?.as_ref()?;
+        (paint.id == slot.id).then_some(paint.opacity())
+    }
+
+    pub(crate) fn evaluate_physical_case(
+        &mut self,
+        values: crate::observation::PhysicalValuesV1<'_>,
+    ) -> AppearanceEvaluationView<'program, '_> {
+        self.program.apply_material_case(
+            self.scope,
+            self._bindings,
+            self.workspace,
+            values.material,
+        );
+        self.evaluate_surface_inputs_canonical(|index| values[index].srgb8())
+    }
+
+    /// Свежий render полной либо замкнутой scoped области по canonical
+    /// Surface-схеме. Каждый case перезаписывает все включённые render slots.
+    pub(crate) fn evaluate_surface_inputs_canonical(
+        &mut self,
+        value_at: impl Fn(usize) -> Srgb8,
+    ) -> AppearanceEvaluationView<'program, '_> {
+        let order = if self.scope.is_some() {
+            self.workspace.cone.render.as_slice()
+        } else {
+            self.program.render_topo
+        };
+        self.program
+            .execute_render_in_order::<ByteAppearanceKernel, _>(
+                order,
+                value_at,
+                &self.workspace.paints,
+                &mut self.workspace.surfaces,
+                &mut self.workspace.occurrences,
+            );
+        AppearanceEvaluationView {
+            graph_instance: self.graph_instance,
+            program: self.program,
+            workspace: self.workspace,
+            scope: self.scope,
+        }
+    }
+}
+
 /// Borrowed allocation-free result of one workspace evaluation.
 ///
 /// The mutable workspace borrow prevents another evaluate from invalidating
@@ -1791,6 +2031,60 @@ pub(crate) struct AppearanceEvaluationView<'program, 'workspace> {
     graph_instance: &'program Arc<()>,
     program: CompiledAppearanceProgram<'program>,
     workspace: &'workspace AppearanceWorkspace,
+    scope: Option<&'program CompiledAppearanceConeV1>,
+}
+
+/// A single paint application with the already evaluated backdrop held fixed.
+/// Its projections carry numeric values only; they cannot certify a program frame.
+#[derive(Clone, Copy)]
+pub(crate) struct PaintOnBackdrop<'graph> {
+    spec: &'graph CompiledOccurrenceSpec,
+    opacity: crate::composition::AdmittedOpacityV1,
+    backdrop: Srgb8,
+    parent: Option<ResolvedOccurrence>,
+}
+
+impl PaintOnBackdrop<'_> {
+    pub(crate) fn project(
+        self,
+        source: Srgb8,
+    ) -> (
+        ModeledSrgb8PointOccurrence,
+        crate::emission::PointEmissionV1,
+    ) {
+        let value = ByteAppearanceKernel::compose(
+            self.spec,
+            EncodedPointPaintV1::from_value(
+                self.spec.subject_id,
+                EncodedPointPaintValueV1::from_admitted(source, self.opacity),
+            ),
+            self.backdrop,
+            self.parent,
+        );
+        (value.modeled_srgb8_point(), value.emission())
+    }
+}
+
+impl<'graph> AppearanceEvaluationView<'graph, '_> {
+    pub(crate) fn paint_on_backdrop(
+        &self,
+        slot: CompiledOccurrenceSlotV1,
+    ) -> Option<PaintOnBackdrop<'graph>> {
+        let point = self.occurrence_at(slot)?.certificate();
+        let spec = &self.program.occurrences[slot.index];
+        let parent = match self.program.surfaces[spec.against] {
+            CompiledSurfaceSpec::Input { .. } => None,
+            CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => {
+                Some(self.workspace.occurrences[occurrence]?)
+            }
+        };
+        Some(PaintOnBackdrop {
+            spec,
+            opacity: point.subject_opacity(),
+            backdrop: Srgb8::new(point.backdrop_rgb()),
+            parent,
+        })
+    }
 }
 
 impl AppearanceEvaluationView<'_, '_> {
@@ -1800,6 +2094,9 @@ impl AppearanceEvaluationView<'_, '_> {
             .paints
             .binary_search_by_key(&id, CompiledPaintSpec::id)
             .ok()?;
+        if self.scope.is_some() && !self.workspace.cone.paint_seen[index] {
+            return None;
+        }
         self.workspace.paints[index].as_ref()
     }
 
@@ -1808,6 +2105,16 @@ impl AppearanceEvaluationView<'_, '_> {
     /// A slot from a graph whose canonical ordinal names another Paint is
     /// rejected before returning workspace data. No fallback ID lookup occurs.
     pub(crate) fn paint_at(&self, slot: CompiledPaintSlotV1) -> Option<&EncodedPointPaintV1> {
+        if self.scope.is_some()
+            && self
+                .workspace
+                .cone
+                .paint_seen
+                .get(slot.index)
+                .is_none_or(|seen| !*seen)
+        {
+            return None;
+        }
         let spec = self.program.paints.get(slot.index)?;
         if spec.id() != slot.id {
             return None;
@@ -1822,6 +2129,9 @@ impl AppearanceEvaluationView<'_, '_> {
             .surfaces
             .binary_search_by_key(&id, CompiledSurfaceSpec::id)
             .ok()?;
+        if self.scope.is_some() && !self.workspace.cone.surface_seen[index] {
+            return None;
+        }
         self.workspace.surfaces[index].map(Srgb8::bytes)
     }
 
@@ -1831,6 +2141,9 @@ impl AppearanceEvaluationView<'_, '_> {
             .occurrences
             .binary_search_by_key(&id, |occurrence| occurrence.id)
             .ok()?;
+        if self.scope.is_some() && !self.workspace.cone.occurrence_seen[index] {
+            return None;
+        }
         self.workspace.occurrences[index].as_ref()
     }
 
@@ -1840,6 +2153,16 @@ impl AppearanceEvaluationView<'_, '_> {
         &self,
         slot: CompiledOccurrenceSlotV1,
     ) -> Option<&ResolvedOccurrence> {
+        if self.scope.is_some()
+            && self
+                .workspace
+                .cone
+                .occurrence_seen
+                .get(slot.index)
+                .is_none_or(|seen| !*seen)
+        {
+            return None;
+        }
         let spec = self.program.occurrences.get(slot.index)?;
         if spec.id != slot.id {
             return None;
@@ -1849,8 +2172,14 @@ impl AppearanceEvaluationView<'_, '_> {
     }
 
     pub(crate) fn occurrences(&self) -> impl ExactSizeIterator<Item = &ResolvedOccurrence> + '_ {
-        self.workspace.occurrences.iter().map(|occurrence| {
-            occurrence
+        let count = self.scope.map_or(self.workspace.occurrences.len(), |_| {
+            self.workspace.cone.occurrences.len()
+        });
+        (0..count).map(|index| {
+            let index = self
+                .scope
+                .map_or(index, |_| self.workspace.cone.occurrences[index]);
+            self.workspace.occurrences[index]
                 .as_ref()
                 .unwrap_or_else(|| unreachable!("render topo covers every Occurrence"))
         })
@@ -1869,7 +2198,16 @@ impl AppearanceEvaluationView<'_, '_> {
         release: PointOccurrenceAbsenceReleaseV1,
         steps: &'steps mut Vec<PointOccurrenceAbsenceStepV1>,
     ) -> Result<PointOccurrenceAbsenceReplayV1<'steps>, PointOccurrenceAbsenceReplayErrorV1> {
-        if !Arc::ptr_eq(self.graph_instance, &path.graph_instance) {
+        if !Arc::ptr_eq(self.graph_instance, &path.graph_instance)
+            || self.scope.is_some()
+                && path.occurrences.iter().any(|slot| {
+                    self.workspace
+                        .cone
+                        .occurrence_seen
+                        .get(slot.index)
+                        .is_none_or(|seen| !*seen)
+                })
+        {
             return Err(PointOccurrenceAbsenceReplayErrorV1::IncompatibleEvaluation);
         }
         // Новый вариант release обязан сломать компиляцию здесь, а не молча
@@ -1918,6 +2256,9 @@ impl AppearanceEvaluationView<'_, '_> {
     }
 
     fn try_to_owned(&self) -> Result<AppearanceEvaluation, BindingError> {
+        if self.scope.is_some() {
+            return Err(BindingError::IncompatibleEvaluationCone);
+        }
         let mut paints = Vec::new();
         paints
             .try_reserve_exact(self.workspace.paints.len())
@@ -1956,6 +2297,26 @@ impl AppearanceEvaluationView<'_, '_> {
 }
 
 impl CompiledAppearanceGraph {
+    pub(crate) fn paint_reads_opacity(
+        &self,
+        slot: CompiledPaintSlotV1,
+        mut varies: impl FnMut(OpacityInputId) -> bool,
+    ) -> bool {
+        let mut index = slot.index;
+        while let CompiledPaintSpec::Opacity {
+            source,
+            opacity_index,
+            ..
+        } = self.paints[index]
+        {
+            if varies(self.opacity_inputs[opacity_index]) {
+                return true;
+            }
+            index = source;
+        }
+        false
+    }
+
     fn program(&self) -> CompiledAppearanceProgram<'_> {
         CompiledAppearanceProgram::from_validated_parts(
             CompiledInputSchema::new(
@@ -2004,6 +2365,14 @@ impl CompiledAppearanceGraph {
         Some(CompiledOccurrenceSlotV1 { index, id })
     }
 
+    pub(crate) fn share_backdrop(
+        &self,
+        a: CompiledOccurrenceSlotV1,
+        b: CompiledOccurrenceSlotV1,
+    ) -> bool {
+        self.occurrences[a.index].against == self.occurrences[b.index].against
+    }
+
     /// Находит объявленный subject Paint одного канонического Occurrence.
     ///
     /// Cold compiler lookup не читает вычисленные значения и не создаёт
@@ -2015,6 +2384,32 @@ impl CompiledAppearanceGraph {
             .binary_search_by_key(&id, |occurrence| occurrence.id)
             .ok()?;
         Some(self.occurrences[index].subject_id)
+    }
+
+    /// Единственный исходный paint input цепочки opacity данного применения.
+    pub(crate) fn occurrence_source_input(&self, id: OccurrenceId) -> Option<PaintInputId> {
+        let occurrence = self.occurrences.binary_search_by_key(&id, |v| v.id).ok()?;
+        Some(self.occurrences[occurrence].source_input)
+    }
+
+    /// Pigments in the physical backdrop chain, from the nearest application
+    /// to its surface input. Compilation has already excluded render cycles.
+    pub(crate) fn backdrop_sources(
+        &self,
+        slot: CompiledOccurrenceSlotV1,
+    ) -> impl Iterator<Item = PaintInputId> + '_ {
+        let layer = self
+            .occurrences
+            .get(slot.index)
+            .filter(|layer| layer.id == slot.id);
+        std::iter::successors(layer, |layer| match self.surfaces[layer.against] {
+            CompiledSurfaceSpec::Input { .. } => None,
+            CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => {
+                Some(&self.occurrences[occurrence])
+            }
+        })
+        .skip(1)
+        .map(|layer| layer.source_input)
     }
 
     /// Создаёт полномочие только для `Occurrence`, который не потребляется
@@ -2096,6 +2491,20 @@ impl CompiledAppearanceGraph {
         self.occurrences.iter().map(|occurrence| occurrence.id)
     }
 
+    /// Admission-only selection of the material emission contract. The
+    /// reference composition certificate keeps its original mathematical law.
+    pub(crate) fn set_raster_precision(&mut self, id: OccurrenceId) -> bool {
+        let Ok(index) = self.occurrences.binary_search_by_key(&id, |point| point.id) else {
+            return false;
+        };
+        self.occurrences[index].raster_precision = true;
+        true
+    }
+
+    pub(crate) fn surface_input_index(&self, input: SurfaceInputPortId) -> Option<usize> {
+        self.surface_input_ports.binary_search(&input).ok()
+    }
+
     /// Canonical physical Surface-input schema accepted by this program.
     pub(crate) fn surface_input_ports(
         &self,
@@ -2110,7 +2519,9 @@ impl CompiledAppearanceGraph {
         &self,
         bindings: &AppearanceBindings,
     ) -> Result<AdmittedAppearanceBindings, BindingError> {
-        self.program().admit_bindings(bindings)
+        let mut admitted = self.program().admit_bindings(bindings)?;
+        admitted.graph_instance = Some(self.instance.clone());
+        Ok(admitted)
     }
 
     /// Fallible one-time allocation of scratch for this exact physical shape.
@@ -2119,6 +2530,11 @@ impl CompiledAppearanceGraph {
     }
 
     /// Allocation-free steady-state execution over already admitted bindings.
+    ///
+    /// При неизменных opacities покомпонентный порядок RGB-входов сохраняется:
+    /// Input копирует значение; Opacity меняет только alpha; FromOccurrence
+    /// копирует результат; exact source-over с alpha в [0,1] и округление
+    /// монотонны по обоим цветам. Поэтому два endpoint-вызова охватывают box.
     pub(crate) fn evaluate_admitted_into<'workspace>(
         &self,
         bindings: &AdmittedAppearanceBindings,
@@ -2126,6 +2542,50 @@ impl CompiledAppearanceGraph {
     ) -> Result<AppearanceEvaluationView<'_, 'workspace>, BindingError> {
         self.program()
             .evaluate_admitted_into(&self.instance, bindings, workspace)
+    }
+
+    pub(crate) fn supports_rgb_box_endpoints(&self) -> bool {
+        self.rgb_box_endpoints
+    }
+
+    fn calculate_rgb_box_endpoint_support(&self) -> bool {
+        let program = self.program();
+        program.paints.iter().all(|paint| match paint {
+            CompiledPaintSpec::Input { .. } | CompiledPaintSpec::Opacity { .. } => true,
+        }) && program.surfaces.iter().all(|surface| match surface {
+            CompiledSurfaceSpec::Input { .. } | CompiledSurfaceSpec::FromOccurrence { .. } => true,
+        }) && program
+            .occurrences
+            .iter()
+            .all(|occurrence| match occurrence.profile {
+                CompositionProfileV1::EncodedSrgb8SourceOverV1 => true,
+            })
+    }
+
+    /// Prepare only after the caller has decided to evaluate a physical case.
+    /// Schema errors retain their order: observed Surface schema, complete
+    /// admitted schema, then workspace shape, all before physical execution.
+    pub(crate) fn prepare_paints_for_surface_cases<'program, 'bindings, 'workspace>(
+        &'program self,
+        bindings: &'bindings AdmittedAppearanceBindings,
+        expected_inputs: impl IntoIterator<Item = SurfaceInputPortId>,
+        workspace: &'workspace mut AppearanceWorkspace,
+    ) -> Result<PreparedAppearancePaints<'program, 'bindings, 'workspace>, BindingError> {
+        bindings.validate_surface_input_schema(expected_inputs)?;
+        let program = self.program();
+        program.validate_admitted_workspace(bindings, workspace)?;
+        program.execute_paints_into::<ByteAppearanceKernel, _, _>(
+            |index| bindings.paint_inputs[index].1,
+            |index| bindings.opacities[index].1,
+            &mut workspace.paints,
+        );
+        Ok(PreparedAppearancePaints {
+            graph_instance: &self.instance,
+            program,
+            _bindings: bindings,
+            workspace,
+            scope: None,
+        })
     }
 
     /// Cold convenience внутри Core для callers, которым нужен owned result.
@@ -2243,10 +2703,22 @@ impl<'program> CompiledAppearanceProgram<'program> {
         }
 
         Ok(AdmittedAppearanceBindings {
+            graph_instance: None,
             paint_inputs: admitted_paint_inputs,
             surfaces: admitted_surfaces,
             opacities: admitted_opacities,
         })
+    }
+
+    fn validate_admitted_workspace<K: AppearanceNumericKernel>(
+        self,
+        bindings: &AdmittedAppearanceBindings,
+        workspace: &AppearanceWorkspace<K>,
+    ) -> Result<(), BindingError> {
+        if !bindings.matches_schema(self.input_schema()) {
+            return Err(BindingError::IncompatibleAdmittedBindings);
+        }
+        workspace.validate_shape(self)
     }
 
     fn evaluate_admitted_into<'workspace>(
@@ -2255,10 +2727,7 @@ impl<'program> CompiledAppearanceProgram<'program> {
         bindings: &AdmittedAppearanceBindings,
         workspace: &'workspace mut AppearanceWorkspace,
     ) -> Result<AppearanceEvaluationView<'program, 'workspace>, BindingError> {
-        if !bindings.matches_schema(self.input_schema()) {
-            return Err(BindingError::IncompatibleAdmittedBindings);
-        }
-        workspace.validate_shape(self)?;
+        self.validate_admitted_workspace(bindings, workspace)?;
 
         let paint_inputs = &bindings.paint_inputs;
         let surfaces = &bindings.surfaces;
@@ -2266,7 +2735,7 @@ impl<'program> CompiledAppearanceProgram<'program> {
 
         // Компилятор закрепил позиции входов в канонической схеме. Полная
         // проверка выше не даёт применить эти позиции к чужим bindings.
-        self.execute_into(
+        self.execute_into::<ByteAppearanceKernel, _, _, _>(
             |input_index| paint_inputs[input_index].1,
             |port_index| surfaces[port_index].1,
             |opacity_index| opacities[opacity_index].1,
@@ -2279,33 +2748,105 @@ impl<'program> CompiledAppearanceProgram<'program> {
             graph_instance,
             program: self,
             workspace,
+            scope: None,
         })
     }
 
-    /// Единственное исполнение compiled IR. Scratch принадлежит caller-у:
-    /// static adapter использует stack arrays, generic admission —
-    /// владеющие buffers. Алгоритм и сертификат при этом общие.
-    fn execute_into<P, S, O>(
+    /// Полный fresh pass compiled IR. Static adapter использует stack arrays,
+    /// generic admission — владеющие buffers. Подготовленный многосценарный
+    /// pass разделяет те же Paint/render операции, не владея другой физикой.
+    fn execute_into<K, P, S, O>(
         &self,
         paint_input_value: P,
         surface_value: S,
         opacity_value: O,
-        resolved_paints: &mut [Option<EncodedPointPaintV1>],
-        resolved_surfaces: &mut [Option<Srgb8>],
-        resolved_occurrences: &mut [Option<ResolvedOccurrence>],
+        resolved_paints: &mut [Option<PointPaintV1<K::Color>>],
+        resolved_surfaces: &mut [Option<K::Color>],
+        resolved_occurrences: &mut [Option<K::Occurrence>],
     ) where
-        P: Fn(usize) -> EncodedPointPaintValueV1,
-        S: Fn(usize) -> Srgb8,
+        K: AppearanceNumericKernel,
+        P: Fn(usize) -> PointPaintValueV1<K::Color>,
+        S: Fn(usize) -> K::Color,
+        O: Fn(usize) -> crate::composition::AdmittedOpacityV1,
+    {
+        self.execute_paints_into::<K, _, _>(paint_input_value, opacity_value, resolved_paints);
+        self.execute_render_into::<K, _>(
+            surface_value,
+            resolved_paints,
+            resolved_surfaces,
+            resolved_occurrences,
+        );
+    }
+
+    fn apply_material_case<K: AppearanceNumericKernel>(
+        &self,
+        scope: Option<&CompiledAppearanceConeV1>,
+        bindings: &AdmittedAppearanceBindings,
+        workspace: &mut AppearanceWorkspace<K>,
+        material: Option<crate::observation::OpacityCaseV1<'_>>,
+    ) {
+        let Some(material) = material else {
+            return;
+        };
+        let order = if scope.is_some() {
+            &workspace.cone.paints
+        } else {
+            self.paint_topo
+        };
+        for &index in order {
+            if let CompiledPaintSpec::Opacity {
+                id,
+                source,
+                opacity_index,
+            } = self.paints[index]
+            {
+                let (port, scalar) = bindings.opacities[opacity_index];
+                // The candidate's atomic colors, including certified RGB boxes,
+                // stay in their prepared input slots throughout the traversal.
+                let source = workspace.paints[source].expect("topologically prepared paint");
+                workspace.paints[index] =
+                    Some(source.with_material(id, material.opacity(port, scalar)));
+            }
+        }
+    }
+
+    fn execute_paints_into<K, P, O>(
+        &self,
+        paint_input_value: P,
+        opacity_value: O,
+        resolved_paints: &mut [Option<PointPaintV1<K::Color>>],
+    ) where
+        K: AppearanceNumericKernel,
+        P: Fn(usize) -> PointPaintValueV1<K::Color>,
+        O: Fn(usize) -> crate::composition::AdmittedOpacityV1,
+    {
+        self.execute_paints_in_order::<K, _, _>(
+            self.paint_topo,
+            paint_input_value,
+            opacity_value,
+            resolved_paints,
+        );
+    }
+
+    fn execute_paints_in_order<K, P, O>(
+        &self,
+        order: &[usize],
+        paint_input_value: P,
+        opacity_value: O,
+        resolved_paints: &mut [Option<PointPaintV1<K::Color>>],
+    ) where
+        K: AppearanceNumericKernel,
+        P: Fn(usize) -> PointPaintValueV1<K::Color>,
         O: Fn(usize) -> crate::composition::AdmittedOpacityV1,
     {
         debug_assert_eq!(resolved_paints.len(), self.paints.len());
-        debug_assert_eq!(resolved_surfaces.len(), self.surfaces.len());
-        debug_assert_eq!(resolved_occurrences.len(), self.occurrences.len());
 
-        for &index in self.paint_topo {
+        for &index in order {
+            #[cfg(test)]
+            PAINT_NODE_EVALUATIONS.with(|count| count.set(count.get() + 1));
             let paint = match self.paints[index] {
                 CompiledPaintSpec::Input { id, input_index } => {
-                    EncodedPointPaintV1::from_value(id, paint_input_value(input_index))
+                    PointPaintV1::from_value(id, paint_input_value(input_index))
                 }
                 CompiledPaintSpec::Opacity {
                     id,
@@ -2315,28 +2856,54 @@ impl<'program> CompiledAppearanceProgram<'program> {
                     // Валидированный `paint_topo` всегда материализует source
                     // раньше зависимого Opacity-узла.
                     let source = resolved_paints[source].unwrap_or_else(|| unreachable!());
-                    let value = source.value();
-                    EncodedPointPaintV1::from_value(
-                        id,
-                        EncodedPointPaintValueV1::from_admitted(
-                            value.source(),
-                            value.opacity().multiply(opacity_value(opacity_index)),
-                        ),
-                    )
+                    source.with_material(id, opacity_value(opacity_index))
                 }
             };
             resolved_paints[index] = Some(paint);
         }
+    }
 
-        for node in self.render_topo {
+    fn execute_render_into<K, S>(
+        &self,
+        surface_value: S,
+        resolved_paints: &[Option<PointPaintV1<K::Color>>],
+        resolved_surfaces: &mut [Option<K::Color>],
+        resolved_occurrences: &mut [Option<K::Occurrence>],
+    ) where
+        K: AppearanceNumericKernel,
+        S: Fn(usize) -> K::Color,
+    {
+        self.execute_render_in_order::<K, _>(
+            self.render_topo,
+            surface_value,
+            resolved_paints,
+            resolved_surfaces,
+            resolved_occurrences,
+        );
+    }
+
+    fn execute_render_in_order<K, S>(
+        &self,
+        order: &[RenderNode],
+        surface_value: S,
+        resolved_paints: &[Option<PointPaintV1<K::Color>>],
+        resolved_surfaces: &mut [Option<K::Color>],
+        resolved_occurrences: &mut [Option<K::Occurrence>],
+    ) where
+        K: AppearanceNumericKernel,
+        S: Fn(usize) -> K::Color,
+    {
+        debug_assert_eq!(resolved_paints.len(), self.paints.len());
+        debug_assert_eq!(resolved_surfaces.len(), self.surfaces.len());
+        debug_assert_eq!(resolved_occurrences.len(), self.occurrences.len());
+
+        for node in order {
             match *node {
                 RenderNode::Surface(index) => {
                     let value = match self.surfaces[index] {
                         CompiledSurfaceSpec::Input { port_index, .. } => surface_value(port_index),
-                        CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => Srgb8::new(
-                            resolved_occurrences[occurrence]
-                                .unwrap_or_else(|| unreachable!())
-                                .visible(),
+                        CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => K::visible(
+                            resolved_occurrences[occurrence].unwrap_or_else(|| unreachable!()),
                         ),
                     };
                     resolved_surfaces[index] = Some(value);
@@ -2346,23 +2913,32 @@ impl<'program> CompiledAppearanceProgram<'program> {
                     let subject = resolved_paints[spec.subject].unwrap_or_else(|| unreachable!());
                     let backdrop =
                         resolved_surfaces[spec.against].unwrap_or_else(|| unreachable!());
-                    let certificate = SourceOverCertificateV1::compose(
-                        spec.profile,
-                        subject.source().bytes(),
-                        subject.opacity(),
-                        backdrop.bytes(),
-                    );
-                    let visible = certificate.output_rgb();
-                    resolved_occurrences[index] = Some(ResolvedOccurrence {
-                        id: spec.id,
-                        subject: spec.subject_id,
-                        against: spec.against_id,
-                        backdrop: backdrop.bytes(),
-                        visible,
-                        certificate,
-                    });
+                    let backdrop_occurrence = match self.surfaces[spec.against] {
+                        CompiledSurfaceSpec::Input { .. } => None,
+                        CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => Some(
+                            resolved_occurrences[occurrence]
+                                .unwrap_or_else(|| unreachable!("render order is compiled")),
+                        ),
+                    };
+                    resolved_occurrences[index] =
+                        Some(K::compose(spec, subject, backdrop, backdrop_occurrence));
                 }
             }
         }
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static PAINT_NODE_EVALUATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_paint_node_evaluation_count() {
+    PAINT_NODE_EVALUATIONS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn paint_node_evaluation_count() -> usize {
+    PAINT_NODE_EVALUATIONS.with(std::cell::Cell::get)
 }

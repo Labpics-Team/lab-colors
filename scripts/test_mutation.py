@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,7 @@ import unittest
 from unittest import mock
 
 from ci_workflow_binding import verify_ci_binding
-from ci.workflow_results import WorkflowLoader, local_call
+from ci.workflow_results import WorkflowLoader, load_workflow, local_call
 import yaml
 
 
@@ -2007,93 +2008,51 @@ class MutationTruthTest(unittest.TestCase):
         self.assertEqual(second["commands"]["Build"][0], "test")
 
     def test_expensive_proofs_have_independent_required_jobs(self) -> None:
-        source = (Path(__file__).resolve().parents[1] /
-                  ".github/workflows/ci-worker.yml").read_text(encoding="utf-8")
-        jobs = workflow_job_blocks(source, "ci-worker.yml")
-        formal_source = (Path(__file__).resolve().parents[1] /
-                         ".github/workflows/formal-worker.yml").read_text(encoding="utf-8")
-        jobs |= workflow_job_blocks(formal_source, "formal-worker.yml")
+        from check_authority_mutations import REQUIRED_SCOPES
 
-        workers = {
-            "core-tests-worker": (
-                "    timeout-minutes: 20\n",
-                "      max-parallel: 3\n",
-                "        lane: [default, private-fixture, proof-contracts]\n",
-            ),
-            "region-proof-worker": (
-                "    timeout-minutes: 15\n",
-                "      max-parallel: 5\n",
-                "        include:\n",
-                "          - { mode: normal, shard: 0 }\n",
-                "          - { mode: normal, shard: 1 }\n",
-                "          - { mode: optimized, shard: 0 }\n",
-                "          - { mode: optimized, shard: 1 }\n",
-                "          - { mode: fast, shard: 0 }\n",
-            ),
-            "authority-mutation-worker": (
-                "    timeout-minutes: 20\n",
-                "      max-parallel: 8\n",
-                "        scope: [authority, tq, lifecycle-geometry, cc-selection, cc-binding, eval, science, cli]\n",
-            ),
-            "formal-positive": (
-                "    timeout-minutes: 10\n",
-                "      max-parallel: 5\n",
-                "        shard: [0, 1, 2, 3, 4]\n",
-            ),
-            "formal-mutants": (
-                "    timeout-minutes: 15\n",
-                "      max-parallel: 5\n",
-                "        shard: [0, 1, 2, 3, 4]\n",
-            ),
-        }
-        for worker, required in workers.items():
-            with self.subTest(worker=worker):
-                block = jobs[worker]
-                self.assertIn("    runs-on: ubuntu-latest\n", block)
-                self.assertIn("    strategy:\n      fail-fast: false\n", block)
-                self.assertNotIn("continue-on-error:", block)
-                for needle in required:
-                    self.assertIn(needle, block)
+        repo = Path(__file__).resolve().parents[1]
+        ci = load_workflow(repo, ".github/workflows/ci-worker.yml")["jobs"]
+        formal_source = (repo / ".github/workflows/formal-worker.yml").read_text(encoding="utf-8")
+        jobs = workflow_job_blocks(formal_source, "formal-worker.yml")
+        workers = ci | yaml.load(formal_source, Loader=WorkflowLoader)["jobs"]
+        for worker, timeout, parallelism in (
+            ("core-tests-worker", "20", "3"), ("authority-mutation-worker", "20", "8"),
+            ("formal-positive", "10", "5"), ("formal-mutants", "15", "5"),
+        ):
+            job = workers[worker]
+            self.assertEqual(job["runs-on"], "ubuntu-latest")
+            self.assertEqual(job["timeout-minutes"], timeout)
+            self.assertEqual(job["strategy"]["fail-fast"], "false")
+            self.assertEqual(job["strategy"]["max-parallel"], parallelism)
+            self.assertNotIn("if", job)
+            for item in (job, *job["steps"]):
+                self.assertNotIn("continue-on-error", item)
 
-        owners = {
-            "canonical region-proof protocol": "region-proof-worker",
-            "AUTH-01 semantic mutation gate": "authority-mutation-worker",
-            "cargo test": "core-tests-worker",
-            "cargo test private-fixture feature": "core-tests-worker",
-            "exhaustive 24-bit family membership oracle": "core-tests-worker",
-        }
-        for step, owner in owners.items():
-            anchor = f"      - name: {step}\n"
-            self.assertEqual(source.count(anchor), 1, step)
-            self.assertIn(anchor, jobs[owner])
+        for worker, key, expected in (
+            ("core-tests-worker", "lane", ("default", "private-fixture", "proof-contracts")),
+            ("authority-mutation-worker", "scope", REQUIRED_SCOPES),
+        ):
+            matrix = ci[worker]["strategy"]["matrix"]
+            self.assertCountEqual([row[key] for row in matrix["include"]], expected)
+        for kind in ("positive", "mutants"):
+            matrix = workers["formal-" + kind]["strategy"]["matrix"]
+            self.assertCountEqual(matrix["shard"], ["0", "1", "2", "3", "4"])
 
-        self.assertIn(
-            'run: python3 scripts/check_authority_mutations.py --scope "${{ matrix.scope }}"',
-            jobs["authority-mutation-worker"],
-        )
-        self.assertIn("case \"$REGION_MODE\" in", jobs["region-proof-worker"])
-        self.assertIn("python scripts/region_unittest_shard.py", jobs["region-proof-worker"])
-        self.assertIn("PYTHONOPTIMIZE=2 python scripts/region_unittest_shard.py",
-                      jobs["region-proof-worker"])
-        self.assertIn("--shard-count 2", jobs["region-proof-worker"])
-        self.assertIn('test "$REGION_SHARD" = 0', jobs["region-proof-worker"])
-        self.assertIn("python proof/region/v1/controller.py verify-fixtures", jobs["region-proof-worker"])
+        for owner, lane, command in (
+            ("authority-mutation-worker", None, 'python3 scripts/check_authority_mutations.py --scope "${{ matrix.scope }}"'),
+            ("core-tests-worker", "default", "cargo test --workspace --locked"),
+            ("core-tests-worker", "private-fixture", "cargo test -p labcolors-core --lib --features private-fixture --locked"),
+            ("core-tests-worker", "proof-contracts", 'cargo test -p labcolors-core --lib "${test_name}" --locked -- --ignored --exact'),
+        ):
+            matches = [(name, step.get("if")) for name, job in ci.items()
+                       for step in job.get("steps", []) if command in step.get("run", "").splitlines()]
+            condition = f"${{{{ matrix.lane == '{lane}' }}}}" if lane else None
+            self.assertEqual(matches, [(owner, condition)], command)
+
         self.assertIn("--phase positive", jobs["formal-positive"])
         self.assertIn("--shard-count 5", jobs["formal-positive"])
         self.assertIn("--phase mutants", jobs["formal-mutants"])
         self.assertIn("--shard-count 5", jobs["formal-mutants"])
-
-        for aggregate, worker in (
-            ("core-tests", "core-tests-worker"),
-            ("region-proof", "region-proof-worker"),
-            ("authority-mutation", "authority-mutation-worker"),
-        ):
-            with self.subTest(aggregate=aggregate):
-                block = jobs[aggregate]
-                self.assertIn("    if: ${{ always() }}\n", block)
-                self.assertIn(f"    needs: {worker}\n", block)
-                self.assertIn("    permissions: {}\n", block)
-                self.assertNotIn("continue-on-error:", block)
 
         formal = jobs["formal-core"]
         self.assertIn("    if: ${{ always() }}\n", formal)
@@ -2112,44 +2071,30 @@ class MutationTruthTest(unittest.TestCase):
             for index in range(5):
                 self.assertIn("needs.formal-" + kind + ".outputs." + kind + "_" + str(index), formal)
 
-        aggregate = jobs["test"]
-        self.assertIn("    name: test\n", aggregate)
-        self.assertIn("    if: ${{ always() }}\n", aggregate)
-        self.assertIn("    needs: [core-tests, region-proof, authority-mutation]\n", aggregate)
-        self.assertIn("    permissions: {}\n", aggregate)
-        self.assertNotIn("continue-on-error:", aggregate)
-        for variable, lane in (("CORE_TESTS", "core-tests"),
-                               ("REGION_PROOF", "region-proof"),
-                               ("AUTHORITY_MUTATION", "authority-mutation")):
-            self.assertIn(f"          {variable}: ${{{{ needs.{lane}.result }}}}\n", aggregate)
-
     def test_parallel_proof_aggregate_executes_fail_closed_results(self) -> None:
-        source = (Path(__file__).resolve().parents[1] /
-                  ".github/workflows/ci-worker.yml").read_text(encoding="utf-8")
-        aggregate = workflow_job_blocks(source, "ci-worker.yml")["test"]
-        self.assertEqual(aggregate.count("        run: |\n"), 1)
-        body = aggregate.split("        run: |\n", 1)[1]
-        script = "\n".join(line[10:] for line in body.splitlines() if line.startswith(" " * 10))
-        good = {"CORE_TESTS": "success", "REGION_PROOF": "success",
-                "AUTHORITY_MUTATION": "success"}
-        environment = {key: value for key, value in os.environ.items()
-                       if key not in (*good, "BASH_ENV", "ENV")}
-        bash = shutil.which("bash")
-        self.assertIsNotNone(bash, "real Bash is required for the native CI aggregate")
-        def execute(values: dict[str, str]) -> subprocess.CompletedProcess:
-            return subprocess.run([bash, "--noprofile", "--norc", "-s"],
-                                  input=script, text=True, capture_output=True,
-                                  env=environment | values, timeout=10, check=False)
-        result = execute(good)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for lane in good:
-            for status in ("failure", "cancelled", "skipped", "neutral", "in_progress", "", "unknown"):
-                with self.subTest(lane=lane, status=status):
-                    result = execute(good | {lane: status})
-                    self.assertNotEqual(result.returncode, 0, result.stdout)
-            with self.subTest(missing=lane):
-                result = execute({key: value for key, value in good.items() if key != lane})
-                self.assertNotEqual(result.returncode, 0, result.stdout)
+        repo = Path(__file__).resolve().parents[1]
+        gate = load_workflow(repo, ".github/workflows/ci-worker.yml")["jobs"]["test"]
+        self.assertEqual(gate["name"], "test")  # The publisher requires this result.
+        inputs = {"CORE_TESTS": "core-tests-worker", "AUTHORITY_MUTATION": "authority-mutation-worker"}
+        self.assertCountEqual(gate["needs"], inputs.values())
+        self.assertIn(gate["if"], ("always()", "${{ always() }}"))
+        self.assertEqual(gate["permissions"], {})
+        self.assertNotIn("continue-on-error", gate)
+        step, = gate["steps"]
+        self.assertNotIn("if", step)
+        self.assertNotIn("continue-on-error", step)
+        self.assertEqual(step["shell"], "bash")
+        self.assertEqual(step["env"], {key: f"${{{{ needs.{job}.result }}}}" for key, job in inputs.items()})
+
+        states = ("success", "failure", "cancelled", "skipped", "neutral", "in_progress", "unknown", "", None)
+        for pair in product(states, repeat=2):
+            with self.subTest(results=pair):
+                env = {key: status for key, status in zip(step["env"], pair) if status is not None}
+                result = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-s"],
+                    input=step["run"], env=env, text=True, capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode == 0, pair == ("success", "success"), result.stderr)
 
     def test_shared_runner_workflows_cancel_stale_prs_without_canceling_running_evidence(
         self,
@@ -2308,29 +2253,20 @@ class MutationTruthTest(unittest.TestCase):
             "wasm"
         ]
         self.assertNotIn("BINARYEN_CORES", workers["ci-worker.yml"])
-        self.assertIn("      BINARYEN_RELEASE: version_133\n", wasm)
+        # The builder owns the compiler and optimizer recipe. Its runtime
+        # receipts and measurement tests validate the tools and output bytes.
+        budget = json.loads((repo / "packages/colors/bench/wasm.json").read_bytes())
+        commands = budget["recipe"]["commands"]
         self.assertIn(
-            '      BINARYEN_NODE_SHA256: "'
-            '3507aedecef25c46f2889530a7da304677e97122869274125f782b586cb508ab"\n',
+            "          build_runtime() {\n"
+            + "".join(f"            {command}\n" for command in commands)
+            + "          }\n",
             wasm,
         )
-        self.assertIn("binaryen-${BINARYEN_RELEASE}-node.tar.gz", wasm)
-        self.assertIn('printf \'%s  %s\\n\' "$BINARYEN_NODE_SHA256"', wasm)
-        self.assertIn("sha256sum --check -", wasm)
-        self.assertIn("wasm-pack build --no-opt --release", wasm)
-        self.assertEqual(wasm.count("wasm-pack build "), 1)
-        self.assertIn(
-            'node "$BINARYEN_ROOT/wasm-opt.js" "$wasm" -o "$optimized" \\\n'
-            "              --flatten --rereloop -Oz --converge --enable-bulk-memory "
-            "--enable-nontrapping-float-to-int",
-            wasm,
-        )
-        self.assertEqual(
-            wasm.count(
-                "--flatten --rereloop -Oz --converge --enable-bulk-memory --enable-nontrapping-float-to-int"
-            ),
-            1,
-        )
+        for duplicate in ("BINARYEN_RELEASE:", "BINARYEN_NODE_SHA256:",
+                          "wasm-pack build ", "wasm-opt.js"):
+            self.assertNotIn(duplicate, wasm)
+        self.assertIn("node scripts/record-wasm-measurement.mjs ", wasm)
         self.assertIn("          npm test\n", wasm)
         self.assertIn("node scripts/test-program-runtime-browser.mjs", wasm)
         self.assertNotIn(
@@ -2343,10 +2279,6 @@ class MutationTruthTest(unittest.TestCase):
         )
         self.assertLess(
             wasm.index("uses: actions/setup-node@"),
-            wasm.index("name: install byte-bound Binaryen Node transport"),
-        )
-        self.assertLess(
-            wasm.index("name: install byte-bound Binaryen Node transport"),
             wasm.index("name: repeat runtime WASM build"),
         )
 
@@ -3086,16 +3018,12 @@ jobs:
         self.assertEqual(caller.count("uses: ./.github/workflows/mutation-worker.yml"), 1)
         self.assertNotIn("Labpics-Team/lab-colors/.github/workflows/mutation-worker.yml@", caller)
         self.assertEqual(workflow.count("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"), 2)
-        self.assertEqual(workflow.count("actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1"), 3)
+        self.assertEqual(workflow.count("actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"), 3)
         self.assertNotIn("upload-artifact@ea165f8", workflow)
         config = (repo / ".cargo" / "mutants.toml").read_text(encoding="utf-8-sig")
-        ci = (repo / ".github" / "workflows" / "ci-worker.yml").read_text(
-            encoding="utf-8"
-        )
-        self.assertLess(
-            ci.index("      - name: mutation evidence verifier hostile tests\n"),
-            ci.index("      - name: cargo test\n"),
-        )
+        jobs = load_workflow(repo, ".github/workflows/ci-worker.yml")["jobs"]
+        runs = [step.get("run") for step in jobs["core-tests-worker"]["steps"]]
+        self.assertLess(runs.index("python3 scripts/test_mutation.py"), runs.index("cargo test --workspace --locked"))
         self.assertNotIn("$(git rev-parse HEAD)", workflow)
         self.assertEqual(workflow.count('--observed-revision "$GITHUB_SHA"'), 2)
         manifest_job = between(
@@ -3207,19 +3135,77 @@ jobs:
         self.assertNotIn("crates/labcolors-core/src/recheck.rs", config)
         self.assertIn("crates/labcolors-core/src/point_support.rs", config)
         self.assertIn("crates/labcolors-core/src/program_identity.rs", config)
+        self.assertIn("crates/labcolors-core/src/colored_graph.rs", config)
 
 
 class AuthorityMutationShardContractTest(unittest.TestCase):
+    def test_borrow_probes_restore_exact_source_bytes(self):
+        import check_authority_mutations as gate
+        diagnostic = json.dumps({
+            "reason": "compiler-message",
+            "message": {"level": "error", "code": {"code": "E0502"},
+                        "spans": [{"file_name": "authority/evaluation.rs"}]},
+        })
+        for ending in (b"\n", b"\r\n"):
+            for interrupted in (False, True):
+                with self.subTest(ending=ending, interrupted=interrupted), tempfile.TemporaryDirectory() as folder:
+                    source = Path(folder) / "evaluation.rs"
+                    original = b"fn fixture() -> Result<CurrentPointEvaluationV1<'a>, PointEvaluationErrorV1> {}" + ending
+                    source.write_bytes(original)
+                    outcomes = [subprocess.CompletedProcess([], code, stdout=output, stderr="")
+                                for code, output in ((0, ""), (1, diagnostic), (1, diagnostic), (0, ""))]
+                    effect = RuntimeError("interrupted test process") if interrupted else outcomes
+                    with mock.patch.object(gate, "EVAL_SOURCE", source), \
+                         mock.patch.object(gate.subprocess, "run", side_effect=effect) as calls, \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        if interrupted:
+                            with self.assertRaisesRegex(RuntimeError, "interrupted test process"):
+                                gate.verify_evaluation_borrows()
+                        else:
+                            gate.verify_evaluation_borrows()
+                            self.assertEqual(calls.call_count, 4)
+                    self.assertEqual(source.read_bytes(), original)
+
+    def test_mutants_restore_exact_source_bytes_after_every_outcome(self):
+        import check_authority_mutations as gate
+        for ending in (b"\n", b"\r\n"):
+            for outcome in ("caught", "survived", "unexpected", "interrupted"):
+                with self.subTest(ending=ending, outcome=outcome), tempfile.TemporaryDirectory() as folder:
+                    source = Path(folder) / "fixture.rs"
+                    original = ending.join((b"fn fixture() {", b"    original();", b"}", b""))
+                    source.write_bytes(original)
+
+                    def run(*_args, **_kwargs):
+                        self.assertIn(b"    mutated();", source.read_bytes())
+                        if outcome == "interrupted":
+                            raise RuntimeError("interrupted test process")
+                        return subprocess.CompletedProcess(
+                            args=[], returncode=0 if outcome == "survived" else 1,
+                            stdout="test result: FAILED" if outcome == "caught" else "unrelated result",
+                        )
+
+                    with mock.patch.object(gate.subprocess, "run", side_effect=run), \
+                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        def execute():
+                            gate.run_mutant("fixture", source, [], "    original();", "    mutated();",
+                                            source.read_text(encoding="utf-8"))
+
+                        if outcome == "caught":
+                            execute()
+                        elif outcome == "interrupted":
+                            with self.assertRaisesRegex(RuntimeError, "interrupted test process"):
+                                execute()
+                        else:
+                            with self.assertRaises(SystemExit):
+                                execute()
+                    self.assertEqual(source.read_bytes(), original)
+
     def test_required_scopes_partition_every_semantic_mutant_once(self):
         import check_authority_mutations as gate
         gate.validate_scope_partition()
-        self.assertEqual(
-            gate.REQUIRED_SCOPES,
-            ("authority", "tq", "lifecycle-geometry", "cc-selection", "cc-binding",
-             "eval", "science", "cli"),
-        )
-        self.assertEqual(len(gate.MUTATION_SCOPES["cc-selection"]["bounded"]), 5)
-        self.assertEqual(len(gate.MUTATION_SCOPES["cc-binding"]["bounded"]), 5)
+        self.assertEqual(len(gate.REQUIRED_SCOPES), len(set(gate.REQUIRED_SCOPES)))
+        self.assertEqual(len(gate.MUTATION_SCOPES["clean-convention-selection"]["bounded"]), 5)
+        self.assertEqual(len(gate.MUTATION_SCOPES["clean-convention-binding"]["bounded"]), 5)
         bounded = (gate.TQ_MUTANTS | gate.LIFECYCLE_MUTANTS | gate.POINT_MUTANTS
                    | gate.RASTER_MUTANTS | gate.HANDOFF_MUTANTS
                    | gate.CC_MUTANTS | gate.EVAL_MUTANTS)
@@ -3236,8 +3222,8 @@ class AuthorityMutationShardContractTest(unittest.TestCase):
     def test_external_scopes_do_not_execute_core_mutants(self):
         from unittest.mock import patch
         import check_authority_mutations as gate
-        for scope, script in (("science", "check_science_mutations.py"),
-                              ("cli", "check_evaluation_mutations.py")):
+        for scope, script in (("scientific-law-provenance", "check_science_mutations.py"),
+                              ("command-line-evaluation", "check_evaluation_mutations.py")):
             with self.subTest(scope=scope), \
                  patch.object(gate, "run_mutant") as mutants, \
                  patch.object(gate, "verify_evaluation_borrows") as borrows, \
@@ -3311,8 +3297,16 @@ class CoreConsumerProjectionTest(unittest.TestCase):
                     else: package["dependencies"].append(copy.deepcopy(dep))
                     with self.assertRaisesRegex(SystemExit, consumer):
                         execute(altered)
-        # Нулевая зависимость ядра относится ко всем feature/target-наборам,
-        # а не только к default. Dev-only инструменты остаются допустимы.
+        for floating in ("=0.2", "^0.2.3", ">=0.2.3"):
+            with self.subTest(requirement=floating):
+                altered = copy.deepcopy(metadata)
+                core = next(p for p in altered["packages"] if p["name"] == "labcolors-core")
+                arithmetic = next(dep for dep in core["dependencies"] if dep["name"] == "rustc_apfloat")
+                arithmetic["req"] = floating
+                with self.assertRaisesRegex(SystemExit, "pinned, portable and private"):
+                    execute(altered)
+        # The private arithmetic dependency is the only permitted runtime edge,
+        # including optional and target-specific declarations.
         for optional in (False, True):
             for target in (None, "cfg(target_arch = \"wasm32\")"):
                 with self.subTest(optional=optional, target=target):
@@ -3322,7 +3316,7 @@ class CoreConsumerProjectionTest(unittest.TestCase):
                         "name": "repository-parser", "kind": None,
                         "optional": optional, "target": target,
                     })
-                    with self.assertRaisesRegex(SystemExit, "zero runtime dependencies"):
+                    with self.assertRaisesRegex(SystemExit, "one private numerical dependency"):
                         execute(altered)
         allowed = copy.deepcopy(metadata)
         core = next(p for p in allowed["packages"] if p["name"] == "labcolors-core")

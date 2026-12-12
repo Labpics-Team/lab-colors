@@ -1,7 +1,7 @@
 {
   "schema": "labcolors-nominal-binary64-inputs/1",
-  "product_commit": "e579f73135d359e3d40efdf959aca7d72b600608",
-  "created_utc": "2026-10-07T21:29:33.941665+00:00",
+  "product_commit": "c7c50ff50d22c9566974dba3fc28dd0fb28f8d3a",
+  "created_utc": "2026-11-24T12:47:30+00:00",
   "bindings": [
     {
       "path": "crates/labcolors-core/src/spaces/srgb/gamma_data.rs",
@@ -11,8 +11,8 @@
     },
     {
       "path": "crates/labcolors-core/src/spaces/srgb.rs",
-      "sha256": "9789d638620e4209106a07d788bbb3e7efc64f78fd424f5c4c189cb5048138bf",
-      "git_blob_sha1": "a5464ccbbd1265274fc366da83cffafc4001d7df",
+      "sha256": "d940f9cf443970ff34e6ed4280d5b00c2aef10b85a0818e609bf21302fcb17d4",
+      "git_blob_sha1": "90c1c01a6d4800f29853a60d518e579e0fd6726f",
       "literal_count": 9
     }
   ],

@@ -18,6 +18,7 @@ from unittest import mock
 import verify_clean_set_receipt as verifier
 
 from verify_clean_set_receipt import (
+    CLASSIFIER_PATH,
     CODEC_PATH,
     CORE_LICENSE_EXPRESSION,
     EXCLUDED_CLAIMS,
@@ -35,21 +36,7 @@ from verify_clean_set_receipt import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CANONICAL_CODEC = (REPO_ROOT / CODEC_PATH).read_bytes()
-TRANSITIVE_EXECUTOR_ROLES = (
-    "appearance_executor_source",
-    "composition_executor_source",
-    "content_digest_source",
-    "joint_selection_source",
-    "observation_runtime_source",
-    "point_attachment_source",
-    "session_runtime_source",
-    "signal_transport_source",
-)
-ATTACHMENT_PROOF_ROLES = (
-    "point_attachment_allocator_oracle",
-    "point_attachment_test_support",
-    "point_attachment_tests",
-)
+SCIENTIFIC_INPUT_ROLES = tuple(PRODUCT_ARTIFACT_PATHS)
 
 
 def _sha256(data: bytes) -> str:
@@ -232,6 +219,20 @@ def _product_fixture(root: Path, research_commit: str, release_sha256: str) -> d
         artifacts.append(_artifact(path, role, license_id, data))
     artifacts.sort(key=lambda artifact: str(artifact["role"]))
 
+    # Refresh tools are fixture machinery, not scientific inputs.
+    values = [f"0x{value:02x}" for value in bytes.fromhex(release_sha256)]
+    classifier = (
+        "pub(crate) const EXACT_NOMINAL_SRGB8_CLEAN_SET_RELEASE_SHA256_V2: [u8; 32] = [\n"
+        + "".join("    " + ", ".join(values[start:start + 16]) + ",\n" for start in (0, 16))
+        + "];\n"
+    ).encode("ascii")
+    _write(root / CLASSIFIER_PATH, classifier)
+    verifier_path = "scripts/verify_clean_set_receipt.py"
+    verifier_source = (REPO_ROOT / verifier_path).read_bytes()
+    production_pin = verifier.RESEARCH_RELEASE_SHA256.encode("ascii")
+    assert verifier_source.count(production_pin) == 1
+    _write(root / verifier_path, verifier_source.replace(production_pin, release_sha256.encode("ascii")))
+
     legal_definitions = [
         ("LICENSE", "mit_text", b"MIT fixture\n"),
         (
@@ -266,6 +267,8 @@ def _product_fixture(root: Path, research_commit: str, release_sha256: str) -> d
     legal_files = []
     for path, role, data in legal_definitions:
         _write(root / path, data)
+        if role == "core_manifest":
+            continue
         legal_files.append(
             {
                 "bytes": len(data),
@@ -351,29 +354,38 @@ class ReceiptHostileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             _fixture(Path(temporary)).verify()
 
-    def test_product_only_mode_detects_stale_product_source_without_research_repo(self) -> None:
+    def test_code_changes_do_not_rewrite_the_scientific_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             fixture = _fixture(Path(temporary))
             fixture.write_pin()
+            manifest_before = fixture.receipt_path.read_bytes()
+            pin_before = (fixture.product / RECEIPT_PIN_PATH).read_bytes()
+            for path in ("crates/labcolors-core/src/lib.rs",
+                         "crates/labcolors-core/src/program_session.rs",
+                         CLASSIFIER_PATH, "scripts/verify_clean_set_receipt.py"):
+                changed = fixture.product / path
+                previous = changed.read_bytes() if changed.exists() else b""
+                comment = b"\n# Ordinary source change.\n" if changed.suffix == ".py" else b"\n// Ordinary source change.\n"
+                _write(changed, previous + comment)
+            result = verify_product_receipt(fixture.product, policy=fixture.policy)
+            self.assertFalse(result.research_replayed)
+            self.assertEqual(fixture.receipt_path.read_bytes(), manifest_before)
+            self.assertEqual((fixture.product / RECEIPT_PIN_PATH).read_bytes(), pin_before)
+
+    def test_package_version_and_dependencies_do_not_rewrite_scientific_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = _fixture(Path(temporary))
+            fixture.write_pin()
+            manifest = fixture.product / "crates/labcolors-core/Cargo.toml"
+            manifest.write_bytes(manifest.read_bytes() + b'version = "9.0.0"\n[dependencies]\n')
             result = verify_product_receipt(fixture.product, policy=fixture.policy)
             self.assertFalse(result.research_replayed)
 
-            source = fixture.product / PRODUCT_ARTIFACT_PATHS["classifier_source"]
-            source.write_bytes(source.read_bytes() + b"stale\n")
-            with self.assertRaisesRegex(VerificationError, "receipt metadata"):
-                verify_product_receipt(fixture.product, policy=fixture.policy)
+    def test_product_only_mode_rejects_each_missing_scientific_input(self) -> None:
+        self._assert_product_only_rejects_missing_roles(SCIENTIFIC_INPUT_ROLES)
 
-    def test_product_only_mode_rejects_each_missing_transitive_executor(self) -> None:
-        self._assert_product_only_rejects_missing_roles(TRANSITIVE_EXECUTOR_ROLES)
-
-    def test_product_only_mode_rejects_each_mutated_transitive_executor(self) -> None:
-        self._assert_product_only_rejects_mutated_roles(TRANSITIVE_EXECUTOR_ROLES)
-
-    def test_product_only_mode_rejects_each_missing_attachment_proof_artifact(self) -> None:
-        self._assert_product_only_rejects_missing_roles(ATTACHMENT_PROOF_ROLES)
-
-    def test_product_only_mode_rejects_each_mutated_attachment_proof_artifact(self) -> None:
-        self._assert_product_only_rejects_mutated_roles(ATTACHMENT_PROOF_ROLES)
+    def test_product_only_mode_rejects_each_mutated_scientific_input(self) -> None:
+        self._assert_product_only_rejects_mutated_roles(SCIENTIFIC_INPUT_ROLES)
 
     def test_product_only_mode_rejects_a_receipt_changed_without_external_pin(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -522,24 +534,94 @@ class ReceiptHostileTests(unittest.TestCase):
             with self.assertRaisesRegex(VerificationError, "receipt fields"):
                 fixture.verify()
 
-    def test_rehashed_mit_only_core_manifest_cannot_bypass_product_receipt(self) -> None:
+    def test_mit_only_core_manifest_cannot_bypass_product_receipt(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             fixture = _fixture(Path(temporary))
             manifest = b'[package]\nname = "labcolors-core"\nlicense = "MIT"\n'
             manifest_path = fixture.product / "crates/labcolors-core/Cargo.toml"
             manifest_path.write_bytes(manifest)
-            manifest_entry = next(
-                item
-                for item in fixture.receipt["license_scope"]["legal_files"]
-                if item["role"] == "core_manifest"
-            )
-            manifest_entry["bytes"] = len(manifest)
-            manifest_entry["sha256"] = _sha256(manifest)
             with self.assertRaisesRegex(VerificationError, "package license"):
                 fixture.verify()
 
 
 class ReceiptRefreshLocaleTests(unittest.TestCase):
+    def test_refresh_missing_late_inputs_preserves_all_outputs(self) -> None:
+        for missing in (CODEC_PATH, "LICENSE"):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as temporary:
+                fixture = _fixture(Path(temporary))
+                fixture.write_pin()
+                script = fixture.product / "scripts/refresh_clean_set_receipt.py"
+                shutil.copyfile(REPO_ROOT / "scripts/refresh_clean_set_receipt.py", script)
+                source = fixture.product / CLASSIFIER_PATH
+                original = source.read_bytes()
+                source.write_bytes(original.replace(
+                    original.splitlines()[1], b"    " + b"0x00, " * 15 + b"0x00,", 1
+                ))
+                (fixture.product / missing).unlink()
+                outputs = (source, fixture.receipt_path, fixture.product / RECEIPT_PIN_PATH)
+                before = {path: path.read_bytes() for path in outputs}
+                process = subprocess.run([sys.executable, "-B", str(script)],
+                                         cwd=fixture.product, capture_output=True, check=False, timeout=30)
+                self.assertNotEqual(process.returncode, 0)
+                self.assertIn(b"FileNotFoundError", process.stderr)
+                self.assertEqual({path: path.read_bytes() for path in outputs}, before)
+
+    def test_refresh_rejects_release_substitution_even_when_receipt_matches(self) -> None:
+        for changed in ("release", "receipt", "both"):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as temporary:
+                fixture = _fixture(Path(temporary))
+                script = fixture.product / "scripts/refresh_clean_set_receipt.py"
+                shutil.copyfile(REPO_ROOT / "scripts/refresh_clean_set_receipt.py", script)
+                release = fixture.product / verifier.RELEASE_PATH
+                substituted = release.read_bytes() + b"\n"
+                if changed in ("release", "both"):
+                    release.write_bytes(substituted)
+                if changed in ("receipt", "both"):
+                    fixture.receipt["research"]["release_sha256"] = _sha256(substituted)
+                fixture.write_pin()
+                outputs = (fixture.product / CLASSIFIER_PATH,
+                           fixture.receipt_path, fixture.product / RECEIPT_PIN_PATH)
+                before = {path: path.read_bytes() for path in outputs}
+                process = subprocess.run([sys.executable, "-B", str(script)],
+                                         cwd=fixture.product, capture_output=True, check=False, timeout=30)
+                self.assertNotEqual(process.returncode, 0)
+                self.assertEqual({path: path.read_bytes() for path in outputs}, before)
+
+    def test_refresh_derives_runtime_selector_and_artifact_roles_from_their_authorities(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = _fixture(Path(temporary))
+            fixture.write_pin()
+            script = fixture.product / "scripts/refresh_clean_set_receipt.py"
+            shutil.copyfile(REPO_ROOT / "scripts/refresh_clean_set_receipt.py", script)
+            source = fixture.product / CLASSIFIER_PATH
+            original = source.read_bytes()
+            source.write_bytes(original.replace(
+                original.splitlines()[1], b"    " + b"0x00, " * 15 + b"0x00,", 1
+            ))
+            missing = "srgb_decode_source"
+            fixture.receipt["artifacts"] = [entry for entry in fixture.receipt["artifacts"]
+                                            if entry["role"] != missing]
+            fixture.write_receipt()
+            process = subprocess.run([sys.executable, "-B", str(script)],
+                                     cwd=fixture.product, capture_output=True, check=False, timeout=30)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            self.assertEqual(source.read_bytes(), original)
+            receipt = json.loads(fixture.receipt_path.read_bytes())
+            self.assertEqual([entry["role"] for entry in receipt["artifacts"]],
+                             sorted(PRODUCT_ARTIFACT_PATHS))
+            verify_product_receipt(fixture.product, policy=fixture.policy)
+
+            # A stale selector still needs repair when its receipt already has
+            # the correct derived bytes and no artifact metadata needs changing.
+            source.write_bytes(original.replace(
+                original.splitlines()[1], b"    " + b"0x00, " * 15 + b"0x00,", 1
+            ))
+            process = subprocess.run([sys.executable, "-B", str(script)],
+                                     cwd=fixture.product, capture_output=True, check=False, timeout=30)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            self.assertEqual(source.read_bytes(), original)
+            verify_product_receipt(fixture.product, policy=fixture.policy)
+
     def test_refresh_status_and_byte_bindings_do_not_depend_on_text_locale(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / os.fsdecode(b"refresh-\xce\xbb")
@@ -550,7 +632,7 @@ class ReceiptRefreshLocaleTests(unittest.TestCase):
             shutil.copyfile(REPO_ROOT / "scripts/refresh_clean_set_receipt.py", script)
             environment = {**os.environ, "LC_ALL": "C", "LANG": "C", "PYTHONUTF8": "0",
                            "PYTHONCOERCECLOCALE": "0", "PYTHONIOENCODING": "ascii"}
-            artifact = fixture.product / PRODUCT_ARTIFACT_PATHS["classifier_source"]
+            artifact = fixture.product / PRODUCT_ARTIFACT_PATHS["srgb_matrix_source"]
             for changed in (False, True):
                 with self.subTest(changed=changed):
                     if changed:
@@ -563,7 +645,7 @@ class ReceiptRefreshLocaleTests(unittest.TestCase):
                     self.assertIn(b"Changed: 1 artifacts" if changed else b"No changes needed", process.stdout)
                     receipt = fixture.receipt_path.read_bytes()
                     entry = next(item for item in json.loads(receipt)["artifacts"]
-                                 if item["role"] == "classifier_source")
+                                 if item["role"] == "srgb_matrix_source")
                     self.assertEqual(entry["sha256"], _sha256(artifact.read_bytes()))
                     self.assertEqual((fixture.product / RECEIPT_PIN_PATH).read_bytes(),
                                      f"{_sha256(receipt)}  receipt-v2.json\n".encode("ascii"))
@@ -576,7 +658,14 @@ class CapsuleReplayTests(unittest.TestCase):
     def test_full_replay_is_offline_and_does_not_need_the_research_repository(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             fixture = _fixture(Path(temporary))
+
+            # Git objects are read-only on Windows; remove the actual fixture
+            # with the same cleanup path on every supported Python version.
+            for git_object in (fixture.research / ".git" / "objects").rglob("*"):
+                if git_object.is_file():
+                    git_object.chmod(0o600)
             shutil.rmtree(fixture.research)
+            self.assertFalse(fixture.research.exists())
             self.assertTrue(self.replay(fixture).research_replayed)
 
     def test_identity_mode_never_claims_or_executes_mathematical_replay(self) -> None:

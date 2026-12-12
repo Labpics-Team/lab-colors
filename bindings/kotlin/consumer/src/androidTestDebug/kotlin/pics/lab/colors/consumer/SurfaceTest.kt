@@ -9,27 +9,41 @@ import java.lang.reflect.Modifier
 
 class SurfaceTest {
     private fun camel(name: String) = Regex("_([a-z0-9])").replace(name) { it.groupValues[1].uppercase() }
-    private fun required(): Map<String, Int> {
+    private fun required(): Map<String, Set<Int>> {
         val native = JSONObject(asset("native-surface.json"))
         val authoring = JSONObject(asset("authoring-surface.json"))
-        assertEquals(1, native.getInt("schemaVersion")); assertEquals(1, authoring.getInt("schemaVersion"))
-        val result = mutableMapOf<String, Int>()
-        for (inventory in listOf(native.getJSONObject("operations"), authoring.getJSONObject("operations"))) {
-            for (key in inventory.keys()) {
-                val (owner, method) = key.split("::")
-                val normalized = owner + "::" + camel(method)
-                assertNull(result.put(normalized, inventory.getInt(key)))
-            }
+        assertEquals(1, native.getInt("schemaVersion")); assertEquals(2, authoring.getInt("schemaVersion"))
+        val result = mutableMapOf<String, Set<Int>>()
+        val nativeOperations = native.getJSONObject("operations")
+        for (key in nativeOperations.keys()) {
+            val (owner, method) = key.split("::")
+            assertNull(result.put(owner + "::" + camel(method), setOf(nativeOperations.getInt(key))))
         }
-        assertEquals(2, result["fn::compileProgramWire"])
-        assertEquals(4, result["ProgramRuntime::updateObserved"])
-        assertEquals(2, result["ProgramWireBuilderV2::selectionRelease"])
+        val builders = authoring.getJSONObject("operations")
+        for (key in builders.keys()) {
+            val arities = builders.getJSONArray(key)
+            assertTrue(arities.length() > 0)
+            assertNull(result.put(key, (0 until arities.length()).map { arities.getInt(it) }.toSet()))
+        }
+        assertEquals(setOf(2), result["fn::compileProgramWire"])
+        assertEquals(setOf(4), result["ProgramRuntime::updateObserved"])
+        assertTrue(2 in result.getValue("ProgramWireBuilderV2::selectionRelease"))
         return result
     }
-    private fun discover(expected: Map<String, Int>): Map<String, Set<Int>> {
+    private fun discover(expected: Map<String, Set<Int>>): Map<String, Set<Int>> {
         val result = mutableMapOf<String, MutableSet<Int>>()
         for (owner in expected.keys.map { it.substringBefore("::") }.toSet()) {
             val type = Class.forName("pics.lab.colors." + if (owner == "fn") "LabcolorsKt" else owner)
+            if (expected.containsKey(owner + "::init")) {
+                for (constructor in type.constructors) {
+                    val parameters = constructor.parameterTypes
+                    if (parameters.firstOrNull()?.name in setOf("pics.lab.colors.UniffiWithHandle", "pics.lab.colors.NoHandle")) continue
+                    // Kotlin exposes value-class parameters through a public synthetic bridge.
+                    val marker = parameters.lastOrNull()?.name == "kotlin.jvm.internal.DefaultConstructorMarker"
+                    val arity = parameters.size - if (marker) 1 else 0
+                    result.getOrPut(owner + "::init") { mutableSetOf() }.add(arity)
+                }
+            }
             for (method in type.methods) {
                 if (!Modifier.isPublic(method.modifiers) || Modifier.isStatic(method.modifiers) != (owner == "fn")) continue
                 val name = method.name.substringBefore('-')
@@ -38,8 +52,8 @@ class SurfaceTest {
         }
         return result
     }
-    private fun verify(expected: Map<String, Int>, actual: Map<String, Set<Int>>) {
-        val missing = expected.filter { (key, arity) -> actual[key]?.contains(arity) != true }
+    private fun verify(expected: Map<String, Set<Int>>, actual: Map<String, Set<Int>>) {
+        val missing = expected.mapValues { (key, arities) -> arities - actual[key].orEmpty() }.filterValues { it.isNotEmpty() }
         check(missing.isEmpty()) { "compiled Kotlin API is incomplete: $missing" }
     }
     @Test fun compiledApiIncludesEveryNativeAndAuthoringOperation() {
@@ -49,7 +63,7 @@ class SurfaceTest {
         verify(expected, actual)
         try { verify(expected, actual - "ProgramRuntime::updateObserved"); fail("missing method accepted") }
         catch (_: IllegalStateException) { }
-        try { verify(expected + ("fn::futureOperation" to 1), actual); fail("new missing operation accepted") }
+        try { verify(expected + ("fn::futureOperation" to setOf(1)), actual); fail("new missing operation accepted") }
         catch (_: IllegalStateException) { }
         try { verify(expected, actual + ("ProgramRuntime::updateObserved" to setOf(3))); fail("wrong arity accepted") }
         catch (_: IllegalStateException) { }

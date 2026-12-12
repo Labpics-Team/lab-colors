@@ -12,12 +12,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   admission:
-    name: code-admission-public
+    name: Source code, dependencies and secrets
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - name: Checkout immutable carrier root
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 1
@@ -25,7 +25,7 @@ jobs:
           submodules: false
           lfs: false
       - name: Select qualified Node runtime
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '22'
       - name: Verify carrier provenance
@@ -35,7 +35,7 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "${{ github.workflow_sha }}" ]]
           node .github/actions/labpics-code-admission/verify.mjs --root .github/actions/labpics-code-admission
       - name: Checkout immutable integration candidate
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: .code-subject.public01
           ref: ${{ github.sha }}
@@ -43,12 +43,15 @@ jobs:
           persist-credentials: false
           submodules: false
           lfs: false
+      - name: Resolve the immutable integration transition
+        id: transition
+        run: python3 -I .github/scripts/source_transition.py --root .code-subject.public01 --format github --required >> "$GITHUB_OUTPUT"
       - name: Run qualified source admission
         uses: ./.github/actions/labpics-code-admission/.github/actions/code-admission
         with:
           repo: .code-subject.public01
-          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          candidate: ${{ github.sha }}
+          base: ${{ steps.transition.outputs.before }}
+          candidate: ${{ steps.transition.outputs.after }}
       # Дополнительный проход включает файлы, которые Trivy исключает по умолчанию.
       - name: Scan secrets omitted by Trivy defaults
         shell: bash

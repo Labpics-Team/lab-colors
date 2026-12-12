@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import {spawnSync} from "node:child_process";
+import test from "node:test";
+
+async function checkReadback(entry, wasm) {
+  const {default: assert} = await import("node:assert/strict");
+  const {readFileSync} = await import("node:fs");
+  const {runInNewContext} = await import("node:vm");
+  let refuseSnapshot = false;
+  const Pixels = globalThis.Uint8ClampedArray;
+  globalThis.Uint8ClampedArray = new Proxy(Pixels, {construct(target, args) {
+    if (refuseSnapshot && args.length === 1 && args[0] instanceof Pixels)
+      throw new RangeError("host cannot allocate the alias snapshot");
+    return Reflect.construct(target, args);
+  }});
+  const {default: init, colors, compileProgramWire, isProgramError} = await import(entry);
+  // The generated module has captured the constructor used for renderer snapshots.
+  globalThis.Uint8ClampedArray = Pixels;
+  await init({module_or_path: readFileSync(new URL(wasm))});
+  const c = colors(), paper = c.surface("paper");
+  const white = c.fixed("coating", "#ffffff").on(paper, {opacity:c.opacity({preferred:0, alternatives:[1]})});
+  const program = compileProgramWire(c.encode({white}).bytes, 1);
+  const ordinary = {}, alternative = {};
+  const choose = (base, trial) => program.preferCleanerMaterial("isolated-swatch", ordinary, undefined,
+    ports => ports[1] === 0 ? ordinary : alternative,
+    frame => frame === ordinary ? base : trial);
+  const exhausted = error => isProgramError(error) && error.code === "program_resource_exhausted";
+  const brown = [185,122,87,255];
+  const raster = (width, height, pixel) => {
+    const data = new Uint8ClampedArray(width * height * 4);
+    const word = new Uint32Array(Uint8Array.from(pixel).buffer)[0];
+    new Uint32Array(data.buffer).fill(word);
+    return [width, height, data];
+  };
+  try {
+    // A complete host readback may itself be a view of this instance's memory.
+    // Growing WASM to retain the image must preserve the bytes and the runtime.
+    const {default: initialized} = await import(new URL("./pkg/labcolors.js", entry));
+    const memory = (await initialized()).memory;
+    const aliased = new Uint8ClampedArray(memory.buffer);
+    const bytes = aliased.byteLength;
+    refuseSnapshot = true;
+    assert.throws(() => choose([bytes / 4, 1, aliased], undefined), exhausted);
+    refuseSnapshot = false;
+    const retained = program.preferCleanerMaterial("scene", ordinary, undefined,
+      () => assert.fail("scene must retain the ordinary input"), () => [bytes / 4, 1, aliased]);
+    assert.equal(retained[1], "outside-model");
+    assert.equal(retained[6].byteLength, bytes);
+    assert.equal(aliased.byteLength, 0);
+
+    const oversized = raster(2048, 1024, brown);
+    assert.throws(() => choose(oversized, oversized), exhausted);
+
+    // Each image fits on its own. Their combined size exceeds the 96 WASM pages.
+    const base = raster(1024, 832, brown), trial = raster(1024, 832, [255,255,255,255]);
+    trial[2][0] = 254;
+    assert.equal(choose(base, trial)[1], "outside-model");
+    trial[2][0] = 255;
+    assert.throws(() => choose(base, trial), exhausted);
+
+    const small = raster(2, 1, brown), white = raster(2, 1, [255,255,255,255]);
+    white[2][7] = 254;
+    assert.equal(choose(small, white)[1], "outside-model");
+    white[2][7] = 255;
+    const result = choose(small, white);
+    assert.equal(result[1], "improved");
+    assert.deepEqual(result[6], white[2]);
+
+    const foreign = runInNewContext("[2, 1, new Uint8ClampedArray(8).fill(255)]");
+    assert.equal(choose(small, foreign)[1], "improved");
+    assert.deepEqual(program.compareMaterialRasters(false, true, undefined,
+      () => assert.fail("identical complete fields need no alternative"), () => foreign),
+      ["preserved", "not-dirtier", 0]);
+    const impostor = new Uint8Array(8).fill(255);
+    Object.defineProperty(impostor, Symbol.toStringTag, {value:"Uint8ClampedArray"});
+    assert.throws(() => choose(small, [2, 1, impostor]), /expected RGBA8 pixels/);
+  } finally { program.free(); }
+}
+
+test("swatch readback can reject a trial by one pixel and recovers after memory exhaustion", () => {
+  const entry = new URL("../index.js", import.meta.url).href;
+  const wasm = new URL("../pkg/labcolors_bg.wasm", import.meta.url).href;
+  const run = spawnSync(process.execPath, ["--wasm-max-mem-pages=96", "--input-type=module", "--eval",
+    `await (${checkReadback})(${JSON.stringify(entry)}, ${JSON.stringify(wasm)})`],
+  {encoding:"utf8", timeout:15000});
+  assert.equal(run.status, 0, run.stderr || String(run.error));
+});

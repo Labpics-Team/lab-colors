@@ -148,6 +148,17 @@ class NativeWorkflowGraphTest(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_artifact_uploads_do_not_inherit_metadata_retention(self):
+        for path in sorted((self.root / ".github/workflows").glob("*.y*ml")):
+            workflow = gate.load_workflow(self.root, path.relative_to(self.root).as_posix())
+            for job_name, job in workflow["jobs"].items():
+                for step in job.get("steps", []):
+                    if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+                        with self.subTest(path=path.name, job=job_name, step=step.get("name")):
+                            days = step.get("with", {}).get("retention-days", "")
+                            self.assertRegex(days, r"^[1-9][0-9]*$")
+                            self.assertLessEqual(int(days), 90)
+
     def test_all_premerge_workflows_are_in_one_native_graph(self):
         gate.graph(self.root)
 

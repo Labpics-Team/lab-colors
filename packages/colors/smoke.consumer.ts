@@ -2,6 +2,7 @@ import init, {
   MAX_CERTIFICATE_ENVELOPE_BYTES,
   ProgramRuntime,
   ProgramSnapshot,
+  ProgramAttachedSnapshot,
   compileProgramWire,
   decodeCertificateEnvelope,
   evaluateWcag22,
@@ -34,6 +35,15 @@ async function boot(module: WebAssembly.Module, wire: Uint8Array): Promise<Progr
   );
   snapshot.state;
   snapshot.outputCount();
+  const table: Float64Array = snapshot.copyOutputTable();
+  void table;
+  const component = snapshot.selectionComponents()?.[0];
+  if (component) {
+    const mode: "ordered-v1" | "joint-point-v1" | "ordered-reference-v1" | "joint-reference-peers-v1" = component.mode;
+    const targets: ReadonlyArray<number> = component.targets;
+    void mode;
+    void targets;
+  }
   if (snapshot.outputCount() > 0) {
     snapshot.outputSlot(0);
     snapshot.outputRgb(0);
@@ -53,11 +63,16 @@ const invalidDeclaration = new ProgramWireError(
 const invalidCode: ProgramWireError["code"] = invalidDeclaration.code;
 const readProgramFailure = (error: unknown): readonly [ProgramErrorCode, ProgramOperation] | undefined =>
   isProgramError(error) ? [error.code, error.operation] : undefined;
+const readDiagnosticsFailure = (error: unknown): "program_resource_exhausted" | undefined => {
+  if (isProgramError(error) && error.operation === "diagnostics") return error.code;
+  return undefined;
+};
 
 void boot;
 void wire;
 void invalidCode;
 void readProgramFailure;
+void readDiagnosticsFailure;
 void evaluateWcag22("#000000", "#FFFFFF", "sc-1.4.3-text-default");
 void numericalCapabilityManifest();
 void MAX_CERTIFICATE_ENVELOPE_BYTES;
@@ -132,6 +147,16 @@ function scalarInputTypes(
 }
 
 void scalarInputTypes;
+
+function outputTableTypes(snapshot: ProgramSnapshot | ProgramAttachedSnapshot): Float64Array {
+  const table: Float64Array = snapshot.copyOutputTable();
+  // @ts-expect-error output table retains f64 opacity and u32 slots.
+  const bytes: Uint8Array = snapshot.copyOutputTable();
+  void bytes;
+  return table;
+}
+
+void outputTableTypes;
 
 function declaredCleanSetInputTypes(builder: ProgramWireBuilderV1): void {
   const chained: ProgramWireBuilderV1 = builder.declaredSrgb8CleanSet(true, 81, 71, 61);

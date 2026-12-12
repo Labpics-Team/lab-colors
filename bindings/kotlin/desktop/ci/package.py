@@ -2,6 +2,7 @@
 """Assemble the exact native builds into one self-contained desktop Maven package."""
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path, PurePosixPath
 import shutil
@@ -11,9 +12,10 @@ import zipfile
 from build_native import ROOT, PLATFORMS, archive_tree, digest, run
 sys.path.insert(0, str(ROOT / "bindings/kotlin/ci"))
 from gradle_distribution import gradle
+from test_consumer import build_consumer
 
 
-def assemble(parts, output, require_all=True):
+def assemble(parts, output, require_all=True, consumer=None):
     if output.exists():
         raise ValueError("package output must be new")
     project = output / "producer"
@@ -79,7 +81,16 @@ def assemble(parts, output, require_all=True):
     (output / "desktop-release-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     (output / "SHA256SUMS").write_text(digest(archive) + "  " + archive.name + "\n", encoding="utf-8")
     print("Desktop Maven package: pics.lab:colors-desktop:" + version)
+    if consumer is not None:
+        build_consumer(output, consumer, executable)
 
 
 if __name__ == "__main__":
-    assemble(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), "--host-only" not in sys.argv[3:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("parts", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--host-only", action="store_true")
+    parser.add_argument("--consumer", type=Path, help="also build the external application in this new directory")
+    args = parser.parse_args()
+    assemble(args.parts.resolve(), args.output.resolve(), not args.host_only,
+             args.consumer.resolve() if args.consumer else None)

@@ -13,7 +13,11 @@
 )]
 
 use crate::Srgb8;
+use crate::compiled_dependency_plan::{
+    CompileErrorV1, CompiledDependencyPlanV1, NodeIndexV1, check_compile_bounds,
+};
 use crate::observation::{ObservationStreamId, Revision, RevisionBoundObservationV1};
+use crate::output_slot::OutputSlotId;
 use crate::session::SessionObservationBindingPermitV1;
 use crate::sha256::Hasher;
 
@@ -204,8 +208,12 @@ pub(crate) enum FieldProgramCompileErrorV1 {
     InvalidGaussianRadius {
         operator: FieldOperatorInstanceIdV1,
     },
+    UnsupportedNumericProfile {
+        operator: FieldOperatorInstanceIdV1,
+        reason: FieldEvaluationErrorV1,
+    },
     Cycle,
-    MissingTerminalOperator {
+    MissingOutputOperator {
         operator: FieldOperatorInstanceIdV1,
     },
     UnroutedOperator {
@@ -666,20 +674,7 @@ impl GaussianKernelV1 {
         device_pixel_ratio: DevicePixelRatioV1,
         weights_q32: Vec<u32>,
     ) -> Result<Self, FieldEvaluationErrorV1> {
-        if css_radius_px == 0 {
-            return Err(FieldEvaluationErrorV1::InvalidKernelShape);
-        }
-        let device_radius_px = css_radius_px
-            .checked_mul(u32::from(device_pixel_ratio.value()))
-            .ok_or(FieldEvaluationErrorV1::GeometryOverflow)?;
-        if profile == GaussianKernelProfileV1::BinomialGaussianQ32V1
-            && device_radius_px > MAX_EXACT_BINOMIAL_DEVICE_RADIUS_PX
-        {
-            return Err(FieldEvaluationErrorV1::UnsupportedBinomialDeviceRadius {
-                actual: device_radius_px,
-                maximum: MAX_EXACT_BINOMIAL_DEVICE_RADIUS_PX,
-            });
-        }
+        let device_radius_px = gaussian_device_radius(profile, css_radius_px, device_pixel_ratio)?;
         let expected_u32 = device_radius_px
             .checked_mul(2)
             .and_then(|diameter| diameter.checked_add(1))
@@ -783,6 +778,30 @@ impl GaussianKernelV1 {
     }
 }
 
+fn gaussian_device_radius(
+    profile: GaussianKernelProfileV1,
+    css_radius_px: u32,
+    device_pixel_ratio: DevicePixelRatioV1,
+) -> Result<u32, FieldEvaluationErrorV1> {
+    if css_radius_px == 0 {
+        return Err(FieldEvaluationErrorV1::InvalidKernelShape);
+    }
+    let device_radius_px = css_radius_px
+        .checked_mul(u32::from(device_pixel_ratio.value()))
+        .ok_or(FieldEvaluationErrorV1::GeometryOverflow)?;
+    match profile {
+        GaussianKernelProfileV1::BinomialGaussianQ32V1
+            if device_radius_px > MAX_EXACT_BINOMIAL_DEVICE_RADIUS_PX =>
+        {
+            Err(FieldEvaluationErrorV1::UnsupportedBinomialDeviceRadius {
+                actual: device_radius_px,
+                maximum: MAX_EXACT_BINOMIAL_DEVICE_RADIUS_PX,
+            })
+        }
+        GaussianKernelProfileV1::BinomialGaussianQ32V1 => Ok(device_radius_px),
+    }
+}
+
 fn validate_exact_binomial_q32(
     device_radius_px: u32,
     weights_q32: &[u32],
@@ -828,6 +847,23 @@ pub(crate) enum FieldPrecisionV1 {
 pub(crate) enum FieldQuantizationV1 {
     RoundHalfUpSrgb8V1,
     RoundTiesToEvenSrgb8V1,
+}
+
+fn validate_field_numeric_profile(
+    working_space: FieldWorkingSpaceV1,
+    precision: FieldPrecisionV1,
+    quantization: FieldQuantizationV1,
+) -> Result<(), FieldEvaluationErrorV1> {
+    if working_space != FieldWorkingSpaceV1::EncodedSrgb8PremultipliedV1 {
+        return Err(FieldEvaluationErrorV1::UnsupportedWorkingSpace);
+    }
+    if precision != FieldPrecisionV1::FixedQ32V1 {
+        return Err(FieldEvaluationErrorV1::UnsupportedPrecision);
+    }
+    if quantization != FieldQuantizationV1::RoundHalfUpSrgb8V1 {
+        return Err(FieldEvaluationErrorV1::UnsupportedQuantization);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1215,11 +1251,58 @@ impl FieldDeclarationsV1 {
     }
 }
 
-/// Canonical, topologically ordered field program stored in ProgramEpochV1.
+/// One executable instruction. Operand slots retain their semantic positions:
+/// the same physical value can appear in both source and destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompiledFieldOperatorV1 {
+    declaration: FieldOperatorDeclarationV1,
+    output: NodeIndexV1,
+    operands: [Option<NodeIndexV1>; 2],
+}
+
+impl CompiledFieldOperatorV1 {
+    pub(crate) const fn id(self) -> FieldOperatorInstanceIdV1 {
+        self.declaration.id()
+    }
+
+    pub(crate) const fn output(self) -> NodeIndexV1 {
+        self.output
+    }
+
+    pub(crate) const fn operands(self) -> [Option<NodeIndexV1>; 2] {
+        self.operands
+    }
+}
+
+/// A field program has one physical slot per input and operator. The dependency
+/// plan is derived from the instruction operands, with repeated operands
+/// represented by one graph edge. Evaluation order and dependency cones share
+/// that graph. The empty point-only program owns no graph allocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledFieldProgramV1 {
-    inputs: Box<[FieldInputDeclarationV1]>,
-    operators: Box<[FieldOperatorDeclarationV1]>,
+    inputs: Vec<FieldInputDeclarationV1>,
+    operators: Vec<CompiledFieldOperatorV1>,
+    outputs: Vec<CompiledFieldOutputBindingV1>,
+    dependency_plan: Option<CompiledDependencyPlanV1>,
+}
+
+/// An authored output can observe any operator, including an intermediate
+/// whose value also feeds another operator. Its physical slot belongs to the
+/// same compiled program as the instructions, never to the content digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompiledFieldOutputBindingV1 {
+    output: OutputSlotId,
+    slot: NodeIndexV1,
+}
+
+impl CompiledFieldOutputBindingV1 {
+    pub(crate) const fn output(self) -> OutputSlotId {
+        self.output
+    }
+
+    pub(crate) const fn slot(self) -> NodeIndexV1 {
+        self.slot
+    }
 }
 
 impl CompiledFieldProgramV1 {
@@ -1227,23 +1310,21 @@ impl CompiledFieldProgramV1 {
         &self.inputs
     }
 
-    pub(crate) fn operators(&self) -> &[FieldOperatorDeclarationV1] {
+    pub(crate) fn operators(&self) -> &[CompiledFieldOperatorV1] {
         &self.operators
     }
 
-    pub(crate) const fn is_empty(&self) -> bool {
+    pub(crate) fn outputs(&self) -> &[CompiledFieldOutputBindingV1] {
+        &self.outputs
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
         self.operators.is_empty()
     }
-}
 
-fn field_input_kind(
-    inputs: &[FieldInputDeclarationV1],
-    id: FieldInputPortIdV1,
-) -> Option<FieldInputKindV1> {
-    inputs
-        .binary_search_by_key(&id, |input| input.id())
-        .ok()
-        .map(|index| inputs[index].kind())
+    pub(crate) const fn dependency_plan(&self) -> Option<&CompiledDependencyPlanV1> {
+        self.dependency_plan.as_ref()
+    }
 }
 
 fn field_operator_index(
@@ -1255,33 +1336,62 @@ fn field_operator_index(
         .ok()
 }
 
-fn field_value_kind(
+fn resolve_field_operand(
     inputs: &[FieldInputDeclarationV1],
     operators: &[FieldOperatorDeclarationV1],
     owner: FieldOperatorInstanceIdV1,
     value: FieldValueRefV1,
-) -> Result<FieldInputKindV1, FieldProgramCompileErrorV1> {
-    match value {
+    expected: FieldInputKindV1,
+) -> Result<NodeIndexV1, FieldProgramCompileErrorV1> {
+    let (slot, actual) = match value {
         FieldValueRefV1::Input(input) => {
-            field_input_kind(inputs, input).ok_or(FieldProgramCompileErrorV1::MissingInput {
-                operator: owner,
-                input,
-            })
+            let index = inputs
+                .binary_search_by_key(&input, |declaration| declaration.id())
+                .map_err(|_| FieldProgramCompileErrorV1::MissingInput {
+                    operator: owner,
+                    input,
+                })?;
+            (index, inputs[index].kind())
         }
-        FieldValueRefV1::Operator(dependency) => field_operator_index(operators, dependency)
-            .map(|index| operators[index].execution().output_kind())
-            .ok_or(FieldProgramCompileErrorV1::MissingOperator {
-                operator: owner,
-                dependency,
-            }),
+        FieldValueRefV1::Operator(dependency) => {
+            let index = field_operator_index(operators, dependency).ok_or(
+                FieldProgramCompileErrorV1::MissingOperator {
+                    operator: owner,
+                    dependency,
+                },
+            )?;
+            (
+                inputs.len() + index,
+                operators[index].execution().output_kind(),
+            )
+        }
+    };
+    if actual != expected {
+        return Err(FieldProgramCompileErrorV1::InputKindMismatch {
+            operator: owner,
+            expected,
+            actual,
+        });
+    }
+    let slot = u32::try_from(slot).map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
+    Ok(NodeIndexV1::new(slot))
+}
+
+fn field_dependency_error(error: CompileErrorV1) -> FieldProgramCompileErrorV1 {
+    match error {
+        CompileErrorV1::CycleDetected => FieldProgramCompileErrorV1::Cycle,
+        CompileErrorV1::InputTooLarge { .. }
+        | CompileErrorV1::OffsetOverflow
+        | CompileErrorV1::ResourceExhausted => FieldProgramCompileErrorV1::ResourceExhausted,
+        _ => FieldProgramCompileErrorV1::InternalInvariant,
     }
 }
 
-/// Canonicalizes and compiles one field graph. `terminal_operators` comes from
-/// Program output bindings, so an executable-but-unpublished branch is rejected.
+/// Canonicalizes and compiles one field graph with its authored output bindings.
+/// The Program compiler admits a unique output namespace before lowering.
 pub(crate) fn compile_field_program_v1(
     declarations: &mut FieldDeclarationsV1,
-    terminal_operators: &[FieldOperatorInstanceIdV1],
+    authored_outputs: impl ExactSizeIterator<Item = (OutputSlotId, FieldOperatorInstanceIdV1)>,
 ) -> Result<CompiledFieldProgramV1, FieldProgramCompileErrorV1> {
     declarations.inputs.sort_unstable_by_key(|input| input.id());
     if let Some(pair) = declarations
@@ -1306,139 +1416,179 @@ pub(crate) fn compile_field_program_v1(
         });
     }
 
-    for operator in &declarations.operators {
-        if matches!(
-            operator.execution(),
-            FieldExecutionProfileV1::GaussianBlur {
-                css_radius_px: 0,
-                ..
-            }
-        ) {
-            return Err(FieldProgramCompileErrorV1::InvalidGaussianRadius {
-                operator: operator.id(),
-            });
-        }
-        for (value, expected) in operator.execution().dependencies().into_iter().flatten() {
-            let actual = field_value_kind(
-                &declarations.inputs,
-                &declarations.operators,
-                operator.id(),
-                value,
-            )?;
-            if actual != expected {
-                return Err(FieldProgramCompileErrorV1::InputKindMismatch {
-                    operator: operator.id(),
-                    expected,
-                    actual,
-                });
-            }
-        }
-    }
-    for input in &declarations.inputs {
-        let used = declarations.operators.iter().any(|operator| {
-            operator
-                .execution()
-                .dependencies()
-                .into_iter()
-                .flatten()
-                .any(|(value, _)| value == FieldValueRefV1::Input(input.id()))
-        });
-        if !used {
-            return Err(FieldProgramCompileErrorV1::UnusedInput { input: input.id() });
-        }
-    }
-
+    let input_count = declarations.inputs.len();
     let operator_count = declarations.operators.len();
-    let mut indegree = Vec::new();
-    indegree
+    let node_count = input_count
+        .checked_add(operator_count)
+        .ok_or(FieldProgramCompileErrorV1::ResourceExhausted)?;
+    let edge_capacity = operator_count
+        .checked_mul(2)
+        .ok_or(FieldProgramCompileErrorV1::ResourceExhausted)?;
+    check_compile_bounds(node_count, edge_capacity).map_err(field_dependency_error)?;
+
+    let mut instructions = Vec::new();
+    instructions
         .try_reserve_exact(operator_count)
         .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
-    indegree.resize(operator_count, 0_usize);
-    for (index, operator) in declarations.operators.iter().enumerate() {
-        for (value, _) in operator.execution().dependencies().into_iter().flatten() {
-            if matches!(value, FieldValueRefV1::Operator(_)) {
-                indegree[index] = indegree[index]
-                    .checked_add(1)
-                    .ok_or(FieldProgramCompileErrorV1::ResourceExhausted)?;
+    let mut edges = Vec::new();
+    edges
+        .try_reserve_exact(edge_capacity)
+        .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
+    let mut used_inputs = Vec::new();
+    used_inputs
+        .try_reserve_exact(input_count)
+        .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
+    used_inputs.resize(input_count, false);
+    for (index, operator) in declarations.operators.iter().copied().enumerate() {
+        validate_field_numeric_profile(
+            operator.working_space(),
+            operator.precision(),
+            operator.quantization(),
+        )
+        .map_err(
+            |reason| FieldProgramCompileErrorV1::UnsupportedNumericProfile {
+                operator: operator.id(),
+                reason,
+            },
+        )?;
+        if let FieldExecutionProfileV1::GaussianBlur {
+            kernel,
+            css_radius_px,
+            ..
+        } = operator.execution()
+        {
+            // Admit only a profile that can execute for at least one supported DPR.
+            // The same law checks the actual DPR when the runtime geometry arrives.
+            gaussian_device_radius(kernel, css_radius_px, DevicePixelRatioV1::One).map_err(
+                |_| FieldProgramCompileErrorV1::InvalidGaussianRadius {
+                    operator: operator.id(),
+                },
+            )?;
+        }
+        let output = NodeIndexV1::new(
+            u32::try_from(input_count + index)
+                .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?,
+        );
+        let mut operands = [None; 2];
+        for (position, dependency) in operator.execution().dependencies().into_iter().enumerate() {
+            if let Some((value, expected)) = dependency {
+                let slot = resolve_field_operand(
+                    &declarations.inputs,
+                    &declarations.operators,
+                    operator.id(),
+                    value,
+                    expected,
+                )?;
+                operands[position] = Some(slot);
+                if let Some(used) = used_inputs.get_mut(slot.raw() as usize) {
+                    *used = true;
+                }
             }
         }
+        // Canonicalize only the scheduling relation. Both semantic operand
+        // positions remain available to execute the instruction.
+        let [mut first, mut second] = operands;
+        if first > second {
+            std::mem::swap(&mut first, &mut second);
+        }
+        if let Some(slot) = first {
+            edges.push((output.raw(), slot.raw()));
+        }
+        if let Some(slot) = second.filter(|slot| Some(*slot) != first) {
+            edges.push((output.raw(), slot.raw()));
+        }
+        instructions.push(CompiledFieldOperatorV1 {
+            declaration: operator,
+            output,
+            operands,
+        });
+    }
+    if let Some(index) = used_inputs.iter().position(|used| !used) {
+        return Err(FieldProgramCompileErrorV1::UnusedInput {
+            input: declarations.inputs[index].id(),
+        });
     }
 
-    let mut emitted = vec![false; operator_count];
+    let dependency_plan = if node_count == 0 {
+        None
+    } else {
+        Some(
+            CompiledDependencyPlanV1::compile_canonical(node_count, &edges)
+                .map_err(field_dependency_error)?,
+        )
+    };
+
+    let output_count = authored_outputs.len();
+    let mut outputs = Vec::new();
+    outputs
+        .try_reserve_exact(output_count)
+        .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
+    for (output, operator) in authored_outputs {
+        let index = field_operator_index(&declarations.operators, operator)
+            .ok_or(FieldProgramCompileErrorV1::MissingOutputOperator { operator })?;
+        outputs.push(CompiledFieldOutputBindingV1 {
+            output,
+            slot: instructions[index].output(),
+        });
+    }
+
     let mut ordered = Vec::new();
     ordered
         .try_reserve_exact(operator_count)
         .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
-    while ordered.len() < operator_count {
-        let Some(index) = indegree
-            .iter()
-            .enumerate()
-            .find_map(|(index, degree)| (!emitted[index] && *degree == 0).then_some(index))
-        else {
-            return Err(FieldProgramCompileErrorV1::Cycle);
-        };
-        emitted[index] = true;
-        let completed = declarations.operators[index];
-        ordered.push(completed);
-        for (candidate_index, candidate) in declarations.operators.iter().enumerate() {
-            if emitted[candidate_index] {
-                continue;
+    if let Some(plan) = &dependency_plan {
+        // All graph leaves in the execution direction must be published.
+        // Traverse the same dependencies as execution to retain the precise
+        // UnroutedOperator diagnostic, even for an entire disconnected branch.
+        let mut reachable = Vec::new();
+        reachable
+            .try_reserve_exact(node_count)
+            .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
+        reachable.resize(node_count, false);
+
+        for output in &outputs {
+            reachable[output.slot().raw() as usize] = true;
+        }
+        // In reverse execution order every reachable dependent has already
+        // marked its dependencies. No second graph traversal or work queue.
+        for &node in plan.execution_order().iter().rev() {
+            if reachable[node.raw() as usize] {
+                for dependency in plan
+                    .dependencies_of(node)
+                    .ok_or(FieldProgramCompileErrorV1::InternalInvariant)?
+                {
+                    reachable[dependency.raw() as usize] = true;
+                }
             }
-            let references_completed = candidate
-                .execution()
-                .dependencies()
-                .into_iter()
-                .flatten()
-                .any(|(value, _)| value == FieldValueRefV1::Operator(completed.id()));
-            if references_completed {
-                indegree[candidate_index] = indegree[candidate_index]
-                    .checked_sub(1)
-                    .ok_or(FieldProgramCompileErrorV1::InternalInvariant)?;
+        }
+        if let Some(index) = reachable[input_count..].iter().position(|reached| !reached) {
+            return Err(FieldProgramCompileErrorV1::UnroutedOperator {
+                operator: declarations.operators[index].id(),
+            });
+        }
+
+        for &node in plan.execution_order() {
+            let index = node.raw() as usize;
+            if index >= input_count {
+                ordered.push(instructions[index - input_count]);
             }
+        }
+        if ordered.len() != operator_count {
+            return Err(FieldProgramCompileErrorV1::InternalInvariant);
         }
     }
 
-    let mut reachable = vec![false; operator_count];
-    let mut pending = Vec::new();
-    pending
-        .try_reserve_exact(terminal_operators.len())
+    let mut inputs = Vec::new();
+    inputs
+        .try_reserve_exact(input_count)
         .map_err(|_| FieldProgramCompileErrorV1::ResourceExhausted)?;
-    for terminal in terminal_operators {
-        let index = field_operator_index(&declarations.operators, *terminal).ok_or(
-            FieldProgramCompileErrorV1::MissingTerminalOperator {
-                operator: *terminal,
-            },
-        )?;
-        pending.push(index);
-    }
-    while let Some(index) = pending.pop() {
-        if reachable[index] {
-            continue;
-        }
-        reachable[index] = true;
-        for (value, _) in declarations.operators[index]
-            .execution()
-            .dependencies()
-            .into_iter()
-            .flatten()
-        {
-            if let FieldValueRefV1::Operator(dependency) = value {
-                pending.push(
-                    field_operator_index(&declarations.operators, dependency)
-                        .ok_or(FieldProgramCompileErrorV1::InternalInvariant)?,
-                );
-            }
-        }
-    }
-    if let Some((index, _)) = reachable.iter().enumerate().find(|(_, reached)| !**reached) {
-        return Err(FieldProgramCompileErrorV1::UnroutedOperator {
-            operator: declarations.operators[index].id(),
-        });
-    }
+    inputs.extend_from_slice(&declarations.inputs);
 
     Ok(CompiledFieldProgramV1 {
-        inputs: declarations.inputs.clone().into_boxed_slice(),
-        operators: ordered.into_boxed_slice(),
+        inputs,
+        operators: ordered,
+        outputs,
+        dependency_plan,
     })
 }
 
@@ -1564,15 +1714,7 @@ impl<'a> FieldEvaluationRequestV1<'a> {
                 }
             }
         }
-        if working_space != FieldWorkingSpaceV1::EncodedSrgb8PremultipliedV1 {
-            return Err(FieldEvaluationErrorV1::UnsupportedWorkingSpace);
-        }
-        if precision != FieldPrecisionV1::FixedQ32V1 {
-            return Err(FieldEvaluationErrorV1::UnsupportedPrecision);
-        }
-        if quantization != FieldQuantizationV1::RoundHalfUpSrgb8V1 {
-            return Err(FieldEvaluationErrorV1::UnsupportedQuantization);
-        }
+        validate_field_numeric_profile(working_space, precision, quantization)?;
         if operation.output_capability() != render_capability.output() {
             return Err(FieldEvaluationErrorV1::OutputCapabilityMismatch);
         }
@@ -1916,7 +2058,13 @@ pub(crate) fn evaluate_reference_full<'scratch>(
     scratch: &'scratch mut FieldEvaluationScratchV1,
 ) -> Result<&'scratch [PremultipliedRgba8V1], FieldEvaluationErrorV1> {
     let extent = request.geometry().extent();
-    prepare_scratch(scratch, extent, evaluation_layout_digest(request))?;
+    let needs_horizontal = matches!(&request.operation, FieldOperationV1::GaussianBlur { .. });
+    prepare_scratch(
+        scratch,
+        extent,
+        evaluation_layout_digest(request),
+        needs_horizontal,
+    )?;
     scratch.last_request_digest = None;
     scratch.output.fill(PremultipliedRgba8V1::TRANSPARENT);
     evaluate_region(request, FieldRectV1::full(extent), scratch)?;
@@ -2224,14 +2372,19 @@ fn prepare_scratch(
     scratch: &mut FieldEvaluationScratchV1,
     extent: FieldExtentV1,
     layout_digest: FieldEvaluationLayoutDigestV1,
+    needs_horizontal: bool,
 ) -> Result<(), FieldEvaluationErrorV1> {
     let required = extent.pixel_count()?;
     try_reserve_total(&mut scratch.output, required)?;
-    try_reserve_total(&mut scratch.horizontal_q32, required)?;
     scratch
         .output
         .resize(required, PremultipliedRgba8V1::TRANSPARENT);
-    scratch.horizontal_q32.resize(required, [0; 4]);
+    if needs_horizontal {
+        try_reserve_total(&mut scratch.horizontal_q32, required)?;
+        scratch.horizontal_q32.resize(required, [0; 4]);
+    } else {
+        scratch.horizontal_q32.clear();
+    }
     scratch.extent = Some(extent);
     scratch.layout_digest = Some(layout_digest);
     Ok(())

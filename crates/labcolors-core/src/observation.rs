@@ -4,14 +4,146 @@
 //! The F2 Session is the sole production owner of the current payload and the
 //! only code allowed to bind an admitted observation to evaluator evidence.
 
+mod material_field;
+pub(crate) mod pixels;
 use crate::shared::Shared;
 use core::cmp::Ordering;
-use core::ops::Range;
+use core::ops::{Index, Range};
+pub use material_field::ProgramByteOpacityV1;
+pub(crate) use material_field::{ObservedOpacitiesV1, OpacityByteCases, OpacityCaseV1};
+use pixels::PixelCapture;
+use std::iter::FusedIterator;
 use std::num::NonZeroUsize;
 
 use crate::Srgb8;
 use crate::appearance::SurfaceInputPortId;
+use crate::field_context::DeclaredFieldV1;
+pub(crate) use crate::field_context::{DeclaredFieldViewV1, SchemaOrderedFieldSourceV1};
 use crate::lcs_occurrence::ColorSignal;
+
+/// Schema-ordered values borrowed from one admitted physical case. A declared
+/// coordinate changes its participating slots without copying fixed values.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PhysicalValuesV1<'a> {
+    fixed: &'a [ColorSignal],
+    replacement: FieldReplacement<'a>,
+    pub(crate) material: Option<OpacityCaseV1<'a>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FieldReplacement<'a> {
+    None,
+    One(usize, &'a ColorSignal),
+    Joint(&'a DeclaredFieldV1, usize),
+}
+
+impl<'a> PhysicalValuesV1<'a> {
+    fn from_slice(fixed: &'a [ColorSignal]) -> Self {
+        Self {
+            fixed,
+            replacement: FieldReplacement::None,
+            material: None,
+        }
+    }
+
+    pub(crate) fn with_override(
+        fixed: &'a [ColorSignal],
+        index: usize,
+        value: &'a ColorSignal,
+    ) -> Self {
+        Self {
+            fixed,
+            replacement: FieldReplacement::One(index, value),
+            material: None,
+        }
+    }
+
+    pub(crate) fn with_field(field: &'a DeclaredFieldV1, row: usize) -> Self {
+        Self {
+            fixed: field.fixed_values(),
+            replacement: FieldReplacement::Joint(field, row),
+            material: None,
+        }
+    }
+
+    pub(crate) const fn len(self) -> usize {
+        self.fixed.len()
+    }
+
+    pub(crate) fn get(self, index: usize) -> Option<&'a ColorSignal> {
+        match self.replacement {
+            FieldReplacement::One(replaced, value) if index == replaced => Some(value),
+            FieldReplacement::Joint(field, row) => field.value_at(row, index),
+            _ => self.fixed.get(index),
+        }
+    }
+
+    /// Finite observations retain their original shared, contiguous backing.
+    /// A compact field case has no equivalent borrowed contiguous slice.
+    pub(crate) fn as_slice(self) -> Option<&'a [ColorSignal]> {
+        matches!(self.replacement, FieldReplacement::None).then_some(self.fixed)
+    }
+
+    pub(crate) fn iter(self) -> PhysicalValuesIterV1<'a> {
+        PhysicalValuesIterV1 {
+            values: self,
+            indices: 0..self.len(),
+        }
+    }
+}
+
+impl Index<usize> for PhysicalValuesV1<'_> {
+    type Output = ColorSignal;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        self.get(index)
+            .expect("physical input index is in the admitted schema")
+    }
+}
+
+impl PartialEq for PhysicalValuesV1<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.material == other.material && self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for PhysicalValuesV1<'_> {}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PhysicalValuesIterV1<'a> {
+    values: PhysicalValuesV1<'a>,
+    indices: Range<usize>,
+}
+
+impl<'a> Iterator for PhysicalValuesIterV1<'a> {
+    type Item = &'a ColorSignal;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.values.get(self.indices.next()?)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.indices.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for PhysicalValuesIterV1<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.values.get(self.indices.next_back()?)
+    }
+}
+
+impl ExactSizeIterator for PhysicalValuesIterV1<'_> {}
+impl FusedIterator for PhysicalValuesIterV1<'_> {}
+
+impl<'a> IntoIterator for PhysicalValuesV1<'a> {
+    type Item = &'a ColorSignal;
+    type IntoIter = PhysicalValuesIterV1<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
 
 /// Stable compile-time identity of one atomic observation boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -126,6 +258,20 @@ pub(crate) struct ObservationUpdateInput {
 /// value per compiled schema ordinal; no port IDs, transport words, or
 /// intermediate keyed binding collections enter Core admission.
 pub(crate) trait SchemaOrderedScenarioSourceV1 {
+    fn materials(&self) -> Option<&ObservedOpacitiesV1> {
+        None
+    }
+    /// Registered input has its own physical identity and a checked finite projection.
+    fn pixel_capture(&self) -> Option<&Shared<PixelCapture>> {
+        None
+    }
+
+    /// An admitted local observation whose full set of input values and witness
+    /// addresses was proven to match this source. Only a committed binding can replay.
+    fn verified_observation(&self) -> Option<&RevisionBoundObservationV1> {
+        None
+    }
+
     fn scenario_count(&self) -> usize;
     fn scenario_id(&self, scenario_index: usize) -> ScenarioId;
     fn value_count(&self, scenario_index: usize) -> usize;
@@ -190,6 +336,7 @@ impl ObservationSchemaMismatchV1 {
 /// лежат в плоских буферах.
 #[derive(Debug, PartialEq, Eq)]
 struct ObservedScenarioSet {
+    pixel_capture: Option<Shared<PixelCapture>>,
     cases: Vec<PhysicalScenario>,
     values: Vec<ColorSignal>,
     provenance: Vec<ScenarioId>,
@@ -198,6 +345,7 @@ struct ObservedScenarioSet {
 impl ObservedScenarioSet {
     const fn empty() -> Self {
         Self {
+            pixel_capture: None,
             cases: Vec::new(),
             values: Vec::new(),
             provenance: Vec::new(),
@@ -205,14 +353,30 @@ impl ObservedScenarioSet {
     }
 
     fn values(&self, case_index: usize) -> Option<&[ColorSignal]> {
+        if let Some(capture) = &self.pixel_capture {
+            let columns = capture.columns();
+            let offset = case_index.checked_mul(columns)?;
+            return self.values.get(offset..offset.checked_add(columns)?);
+        }
         let values = &self.cases.get(case_index)?.values;
         self.values.get(values.start..values.end)
     }
 
     fn provenance(&self, case_index: usize) -> Option<&[ScenarioId]> {
+        if self.pixel_capture.is_some() {
+            return self.provenance.get(case_index).map(std::slice::from_ref);
+        }
         let provenance = &self.cases.get(case_index)?.provenance;
         self.provenance.get(provenance.start..provenance.end)
     }
+}
+
+/// Finite observations and an analytic declared source remain distinct after
+/// admission, while evaluators share the same physical case value projection.
+#[derive(Debug, PartialEq, Eq)]
+enum AdmittedContextV1 {
+    Observations(ObservedScenarioSet),
+    Field(DeclaredFieldV1),
 }
 
 /// Canonical immutable schema shared by the compiled recheck and every
@@ -269,8 +433,9 @@ impl ObservationArenaSlotV1 {
 
 mod arena {
     use super::{
-        CanonicalObservationSchemaV1, OBSERVATION_ARENA_SLOT_COUNT_V1, ObservationArenaSlotV1,
-        ObservationError, ObservedScenarioSet,
+        AdmittedContextV1, CanonicalObservationSchemaV1, DeclaredFieldV1,
+        OBSERVATION_ARENA_SLOT_COUNT_V1, ObservationArenaSlotV1, ObservationError,
+        ObservedScenarioSet, SchemaOrderedFieldSourceV1,
     };
     use crate::shared::Shared;
 
@@ -280,7 +445,8 @@ mod arena {
     pub(super) struct ObservationBackingV1 {
         arena_slot: ObservationArenaSlotV1,
         schema: CanonicalObservationSchemaV1,
-        set: ObservedScenarioSet,
+        context: AdmittedContextV1,
+        pub(super) opacities: Option<super::ObservedOpacitiesV1>,
     }
 
     impl ObservationBackingV1 {
@@ -292,8 +458,15 @@ mod arena {
             &self.schema
         }
 
-        pub(super) const fn set(&self) -> &ObservedScenarioSet {
-            &self.set
+        pub(super) const fn context(&self) -> &AdmittedContextV1 {
+            &self.context
+        }
+
+        pub(super) const fn set(&self) -> Option<&ObservedScenarioSet> {
+            match &self.context {
+                AdmittedContextV1::Observations(set) => Some(set),
+                AdmittedContextV1::Field(_) => None,
+            }
         }
     }
 
@@ -304,34 +477,100 @@ mod arena {
     /// доказывает, что освобождённый слот можно перезаписать.
     #[derive(Debug)]
     pub(crate) struct ObservationArenaPoolV1 {
+        field_scratch: Option<crate::field_context::FieldPartitionScratch>,
         slots: [Shared<ObservationBackingV1>; OBSERVATION_ARENA_SLOT_COUNT_V1],
     }
 
     impl ObservationArenaPoolV1 {
         pub(crate) fn new(schema: &CanonicalObservationSchemaV1) -> Self {
             Self {
+                field_scratch: None,
                 slots: ObservationArenaSlotV1::ALL.map(|arena_slot| {
                     Shared::new(ObservationBackingV1 {
                         arena_slot,
                         schema: schema.share_for_observation(),
-                        set: ObservedScenarioSet::empty(),
+                        opacities: None,
+                        context: AdmittedContextV1::Observations(ObservedScenarioSet::empty()),
                     })
                 }),
             }
         }
 
+        #[cfg(kani)]
+        pub(super) fn distinct_backings(&self) -> [Shared<ObservationBackingV1>; 2] {
+            let [first, second, _] = &self.slots;
+            [Shared::clone(first), Shared::clone(second)]
+        }
+
         pub(super) fn materialize_into(
             &mut self,
+            opacities: Option<&super::ObservedOpacitiesV1>,
             materialize: impl FnOnce(&mut ObservedScenarioSet) -> Result<(), ObservationError>,
         ) -> Result<Shared<ObservationBackingV1>, ObservationError> {
-            for slot in &mut self.slots {
+            let index = self
+                .reusable_slot(|context| matches!(context, AdmittedContextV1::Observations(_)))?;
+            let slot = &mut self.slots[index];
+            let backing = Shared::get_mut(slot).ok_or(ObservationError::InternalInvariant)?;
+            if !matches!(backing.context, AdmittedContextV1::Observations(_)) {
+                backing.context = AdmittedContextV1::Observations(ObservedScenarioSet::empty());
+            }
+            let AdmittedContextV1::Observations(set) = &mut backing.context else {
+                unreachable!()
+            };
+            materialize(set)?;
+            backing.opacities = opacities.cloned();
+            Ok(Shared::clone(slot))
+        }
+
+        pub(super) fn materialize_field<Source: SchemaOrderedFieldSourceV1 + ?Sized>(
+            &mut self,
+            source: &Source,
+        ) -> Result<Shared<ObservationBackingV1>, ObservationError> {
+            let index =
+                self.reusable_slot(|context| matches!(context, AdmittedContextV1::Field(_)))?;
+            let slot = &mut self.slots[index];
+            let backing = Shared::get_mut(slot).ok_or(ObservationError::InternalInvariant)?;
+            if !matches!(backing.context, AdmittedContextV1::Field(_)) {
+                backing.context = AdmittedContextV1::Field(DeclaredFieldV1::empty());
+            }
+            let AdmittedContextV1::Field(field) = &mut backing.context else {
+                unreachable!()
+            };
+            field.materialize(
+                source,
+                self.field_scratch.get_or_insert_with(Default::default),
+            )?;
+            if let Some(layout) = source
+                .materials()
+                .and_then(|m| m.cases(field.physical_case_count()))
+            {
+                layout.len().ok_or(ObservationError::ResourceExhausted)?;
+            }
+            backing.opacities = source.materials().cloned();
+            Ok(Shared::clone(slot))
+        }
+
+        fn reusable_slot(
+            &mut self,
+            has_matching_buffers: impl Fn(&AdmittedContextV1) -> bool,
+        ) -> Result<usize, ObservationError> {
+            let mut first_free = None;
+            let mut matching = None;
+            for (index, slot) in self.slots.iter_mut().enumerate() {
                 let Some(backing) = Shared::get_mut(slot) else {
                     continue;
                 };
-                materialize(&mut backing.set)?;
-                return Ok(Shared::clone(slot));
+                first_free.get_or_insert(index);
+                if has_matching_buffers(&backing.context) {
+                    matching = Some(index);
+                    break;
+                }
             }
-            Err(ObservationError::InternalInvariant)
+            // A retained revision can never be selected. Preserve warm buffers
+            // of the requested kind before converting any other free backing.
+            matching
+                .or(first_free)
+                .ok_or(ObservationError::InternalInvariant)
         }
 
         pub(super) fn shares_schema_backing_with(
@@ -358,6 +597,10 @@ pub(crate) struct RevisionBoundObservationV1 {
 }
 
 impl RevisionBoundObservationV1 {
+    pub(crate) fn materials(&self) -> Option<&ObservedOpacitiesV1> {
+        self.backing.opacities.as_ref()
+    }
+
     pub(crate) const fn stream(&self) -> ObservationStreamId {
         self.stream
     }
@@ -374,16 +617,133 @@ impl RevisionBoundObservationV1 {
         self.backing.schema().as_slice()
     }
 
-    pub(crate) fn physical_case_count(&self) -> usize {
-        self.backing.set().cases.len()
+    /// Spatial support is shared by all UNORM8 material states. A scalar
+    /// observation contributes exactly one tuple to this product.
+    pub(crate) fn material_cases(&self) -> Option<OpacityByteCases> {
+        self.materials()?.cases(match self.backing.context() {
+            AdmittedContextV1::Observations(_) => 1,
+            AdmittedContextV1::Field(field) => field.physical_case_count(),
+        })
     }
 
-    pub(crate) fn physical_values(&self, case_index: usize) -> Option<&[ColorSignal]> {
-        self.backing.set().values(case_index)
+    pub(crate) fn reads_byte(
+        &self,
+        slots: &[usize],
+        schema: &[crate::appearance::OpacityInputId],
+    ) -> bool {
+        self.materials()
+            .and_then(ObservedOpacitiesV1::byte_ports)
+            .is_some_and(|ports| {
+                slots
+                    .iter()
+                    .any(|&slot| ports.binary_search_by_key(&schema[slot], |p| p.0).is_ok())
+            })
+    }
+
+    /// One witness per physical position of this factor, including fields
+    /// whose global report had to enumerate both axes for another constraint.
+    pub(crate) fn case_origin(
+        &self,
+        inputs: &[usize],
+        reads_byte: bool,
+        row: usize,
+    ) -> Result<crate::program_diagnostics::ProgramCaseOriginV1, ()> {
+        use crate::program_diagnostics::ProgramCaseOriginV1 as Origin;
+        let field = self.declared_field();
+        let Some(layout) = self.material_cases() else {
+            return field.map_or(Ok(Origin::Observed), |f| f.case_origin(inputs, row));
+        };
+        let (x, phase) = layout.coordinates(row).ok_or(())?;
+        if !reads_byte && phase != 0 {
+            return Ok(Origin::OtherMarginal);
+        }
+        let origin = field.map_or(Ok(Origin::Fixed), |f| f.case_origin(inputs, x))?;
+        if reads_byte && origin != Origin::OtherMarginal {
+            return Ok(Origin::Byte {
+                phase,
+                field: origin.field_case(),
+            });
+        }
+        Ok(origin)
+    }
+
+    pub(crate) fn physical_case_count(&self) -> usize {
+        if let Some(layout) = self.material_cases() {
+            return layout.len().expect("cardinality checked during admission");
+        }
+        match self.backing.context() {
+            AdmittedContextV1::Observations(set) if set.pixel_capture.is_some() => {
+                set.provenance.len()
+            }
+            AdmittedContextV1::Observations(set) => set.cases.len(),
+            AdmittedContextV1::Field(field) => field.physical_case_count(),
+        }
+    }
+
+    pub(crate) fn physical_values(&self, case_index: usize) -> Option<PhysicalValuesV1<'_>> {
+        if let Some(layout) = self.material_cases() {
+            let (spatial, byte) = layout.coordinates(case_index)?;
+            let mut values = self.spatial_values(spatial)?;
+            values.material = Some(OpacityCaseV1 {
+                byte,
+                ports: self.materials()?.byte_ports()?,
+            });
+            Some(values)
+        } else {
+            self.spatial_values(case_index)
+        }
+    }
+
+    fn spatial_values(&self, case_index: usize) -> Option<PhysicalValuesV1<'_>> {
+        match self.backing.context() {
+            AdmittedContextV1::Observations(set) => {
+                set.values(case_index).map(PhysicalValuesV1::from_slice)
+            }
+            AdmittedContextV1::Field(field) => field.values(case_index),
+        }
     }
 
     pub(crate) fn provenance(&self, case_index: usize) -> Option<&[ScenarioId]> {
-        self.backing.set().provenance(case_index)
+        if self
+            .materials()
+            .and_then(ObservedOpacitiesV1::byte_ports)
+            .is_some()
+        {
+            return (case_index < self.physical_case_count()).then_some(&[][..]);
+        }
+        match self.backing.context() {
+            AdmittedContextV1::Observations(set) => set.provenance(case_index),
+            // A valid field case has no observed scenario IDs. Its provenance
+            // is the exact coordinate domain, available through declared_field.
+            // None remains an invalid case ordinal, including for diagnostics.
+            AdmittedContextV1::Field(field) => {
+                (case_index < field.physical_case_count()).then_some(&[])
+            }
+        }
+    }
+
+    pub(crate) fn declared_field(&self) -> Option<DeclaredFieldViewV1<'_>> {
+        match self.backing.context() {
+            AdmittedContextV1::Observations(_) => None,
+            AdmittedContextV1::Field(field) => Some(field.view()),
+        }
+    }
+
+    pub(crate) fn pixel_capture(&self) -> Option<&Shared<PixelCapture>> {
+        self.backing.set()?.pixel_capture.as_ref()
+    }
+
+    pub(crate) fn added_pixel_cases_since(&self, previous: &Self) -> Option<&[usize]> {
+        if self.materials() != previous.materials() {
+            return None;
+        }
+        self.pixel_capture()?.added_since(previous.pixel_capture()?)
+    }
+
+    pub(crate) fn shares_observation_backing(&self, other: &Self) -> bool {
+        self.stream == other.stream
+            // The backing seals both the surface samples and the observed opacities.
+            && Shared::ptr_eq(&self.backing, &other.backing)
     }
 
     pub(crate) fn validate_surface_schema(
@@ -415,9 +775,7 @@ impl RevisionBoundObservationV1 {
     }
 
     pub(crate) fn is_same_binding_as(&self, other: &Self) -> bool {
-        self.stream == other.stream
-            && self.revision == other.revision
-            && Shared::ptr_eq(&self.backing, &other.backing)
+        self.revision == other.revision && self.shares_observation_backing(other)
     }
 
     fn has_canonical_input(
@@ -426,7 +784,9 @@ impl RevisionBoundObservationV1 {
         scenarios: &[ScenarioInput],
     ) -> bool {
         self.backing.schema() == schema
-            && canonical_input_matches_set(self.backing.set(), scenarios)
+            && self.backing.set().is_some_and(|set| {
+                set.pixel_capture.is_none() && canonical_input_matches_set(set, scenarios)
+            })
     }
 
     fn has_schema_ordered_input<Source: SchemaOrderedScenarioSourceV1 + ?Sized>(
@@ -436,12 +796,10 @@ impl RevisionBoundObservationV1 {
         order: &[usize],
     ) -> bool {
         self.backing.schema() == schema
-            && schema_ordered_input_matches_set(
-                self.backing.set(),
-                source,
-                order,
-                schema.as_slice().len(),
-            )
+            && self.backing.set().is_some_and(|set| {
+                set.pixel_capture.is_none()
+                    && schema_ordered_input_matches_set(set, source, order, schema.as_slice().len())
+            })
     }
 
     #[cfg(test)]
@@ -481,7 +839,7 @@ impl<'a> NonEmptyScenarioSetV1<'a> {
         self.len
     }
 
-    pub(crate) fn physical_values(self, case_index: usize) -> Option<&'a [ColorSignal]> {
+    pub(crate) fn physical_values(self, case_index: usize) -> Option<PhysicalValuesV1<'a>> {
         self.observation.physical_values(case_index)
     }
 }
@@ -551,6 +909,14 @@ pub(crate) enum ObservationError {
         scenario: ScenarioId,
         expected: usize,
         actual: usize,
+    },
+    DeclaredFieldValueCountMismatch {
+        expected: usize,
+        actual: usize,
+    },
+    DeclaredFieldInputOutOfBounds {
+        input_index: usize,
+        input_count: usize,
     },
     DuplicateSurfaceInputBinding {
         scenario: ScenarioId,
@@ -731,7 +1097,7 @@ pub(crate) fn prepare_observation<'owner, Owner: ObservationOwnerV1>(
             if current_revision == Some(update.revision) {
                 let exact = matches!(
                     owner.observation_head(), ObservationHeadViewV1::Observed(current)
-                        if current.has_canonical_input(schema, &scenarios)
+                        if current.materials().is_none() && current.has_canonical_input(schema, &scenarios)
                 );
                 return if exact {
                     Ok(PreparedObservationUpdateV1::Idempotent(
@@ -744,7 +1110,8 @@ pub(crate) fn prepare_observation<'owner, Owner: ObservationOwnerV1>(
                 };
             }
 
-            let backing = arenas.materialize_into(|set| {
+            let backing = arenas.materialize_into(None, |set| {
+                set.pixel_capture = None;
                 materialize_scenarios_into(set, schema.as_slice(), scenarios)
             })?;
             Ok(PreparedObservationUpdateV1::Observed(PreparedObservedV1 {
@@ -782,6 +1149,98 @@ pub(crate) fn prepare_schema_ordered_observation<
 ) -> Result<PreparedObservationUpdateV1<'owner, Owner>, ObservationError> {
     if !arenas.shares_schema_backing_with(schema) {
         return Err(ObservationError::InternalInvariant);
+    }
+    if let Some(verified) = source.verified_observation() {
+        let ObservationHeadViewV1::Observed(current) = owner.observation_head() else {
+            return Err(ObservationError::InternalInvariant);
+        };
+        if !current.is_same_binding_as(verified) || current.materials() != source.materials() {
+            return Err(ObservationError::InternalInvariant);
+        }
+        if revision < current.revision {
+            return Err(ObservationError::RevisionOutOfOrder {
+                current: current.revision,
+                incoming: revision,
+            });
+        }
+        if revision == current.revision {
+            return Ok(PreparedObservationUpdateV1::Idempotent(
+                PreparedIdempotentV1 { owner },
+            ));
+        }
+        let observation = RevisionBoundObservationV1 {
+            stream,
+            revision,
+            backing: current.backing.clone(),
+        };
+        return Ok(PreparedObservationUpdateV1::Observed(PreparedObservedV1 {
+            owner,
+            observation,
+        }));
+    }
+    if let Some(capture) = source.pixel_capture() {
+        let head = owner.observation_head();
+        if let Some(current) = head.revision() {
+            if revision < current {
+                return Err(ObservationError::RevisionOutOfOrder {
+                    current,
+                    incoming: revision,
+                });
+            }
+            let matching = match head {
+                ObservationHeadViewV1::Observed(observation)
+                    if observation.materials() == source.materials()
+                        && observation
+                            .pixel_capture()
+                            .is_some_and(|accepted| Shared::ptr_eq(capture, accepted)) =>
+                {
+                    Some(observation)
+                }
+                _ => None,
+            };
+            if revision == current {
+                return if matching.is_some() {
+                    Ok(PreparedObservationUpdateV1::Idempotent(
+                        PreparedIdempotentV1 { owner },
+                    ))
+                } else {
+                    Err(ObservationError::RevisionConflict { revision })
+                };
+            }
+        }
+        let count = source.scenario_count();
+        let columns = schema.as_slice().len();
+        if count == 0 || source.value_count(0) != columns {
+            return Err(ObservationError::InternalInvariant);
+        }
+        // Captures construct one earliest witness per distinct tuple in canonical order.
+        // No external scenario IDs or arbitrary schema-ordered sources enter this path.
+        let backing = arenas.materialize_into(source.materials(), |set| {
+            let cells = count
+                .checked_mul(columns)
+                .ok_or(ObservationError::ResourceExhausted)?;
+            try_reserve_total(&mut set.values, cells)?;
+            try_reserve_total(&mut set.provenance, count)?;
+            set.values.clear();
+            set.cases.clear();
+            set.provenance.clear();
+            for case in 0..count {
+                set.provenance.push(source.scenario_id(case));
+                set.values.extend(
+                    (0..columns).map(|column| ColorSignal::from_srgb8(source.value(case, column))),
+                );
+            }
+            set.pixel_capture = Some(capture.clone());
+            Ok(())
+        })?;
+        return Ok(PreparedObservationUpdateV1::Observed(PreparedObservedV1 {
+            owner,
+            observation: RevisionBoundObservationV1 {
+                stream,
+                revision,
+                backing,
+            },
+        }));
     }
     let scenario_count = source.scenario_count();
     if scenario_count == 0 {
@@ -837,7 +1296,7 @@ pub(crate) fn prepare_schema_ordered_observation<
         let exact = matches!(
             owner.observation_head(),
             ObservationHeadViewV1::Observed(current)
-                if current.has_schema_ordered_input(schema, source, order_scratch)
+                if current.materials() == source.materials() && current.has_schema_ordered_input(schema, source, order_scratch)
         );
         return if exact {
             Ok(PreparedObservationUpdateV1::Idempotent(
@@ -848,9 +1307,76 @@ pub(crate) fn prepare_schema_ordered_observation<
         };
     }
 
-    let backing = arenas.materialize_into(|set| {
+    let backing = arenas.materialize_into(source.materials(), |set| {
+        set.pixel_capture = None;
         materialize_schema_ordered_scenarios_into(set, schema.as_slice(), source, order_scratch)
     })?;
+    Ok(PreparedObservationUpdateV1::Observed(PreparedObservedV1 {
+        owner,
+        observation: RevisionBoundObservationV1 {
+            stream,
+            revision,
+            backing,
+        },
+    }))
+}
+
+/// Admit an analytic field directly. Descriptor identity and all fixed inputs
+/// are revision-bound; equal byte support alone is never an exact replay.
+pub(crate) fn prepare_schema_ordered_field_observation<
+    'owner,
+    Owner: ObservationOwnerV1,
+    Source: SchemaOrderedFieldSourceV1 + ?Sized,
+>(
+    owner: &'owner mut Owner,
+    arenas: &mut ObservationArenaPoolV1,
+    stream: ObservationStreamId,
+    schema: &CanonicalObservationSchemaV1,
+    revision: Revision,
+    source: &Source,
+) -> Result<PreparedObservationUpdateV1<'owner, Owner>, ObservationError> {
+    if !arenas.shares_schema_backing_with(schema) {
+        return Err(ObservationError::InternalInvariant);
+    }
+    let expected = schema.as_slice().len();
+    let actual = source.value_count();
+    if actual != expected {
+        return Err(ObservationError::DeclaredFieldValueCountMismatch { expected, actual });
+    }
+    for field in 0..source.field_count() {
+        let input_index = source.field_input(field);
+        if input_index >= expected {
+            return Err(ObservationError::DeclaredFieldInputOutOfBounds {
+                input_index,
+                input_count: expected,
+            });
+        }
+    }
+    let current_revision = owner.observation_head().revision();
+    if let Some(current) = current_revision {
+        if revision < current {
+            return Err(ObservationError::RevisionOutOfOrder {
+                current,
+                incoming: revision,
+            });
+        }
+    }
+    if current_revision == Some(revision) {
+        let exact = matches!(
+            owner.observation_head(),
+            ObservationHeadViewV1::Observed(current)
+                if current.materials() == source.materials() && current.backing.schema() == schema
+                    && matches!(current.backing.context(), AdmittedContextV1::Field(field) if field.matches(source))
+        );
+        return if exact {
+            Ok(PreparedObservationUpdateV1::Idempotent(
+                PreparedIdempotentV1 { owner },
+            ))
+        } else {
+            Err(ObservationError::RevisionConflict { revision })
+        };
+    }
+    let backing = arenas.materialize_field(source)?;
     Ok(PreparedObservationUpdateV1::Observed(PreparedObservedV1 {
         owner,
         observation: RevisionBoundObservationV1 {
