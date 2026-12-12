@@ -155,22 +155,6 @@ jobs:
           CARGO_INCREMENTAL: '1'
         run: python3 scripts/check_authority_mutations.py --scope "${{ matrix.scope }}"
 
-  authority-mutation:
-    name: Color constraint mutation results
-    if: ${{ always() }}
-    needs: authority-mutation-worker
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require all color constraint mutation tests to pass
-        env:
-          MUTATION_SHARDS: ${{ needs.authority-mutation-worker.result }}
-        run: |
-          set -euo pipefail
-          test "$MUTATION_SHARDS" = success
-          echo 'all required authority mutation shards succeeded'
-
   core-tests-worker:
     name: ${{ matrix.property }}
     runs-on: ubuntu-latest
@@ -361,26 +345,10 @@ jobs:
         if: ${{ matrix.lane == 'proof-contracts' }}
         run: python3 -m unittest discover -s scripts -p 'test_extract_*.py'
 
-  core-tests:
-    name: Color core tests and proofs
-    if: ${{ always() }}
-    needs: core-tests-worker
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require all color core tests to pass
-        env:
-          CORE_SHARDS: ${{ needs.core-tests-worker.result }}
-        run: |
-          set -euo pipefail
-          test "$CORE_SHARDS" = success
-          echo 'all required core test shards succeeded'
-
   test:
     name: test
     if: ${{ always() }}
-    needs: [core-tests, authority-mutation]
+    needs: [core-tests-worker, authority-mutation-worker]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -388,15 +356,12 @@ jobs:
       - name: Require all tests and proofs to pass
         shell: bash
         env:
-          CORE_TESTS: ${{ needs.core-tests.result }}
-          AUTHORITY_MUTATION: ${{ needs.authority-mutation.result }}
+          CORE_TESTS: ${{ needs.core-tests-worker.result }}
+          AUTHORITY_MUTATION: ${{ needs.authority-mutation-worker.result }}
         run: |
           set -euo pipefail
-          if [[ "$CORE_TESTS" != success || "$AUTHORITY_MUTATION" != success ]]; then
-            printf 'Required proof results: core=%s mutation=%s\n' "$CORE_TESTS" "$AUTHORITY_MUTATION" >&2
-            exit 1
-          fi
-          echo 'all required proof lanes succeeded'
+          printf 'Core tests: %s\nColor rule mutations: %s\n' "$CORE_TESTS" "$AUTHORITY_MUTATION"
+          [[ "$CORE_TESTS" == success && "$AUTHORITY_MUTATION" == success ]]
 
   transport-distribution:
     name: Transport CLI installation and provenance
