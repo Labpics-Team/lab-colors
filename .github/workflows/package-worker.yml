@@ -46,6 +46,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           target: wasm32-unknown-unknown
           cache: false
           rustflags: ""

@@ -50,6 +50,7 @@ jobs:
           PYTHON
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           toolchain: ${{ steps.msrv.outputs.version }}
           cache: false
           rustflags: ""
@@ -72,6 +73,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           components: clippy, rustfmt
           cache: false
           rustflags: ""
@@ -94,6 +96,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -226,6 +229,7 @@ jobs:
           fetch-depth: 0
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -272,6 +276,7 @@ jobs:
           fetch-depth: 0
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -498,6 +503,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -613,6 +619,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -722,6 +729,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
