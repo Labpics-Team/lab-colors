@@ -15,7 +15,7 @@ env:
 
 jobs:
   formal-positive:
-    name: formal core positive (${{ matrix.shard }})
+    name: Verify color rules (group ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -58,7 +58,7 @@ jobs:
         run: python3 scripts/ci/formal_outputs.py publish "$RUNNER_TEMP/core-formal"
 
   formal-mutants:
-    name: formal core mutants (${{ matrix.shard }})
+    name: Detect broken color rules (group ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

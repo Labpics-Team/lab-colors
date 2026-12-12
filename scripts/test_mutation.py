@@ -2016,18 +2016,22 @@ class MutationTruthTest(unittest.TestCase):
                          ".github/workflows/formal-worker.yml").read_text(encoding="utf-8")
         jobs |= workflow_job_blocks(formal_source, "formal-worker.yml")
 
+        ci_jobs = yaml.load(source, Loader=WorkflowLoader)["jobs"]
+        for worker, key, expected in (
+            ("core-tests-worker", "lane", ("default", "private-fixture", "proof-contracts")),
+            ("authority-mutation-worker", "scope", REQUIRED_SCOPES),
+        ):
+            matrix = ci_jobs[worker]["strategy"]["matrix"]
+            self.assertCountEqual([row[key] for row in matrix["include"]], expected)
+
         workers = {
             "core-tests-worker": (
                 "    timeout-minutes: 20\n",
                 "      max-parallel: 3\n",
-                "          - { lane: default, property: ",
-                "          - { lane: private-fixture, property: ",
-                "          - { lane: proof-contracts, property: ",
             ),
             "authority-mutation-worker": (
                 "    timeout-minutes: 20\n",
                 "      max-parallel: 8\n",
-                f"        scope: [{', '.join(REQUIRED_SCOPES)}]\n",
             ),
             "formal-positive": (
                 "    timeout-minutes: 10\n",

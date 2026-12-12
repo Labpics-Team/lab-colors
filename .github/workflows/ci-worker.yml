@@ -121,14 +121,22 @@ jobs:
           cargo test --doc --manifest-path "$crate_dir/Cargo.toml" --locked
 
   authority-mutation-worker:
-    name: Color constraint mutation tests (${{ matrix.scope }})
+    name: ${{ matrix.property }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       max-parallel: 8
       matrix:
-        scope: [authority, technical-quality, lifecycle-geometry, clean-convention-selection, clean-convention-binding, point-evaluation, scientific-law-provenance, command-line-evaluation]
+        include:
+          - { scope: authority, property: Missing or unrelated evidence is rejected }
+          - { scope: technical-quality, property: Quality checks use the current rendering }
+          - { scope: lifecycle-geometry, property: Color updates match the latest scene }
+          - { scope: clean-convention-selection, property: Cleanliness rules apply to the final color }
+          - { scope: clean-convention-binding, property: Cleanliness results match the selected rules }
+          - { scope: point-evaluation, property: Color evaluation requires both quality checks }
+          - { scope: scientific-law-provenance, property: Certificates identify the evaluated color }
+          - { scope: command-line-evaluation, property: The CLI reports the final color }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,9 +180,9 @@ jobs:
       max-parallel: 3
       matrix:
         include:
-          - { lane: default, property: Workspace behavior and source contracts }
-          - { lane: private-fixture, property: Program observation and update ABI }
-          - { lane: proof-contracts, property: Numeric bounds and proof provenance }
+          - { lane: default, property: Library behavior and source checks }
+          - { lane: private-fixture, property: Reading and updating color programs }
+          - { lane: proof-contracts, property: Color calculations and accuracy limits }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
