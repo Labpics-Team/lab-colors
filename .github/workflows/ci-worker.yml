@@ -121,7 +121,7 @@ jobs:
           cargo test --doc --manifest-path "$crate_dir/Cargo.toml" --locked
 
   authority-mutation-worker:
-    name: Color constraints · ${{ matrix.scope }} (mutation)
+    name: Color constraint mutation tests (${{ matrix.scope }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -148,14 +148,14 @@ jobs:
         run: python3 scripts/check_authority_mutations.py --scope "${{ matrix.scope }}"
 
   authority-mutation:
-    name: Color constraints · Evidence sensitivity
+    name: Color constraint mutation results
     if: ${{ always() }}
     needs: authority-mutation-worker
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: require every authority mutation shard
+      - name: Require all color constraint mutation tests to pass
         env:
           MUTATION_SHARDS: ${{ needs.authority-mutation-worker.result }}
         run: |
@@ -164,7 +164,7 @@ jobs:
           echo 'all required authority mutation shards succeeded'
 
   core-tests-worker:
-    name: Color core · ${{ matrix.property }}
+    name: ${{ matrix.property }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -354,14 +354,14 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_extract_*.py'
 
   core-tests:
-    name: Color core · Behavior and proof contracts
+    name: Color core tests and proofs
     if: ${{ always() }}
     needs: core-tests-worker
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: require every core test shard
+      - name: Require all color core tests to pass
         env:
           CORE_SHARDS: ${{ needs.core-tests-worker.result }}
         run: |
@@ -377,7 +377,7 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: require every proof lane to succeed
+      - name: Require all tests and proofs to pass
         shell: bash
         env:
           CORE_TESTS: ${{ needs.core-tests.result }}
@@ -391,7 +391,7 @@ jobs:
           echo 'all required proof lanes succeeded'
 
   transport-distribution:
-    name: Transport CLI · Installed behavior and provenance
+    name: Transport CLI installation and provenance
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -507,7 +507,7 @@ jobs:
         run: node scripts/ci/distribution_outputs.mjs "$RUNNER_TEMP/transport-distribution" transport.intoto.json "$SOURCE_SHA"
 
   evaluate-distribution:
-    name: Evaluate CLI · Installed behavior and provenance
+    name: Evaluate CLI installation and provenance
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:

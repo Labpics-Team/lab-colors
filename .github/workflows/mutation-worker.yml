@@ -79,7 +79,7 @@ jobs:
           retention-days: 2
 
   shard:
-    name: mutation shard ${{ matrix.shard }}/32
+    name: Mutation test batch ${{ matrix.shard }}
     needs: manifest
     runs-on: ubuntu-latest
     timeout-minutes: 240
