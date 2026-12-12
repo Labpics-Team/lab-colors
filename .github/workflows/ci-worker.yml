@@ -44,8 +44,9 @@ jobs:
           version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["rust-version"]
           print("version=" + version + (".0" if version.count(".") == 1 else ""))
           PYTHON
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           toolchain: ${{ steps.msrv.outputs.version }}
           cache: false
           rustflags: ""
@@ -66,8 +67,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           components: clippy, rustfmt
           cache: false
           rustflags: ""
@@ -88,8 +90,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -142,8 +145,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -172,8 +176,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -378,8 +383,9 @@ jobs:
           fetch-depth: 0
           # PR проверяет свой head; очередь — всю будущую комбинацию.
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -493,8 +499,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -602,8 +609,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
