@@ -26,7 +26,7 @@ env:
 
 jobs:
   desktop:
-    name: desktop
+    name: Desktop
     uses: ./.github/workflows/desktop-conformance-worker.yml
     with:
       retain_release_sdk: ${{ inputs.retain_release_sdk }}
@@ -144,7 +144,7 @@ jobs:
           BASELINE_COMMIT: ${{ inputs.authoring_baseline }}
         run: python3 bindings/swift/ci/benchmark-authoring.py "$RUNNER_TEMP/swift-consumer" "$BASELINE_COMMIT"
   android-build:
-    name: build Android SDK
+    name: Build the Android SDK and test app
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -214,7 +214,7 @@ jobs:
         if: failure()
         run: python3 bindings/kotlin/ci/test-consumer.py "$RUNNER_TEMP/android-consumer" --inventory
   android-consumer:
-    name: android consumer (${{ matrix.name }})
+    name: Run the Android test app (${{ matrix.name }})
     needs: android-build
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -222,12 +222,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: minimum API
+          - name: oldest supported Android version
             api: 23
             target: default
             page: 4096
             ram: ''
-          - name: 16 KB
+          - name: 16 KB pages
             api: 35
             target: google_apis_ps16k
             page: 16384

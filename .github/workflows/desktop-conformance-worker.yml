@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   native:
-    name: native library (${{ matrix.platform }})
+    name: Build the native library (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     timeout-minutes: 30
@@ -87,7 +87,7 @@ jobs:
           retention-days: 3
 
   package:
-    name: assemble desktop Maven package
+    name: Install the desktop SDK in a Gradle app
     needs: native
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -152,7 +152,7 @@ jobs:
           test "$CONSUMER_RESULT" = success
 
   consumer:
-    name: installed desktop Program (${{ matrix.platform }})
+    name: Run the installed SDK (${{ matrix.platform }})
     needs: package
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}

@@ -121,14 +121,22 @@ jobs:
           cargo test --doc --manifest-path "$crate_dir/Cargo.toml" --locked
 
   authority-mutation-worker:
-    name: Color constraint mutation tests (${{ matrix.scope }})
+    name: ${{ matrix.property }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       max-parallel: 8
       matrix:
-        scope: [authority, technical-quality, lifecycle-geometry, clean-convention-selection, clean-convention-binding, point-evaluation, scientific-law-provenance, command-line-evaluation]
+        include:
+          - { scope: authority, property: Missing or unrelated evidence is rejected }
+          - { scope: technical-quality, property: Quality checks use the current rendering }
+          - { scope: lifecycle-geometry, property: Color updates match the latest scene }
+          - { scope: clean-convention-selection, property: Cleanliness rules apply to the final color }
+          - { scope: clean-convention-binding, property: Cleanliness results match the selected rules }
+          - { scope: point-evaluation, property: Color evaluation requires both quality checks }
+          - { scope: scientific-law-provenance, property: Certificates identify the evaluated color }
+          - { scope: command-line-evaluation, property: The CLI reports the final color }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -147,22 +155,6 @@ jobs:
           CARGO_INCREMENTAL: '1'
         run: python3 scripts/check_authority_mutations.py --scope "${{ matrix.scope }}"
 
-  authority-mutation:
-    name: Color constraint mutation results
-    if: ${{ always() }}
-    needs: authority-mutation-worker
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require all color constraint mutation tests to pass
-        env:
-          MUTATION_SHARDS: ${{ needs.authority-mutation-worker.result }}
-        run: |
-          set -euo pipefail
-          test "$MUTATION_SHARDS" = success
-          echo 'all required authority mutation shards succeeded'
-
   core-tests-worker:
     name: ${{ matrix.property }}
     runs-on: ubuntu-latest
@@ -172,9 +164,9 @@ jobs:
       max-parallel: 3
       matrix:
         include:
-          - { lane: default, property: Workspace behavior and source contracts }
-          - { lane: private-fixture, property: Program observation and update ABI }
-          - { lane: proof-contracts, property: Numeric bounds and proof provenance }
+          - { lane: default, property: Library behavior and source checks }
+          - { lane: private-fixture, property: Reading and updating color programs }
+          - { lane: proof-contracts, property: Color calculations and accuracy limits }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -353,26 +345,10 @@ jobs:
         if: ${{ matrix.lane == 'proof-contracts' }}
         run: python3 -m unittest discover -s scripts -p 'test_extract_*.py'
 
-  core-tests:
-    name: Color core tests and proofs
-    if: ${{ always() }}
-    needs: core-tests-worker
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require all color core tests to pass
-        env:
-          CORE_SHARDS: ${{ needs.core-tests-worker.result }}
-        run: |
-          set -euo pipefail
-          test "$CORE_SHARDS" = success
-          echo 'all required core test shards succeeded'
-
   test:
     name: test
     if: ${{ always() }}
-    needs: [core-tests, authority-mutation]
+    needs: [core-tests-worker, authority-mutation-worker]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -380,15 +356,12 @@ jobs:
       - name: Require all tests and proofs to pass
         shell: bash
         env:
-          CORE_TESTS: ${{ needs.core-tests.result }}
-          AUTHORITY_MUTATION: ${{ needs.authority-mutation.result }}
+          CORE_TESTS: ${{ needs.core-tests-worker.result }}
+          AUTHORITY_MUTATION: ${{ needs.authority-mutation-worker.result }}
         run: |
           set -euo pipefail
-          if [[ "$CORE_TESTS" != success || "$AUTHORITY_MUTATION" != success ]]; then
-            printf 'Required proof results: core=%s mutation=%s\n' "$CORE_TESTS" "$AUTHORITY_MUTATION" >&2
-            exit 1
-          fi
-          echo 'all required proof lanes succeeded'
+          printf 'Core tests: %s\nColor rule mutations: %s\n' "$CORE_TESTS" "$AUTHORITY_MUTATION"
+          [[ "$CORE_TESTS" == success && "$AUTHORITY_MUTATION" == success ]]
 
   transport-distribution:
     name: Transport CLI installation and provenance

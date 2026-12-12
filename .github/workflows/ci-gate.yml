@@ -35,16 +35,16 @@ jobs:
     uses: ./.github/workflows/ci-worker.yml
 
   formal:
-    name: Formal verification of the color core
+    name: Color proofs
     if: ${{ always() && github.event_name != 'pull_request' }}
     uses: ./.github/workflows/formal-worker.yml
 
   native:
-    name: Native SDK compatibility
+    name: Native SDKs
     uses: ./.github/workflows/native-conformance-worker.yml
 
   admission:
-    name: Dependency and source security
+    name: Security
     uses: ./.github/workflows/code-admission-public.yml
 
   gate:
