@@ -2,6 +2,7 @@
 """Отрицательные контроли чтения формального результата; Kani запускается отдельно."""
 
 import copy
+import io
 import json
 import os
 import unittest
@@ -17,7 +18,7 @@ from verify_core_formal import (
     assemble_fragments, assert_snapshot, checkout_is_clean, checkout_snapshot, digest, formal_source_files,
     fragment_base,
     selected_mutants, selected_positive_harnesses,
-    validate_report, validate_mutant, run_kani,
+    validate_report, validate_mutant, run_kani, check_kani,
 )
 
 
@@ -81,6 +82,14 @@ def valid_subset_report(harnesses):
         "duration_ms": count,
     })
     return report
+
+
+def detected_mutation():
+    return {"verification_results": {
+        "summary": {"total_harnesses": 1, "executed": 1, "successful": 0,
+                    "failed": 1, "status": "completed"},
+        "results": [{"harness_id": MUTANT_HARNESS, "status": "Failure",
+                     "checks": [{"status": "Failure", "category": "assertion", "description": MUTANT_ASSERTION}]}]}}
 
 
 class FormalReportTests(unittest.TestCase):
@@ -510,11 +519,7 @@ class FormalReportTests(unittest.TestCase):
             validate_mutant(report, 1, MUTANT)
 
     def test_mutant_requires_target_semantic_failure(self):
-        report = {"verification_results": {
-            "summary": {"total_harnesses": 1, "executed": 1, "successful": 0,
-                        "failed": 1, "status": "completed"},
-            "results": [{"harness_id": MUTANT_HARNESS, "status": "Failure",
-            "checks": [{"status": "Failure", "category": "assertion", "description": MUTANT_ASSERTION}]}]}}
+        report = detected_mutation()
         validate_mutant(report, 1, MUTANT)
         with self.assertRaises(ValueError):
             validate_mutant(report, 0, MUTANT)
@@ -523,6 +528,24 @@ class FormalReportTests(unittest.TestCase):
         report["verification_results"]["results"][0]["checks"][0]["description"] = "compiler error"
         with self.assertRaises(ValueError):
             validate_mutant(report, 1, MUTANT)
+
+    def test_only_expected_rejections_fold_the_solver_diagnostics(self):
+        report = detected_mutation()
+        raw = "important diagnostic\nVERIFICATION:- FAILED\nplayback example"
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, GITHUB_ACTIONS="true"):
+            path = Path(temporary) / "control.json"
+            path.with_suffix(".log").write_text(raw, encoding="utf-8")
+            with mock.patch("verify_core_formal.run_kani", return_value=(report, 1)), \
+                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                check_kani(path, mutant=MUTANT)
+                self.assertIn(MUTANT[3], out.getvalue())
+                self.assertIn(f"\n{raw}\n::endgroup::", out.getvalue())
+                self.assertTrue(out.getvalue().startswith("::group::Detected "))
+            with mock.patch("verify_core_formal.run_kani", return_value=(report, 0)), \
+                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                with self.assertRaisesRegex(ValueError, MUTANT[0]):
+                    check_kani(path, mutant=MUTANT)
+                self.assertIn(raw, err.getvalue())
 
     def test_opacity_addition_mutant_requires_literal_product_failure(self):
         mutant = next(item for item in MUTANTS if item[0] == "opacity-multiply-as-addition")
