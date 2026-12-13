@@ -104,6 +104,16 @@ occurrence. Общий Core выводит и сохраняет отношен�
 
 ## Связь с отображением
 
+Для отдельно показанной плашки вызовите
+`try program.preferCleaner(current: context, presentation: .isolatedSwatch) { input in … }`.
+Замыкание рисует всё поле по краскам и подложке из `ColorMaterialRenderInput`
+и возвращает `MaterialRasterImage` в sRGB8 RGBA. В `ColorCleanlinessChoice`
+входят решение, имя применённой модели, распознанные номиналы, выбранный кадр
+и его фактический растр. При неготовом кадре `image` равен `nil`, диагностика
+доступна в `frame`. Значение `presentation` по умолчанию — `.scene`; при нём
+`model` равен `nil` даже у однотонного поля.
+[Область модели для плашки](../explanation/cleanliness-ordinal-swatches.md)
+
 Для согласованной установки поверхности и связанных выходов V3 используйте
 `runtime.updateObservedWith`. Метод готовит независимый снимок, передаёт его
 в `ProgramUpdateHost.accept` и возвращает `Bool`: `true` принимает новую

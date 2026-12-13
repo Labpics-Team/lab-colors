@@ -1,3 +1,41 @@
+private final class MaterialDraw: ColorMaterialRenderer {
+    let render: @Sendable (ColorMaterialRenderInput, Bool, UInt8) throws -> MaterialRasterImage
+
+    init(_ render: @escaping @Sendable (ColorMaterialRenderInput, Bool, UInt8) throws -> MaterialRasterImage) {
+        self.render = render
+    }
+
+    func draw(input: ColorMaterialRenderInput, reference: Bool, byte: UInt8) throws -> MaterialRasterImage {
+        try render(input, reference, byte)
+    }
+}
+
+private final class FieldDraw: ColorFieldRenderer {
+    let render: @Sendable (ColorMaterialRenderInput) throws -> MaterialRasterImage
+
+    init(_ render: @escaping @Sendable (ColorMaterialRenderInput) throws -> MaterialRasterImage) {
+        self.render = render
+    }
+
+    func draw(input: ColorMaterialRenderInput) throws -> MaterialRasterImage {
+        try render(input)
+    }
+}
+
+public extension ColorProgram {
+    func preferCleaner(current: ColorCompositionContext, presentation: ColorFieldPresentation = .scene,
+                             draw: @escaping @Sendable (ColorMaterialRenderInput) throws -> MaterialRasterImage) throws -> ColorCleanlinessChoice {
+        try preferCleaner(current: current, presentation: presentation, renderer: FieldDraw(draw))
+    }
+
+    func compareMaterialRaster(surfaces: [String: ProgramRgb8], gradients: [String: ColorGradient]? = nil,
+                               opacities: [String: Double]? = nil, sameViewingContext: Bool = false,
+                               draw: @escaping @Sendable (ColorMaterialRenderInput, Bool, UInt8) throws -> MaterialRasterImage) throws -> ColorMaterialRasterResult {
+        try compareMaterialRaster(surfaces: surfaces, renderer: MaterialDraw(draw), gradients: gradients,
+                                  opacities: opacities, sameViewingContext: sameViewingContext)
+    }
+}
+
 public extension ColorSystem {
     /// Подбирает одну физическую краску на все 256 состояний объявленной координаты.
     func compile(outputs: [ColorUse], materialField: ColorMaterialField) throws -> ColorProgram {

@@ -1,5 +1,34 @@
 package pics.lab.colors
 
+/** Рисует полное поле из подготовленных красок в текущем окружении. */
+fun ColorProgram.preferCleaner(
+    current: ColorCompositionContext,
+    presentation: ColorFieldPresentation = ColorFieldPresentation.SCENE,
+    draw: (ColorMaterialRenderInput) -> MaterialRasterImage
+): ColorCleanlinessChoice {
+    val render = draw
+    return preferCleaner(current, presentation, object : ColorFieldRenderer {
+        override fun draw(input: ColorMaterialRenderInput): MaterialRasterImage =
+            input.use { render(it) }
+    })
+}
+
+/** Draw each full registered field. The input handle is valid for this invocation. */
+fun ColorProgram.compareMaterialRaster(
+    surfaces: Map<String, ProgramRgb8>,
+    gradients: Map<String, ColorGradient>? = null,
+    opacities: Map<String, Double>? = null,
+    sameViewingContext: Boolean = false,
+    draw: (ColorMaterialRenderInput, Boolean, UByte) -> MaterialRasterImage
+): ColorMaterialRasterResult {
+    val render = draw
+    val renderer = object : ColorMaterialRenderer {
+        override fun draw(input: ColorMaterialRenderInput, reference: Boolean, byte: UByte): MaterialRasterImage =
+            input.use { render(it, reference, byte) }
+    }
+    return compareMaterialRaster(surfaces, renderer, gradients, opacities, sameViewingContext)
+}
+
 /** Одна физическая краска на все 256 состояний объявленной координаты. */
 fun ColorSystem.compile(outputs: List<ColorUse>, materialField: ColorMaterialField): ColorProgram =
     compileMaterialColors(this, outputs, materialField)

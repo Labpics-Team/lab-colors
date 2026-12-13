@@ -490,6 +490,7 @@ impl ProgramSessionV1 {
         )?;
         Ok(PreparedProgramUpdateV1 {
             scene_head: Some((&mut self.scene_head, None, None)),
+            owner: &self.owner,
             transition,
             snapshot,
         })

@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   workflow-policy:
-    name: Delivery · Verification completeness
+    name: CI workflow coverage
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -35,16 +35,16 @@ jobs:
     uses: ./.github/workflows/ci-worker.yml
 
   formal:
-    name: Color core · Proof qualification
+    name: Color proofs
     if: ${{ always() && github.event_name != 'pull_request' }}
     uses: ./.github/workflows/formal-worker.yml
 
   native:
-    name: Distribution · SDK compatibility
+    name: Native SDKs
     uses: ./.github/workflows/native-conformance-worker.yml
 
   admission:
-    name: Source · Candidate safety
+    name: Security
     uses: ./.github/workflows/code-admission-public.yml
 
   gate:
@@ -59,7 +59,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - run: python3 -m pip install --disable-pip-version-check --no-deps -r scripts/ci/requirements.txt
-      - name: Require every result from this native dependency graph
+      - name: Require every result from the selected checks
         env:
           GATE_EVENT: ${{ github.event_name }}
           CI_NEEDS: ${{ toJSON(needs) }}

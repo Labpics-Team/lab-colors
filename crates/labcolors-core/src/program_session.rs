@@ -85,10 +85,12 @@ use crate::session::{
 };
 use crate::wcag22::Wcag22CriterionV1;
 
+pub(crate) mod composition_layout;
 pub(crate) mod computed_assignment;
 mod search_probe;
 use search_probe::{SearchCell, SearchProbe};
 mod placement;
+pub(crate) mod raster_proposals;
 mod reference;
 
 #[path = "program_identity.rs"]
@@ -102,6 +104,25 @@ pub(crate) use identity::ProgramContentIdentityV9;
 pub(crate) use identity::content_identity_with_clean_set_release_for_test;
 #[cfg(test)]
 pub(crate) use identity::graph_schema_for_test as program_identity_graph_schema_for_test;
+
+fn component_root(parents: &mut [usize], mut target: usize) -> usize {
+    while parents[target] != target {
+        parents[target] = parents[parents[target]];
+        target = parents[target];
+    }
+    target
+}
+
+fn join_component_members(parents: &mut [usize], members: &[usize]) {
+    let Some((&first, others)) = members.split_first() else {
+        return;
+    };
+    for &target in others {
+        let left = component_root(parents, first);
+        let right = component_root(parents, target);
+        parents[right.max(left)] = left.min(right);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProgramOwnerIdentityV1 {
@@ -977,6 +998,16 @@ pub(crate) trait ProgramConstraintEvaluatorSetV1: Sized {
         invocation: Self::Invocation,
     ) -> ProgramConstraintAssessmentResultV1<Self>;
 
+    /// A numeric hint for a proposed pigment on a frozen backdrop. The complete
+    /// proposal still needs the ordinary assessment on every participating use.
+    fn allows_source_hint(
+        &self,
+        _target: ProgramPointTargetV1,
+        _invocation: Self::Invocation,
+    ) -> Option<bool> {
+        None
+    }
+
     /// An admitted numeric invocation depends only on its encoded point target.
     /// Other evaluator implementations must execute on every visit.
     fn reusable_point_verdict(_invocation: Self::Invocation) -> bool {
@@ -1004,6 +1035,19 @@ pub(crate) trait ProgramConstraintEvaluatorSetV1: Sized {
     fn constraint_content(&self, invocation: Self::Invocation) -> ProgramConstraintContentV1;
 }
 
+fn allows_point_hint<E: ProgramPointEvaluatorV1>(
+    evaluator: &E,
+    target: ProgramPointTargetV1,
+    invocation: ProgramPointInvocation<E>,
+) -> Option<bool> {
+    let measured =
+        <E as Evaluator<ProgramPointTargetV1>>::evaluate(evaluator, &target, &invocation).ok()?;
+    Some(matches!(
+        evaluator.classify(&invocation, &measured),
+        HardDecision::Pass(_)
+    ))
+}
+
 impl<Evaluation> ProgramConstraintEvaluatorSetV1 for Evaluation
 where
     Evaluation: ProgramPointEvaluatorV1,
@@ -1024,6 +1068,14 @@ where
 
     fn pass_binding(evidence: &Self::PassEvidence) -> ProgramVisiblePointBindingV1 {
         *evidence.binding()
+    }
+
+    fn allows_source_hint(
+        &self,
+        target: ProgramPointTargetV1,
+        invocation: Self::Invocation,
+    ) -> Option<bool> {
+        allows_point_hint(self, target, invocation)
     }
 
     fn violation_binding(evidence: &Self::ViolationEvidence) -> ProgramVisiblePointBindingV1 {
@@ -1140,6 +1192,15 @@ macro_rules! define_core_program_evaluators_v1 {
             fn reusable_point_verdict(invocation: Self::Invocation) -> bool {
                 matches!(invocation, CoreProgramConstraintInvocationV1::Wcag22Srgb8(_)
                     | CoreProgramConstraintInvocationV1::VisibleSeparation(_))
+            }
+
+            fn allows_source_hint(&self, target: ProgramPointTargetV1, invocation: Self::Invocation) -> Option<bool> {
+                match invocation {
+                    $(CoreProgramConstraintInvocationV1::$variant(invocation) => {
+                        let evaluator: $evaluator = $evaluator_value;
+                        allows_point_hint(&evaluator, target, invocation)
+                    }),+
+                }
             }
 
             fn copy_pass_evidence(evidence: &Self::PassEvidence) -> Option<Self::PassEvidence> {
@@ -2504,6 +2565,23 @@ impl<E: ProgramConstraintEvaluatorSetV1> ProgramEpochV1<E> {
         self.projected_origins
             .binary_search_by_key(&origin, |entry| entry.0)
             .map_or(origin, |index| self.projected_origins[index].1)
+    }
+
+    fn relation_radii(
+        &self,
+        same_pixel: bool,
+        a: &crate::appearance::ResolvedOccurrence,
+        b: &crate::appearance::ResolvedOccurrence,
+    ) -> [u8; 2] {
+        if same_pixel
+            && (self.projected_origins.is_empty()
+                || self.original_emission(a.emission_origin())
+                    == self.original_emission(b.emission_origin()))
+        {
+            [0; 2]
+        } else {
+            a.comparison_radii(b)
+        }
     }
 
     fn bind_materials(
@@ -6016,20 +6094,13 @@ where
                             .assess(
                                 Srgb8::new(reference_pixel.visible()),
                                 Srgb8::new(candidate_pixel.visible()),
-                                if constraint
-                                    .same_pixel_input
-                                    .is_some_and(|slot| values[slot].srgb8() == Srgb8::new([1; 3]))
-                                    && (epoch.projected_origins.is_empty()
-                                        || epoch
-                                            .original_emission(reference_pixel.emission_origin())
-                                            == epoch.original_emission(
-                                                candidate_pixel.emission_origin(),
-                                            ))
-                                {
-                                    [0; 2]
-                                } else {
-                                    reference_pixel.comparison_radii(candidate_pixel)
-                                },
+                                epoch.relation_radii(
+                                    constraint.same_pixel_input.is_some_and(|slot| {
+                                        values[slot].srgb8() == Srgb8::new([1; 3])
+                                    }),
+                                    reference_pixel,
+                                    candidate_pixel,
+                                ),
                                 runtime.family_artifacts,
                             )
                             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;

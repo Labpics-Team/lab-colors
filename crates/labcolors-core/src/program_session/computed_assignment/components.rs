@@ -2,6 +2,7 @@
 //! Общий неизменяемый фон не создаёт связь между вычисляемыми цветами.
 
 use super::*;
+use crate::program_session::{component_root as root, join_component_members as join};
 use crate::program_wire::ProgramReferenceSelectionV1;
 use std::collections::VecDeque;
 
@@ -415,25 +416,6 @@ impl VisibleDependenciesV1 {
     }
 }
 
-fn root(parents: &mut [usize], mut target: usize) -> usize {
-    while parents[target] != target {
-        parents[target] = parents[parents[target]];
-        target = parents[target];
-    }
-    target
-}
-
-fn join(parents: &mut [usize], members: &[usize]) {
-    let Some((&first, others)) = members.split_first() else {
-        return;
-    };
-    for &target in others {
-        let left = root(parents, first);
-        let right = root(parents, target);
-        parents[right.max(left)] = left.min(right);
-    }
-}
-
 fn copy_indices(source: &[usize]) -> Result<Box<[usize]>, ProgramCompileError> {
     let mut result = Vec::new();
     result
@@ -683,6 +665,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     }
     // A visible identity/recourse can couple sources even without a separate
     // contrast constraint. Its own variable remains in the same task.
+    let first_objective = factors.len();
     for (ordinal, target) in selection.targets.iter_mut().enumerate() {
         let appearance = target
             .declaration
@@ -699,6 +682,9 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
                 let mut independent = true;
                 visible.backdrop(index, appearance, &mut |source| {
                     independent &= selected[source].is_none();
+                    if selected[source] == Some(ordinal) {
+                        target.backdrop_level = None;
+                    }
                     if observes_backdrop {
                         marked.mark(source);
                     }
@@ -745,6 +731,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         members.extend(visible.choices.iter().map(|i| count + *i));
         join(&mut parents, &members);
     }
+    compile_backdrop_levels(&mut selection.targets, &factors[first_objective..])?;
     let mut single_state_materials = Vec::new();
     single_state_materials
         .try_reserve_exact(single_state.iter().filter(|&&used| used).count())
@@ -858,17 +845,66 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     })
 }
 
+// Objective factors already name the selected paints that can change each
+// visible preference. A paint can appear on many surfaces, so the depth of
+// its primary occurrence does not order these dependencies.
+fn compile_backdrop_levels(
+    targets: &mut [CompiledComputedTargetV1],
+    objectives: &[ComputedFactorV1],
+) -> Result<(), ProgramCompileError> {
+    if objectives
+        .iter()
+        .all(|objective| objective.targets.len() == 1)
+    {
+        return Ok(());
+    }
+    let mut entered = false_slots(targets.len())?;
+    let mut stack = Vec::new();
+    stack
+        .try_reserve_exact(targets.len())
+        .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+    for start in 0..targets.len() {
+        if entered[start] {
+            continue;
+        }
+        entered[start] = true;
+        // The level stays unavailable while visiting a node. A back edge
+        // therefore leaves that cycle and its dependents without an order.
+        let level = targets[start].backdrop_level.take();
+        stack.push((start, objectives[start].targets.as_ref(), level));
+        while let Some((target, sources, level)) = stack.last_mut() {
+            let Some((&source, rest)) = sources.split_first() else {
+                targets[*target].backdrop_level = *level;
+                stack.pop();
+                continue;
+            };
+            if source != *target {
+                if !entered[source] {
+                    entered[source] = true;
+                    let level = targets[source].backdrop_level.take();
+                    stack.push((source, &objectives[source].targets, level));
+                    continue;
+                }
+                *level = level
+                    .zip(targets[source].backdrop_level)
+                    .map(|(depth, parent)| depth.max(parent + 1));
+            }
+            *sources = rest;
+        }
+    }
+    Ok(())
+}
+
 fn point_backdrop_order(
     selection: &ComputedSelectionV1,
     component: &ComputedComponentV1,
-    graph: &CompiledAppearanceGraph,
 ) -> Result<Option<PointBackdropOrderV1>, ProgramCompileError> {
     let mut dependent_tone = false;
     for &index in &component.targets {
         let target = &selection.targets[index];
         // Distinct source bytes can have indistinguishable visible profiles
         // through a material. Preserve which witness its bounded search finds.
-        if !target.opaque {
+        if !target.opaque || target.backdrop_level.is_none() {
             return Ok(None);
         }
         dependent_tone |= target.backdrop_curve().is_some() && !target.independent_backdrop;
@@ -907,13 +943,7 @@ fn point_backdrop_order(
     locals.extend((0..variables).map(|ordinal| component.point_variable(ordinal)));
     locals.sort_unstable_by_key(|&local| {
         let target = &selection.targets[component.targets[local]];
-        (
-            target
-                .appearance
-                .and_then(|slot| graph.occurrence_dependency_depth(slot))
-                .unwrap_or(usize::MAX),
-            local,
-        )
+        (target.backdrop_level, local)
     });
 
     let mut ranks =
@@ -1176,7 +1206,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
             )?;
         }
         if component.mode == ProgramSelectionModeV1::JointPointV1 {
-            component.backdrop_order = point_backdrop_order(selection, component, graph)?;
+            component.backdrop_order = point_backdrop_order(selection, component)?;
         }
     }
     let mut component_of = buffer(selection.targets.len(), usize::MAX)
@@ -1324,6 +1354,15 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
             b"labcolors.shared-paint.encoded-response-span.v1\0",
+        );
+    }
+    if constraints
+        .iter()
+        .any(contextual::reference_search::has_separation_start)
+    {
+        selection.execution_profile = contextual::profile_with_policy(
+            selection.execution_profile,
+            b"labcolors.visible-pair-separation.authored-range-first.tonal-start.v2\0",
         );
     }
     if selection.has_material_choices() {
@@ -2233,6 +2272,8 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 reference_selections,
             }
         } else {
+            let mut proposal_work = selection.budget.min(EXECUTION_NODE_LIMIT_V1);
+            local_observation.proposal_work = Some(&mut proposal_work);
             local_observation.shared_paints = &paints.exposed;
             local_observation.retained = retained_for(&[]);
             #[cfg(test)]
@@ -2272,6 +2313,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                             scenarios,
                             &epoch.material_ports,
                         )?;
+                        local.proposal_work = Some(&mut proposal_work);
                         local.shared_paints = &paints.exposed;
                         local.retained = retained_for(ranks);
                         search_colors(

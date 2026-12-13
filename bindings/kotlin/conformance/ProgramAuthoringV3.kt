@@ -860,7 +860,25 @@ private fun verifyUnavailableColorApplication() {
     }
 }
 
+private fun verifyContinuousComposition() {
+    val c = colors()
+    val alpha = 1.0 / 1024
+    val black = ProgramRgb8(0u, 0u, 0u)
+    val white = ProgramRgb8(255u, 255u, 255u)
+    val lower = c.fixed("white", white).on(c.surface("ramp"), c.opacity("exposure", 0.0))
+    val top = c.reapply(lower, lower.surface(), c.opacity(alpha, listOf(0.0)))
+    val ramp = ColorGradient(listOf(ProgramGradientStop(0.0, black), ProgramGradientStop(1.0, white)), "clock")
+    fun context(exposure: Double) = ColorCompositionContext(emptyMap(), mapOf("ramp" to ramp), mapOf("exposure" to exposure))
+    c.compile(listOf(top)).use { program ->
+        val result = program.matchComposition(context(0.0), context(alpha))
+        check(result.action == "restored" && result.fieldRelation == "unavailable")
+        result.frame.use { frame -> check(frame.paint(top)?.opacity == 0.0) }
+        check(requireNotNull(result.composition).single().coats == listOf(ColorPaint(white, alpha)))
+    }
+}
+
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    verifyContinuousComposition()
     verifyJointOpacityChoices()
     verifyDistinctMaterialRanks()
     verifyFirstFrameRefinement()

@@ -94,7 +94,7 @@ pub(super) struct ScenePrograms {
     pub(super) anchor_offsets: Arc<
         std::sync::OnceLock<Result<std::collections::BTreeMap<u32, usize>, ProgramRuntimeErrorV1>>,
     >,
-    pub(super) bytes: Vec<u8>,
+    pub(super) bytes: Arc<Vec<u8>>,
     pub(super) stream_id: u32,
     pub(super) sessions: [Option<SceneSession>; 2],
 }

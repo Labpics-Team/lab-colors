@@ -494,17 +494,75 @@ export interface ColorRasterReference<Name extends string = string> {
   dispose(): void;
 }
 
+export interface ColorMaterialRasterSample {
+  readonly byte: number;
+  readonly opacities: Readonly<Record<string, number>>;
+  /** Физический пигмент и локальная непрозрачность достижимого применения на этом байте. */
+  paint(use: ColorUse): ResolvedColor;
+}
+
+type MaterialRendererFrame<Name extends string> =
+  Pick<Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>, "context" | "values" | "opacities">;
+
+export type ColorMaterialRendering<Name extends string = string> = MaterialRendererFrame<Name> & {
+  /** Сохраняет краски выбранного решения после следующих обновлений и dispose(). */
+  sample(byte: number): ColorMaterialRasterSample;
+};
+
 export type ColorMaterialRasterRenderer<Name extends string = string> = (
-  frame: Pick<Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>, "context" | "values" | "opacities">,
-  phase: Readonly<{byte: number; opacities: Readonly<Record<string, number>>}>,
+  frame: MaterialRendererFrame<Name>,
+  phase: ColorMaterialRasterSample,
 ) => ImageData;
 
-type MaterialRasterResult<Result> = Result extends {state: "ready"}
-  ? Omit<Result, "scope" | "image"> & {readonly scope: "renderer-material-coordinate"} : Result;
+type MaterialRasterResult<Name extends string, Result> = Result extends {state: "ready"}
+  ? Omit<Result, "scope" | "image"> & {readonly scope: "renderer-material-coordinate"; readonly rendering: ColorMaterialRendering<Name>} : Result;
 
-export type ColorMaterialRasterResult<Name extends string = string> = MaterialRasterResult<ColorRasterResult<Name>>;
+export type ColorMaterialRasterResult<Name extends string = string> = MaterialRasterResult<Name, ColorRasterResult<Name>>
+  | Readonly<{state: "ready"; scope: "renderer-material-coordinate"; relation: "unavailable";
+      reason: "reference-unavailable"; fieldRelation: "unavailable"; rendering: ColorMaterialRendering<Name>;
+      frame: Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>;
+      referenceFrame: Exclude<ColorResolution<Name>, {state: "ready" | "modeled"}>}>;
+
+/** Готовый порядок нанесения красок на общей координате от подложки к наблюдателю. */
+export interface ColorSourceOverPass {
+  readonly backdrop: Readonly<{input: string; value: readonly [number, number, number] | ResolvedColorAffineSrgb8Field | ResolvedColorLinearSrgb8Field}> | null;
+  readonly coats: readonly Readonly<{rgb: readonly [number, number, number]; opacity: number}>[];
+}
+
+export type ColorCompositionMatch<Name extends string = string> =
+  | Readonly<{state: "unavailable"; proposed: UnresolvedColorFrame; fieldRelation: "unavailable";
+      reason?: "different-composition" | "search-limit" | "proposal-limit"}>
+  | Readonly<{state: "ready"; scope: "declared-source-over"; fieldRelation: "unavailable";
+      frame: Extract<ColorResolution<Name>, {state: "ready" | "modeled"}>;
+      composition: Readonly<Record<Name, ColorSourceOverPass>>} & (
+        | {relation: "preserved" | "restored"; basis: "identical-composition-inputs"}
+        | {relation: "unavailable"; reason: "different-composition" | "search-limit" | "proposal-limit"}
+        | {relation: "unavailable"; reason: "reference-unavailable"; referenceFrame: UnresolvedColorFrame}
+      )>;
+
+/** Physical paints of one candidate under the same registered rendering operation. */
+export type ColorFieldRenderInput<Name extends string = string> = MaterialRendererFrame<Name> &
+  Readonly<{paint(use: ColorUse): ResolvedColor}>;
+
+export type ColorFieldPresentation = "scene" | "isolated-swatch";
+export type ColorCleanlinessChoice<Name extends string = string> =
+  | Readonly<{state:"ready"; model:string | null;
+      decision:"improved" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
+        "no-alternative" | "ambiguous-material" | "search-limit" | "proposal-limit";
+      frame:Extract<ColorResolution<Name>, {state:"ready" | "modeled"}>; image:ImageData;
+      rendering:ColorFieldRenderInput<Name>;
+      ordinaryRgb:readonly [number,number,number] | null; selectedRgb:readonly [number,number,number] | null}>
+  | Readonly<{state:"unavailable"; decision:"unavailable"; model:string | null; frame:UnresolvedColorFrame;
+      image:null; rendering:null; ordinaryRgb:null; selectedRgb:null}>;
 
 export interface ColorProgram<Name extends string = string> {
+  /** Prefer a verified improvement in the applicable empirical model for the entire rendered field. */
+  preferCleaner(current: ColorContext, observation: {
+    readonly presentation?: ColorFieldPresentation;
+    readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
+  }): ColorCleanlinessChoice<Name>;
+  /** Подбирает краски для повторения объявленных source-over нанесений во всех позициях исходного поля. */
+  matchComposition(reference: GradientColorContext, current: GradientColorContext): ColorCompositionMatch<Name>;
   /** Capture the authored reference using the application's complete opaque bitmap renderer.
    * Reuse only in the same viewing context. Each returned frame has passed its own V3 graph.
    */

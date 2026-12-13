@@ -9,12 +9,19 @@
 //! они не превращаются в отказ пользовательского графа или observation.
 
 use crate::Srgb8;
+pub use crate::appearance::raster_paints::ProgramRasterPaints;
+pub use crate::cleanliness::ordinal_swatch::{
+    CleanlinessPresentation, ORDINAL_SWATCH_MODEL, SwatchDecision, SwatchRaster, SwatchSelection,
+    prefer_cleaner,
+};
 pub use crate::constraints::{
     ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
 };
 use crate::observation::{ScenarioId, SchemaOrderedScenarioSourceV1};
+pub use crate::program_session::composition_layout::ProgramCompositionLayout;
 mod authoring;
 mod material_document;
+mod raster_proposals;
 use crate::program::wire::{ProgramWireErrorV1, decode_program_wire, decode_program_wire_v1};
 pub use crate::program_diagnostics::{
     ProgramAttemptTargetV1, ProgramAttemptWitnessV1, ProgramDiagnosticSubjectV1,
@@ -27,6 +34,7 @@ pub use authoring::{
     EncodedColorComposition, EncodedColorGraph,
 };
 pub use material_document::compile_color_program_with_byte_material;
+pub use raster_proposals::{ProgramRasterDefinition, ProgramRasterProposals};
 
 /// Имя wire-секции в публичной диагностике.
 ///
@@ -589,15 +597,19 @@ mod assessment_report;
 pub use crate::cleanliness::assessment::{
     ProgramCleanlinessAssessmentV1, ProgramCleanlinessStatusV1,
 };
+mod composition_match;
 use assessment_report::ProgramAssessmentReportScratchV1;
+pub use composition_match::{
+    CompositionCoat, CompositionFrame, CompositionMatch, SourceOverStack, select_source_over,
+};
 mod field;
 mod located_pixels;
 mod observed_pixels;
 mod scene_session;
 pub use crate::cleanliness::raster_reference::{
-    OpaqueRasterReference, RasterAction, RasterFieldRelation, RasterOpacityDomains,
-    RasterPreparation, RasterReferenceError, RasterSelection, RasterTrial, raster_paint_proposal,
-    select_material_rasters,
+    MaterialOpacityTrial, OpaqueRasterReference, RasterAction, RasterFieldRelation,
+    RasterOpacityDomains, RasterPreparation, RasterReferenceError, RasterSelection, RasterTrial,
+    raster_paint_proposal, select_material_rasters,
 };
 
 pub use crate::field_context::{
@@ -623,25 +635,41 @@ impl RasterSelection {
     /// Combine the trial with independently observed ports into one unambiguous update.
     pub fn bind_opacity_trial(
         &self,
-        mut observed: Vec<(u32, f64)>,
+        observed: Vec<(u32, f64)>,
     ) -> Result<Vec<(u32, f64)>, ProgramRuntimeErrorV1> {
-        if observed
-            .iter()
-            .any(|&(_, alpha)| crate::composition::AdmittedOpacityV1::new(alpha).is_err())
-        {
-            return Err(ProgramRuntimeErrorV1::Update);
-        }
-        let selected = self.opacity_trial_ports();
-        observed
-            .try_reserve_exact(selected.len())
-            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
-        observed.extend(selected);
-        observed.sort_unstable_by_key(|&(port, _)| port);
-        if observed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return Err(ProgramRuntimeErrorV1::Update);
-        }
-        Ok(observed)
+        bind_selected_opacities(self.opacity_trial_ports(), observed)
     }
+}
+
+impl MaterialOpacityTrial<'_> {
+    /// Combine the original observation and one admitted tuple for V3.
+    pub fn bind_observed(
+        self,
+        observed: Vec<(u32, f64)>,
+    ) -> Result<Vec<(u32, f64)>, ProgramRuntimeErrorV1> {
+        bind_selected_opacities(self.ports(), observed)
+    }
+}
+
+fn bind_selected_opacities(
+    selected: impl ExactSizeIterator<Item = (u32, f64)>,
+    mut observed: Vec<(u32, f64)>,
+) -> Result<Vec<(u32, f64)>, ProgramRuntimeErrorV1> {
+    if observed
+        .iter()
+        .any(|&(_, alpha)| crate::composition::AdmittedOpacityV1::new(alpha).is_err())
+    {
+        return Err(ProgramRuntimeErrorV1::Update);
+    }
+    observed
+        .try_reserve_exact(selected.len())
+        .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+    observed.extend(selected);
+    observed.sort_unstable_by_key(|&(port, _)| port);
+    if observed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(ProgramRuntimeErrorV1::Update);
+    }
+    Ok(observed)
 }
 
 /// The caller may request the first verified composition available from the
@@ -678,12 +706,22 @@ pub struct ProgramSessionV1 {
 /// прежнюю ревизию; снимок и все его хранилища подготовлены до внешнего эффекта.
 #[must_use = "commit the prepared update or drop it intentionally"]
 pub struct PreparedProgramUpdateV1<'session> {
+    owner: &'session crate::program::OwnerV1,
     scene_head: Option<scene_session::PendingFrame<'session>>,
     transition: crate::program::PreparedSessionTransitionV1<'session>,
     snapshot: ProgramSnapshotV1,
 }
 
 impl PreparedProgramUpdateV1<'_> {
+    /// Capture all physical occurrence paints from this verified tuple, including hidden layers.
+    /// Non-ready observations have no renderer readout. Scalar output slots keep their public contract.
+    pub fn raster_paints(&self) -> Result<Option<ProgramRasterPaints>, ProgramRuntimeErrorV1> {
+        self.transition
+            .snapshot_evidence()
+            .current_verified()
+            .map(|verified| self.owner.raster_paints(verified))
+            .transpose()
+    }
     /// Исторические данные предложения, не подтверждение его применения.
     #[must_use]
     pub const fn snapshot(&self) -> &ProgramSnapshotV1 {
@@ -696,6 +734,7 @@ impl PreparedProgramUpdateV1<'_> {
             transition,
             snapshot,
             scene_head,
+            ..
         } = self;
         transition.commit();
         if let Some((head, slot, frame)) = scene_head {
@@ -728,6 +767,7 @@ impl PreparedProgramUpdateV1<'_> {
             transition,
             snapshot,
             scene_head,
+            ..
         } = self;
         let revision = snapshot.revision();
         let (value, accepted) = decide(snapshot)?;
@@ -2210,7 +2250,7 @@ impl CompiledProgramV1 {
             scenes: self.scene_bytes.map(|bytes| {
                 Box::new(scene_session::ScenePrograms {
                     anchor_offsets: Default::default(),
-                    bytes,
+                    bytes: std::sync::Arc::new(bytes),
                     stream_id,
                     sessions: Default::default(),
                 })
@@ -2333,7 +2373,7 @@ impl ProgramSessionV1 {
         {
             return Ok(None);
         }
-        let mut bytes = template.bytes.clone();
+        let mut bytes = template.bytes.as_ref().clone();
         for (offset, rgb) in writes {
             bytes[offset..offset + 3].copy_from_slice(&rgb.bytes());
         }
@@ -2615,6 +2655,7 @@ impl ProgramSessionV1 {
         }?;
         Ok(PreparedProgramUpdateV1 {
             scene_head: Some((&mut self.scene_head, None, None)),
+            owner: &self.owner,
             transition,
             snapshot,
         })
@@ -2706,6 +2747,7 @@ impl ProgramSessionV1 {
         }?;
         Ok(PreparedProgramUpdateV1 {
             scene_head: Some((&mut self.scene_head, None, None)),
+            owner: &self.owner,
             transition,
             snapshot,
         })

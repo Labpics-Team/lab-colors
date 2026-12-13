@@ -12,13 +12,17 @@ pub enum ProgramByteOpacityV1 {
 }
 
 impl ProgramByteOpacityV1 {
-    pub(crate) fn value(self, byte: u8) -> AdmittedOpacityV1 {
+    /// Physical straight opacity at this registered renderer byte.
+    pub fn opacity(self, byte: u8) -> f64 {
         let level = match self {
             Self::Direct => byte,
             Self::Complement => 255 - byte,
         };
-        AdmittedOpacityV1::new(f64::from(level) / 255.0)
-            .expect("a UNORM8 level is in the unit interval")
+        f64::from(level) / 255.0
+    }
+
+    pub(crate) fn value(self, byte: u8) -> AdmittedOpacityV1 {
+        AdmittedOpacityV1::new(self.opacity(byte)).expect("a UNORM8 level is in the unit interval")
     }
 }
 

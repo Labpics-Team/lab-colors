@@ -375,6 +375,62 @@ impl ProgramRuntime {
         }))
     }
 
+    /// Pin intrinsic target pigments on the accepted graph. Selected opacity ports become observed.
+    pub fn composition_trial(
+        &self,
+        pigments: HashMap<u32, crate::ProgramRgb8>,
+    ) -> Result<Option<Arc<ProgramRuntime>>, LabColorsError> {
+        let op = "compositionTrial";
+        let definition = enter(&self.inner, op, "program_busy")?
+            .raster_definition()
+            .map_err(|e| runtime_error(e, op))?;
+        let pins = pigments
+            .into_iter()
+            .map(|(target, rgb)| (target, rgb.into()))
+            .collect::<Vec<_>>();
+        definition
+            .composition_trial(&pins)
+            .map(|trial| {
+                trial.map(|inner| {
+                    Arc::new(Self {
+                        inner: Mutex::new(inner),
+                    })
+                })
+            })
+            .map_err(|e| runtime_error(e, op))
+    }
+
+    /// Compare the physical instructions of each ready frame on the same registered surfaces.
+    pub fn match_source_over(
+        &self,
+        reference_ready: bool,
+        ordinary_ready: bool,
+        observed: HashMap<u32, f64>,
+        read: Box<dyn crate::ProgramCompositionReader>,
+        registration: crate::ProgramCompositionRegistration,
+        prepare: Box<dyn crate::ProgramCompositionPreparer>,
+    ) -> Result<crate::ProgramCompositionResult, LabColorsError> {
+        let op = crate::composition::MATCH;
+        let session = enter(&self.inner, op, "program_busy")?;
+        let definition = session
+            .raster_definition()
+            .map_err(|e| runtime_error(e, op))?;
+        drop(session);
+        // A host can prepare its trial through this same ProgramRuntime.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::composition::match_passes(
+                definition,
+                reference_ready,
+                ordinary_ready,
+                observed,
+                read.as_ref(),
+                registration,
+                prepare.as_ref(),
+            )
+        }))
+        .map_err(|_| LabColorsError::new("program_host_protocol", op))?
+    }
+
     /// Capture the renderer's pixels together with this graph's selectable material domains.
     pub fn capture_raster(
         &self,
@@ -412,6 +468,42 @@ impl ProgramRuntime {
             )
         }))
         .map_err(|_| LabColorsError::new("program_host_protocol", op))?
+    }
+
+    /// Select a verified scalar material, retaining the exact image of the returned input.
+    pub fn prefer_cleaner_material(
+        &self,
+        presentation: crate::ColorFieldPresentation,
+        ordinary: u32,
+        observed: HashMap<u32, f64>,
+        prepare: Box<dyn crate::ProgramFieldPreparer>,
+        draw: Box<dyn crate::ProgramFieldRenderer>,
+    ) -> Result<crate::ProgramFieldChoice, LabColorsError> {
+        const OP: &str = "preferCleanerMaterial";
+        let domains = enter(&self.inner, OP, "program_busy")?.raster_opacities();
+        let observed = ordered_opacities(observed, OP)?;
+        let selected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            core::prefer_cleaner(
+                presentation.into(),
+                ordinary,
+                domains,
+                |trial| {
+                    let ports = trial
+                        .bind_observed(observed.clone())
+                        .map_err(|e| runtime_error(e, OP))?;
+                    Ok(prepare.prepare(ports.into_iter().collect())?.into())
+                },
+                |key| draw.draw(*key)?.into_swatch(OP),
+            )
+        }))
+        .map_err(|_| LabColorsError::new("program_host_protocol", OP))??;
+        Ok(crate::ProgramFieldChoice {
+            input: selected.frame,
+            decision: selected.decision.as_str().into(),
+            ordinary_rgb: selected.ordinary_rgb.map(Into::into),
+            selected_rgb: selected.selected_rgb.map(Into::into),
+            image: selected.image.into(),
+        })
     }
 
     /// Prepare a model result using the same atomic acceptance protocol as points.

@@ -458,6 +458,9 @@ struct CompiledComputedTargetV1 {
     effective_anchor: Srgb8,
     reference_backdrop: Option<Srgb8>,
     independent_backdrop: bool,
+    // Longest path of selected paints read by this preference. A cycle has no
+    // dependency-first position, even though each appearance renders in order.
+    backdrop_level: Option<usize>,
     shared_paint: SharedPaintExposureV1,
     appearance: Option<CompiledOccurrenceSlotV1>,
     appearance_inputs: Box<[usize]>,
@@ -734,7 +737,7 @@ impl ComputedSelectionV1 {
         &self,
         varies: &impl Fn(OpacityInputId) -> bool,
     ) -> bool {
-        !self.has_material_choices() && !self.single_state_materials.iter().copied().any(varies)
+        !self.single_state_materials.iter().copied().any(varies)
     }
 
     pub(super) fn independent_material_surfaces(
@@ -778,16 +781,21 @@ impl ComputedSelectionV1 {
     }
     /// Constraint factors retain compiled constraint order in both phases.
     /// Objectives occupy the tail of the hard-factor array.
-    pub(super) fn constraint_inputs(&self, constraint: usize) -> Option<(&[usize], &[usize])> {
+    fn constraint_factor(&self, constraint: usize) -> Option<&ComputedFactorV1> {
         let count = self.factors.len().checked_sub(self.targets.len())?;
         for factors in [&self.factors[..count], self.report_only_factors.as_ref()] {
             if let Ok(index) =
                 factors.binary_search_by_key(&Some(constraint), |factor| factor.constraint())
             {
-                return Some((&factors[index].inputs, &factors[index].material_inputs));
+                return Some(&factors[index]);
             }
         }
         None
+    }
+
+    pub(super) fn constraint_inputs(&self, constraint: usize) -> Option<(&[usize], &[usize])> {
+        let factor = self.constraint_factor(constraint)?;
+        Some((&factor.inputs, &factor.material_inputs))
     }
 
     pub(super) fn identity_preferences(
@@ -1350,6 +1358,7 @@ pub(super) fn compile_selection(
             effective_anchor: declaration.anchor,
             reference_backdrop: None,
             independent_backdrop: false,
+            backdrop_level: Some(0),
             shared_paint: SharedPaintExposureV1::Observed(Vec::new()),
             appearance_inputs: Box::new([]),
             appearance_materials: Box::new([]),
@@ -2315,6 +2324,22 @@ impl<E: ProgramConstraintEvaluatorSetV1> std::ops::Deref for ComputedVerifiedV1<
 }
 
 impl<Evaluation: ProgramConstraintEvaluatorSetV1> ComputedVerifiedV1<Evaluation> {
+    fn bind_raster_paints(
+        &self,
+        selection: &ComputedSelectionV1,
+        bindings: &mut AdmittedAppearanceBindings,
+    ) -> Result<(), BindingError> {
+        for (component, solved) in selection.components.iter().zip(self.components.iter()) {
+            component.bind_choice(bindings, solved.ranks.as_deref().unwrap_or_default())?;
+        }
+        for (target, &value) in selection.targets.iter().zip(&self.values) {
+            bindings.overwrite_paint_input_at(
+                target.binding,
+                EncodedPointPaintValueV1::opaque(value),
+            )?;
+        }
+        Ok(())
+    }
     pub(crate) fn pixel_report_cache(
         &self,
     ) -> Option<&std::sync::OnceLock<crate::program_wire::ProgramAssessmentReportV1>> {
@@ -2341,6 +2366,41 @@ impl<Evaluation: ProgramConstraintEvaluatorSetV1> ComputedVerifiedV1<Evaluation>
         } else {
             ComputedOptimalityV1::Unfinished
         }
+    }
+}
+
+impl CompiledCoreProgramV1 {
+    pub(crate) fn raster_paints(
+        &self,
+        state: &ProgramVerifiedOutcomeV1<CoreProgramEvaluatorsV1>,
+    ) -> Result<crate::program_wire::ProgramRasterPaints, crate::program_wire::ProgramRuntimeErrorV1>
+    {
+        use crate::program_wire::ProgramRuntimeErrorV1 as Error;
+        let epoch = &self.owner_generation;
+        let (
+            CompiledTargetSelectionV1::Computed(selection),
+            ProgramVerifiedOutcomeV1::Computed(verified),
+        ) = (&epoch.target_selection, state)
+        else {
+            return Err(Error::Update);
+        };
+        let error = |e| match e {
+            BindingError::ResourceExhausted => Error::ResourceExhausted,
+            _ => Error::InternalInvariant,
+        };
+        let mut bindings = epoch.binding_template.try_clone_v1().map_err(error)?;
+        epoch
+            .bind_materials(&mut bindings, &verified.observation)
+            .map_err(error)?;
+        verified
+            .bind_raster_paints(selection, &mut bindings)
+            .map_err(error)?;
+        let phases = verified
+            .observation
+            .materials()
+            .and_then(|m| m.byte_ports())
+            .unwrap_or_default();
+        epoch.graph.raster_paints(&bindings, phases).map_err(error)
     }
 }
 

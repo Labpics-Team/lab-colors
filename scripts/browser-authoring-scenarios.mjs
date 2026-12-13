@@ -188,10 +188,17 @@ async function verifyManagedFirstFrame(api, host) {
     inputs.map.fill(0);
     inputs.alpha = 0;
     const rejected = view.set({}, options);
-    blocked = await c.compile({ text: c.role("text", "#666666").on(map, { contrast: "wcag22-text" }) });
+    // Either mark can change opacity to separate them. The declaration gives
+    // both the same preference, so no shared early update can break the tie.
+    const pigment = c.fixed("mark", "#000000");
+    const mark = () => pigment.on(map, { opacity: c.opacity({preferred: 0.5, alternatives: [1]}) });
+    const left = mark(), right = mark();
+    c.separate(left, right, [0.05, 2]);
+    blocked = await c.compile({ left, right });
     const unavailable = view.replace(blocked, { map: "#666666" }, options);
     if (rejected.state !== "rejected" || unavailable.state !== "rejected"
-        || unavailable.proposed.state !== "unresolved" || "values" in unavailable.proposed
+        || unavailable.proposed.state !== "unresolved" || unavailable.proposed.reason !== "ambiguous-preference"
+        || "values" in unavailable.proposed
         || view.current !== early.frame || sheet.textContent !== before) return false;
     element.style.setProperty("--ink", "red");
     let refused;

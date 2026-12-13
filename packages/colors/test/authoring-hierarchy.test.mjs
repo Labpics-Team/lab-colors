@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import init, { colors, evaluateWcag22 } from "../index.js";
+import { oklab } from "./helpers/oklab.mjs";
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
 
@@ -324,6 +325,81 @@ test("a single strong color preserves its reference strength without a named rol
     assert.deepEqual(evidence.cases[0].actualVisible, [16, 16, 18], "retained evidence survives the next update");
     assert.deepEqual(program.resolve({ canvas: "#ffffff" }).values, original.values);
   } finally { program.dispose(); }
+});
+
+test("nested reference colors follow the selected fill on light and dark Fluent surfaces", async () => {
+  const y = (rgb) => rgb.reduce((sum, value, i) => sum + luminance(value) * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (a, b) => (Math.max(y(a), y(b)) + 0.05) / (Math.min(y(a), y(b)) + 0.05);
+  const white = [255, 255, 255], dark = [41, 41, 41];
+  // Fluent Web and Teams Switch use a compound brand fill and an inverted neutral thumb.
+  for (const [anchor, darkBrand] of [
+    [[15, 108, 189], [71, 158, 245]], [[91, 95, 199], [127, 133, 245]],
+  ]) {
+    const reference = { page: white, track: "#e6e6e6" };
+    const c = colors({ reference });
+    const fill = c.role("brand", anchor).on(c.surface("page"), { contrast: "wcag22-ui" });
+    const thumb = c.role("thumb", white, { domain: "neutral" }).on(fill, { contrast: "wcag22-ui" });
+    const bar = c.reapply(fill, c.surface("track"), { contrast: "wcag22-graphic" });
+    const program = await c.compile({ fill, thumb, bar });
+    try {
+      const original = program.resolve(reference);
+      assert.equal(original.state, "ready");
+      assert.deepEqual(original.values.fill.rgb, anchor);
+      assert.deepEqual(original.values.thumb.rgb, white);
+      const darkSurfaces = { page: dark, track: "#333333" };
+      const first = program.resolve(darkSurfaces, { priority: "first-frame" });
+      if (first.state === "ready") {
+        assert.ok(ratio(first.values.thumb.rgb, first.values.fill.rgb) >= 3);
+        assert.ok(ratio(first.values.fill.rgb, dark) >= 3);
+        assert.ok(ratio(first.values.bar.rgb, [51, 51, 51]) >= 3);
+      } else {
+        assert.equal(first.state, "unresolved");
+        assert.equal(first.reason, "search-limit");
+      }
+      const changed = program.resolve(darkSurfaces);
+      assert.equal(changed.state, "ready");
+      const { fill, thumb, bar } = changed.values;
+      assert.deepEqual(bar.rgb, fill.rgb);
+      assert.ok(ratio(bar.rgb, [51, 51, 51]) >= 3);
+      // The official dark brand with the same neutral on both sides gives an attainable
+      // comparison for both edges. The library receives only the two light-mode anchors.
+      const strength = ratio(anchor, white);
+      const error = (a, b) => Math.abs(Math.log(ratio(a, b) / strength));
+      const witness = error(darkBrand, dark);
+      assert.ok(error(fill.rgb, dark) <= witness && error(thumb.rgb, fill.rgb) <= witness);
+      const [, a, b] = oklab(anchor);
+      const chromaticDrift = (rgb) => {
+        const [, actualA, actualB] = oklab(rgb);
+        return Math.hypot(actualA - a, actualB - b);
+      };
+      assert.ok(chromaticDrift(fill.rgb) <= chromaticDrift(darkBrand));
+      assert.deepEqual(program.resolve(darkSurfaces, { priority: "first-frame" }).values, changed.values);
+      assert.deepEqual(program.resolve(reference).values, original.values);
+    } finally { program.dispose(); }
+  }
+});
+
+test("an opaque repeated paint carries the selected backdrop into a nested preference", async () => {
+  const reference = { page: "#ffffff", panel: "#ffffff" };
+  const dark = { page: "#292929", panel: "#333333" };
+  const selected = [];
+  for (const useRepeat of [false, true]) {
+    const c = colors({ reference });
+    // This visible veil makes the selected paint's original use deeper than its repeat.
+    const veil = c.fixed("veil", "#ffffff").on(c.surface("page"), { opacity: 0.04 });
+    const fill = c.role("brand", "#0f6cbd").on(veil, { contrast: "wcag22-ui" });
+    const repeat = c.reapply(fill, c.surface("panel"), { contrast: "wcag22-graphic" });
+    const thumb = c.role("thumb", "#ffffff", { domain: "neutral" })
+      .on(useRepeat ? repeat : fill, { contrast: "wcag22-ui" });
+    const program = await c.compile({ fill, repeat, thumb });
+    try {
+      const frame = program.resolve(dark);
+      assert.equal(frame.state, "ready");
+      assert.deepEqual(frame.values.repeat.rgb, frame.values.fill.rgb);
+      selected.push(frame.values);
+    } finally { program.dispose(); }
+  }
+  assert.deepEqual(selected[1], selected[0]);
 });
 
 test("unchanged readable fixed colors keep their hierarchy while their common backdrop moves", async () => {
