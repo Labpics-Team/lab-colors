@@ -67,6 +67,8 @@ NORMATIVE_PROFILE_V1 = {
     "normalTextRatio": "4.5",
     "largeTextRatio": "3.0",
     "requiredNonTextRatio": "3.0",
+    "enhancedNormalTextRatio": "7.0",
+    "enhancedLargeTextRatio": "4.5",
     "fixedPointScalePower": 55,
 }
 if PROFILE != NORMATIVE_PROFILE_V1:
@@ -77,7 +79,7 @@ BOUND_ID = "wcag22-srgb8-outward-q55-v1"
 PROOF_ID = "wcag22-srgb8-full-domain-q55-v1"
 KERNEL_ID = "wcag22-srgb8-evaluation-kernel-v1"
 EXPECTED_KERNEL_SHA256 = (
-    "5032a7616d4a7030c8c3e147b604f6f232aaac4d11beddeac81adb95df8b1de1"
+    "d82eaa1a6ec3a258e9138c71afda972e1c85a5767c474e3538cb0a4cc6002f8d"
 )
 TERMINAL_EVIDENCE_ID = "wcag22-srgb8-terminal-evidence-v1"
 EXPECTED_TERMINAL_EVIDENCE_SHA256 = (
@@ -89,7 +91,7 @@ EXPECTED_PARSER_SHA256 = (
 )
 FACADE_ID = "wcag22-srgb8-public-facade-v1"
 EXPECTED_NORMALIZED_FACADE_SHA256 = (
-    "d9ca3d27aba5bc8d61229d1b519a8fccc22def9519886e0b811b3c91f3eb0217"
+    "9b6d3eb97b8eb3bcd1289397ff15df05a56ed8644a3512adcb79091a71feb81c"
 )
 DECLARED_OPERATION_LAW = (
     "final-srgb8-outward-q55-two-orientation-integer-threshold-v1"
@@ -190,6 +192,8 @@ PROFILE_CHECKSUM_FIELDS = (
     "normalTextRatio",
     "largeTextRatio",
     "requiredNonTextRatio",
+    "enhancedNormalTextRatio",
+    "enhancedLargeTextRatio",
     "fixedPointScalePower",
 )
 
@@ -287,9 +291,12 @@ def threshold_from_profile(key: str) -> Threshold:
 
 if exact_fraction("largeTextRatio") != exact_fraction("requiredNonTextRatio"):
     raise ValueError("profile 3:1 criteria no longer share one threshold law")
+if exact_fraction("normalTextRatio") != exact_fraction("enhancedLargeTextRatio"):
+    raise ValueError("profile 4.5:1 criteria no longer share one threshold law")
 THRESHOLDS = (
     threshold_from_profile("largeTextRatio"),
     threshold_from_profile("normalTextRatio"),
+    threshold_from_profile("enhancedNormalTextRatio"),
 )
 
 
@@ -301,8 +308,8 @@ def verify_signed64_replay_envelope(max_interval_width: int) -> dict[str, int | 
     )
     maximum_luminance_upper = Q + outward_width_bound
     maximum_threshold_term = max(
-        30 * maximum_luminance_upper + Q,
-        180 * maximum_luminance_upper + 7 * Q,
+        threshold.dark_factor * maximum_luminance_upper + threshold.offset_factor * Q
+        for threshold in THRESHOLDS
     )
     signed_64_max = (1 << 63) - 1
     assert maximum_threshold_term <= signed_64_max
@@ -851,9 +858,10 @@ def verify_production_kernel() -> str:
     source = source_bytes.decode("utf-8")
     compact = re.sub(r"\s+", " ", source)
     required = (
-        "Wcag22CriterionV1::Sc143TextDefault => ThresholdV1::FourAndHalf",
+        "Wcag22CriterionV1::Sc143TextDefault | Wcag22CriterionV1::Sc146TextLargeScale => { ThresholdV1::FourAndHalf }",
+        "Wcag22CriterionV1::Sc146TextDefault => ThresholdV1::Seven",
         "Wcag22CriterionV1::Sc143TextLargeScale | Wcag22CriterionV1::Sc1411UiComponentOrState | Wcag22CriterionV1::Sc1411GraphicalObject => ThresholdV1::Three",
-        "pub(super) fn twice_minimum_contrast(criterion: Wcag22CriterionV1) -> u8 { match threshold(criterion) { ThresholdV1::Three => 6, ThresholdV1::FourAndHalf => 9, } }",
+        "pub(super) fn twice_minimum_contrast(criterion: Wcag22CriterionV1) -> u8 { match threshold(criterion) { ThresholdV1::Three => 6, ThresholdV1::FourAndHalf => 9, ThresholdV1::Seven => 14, } }",
         "static PACKED_CONTRIBUTION_BOUNDS: [[u64; 256]; 3] = {",
         "let mut packed = [[0_u64; 256]; 3]; let mut channel = 0; while channel < 3 { let mut code = 0; while code < 256 {",
         "let [lower, upper] = super::q55_data::WEIGHTED_CONTRIBUTION_BOUNDS[channel][code];",
@@ -864,6 +872,8 @@ def verify_production_kernel() -> str:
         "pub(super) fn luminance_bounds(rgb: [u8; 3]) -> Wcag22LuminanceBoundsQ55V1 { let packed = PACKED_CONTRIBUTION_BOUNDS[0][usize::from(rgb[0])] + PACKED_CONTRIBUTION_BOUNDS[1][usize::from(rgb[1])] + PACKED_CONTRIBUTION_BOUNDS[2][usize::from(rgb[2])]; let lower = packed >> 2; Wcag22LuminanceBoundsQ55V1 { lower, upper: lower + (packed & 3), } }",
         "10 * light_lower >= 30 * dark_upper + scale",
         "10 * light_upper < 30 * dark_lower + scale",
+        "10 * light_lower >= 70 * dark_upper + 3 * scale",
+        "10 * light_upper < 70 * dark_lower + 3 * scale",
         "40 * light_lower >= 180 * dark_upper + 7 * scale",
         "40 * light_upper < 180 * dark_lower + 7 * scale",
         "matches!(forward, OrientedDecisionV1::Pass) || matches!(reverse, OrientedDecisionV1::Pass)",
@@ -1068,6 +1078,15 @@ fn verify_public_route() {
         decision_and_evidence(&default_119).0,
         Wcag22ApplicableDecisionV1::Fail,
     );
+    for (foreground, background, criterion, expected) in [
+        ("#47EF91", "#184646", Wcag22CriterionV1::Sc146TextDefault, Wcag22ApplicableDecisionV1::Pass),
+        ("#63D2AD", "#013740", Wcag22CriterionV1::Sc146TextDefault, Wcag22ApplicableDecisionV1::Fail),
+        ("#777777", "#FFFFFF", Wcag22CriterionV1::Sc146TextLargeScale, Wcag22ApplicableDecisionV1::Fail),
+    ] {
+        let assessment = evaluate_wcag22_hex(foreground, background, criterion)
+            .expect("enhanced text public route");
+        assert_eq!(decision_and_evidence(&assessment).0, expected);
+    }
     let large_119 = evaluate_wcag22_srgb8(
         [119_u8; 3],
         white,

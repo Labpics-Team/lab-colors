@@ -79,12 +79,7 @@ fn anti_epsilon_witnesses_are_definite_fail() {
 
 #[test]
 fn black_white_is_definite_pass_for_every_criterion_and_symmetric() {
-    for criterion in [
-        Wcag22CriterionV1::Sc143TextDefault,
-        Wcag22CriterionV1::Sc143TextLargeScale,
-        Wcag22CriterionV1::Sc1411UiComponentOrState,
-        Wcag22CriterionV1::Sc1411GraphicalObject,
-    ] {
+    for criterion in Wcag22CriterionV1::ALL {
         for (fg, bg) in [(0x000000, 0xFFFFFF), (0xFFFFFF, 0x000000)] {
             let assessment = evaluate_wcag22_srgb8(rgb(fg), rgb(bg), criterion)
                 .expect("admitted sRGB8 domain обязан быть decision-total");
@@ -225,12 +220,7 @@ fn deterministic_cross_colour_sample_is_total_and_symmetric() {
 
 #[test]
 fn identical_colours_fail_every_applicable_criterion() {
-    for criterion in [
-        Wcag22CriterionV1::Sc143TextDefault,
-        Wcag22CriterionV1::Sc143TextLargeScale,
-        Wcag22CriterionV1::Sc1411UiComponentOrState,
-        Wcag22CriterionV1::Sc1411GraphicalObject,
-    ] {
+    for criterion in Wcag22CriterionV1::ALL {
         let assessment = evaluate_wcag22_srgb8([73, 129, 211], [73, 129, 211], criterion)
             .expect("identical bytes are a valid total-domain input");
         assert!(matches!(

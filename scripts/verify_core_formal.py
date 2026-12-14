@@ -28,6 +28,7 @@ POSITIVE_SHARDS = (
         "field_effect::proofs::premultiplied_source_over_has_unique_nearest_integer_output",
     ),
     (
+        "wcag22::kernel::proofs::exact_three_to_one",
         "wcag22::kernel::proofs::interval_default_text_is_sound_for_every_enclosed_point",
         "field_effect::proofs::premultiplied_admission_and_lighter_are_exact",
         "certificate::proofs::reader_bounds_and_failure_atomicity",
@@ -37,6 +38,7 @@ POSITIVE_SHARDS = (
     ),
     (
         "authority::proofs::auth_admission_is_exact_atomic_and_lane_local",
+        "wcag22::kernel::proofs::interval_enhanced_text_is_sound_for_every_enclosed_point",
         "wcag22::kernel::proofs::interval_graphical_object_is_sound_for_every_enclosed_point",
         "joint::proofs::joint_order_is_complete_unique_and_authored",
         "certificate::proofs::revision_is_exact_lowercase_hex",
@@ -49,7 +51,7 @@ POSITIVE_SHARDS = (
         "composition::proofs::multiply_preserves_the_entire_admitted_domain",
     ),
     (
-        "wcag22::kernel::proofs::exact_points_are_total_symmetric_and_correct",
+        "wcag22::kernel::proofs::exact_four_and_a_half_to_one",
         "wcag22::kernel::proofs::interval_ui_component_is_sound_for_every_enclosed_point",
         "observation::proofs::equality_requires_the_same_observation_allocation",
         "program::attachment::handoff::proofs::preparation_is_exact_and_has_no_publication_effect",
@@ -64,6 +66,8 @@ POSITIVE_SHARDS = (
     ),
     (
         "authority::proofs::auth_issue_admit_require_composes",
+        "wcag22::kernel::proofs::exact_seven_to_one",
+        "wcag22::kernel::proofs::interval_enhanced_large_text_is_sound_for_every_enclosed_point",
         "wcag22::kernel::proofs::interval_large_text_is_sound_for_every_enclosed_point",
         "authority::proofs::auth_require_iff_full_binding",
         "program::attachment::handoff::proofs::rejected_install_is_atomic_retryable_and_success_is_once_only",

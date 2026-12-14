@@ -15,6 +15,7 @@ use super::{
 enum ThresholdV1 {
     Three,
     FourAndHalf,
+    Seven,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +48,10 @@ static PACKED_CONTRIBUTION_BOUNDS: [[u64; 256]; 3] = {
 
 fn threshold(criterion: Wcag22CriterionV1) -> ThresholdV1 {
     match criterion {
-        Wcag22CriterionV1::Sc143TextDefault => ThresholdV1::FourAndHalf,
+        Wcag22CriterionV1::Sc143TextDefault | Wcag22CriterionV1::Sc146TextLargeScale => {
+            ThresholdV1::FourAndHalf
+        }
+        Wcag22CriterionV1::Sc146TextDefault => ThresholdV1::Seven,
         Wcag22CriterionV1::Sc143TextLargeScale
         | Wcag22CriterionV1::Sc1411UiComponentOrState
         | Wcag22CriterionV1::Sc1411GraphicalObject => ThresholdV1::Three,
@@ -60,6 +64,7 @@ pub(super) fn twice_minimum_contrast(criterion: Wcag22CriterionV1) -> u8 {
     match threshold(criterion) {
         ThresholdV1::Three => 6,
         ThresholdV1::FourAndHalf => 9,
+        ThresholdV1::Seven => 14,
     }
 }
 
@@ -76,7 +81,7 @@ pub(super) fn luminance_bounds(rgb: [u8; 3]) -> Wcag22LuminanceBoundsQ55V1 {
 
 // Каждая яркость ограничена S+3: таблица содержит по одной наружной
 // единице на канал. Независимый full-domain verifier доказывает эту
-// границу; наибольший член обоих порогов помещается даже в signed 64-bit.
+// границу; наибольший член всех трёх порогов помещается даже в signed 64-bit.
 const _: () = {
     let scale = super::q55_data::Q55_SCALE;
     assert!(180 * (scale + 3) + 7 * scale <= i64::MAX as u64);
@@ -96,13 +101,17 @@ fn classify_orientation(
     // точность исходной целочисленной арифметики без расширения носителя.
     // With S = Q55_SCALE, clearing denominators in
     // (L + 0.05S) / (D + 0.05S) gives
-    // 3:1 => 10L >= 30D + S and 4.5:1 => 40L >= 180D + 7S.
+    // 3:1 => 10L >= 30D + S, 4.5:1 => 40L >= 180D + 7S, 7:1 => 10L >= 70D + 3S.
     // Pass uses L_lower/D_upper; Fail uses the strict reverse inequality with
     // L_upper/D_lower, so neither branch relies on rounded display ratios.
     let (passes, fails) = match threshold {
         ThresholdV1::Three => (
             10 * light_lower >= 30 * dark_upper + scale,
             10 * light_upper < 30 * dark_lower + scale,
+        ),
+        ThresholdV1::Seven => (
+            10 * light_lower >= 70 * dark_upper + 3 * scale,
+            10 * light_upper < 70 * dark_lower + 3 * scale,
         ),
         ThresholdV1::FourAndHalf => (
             40 * light_lower >= 180 * dark_upper + 7 * scale,
@@ -227,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn synthetic_integer_boundaries_bite_both_threshold_laws() {
+    fn synthetic_integer_boundaries_bite_all_threshold_laws() {
         let scale = super::super::q55_data::Q55_SCALE;
         let black = point(0);
 
@@ -238,6 +247,16 @@ mod tests {
         );
         assert_eq!(
             classify_orientation(point(first_three_pass - 1), black, ThresholdV1::Three),
+            OrientedDecisionV1::Fail
+        );
+
+        let first_seven_pass = (3 * scale).div_ceil(10);
+        assert_eq!(
+            classify_orientation(point(first_seven_pass), black, ThresholdV1::Seven),
+            OrientedDecisionV1::Pass
+        );
+        assert_eq!(
+            classify_orientation(point(first_seven_pass - 1), black, ThresholdV1::Seven),
             OrientedDecisionV1::Fail
         );
 

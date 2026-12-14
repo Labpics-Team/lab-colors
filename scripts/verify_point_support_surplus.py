@@ -69,10 +69,10 @@ SITE_ID = "point-support-retained-reference-surplus-v1"
 SOURCE_BINDING_LAW = "point-support-rust-whole-file-semantic-cone-v2"
 SOURCE_BINDING_DOMAIN = b"labcolors.point-support.rust-whole-file-semantic-cone.v2"
 EXPECTED_Q55_PROOF_SHA256 = (
-    "33f3702074332f33f3d669a62bb78d30d86f0a0262dced60bc1dbfa697bf9761"
+    "c19e95949edefb63d498a7e8774864785d7d483c769831b52b9ae773fda545f6"
 )
 EXPECTED_Q55_PAYLOAD_SHA256 = (
-    "b0ad8061716be86d9fd1e12b580c5d4cf7918312319091b4b7bbcf4ed52b4237"
+    "390b96d2871a3bc406902f1ffa8d76d35646d888d07e48ebf73a2d79afa19e5e"
 )
 
 DROP_SCALE = 10_000
@@ -255,7 +255,7 @@ def source_mutations() -> tuple[tuple[Path, bytes, bytes], ...]:
         (HASH_SOURCE, b"const FNV1A_32_PRIME: u32 = 16777619;", b"const FNV1A_32_PRIME: u32 = 16777621;"),
         (LIB_SOURCE, b"pub(crate) mod point_support;", b"#[path = \"alternate_point_support.rs\"]\npub(crate) mod point_support;"),
         (WCAG22_PROFILE_SOURCE, b'"normalTextRatio":"4.5"', b'"normalTextRatio":"4.4"'),
-        (Q55_PROOF, b'"proof_payload_sha256":"b0ad8061716be86d9fd1e12b580c5d4cf7918312319091b4b7bbcf4ed52b4237"', b'"proof_payload_sha256":"0000000000000000000000000000000000000000000000000000000000000000"'),
+        (Q55_PROOF, f'"proof_payload_sha256":"{EXPECTED_Q55_PAYLOAD_SHA256}"'.encode("ascii"), b'"proof_payload_sha256":"0000000000000000000000000000000000000000000000000000000000000000"'),
     )
 
 

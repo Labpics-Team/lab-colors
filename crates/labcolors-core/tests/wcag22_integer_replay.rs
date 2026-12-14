@@ -9,7 +9,7 @@ use labcolors_core::wcag22::{
 
 #[test]
 fn final_byte_decisions_match_unsimplified_wide_ratio() {
-    // Последние четыре пары — ближайшие pass/fail witnesses обоих порогов
+    // Последние шесть пар — ближайшие pass/fail witnesses всех трёх порогов
     // из независимого wcag22-srgb8-q55-proof-v1.json.
     let mut pairs = vec![
         ([0; 3], [255; 3]),
@@ -19,6 +19,8 @@ fn final_byte_decisions_match_unsimplified_wide_ratio() {
         ([0x32, 0xf1, 0x20], [0xbf, 0x39, 0xc2]),
         ([0x89, 0x8c, 0xb8], [0x3e, 0x22, 0x17]),
         ([0xbe, 0x64, 0xdb], [0x48, 0x0b, 0x1d]),
+        ([0x47, 0xef, 0x91], [0x18, 0x46, 0x46]),
+        ([0x63, 0xd2, 0xad], [0x01, 0x37, 0x40]),
     ];
     // Воспроизводимый корпус без зависимости от генератора production-таблицы.
     let mut state = 0xa076_1d64_78bd_642f_u64;
@@ -58,7 +60,10 @@ fn final_byte_decisions_match_unsimplified_wide_ratio() {
             let dark_lower = u128::from(a.lower().min(b.lower()));
             let dark_upper = u128::from(a.upper().min(b.upper()));
             let (numerator, denominator) = match criterion {
-                Wcag22CriterionV1::Sc143TextDefault => (9, 2),
+                Wcag22CriterionV1::Sc143TextDefault | Wcag22CriterionV1::Sc146TextLargeScale => {
+                    (9, 2)
+                }
+                Wcag22CriterionV1::Sc146TextDefault => (7, 1),
                 Wcag22CriterionV1::Sc143TextLargeScale
                 | Wcag22CriterionV1::Sc1411UiComponentOrState
                 | Wcag22CriterionV1::Sc1411GraphicalObject => (3, 1),

@@ -22,10 +22,10 @@ pub use kernel::{evaluate_wcag22_hex, evaluate_wcag22_srgb8};
 const PROFILE_SOURCE_JSON: &str = include_str!("../contracts/wcag22-srgb8-v1.json");
 const PROOF_SOURCE_JSON: &str = include_str!("../contracts/wcag22-srgb8-q55-proof-v1.json");
 const PROOF_SOURCE_SHA256: &str =
-    "33f3702074332f33f3d669a62bb78d30d86f0a0262dced60bc1dbfa697bf9761";
+    "c19e95949edefb63d498a7e8774864785d7d483c769831b52b9ae773fda545f6";
 const PROOF_PAYLOAD_SHA256: &str =
-    "b0ad8061716be86d9fd1e12b580c5d4cf7918312319091b4b7bbcf4ed52b4237";
-const VERIFIER_SHA256: &str = "2a5daa5f19784f70d12537b23a8fdf016f0de4eb30d97750f91403c35e8eb131";
+    "390b96d2871a3bc406902f1ffa8d76d35646d888d07e48ebf73a2d79afa19e5e";
+const VERIFIER_SHA256: &str = "355a54f1ff62ae86fa1fe33452e19ea02dfc129d863056fc3be6fb29948cdcf5";
 
 /// Идентификатор immutable normative profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,20 +130,26 @@ pub enum Wcag22CriterionV1 {
     Sc1411UiComponentOrState,
     /// SC 1.4.11, required visual information of a graphical object: 3:1.
     Sc1411GraphicalObject,
+    /// SC 1.4.6, ordinary text with enhanced contrast: 7:1.
+    Sc146TextDefault,
+    /// SC 1.4.6, explicitly declared large-scale text with enhanced contrast: 4.5:1.
+    Sc146TextLargeScale,
 }
 
 impl Wcag22CriterionV1 {
     /// Every criterion admitted by this version of the evaluator, in stable
     /// wire order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Sc143TextDefault,
         Self::Sc143TextLargeScale,
         Self::Sc1411UiComponentOrState,
         Self::Sc1411GraphicalObject,
+        Self::Sc146TextDefault,
+        Self::Sc146TextLargeScale,
     ];
 
     /// Stable human-readable menu for boundary error messages.
-    pub const WIRE_KEY_MENU: &str = "sc-1.4.3-text-default | sc-1.4.3-text-large-scale | sc-1.4.11-ui-component-or-state | sc-1.4.11-graphical-object";
+    pub const WIRE_KEY_MENU: &str = "sc-1.4.3-text-default | sc-1.4.3-text-large-scale | sc-1.4.11-ui-component-or-state | sc-1.4.11-graphical-object | sc-1.4.6-text-default | sc-1.4.6-text-large-scale";
 
     /// Stable wire key.
     pub const fn key(self) -> &'static str {
@@ -152,6 +158,8 @@ impl Wcag22CriterionV1 {
             Self::Sc143TextLargeScale => "sc-1.4.3-text-large-scale",
             Self::Sc1411UiComponentOrState => "sc-1.4.11-ui-component-or-state",
             Self::Sc1411GraphicalObject => "sc-1.4.11-graphical-object",
+            Self::Sc146TextDefault => "sc-1.4.6-text-default",
+            Self::Sc146TextLargeScale => "sc-1.4.6-text-large-scale",
         }
     }
 
@@ -162,6 +170,8 @@ impl Wcag22CriterionV1 {
             "sc-1.4.3-text-large-scale" => Some(Self::Sc143TextLargeScale),
             "sc-1.4.11-ui-component-or-state" => Some(Self::Sc1411UiComponentOrState),
             "sc-1.4.11-graphical-object" => Some(Self::Sc1411GraphicalObject),
+            "sc-1.4.6-text-default" => Some(Self::Sc146TextDefault),
+            "sc-1.4.6-text-large-scale" => Some(Self::Sc146TextLargeScale),
             _ => None,
         }
     }
@@ -397,7 +407,7 @@ mod tests {
         assert_eq!(profile.profile_id.key(), "wcag22-srgb8-contrast-v1");
         assert_eq!(profile.source_json(), PROFILE_SOURCE_JSON);
         assert_eq!(profile.source_sha256.len(), 64);
-        assert_eq!(profile.profile_checksum, "152813fe");
+        assert_eq!(profile.profile_checksum, "8f18811f");
         assert_eq!(profile.artifact_sha256.len(), 64);
         assert_eq!(profile.generator_sha256.len(), 64);
         assert_eq!(profile.proof_json(), PROOF_SOURCE_JSON);
