@@ -2359,10 +2359,9 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             scenarios,
             arena,
         )?;
-        if let Some((mut projected, order, failures)) = failed_projection
-            && search.best.is_none()
-            && *work != 0
-        {
+        // A valid incumbent can still be far from the requested surface tone.
+        // Let the repaired projection compete under the same joint preference.
+        if let Some((mut projected, order, failures)) = failed_projection.filter(|_| *work != 0) {
             search.repair_sources(
                 &mut projected,
                 &order,
