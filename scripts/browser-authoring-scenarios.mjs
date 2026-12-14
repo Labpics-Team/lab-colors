@@ -245,7 +245,14 @@ async function verifySimpleTheme(api, host) {
   const c = document.createElement("section");
   host.append(a, b, c);
   try {
-    const [first, second] = await Promise.all([ui.attach(a), ui.attach(b)]);
+    const detached = new AbortController();
+    const attachingFirst = ui.attach(a, undefined, {signal:detached.signal}).catch(error => error.name);
+    detached.abort();
+    const mounted = new AbortController();
+    const [first, second] = await Promise.all([ui.attach(a, undefined, {signal:mounted.signal}), ui.attach(b)]);
+    if (await attachingFirst !== "AbortError") return false;
+    mounted.abort();
+    if (!first.current.ok || !a.hasAttribute("data-lab-colors-scope")) return false;
     const original = await first.settled;
     const reentry = {get surfaces() { ui.dispose(); return {}; }};
     let busy;

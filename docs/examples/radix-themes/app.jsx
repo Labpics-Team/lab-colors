@@ -51,21 +51,21 @@ function ReleaseDesk({ model }) {
   }
 
   useEffect(() => {
-    let active = true;
+    const connecting = new AbortController();
     async function connect() {
       if (model) {
-        const view = await model.attach(owner.current, { surfaces: background(initial) });
-        if (!active) { view.dispose(); return; }
+        const view = await model.attach(owner.current, { surfaces: background(initial) }, { signal: connecting.signal });
+        if (connecting.signal.aborted) { view.dispose(); return; }
         scope.current = view;
         trackPaint(view);
       }
       setStatus("Ready");
     }
     connect().catch(error => {
-      if (active) setStatus(`Could not start Lab Colors: ${reportError(error)}`);
+      if (!connecting.signal.aborted) setStatus(`Could not start Lab Colors: ${reportError(error)}`);
     });
     return () => {
-      active = false;
+      connecting.abort();
       const view = scope.current;
       scope.current = null;
       view?.dispose();

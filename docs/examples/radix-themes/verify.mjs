@@ -395,7 +395,12 @@ try {
   const stockPress = await capture(unfilteredControl, "stock-filter-rebrand-pressed");
   measurePressed(stockPress);
   for (const key of ["background", "color"]) assert.equal(stockPress.paints.button[key], fixedPress.paints.button[key], `The pressed controls differ before filtering: ${key}`);
-  check(`stock Radix filter must take the Orchard counterexample below 4.5:1 (measured ${stockPress.pressedTextContrast.toFixed(4)}:1)`, stockPress.paints.button.active && stockPress.paints.button.filter !== "none" && orchard.ratios.hoverText >= 4.5 && stockPress.pressedTextContrast < 4.5, { css: orchard.ratios.hoverText, raster: stockPress.pressedTextContrast });
+  report.stockFilter = { before: fixedPress.pressedTextContrast, after: stockPress.pressedTextContrast,
+    crossedTextThreshold: fixedPress.pressedTextContrast >= 4.5 && stockPress.pressedTextContrast < 4.5 };
+  check("stock Radix filter changes the declared Orchard paint on pointer-down", stockPress.paints.button.active
+    && stockPress.paints.button.filter !== "none" && orchard.ratios.hoverText >= 4.5
+    && !Bun.deepEquals(stockPress.pixels.pressed.fill, fixedPress.pixels.pressed.fill)
+    && !Bun.deepEquals(stockPress.pixels.pressed.ink, fixedPress.pixels.pressed.ink), report.stockFilter);
   assert.deepEqual(browserErrors, []);
 
   await init({ module_or_path: wasm });

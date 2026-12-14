@@ -123,8 +123,8 @@ export interface ColorTheme<Surface extends string, Palette extends string, Toke
   resolve(changes?: ColorThemeChanges<Surface, Palette, Material>): ColorThemeResult<Surface, Token>;
   /** Preview feasible materials in this palette and context. Never changes an attached scope. */
   preferCleaner(changes: ColorThemeChanges<Surface, Palette, Material>, observation: ColorFieldObservation<Token>): ColorCleanlinessChoice<Token>;
-  /** Installs one complete frame or throws color_unavailable with the rejected frame as cause. */
-  attach(element: HTMLElement, changes?: ColorThemeChanges<Surface, Palette, Material>, options?: ColorAttachOptions):
+  /** Abort the pending attachment with signal. The returned scope has its own dispose(). */
+  attach(element: HTMLElement, changes?: ColorThemeChanges<Surface, Palette, Material>, options?: ColorAttachOptions & {readonly signal?: AbortSignal}):
     Promise<ColorThemeScope<Surface, Palette, Token, Material>>;
   encode(): EncodedColorSystem<Token>;
   /** Releases all attached scopes and the compiled program. */

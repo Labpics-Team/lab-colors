@@ -283,7 +283,7 @@ async function simpleColors(element: HTMLElement) {
   ui.resolve({surfaces: {canavs: "#eeeeee"}});
   // @ts-expect-error misspelled paint
   ui.resolve({palette: {brnad: "#eeeeee"}});
-  const scope = await ui.attach(element);
+  const scope = await ui.attach(element, undefined, {signal: new AbortController().signal});
   const pending = scope.update({materials: {tint: 0.4}});
   const updated: typeof result = await pending;
   const settled: typeof scope.current = await scope.settled;
