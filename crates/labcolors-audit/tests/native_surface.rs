@@ -237,6 +237,9 @@ fn native_surface_covers_every_exported_wasm_operation() {
         "canonical product root is missing"
     );
     assert_eq!(portable.get("ProgramRuntime::update_observed"), Some(&4));
+    // Sharing compiled browser code between Workers is host initialization.
+    // Swift and Kotlin already link the same native library in every thread.
+    assert_eq!(portable.remove("fn::compiled_color_module"), Some(0));
     assert_eq!(
         portable.get("ProgramRuntime::update_observed_with_opacities"),
         Some(&5)

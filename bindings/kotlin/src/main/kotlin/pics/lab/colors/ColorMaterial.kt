@@ -1,17 +1,21 @@
 package pics.lab.colors
 
+private class FieldDraw(val render: (ColorMaterialRenderInput) -> MaterialRasterImage) : ColorFieldRenderer {
+    override fun draw(input: ColorMaterialRenderInput): MaterialRasterImage = input.use { render(it) }
+}
+
 /** Рисует полное поле из подготовленных красок в текущем окружении. */
 fun ColorProgram.preferCleaner(
     current: ColorCompositionContext,
     presentation: ColorFieldPresentation = ColorFieldPresentation.SCENE,
     draw: (ColorMaterialRenderInput) -> MaterialRasterImage
-): ColorCleanlinessChoice {
-    val render = draw
-    return preferCleaner(current, presentation, object : ColorFieldRenderer {
-        override fun draw(input: ColorMaterialRenderInput): MaterialRasterImage =
-            input.use { render(it) }
-    })
-}
+): ColorCleanlinessChoice = preferCleaner(current, presentation, FieldDraw(draw))
+
+/** Сопоставляет всю сцену с авторским рендером. Порядок материалов по-прежнему задаёт автор. */
+fun ColorProgram.preferAuthoredField(
+    current: ColorCompositionContext,
+    draw: (ColorMaterialRenderInput) -> MaterialRasterImage
+): ColorCleanlinessChoice = preferAuthoredField(current, FieldDraw(draw))
 
 /** Draw each full registered field. The input handle is valid for this invocation. */
 fun ColorProgram.compareMaterialRaster(

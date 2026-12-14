@@ -1,0 +1,26 @@
+body { margin: 0; }
+.release-page { min-height: 100svh; }
+
+/* Named Radix scales feed both Theme and per-component `color` aliases. */
+.radix-themes.release-colors,
+.release-colors .radix-themes.release-popup {
+  --color-background: var(--lc-canvas);
+  --color-panel-solid: var(--lc-panel);
+
+  --indigo-9: var(--lc-solid);
+  --indigo-10: var(--lc-hover);
+  --indigo-contrast: var(--lc-on-solid);
+  --indigo-a11: var(--lc-link);
+  --indigo-8: var(--lc-focus);
+  --indigo-a5: var(--lc-separator);
+  --indigo-a6: var(--lc-separator);
+
+  --orange-a3: var(--lc-soft-warning);
+  --orange-a11: var(--lc-soft-ink-warning);
+  --green-a3: var(--lc-soft-passed);
+  --green-a11: var(--lc-soft-ink-passed);
+}
+
+/* Pressed uses the same checked paint as hover. Radix's stock filter changes
+ * the resulting text and fill together, outside the declaration. */
+.release-colors:not([data-stock-press]) .release-action:active { filter: none; }

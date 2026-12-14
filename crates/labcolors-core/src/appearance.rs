@@ -1013,6 +1013,21 @@ struct CompiledAppearanceProgram<'a> {
 }
 
 impl<'a> CompiledAppearanceProgram<'a> {
+    fn backdrop_indices(self, slot: CompiledOccurrenceSlotV1) -> impl Iterator<Item = usize> + 'a {
+        let start = self
+            .occurrences
+            .get(slot.index)
+            .filter(|occurrence| occurrence.id == slot.id)
+            .map(|_| slot.index);
+        std::iter::successors(start, move |&index| {
+            match self.surfaces[self.occurrences[index].against] {
+                CompiledSurfaceSpec::Input { .. } => None,
+                CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => Some(occurrence),
+            }
+        })
+        .skip(1)
+    }
+
     /// Создаёт view только из IR, уже доказанно эквивалентного результату
     /// `AppearanceGraphSpec::compile`. Static adapter обязан защищать это
     /// равенство characterization-тестом.
@@ -2088,6 +2103,25 @@ impl<'graph> AppearanceEvaluationView<'graph, '_> {
 }
 
 impl AppearanceEvaluationView<'_, '_> {
+    /// Actual coats underneath this occurrence, ending at the first opaque
+    /// application. The caller can charge for transparent coats it skips.
+    pub(crate) fn backdrop_paints(
+        &self,
+        slot: CompiledOccurrenceSlotV1,
+    ) -> impl Iterator<Item = (PaintInputId, crate::composition::AdmittedOpacityV1)> + '_ {
+        let mut opaque = false;
+        self.program.backdrop_indices(slot).map_while(move |index| {
+            if opaque {
+                return None;
+            }
+            let spec = &self.program.occurrences[index];
+            let sample = self.occurrence_at(CompiledOccurrenceSlotV1 { id: spec.id, index })?;
+            let alpha = sample.certificate().subject_opacity();
+            opaque = alpha.value() == 1.0;
+            Some((spec.source_input, alpha))
+        })
+    }
+
     pub(crate) fn paint(&self, id: PaintId) -> Option<&EncodedPointPaintV1> {
         let index = self
             .program
@@ -2398,18 +2432,9 @@ impl CompiledAppearanceGraph {
         &self,
         slot: CompiledOccurrenceSlotV1,
     ) -> impl Iterator<Item = PaintInputId> + '_ {
-        let layer = self
-            .occurrences
-            .get(slot.index)
-            .filter(|layer| layer.id == slot.id);
-        std::iter::successors(layer, |layer| match self.surfaces[layer.against] {
-            CompiledSurfaceSpec::Input { .. } => None,
-            CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => {
-                Some(&self.occurrences[occurrence])
-            }
-        })
-        .skip(1)
-        .map(|layer| layer.source_input)
+        self.program()
+            .backdrop_indices(slot)
+            .map(|index| self.occurrences[index].source_input)
     }
 
     /// Создаёт полномочие только для `Occurrence`, который не потребляется

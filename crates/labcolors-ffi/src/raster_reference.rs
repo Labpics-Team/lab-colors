@@ -46,10 +46,7 @@ pub struct MaterialRasterImage {
 }
 
 impl MaterialRasterImage {
-    pub(crate) fn into_swatch(
-        self,
-        operation: &str,
-    ) -> Result<SwatchRaster, crate::LabColorsError> {
+    pub(crate) fn into_field(self, operation: &str) -> Result<SwatchRaster, crate::LabColorsError> {
         SwatchRaster::new(self.width, self.height, self.rgba)
             .ok_or_else(|| crate::LabColorsError::new("program_host_protocol", operation))
     }
@@ -150,7 +147,7 @@ pub(crate) fn compare_material(
 
 #[derive(uniffi::Object)]
 pub struct RasterReference {
-    bitmap: OpaqueRasterReference,
+    pub(crate) bitmap: OpaqueRasterReference,
     opacities: RasterOpacityDomains,
 }
 

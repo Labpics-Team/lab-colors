@@ -1903,6 +1903,20 @@ impl DraftV1 {
         self
     }
 
+    pub(crate) fn push_reference_backdrop_separation_hard(
+        &mut self,
+        id: ConstraintIdV1,
+        occurrence: OccurrenceIdV1,
+        factors: crate::program_session::ReferenceSeparationFactorsV1,
+    ) {
+        self.inner
+            .push_hard_constraint(ConstraintInvocation::reference_backdrop_separation(
+                id.into_core(),
+                occurrence.into_core(),
+                factors,
+            ));
+    }
+
     /// Измеряет ту же клиентскую policy, не влияя на выбор.
     pub(crate) fn push_visible_separation_report_only(
         &mut self,
@@ -1966,17 +1980,11 @@ impl DraftV1 {
     pub(crate) fn push_computed_target(
         &mut self,
         id: TargetIdV1,
-        domain: crate::program_session::computed_assignment::AssignmentDomainV1,
-        anchor: Srgb8,
-        max_delta: f64,
+        target: crate::program_session::computed_assignment::ComputedTargetV1,
     ) {
         self.inner.push_target(Target::new(
             id.into_core(),
-            crate::program_session::TargetIntentV1::Computed(
-                crate::program_session::computed_assignment::ComputedTargetV1::declared(
-                    domain, anchor, max_delta,
-                ),
-            ),
+            crate::program_session::TargetIntentV1::Computed(target),
         ));
     }
     pub(crate) fn order_visible_lightness_pair(
@@ -2028,6 +2036,10 @@ impl DraftV1 {
         self.inner.set_reference_inputs(inputs);
     }
 
+    pub(crate) fn set_relation_reference_paints(&mut self, paints: Vec<(TargetId, Srgb8)>) {
+        self.inner.set_relation_reference_paints(paints);
+    }
+
     pub(crate) fn set_assignment(&mut self, order: Vec<TargetId>) {
         self.inner.set_assignment(order);
     }
@@ -2038,36 +2050,6 @@ impl DraftV1 {
 
     pub(crate) fn set_composition(&mut self, legacy_reference_order: Vec<TargetId>) {
         self.inner.set_composition(legacy_reference_order);
-    }
-
-    pub(crate) fn push_color_target(
-        &mut self,
-        id: TargetIdV1,
-        anchor: Srgb8,
-        max_delta: f64,
-        identity: crate::color_intent::ColorIdentityDomainV1,
-        appearance: Option<(
-            OccurrenceIdV1,
-            crate::program_session::computed_assignment::ColorAppearanceV1,
-        )>,
-        tone: Option<crate::color_intent::ToneIntentV1>,
-    ) {
-        use crate::program_session::computed_assignment::{ColorUseIntentV1, ComputedTargetV1};
-        self.inner.push_target(Target::new(
-            id.into_core(),
-            crate::program_session::TargetIntentV1::Computed(
-                ComputedTargetV1::color(
-                    anchor,
-                    max_delta,
-                    ColorUseIntentV1 {
-                        identity,
-                        appearance: appearance.map(|(id, _)| id.into_core()),
-                        tone,
-                    },
-                )
-                .with_appearance(appearance.map(|(_, kind)| kind)),
-            ),
-        ));
     }
 
     /// Связывает клиентский output slot с выбранным encoded Paint.

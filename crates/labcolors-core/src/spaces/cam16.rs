@@ -1,9 +1,6 @@
-//! Core CIECAM16 nonlinear adaptation functions and the shared forward pass.
-//!
-//! These are the forward and inverse compressive transforms applied
-//! to cone responses after chromatic adaptation, plus the single CIECAM16
-//! forward pass `XYZ → (J, M, h)` that both [`crate::lcs`] and [`crate::lpc`]
-//! build on, and the CAM16-UCS rescaling helpers (`J ↔ J'`, `M ↔ M'`).
+//! Shared CAM16 kernel: forward and inverse, the D65 neutral ray, and the
+//! CAM16-UCS rescaling (`J ↔ J'`, `M ↔ M'`). LCS editing and the legacy
+//! curve renderer use the same model equations, not the same admission policy.
 //!
 //! Source: the CAM16 post-adaptation compression of Li et al. 2017,
 //! "Comprehensive color solutions: CAM16, CAT16, and CAM16-UCS",
@@ -179,6 +176,11 @@ pub(crate) fn gray_y_analytic(j: f64, vc: &ViewingConditions) -> f64 {
         / w_sum;
     let p = RESPONSE_OFFSET * s / (RESPONSE_SCALE - s);
     let mut y = p.powf(ONE / RESPONSE_EXPONENT) * HUNDRED / (vc.fl * k_eff);
+    // Below the normal binary64 range the derivative can divide by a rounded
+    // zero. The analytic seed itself is already at underflow precision.
+    if y < f64::MIN_POSITIVE {
+        return y;
+    }
 
     let residual_slope = |y: f64| -> (f64, f64) {
         let mut f = 0.0;
@@ -317,6 +319,77 @@ fn forward_compute(xyz: [f64; 3], vc: &ViewingConditions) -> (f64, f64, f64) {
     (j, m, h)
 }
 
+/// Unmapped inverse on the positive branch of the CAM16 response equations.
+/// A finite coordinate request can be beyond a hue's pole or the compression
+/// asymptote; neither can be made valid by saturating the inverse response.
+pub(crate) fn inverse(
+    j: f64,
+    m: f64,
+    hue_degrees: f64,
+    vc: &ViewingConditions,
+) -> Option<[f64; 3]> {
+    if j == 0.0 {
+        return (m == 0.0).then_some([0.0; 3]);
+    }
+    let (response, denominator) = inverse_response(j, m, hue_degrees, vc);
+    if !denominator.is_finite()
+        || denominator <= 0.0
+        || !response.iter().all(|a| a.abs() < RESPONSE_SCALE)
+    {
+        return None;
+    }
+    let cones = cones_from_response(response, vc);
+    let xyz = cat16::cone_to_xyz(cones);
+    // The shared published inverse matrix is rounded to eight decimals. One
+    // residual correction uses the forward matrix as authority and preserves
+    // continuous gamut faces without changing legacy solver-curve emission.
+    let approximate = cat16::xyz_to_cone(xyz);
+    let correction = cat16::cone_to_xyz(std::array::from_fn(|i| cones[i] - approximate[i]));
+    let xyz = std::array::from_fn(|i| (xyz[i] + correction[i]) / HUNDRED);
+    xyz.iter().all(|v| v.is_finite()).then_some(xyz)
+}
+
+/// Retains the emission policy of the deprecated solver curves. Editable LCS
+/// uses [`inverse`] and treats a rejected inverse as outside its domain.
+pub(crate) fn inverse_legacy_curve(
+    j: f64,
+    m: f64,
+    hue_degrees: f64,
+    vc: &ViewingConditions,
+) -> [f64; 3] {
+    let response = inverse_response(j, m, hue_degrees, vc).0;
+    cat16::cone_to_xyz(cones_from_response(response, vc)).map(|v| v / HUNDRED)
+}
+
+fn inverse_response(j: f64, m: f64, hue_degrees: f64, vc: &ViewingConditions) -> ([f64; 3], f64) {
+    let hr = hue_degrees.to_radians();
+    let cos_hr = hr.cos();
+    let sin_hr = hr.sin();
+    let e_hue =
+        ECCENTRICITY_SCALE * ((hr + ECCENTRICITY_PHASE_RADIANS).cos() + ECCENTRICITY_OFFSET);
+    let t =
+        (m / ((j / HUNDRED).sqrt() * vc.t_inner * vc.fl_pow_025)).powf(ONE / COLORFULNESS_EXPONENT);
+    let p1 = e_hue * (T_NUMERATOR_SCALE / T_NUMERATOR_DIVISOR) * vc.nc * vc.ncb;
+    let p2 = (vc.aw * (j / HUNDRED).powf(ONE / (vc.c * vc.z))) / vc.nbb;
+    let denominator = 23.0 * p1 + 11.0 * t * cos_hr + 108.0 * t * sin_hr;
+    let gamma = 23.0 * (p2 + T_DENOMINATOR_OFFSET) * t / denominator;
+    let a = gamma * cos_hr;
+    let b = gamma * sin_hr;
+
+    (
+        [
+            (460.0 * p2 + 451.0 * a + 288.0 * b) / 1403.0,
+            (460.0 * p2 - 891.0 * a - 261.0 * b) / 1403.0,
+            (460.0 * p2 - 220.0 * a - 6300.0 * b) / 1403.0,
+        ],
+        denominator,
+    )
+}
+
+fn cones_from_response(response: [f64; 3], vc: &ViewingConditions) -> [f64; 3] {
+    std::array::from_fn(|i| unadapt(response[i], vc.fl) / vc.rgb_d[i])
+}
+
 // ------------------------------------------------------------------
 //  CAM16-UCS rescaling — Li et al. 2017, DOI 10.1002/col.22131.
 // ------------------------------------------------------------------
@@ -351,6 +424,15 @@ pub(crate) fn ucs_m(m: f64) -> f64 {
 /// Inverse CAM16-UCS colourfulness rescale `M' → M`.
 pub(crate) fn ucs_m_inv(mp: f64) -> f64 {
     (UCS_M_CURVATURE * mp).exp_m1() / UCS_M_CURVATURE
+}
+
+/// Rectangular CAM16-UCS coordinates. At zero magnitude hue is powerless.
+pub(crate) fn ucs_ab(mp: f64, hue_degrees: f64) -> [f64; 2] {
+    if mp == 0.0 {
+        return [0.0; 2];
+    }
+    let h = hue_degrees.to_radians();
+    [mp * h.cos(), mp * h.sin()]
 }
 
 #[cfg(test)]
@@ -524,12 +606,18 @@ mod tests {
     fn gray_inverse_is_bit_identical_to_the_pre_ssot_path() {
         for vc in [ViewingConditions::srgb(), ViewingConditions::dim_surround()] {
             for j in [0.0_f64, f64::MIN_POSITIVE, 1.0, 25.0, 50.0, 75.0, 100.0] {
-                assert_eq!(
-                    gray_y_analytic(j, &vc).to_bits(),
-                    gray_y_analytic_reference(j, &vc).to_bits(),
-                    "gray inverse drifted for j={j} at fl={}",
-                    vc.fl
-                );
+                let legacy = gray_y_analytic_reference(j, &vc);
+                let actual = gray_y_analytic(j, &vc);
+                if j == f64::MIN_POSITIVE {
+                    assert_eq!(actual, 0.0, "gray inverse at underflow: {actual}");
+                } else {
+                    assert_eq!(
+                        actual.to_bits(),
+                        legacy.to_bits(),
+                        "gray inverse drifted for j={j} at fl={}",
+                        vc.fl
+                    );
+                }
             }
         }
     }

@@ -1,11 +1,264 @@
-//! Current point representation used while **Labpics Colors Space (LCS)** is
-//! being reduced to one context-bound coordinate contract. The stored
-//! CAM16-UCS/Oklab views are implementation inputs, not independent editable
-//! definitions of LCS and not a claim of uniform perceptual attributes.
+//! **Labpics Colors Space (LCS)**: neutral-centred, editable SDR geometry.
+//!
+//! [`LcsCoordinates`] binds one triple to its viewing conditions. The deprecated
+//! [`LcsColor`] below retains the numeric contract of the old solver curves;
+//! it is not another editable geometry.
 
-use crate::Srgb8;
-use crate::spaces::srgb::{srgb_linear_from_srgb8, srgb_to_xyz, xyz_to_srgb};
-use crate::spaces::{cam16, cat16, oklab, vc::ViewingConditions};
+use crate::spaces::srgb::{
+    D65_WHITE, srgb_linear_from_srgb8, srgb_to_xyz, srgb8_from_linear, xyz_to_srgb,
+};
+use crate::spaces::{cam16, oklab, vc::ViewingConditions};
+use crate::{CurvePosition, Srgb8};
+
+mod sdk;
+pub use sdk::{LcsPoint, LcsViewing};
+
+/// D65-relative sRGB geometry in the viewing conditions used to form the point.
+/// `J′` is CAM16-UCS lightness; `(u, v)` is its rectangular chromatic vector
+/// measured from the physical D65 gray at the same `J′`. No source RGB, second
+/// hue, or profile-dependent output mapping is stored in the point.
+#[derive(Debug, Clone, Copy)]
+pub struct LcsCoordinates {
+    jp: f64,
+    uv: [f64; 2],
+    vc: ViewingConditions,
+}
+
+/// An editable request need not have a physical inverse or fit the sRGB gamut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LcsCoordinateError {
+    /// J′ was outside [0, 100], or the chromatic magnitude was non-finite.
+    InvalidCoordinates,
+    /// The arbitrary linear input was not a finite point of the sRGB cube.
+    InvalidLinearSrgb,
+    /// No finite XYZ on the invertible CAM16 branch corresponds to the request.
+    OutsideModelDomain,
+    /// Interpolation requires two points expressed under the same conditions.
+    DifferentViewingConditions,
+    /// A raw interpolation fraction was non-finite or outside [0, 1].
+    InvalidInterpolationPosition,
+}
+
+impl std::fmt::Display for LcsCoordinateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidCoordinates => "LCS requires finite coordinates and J′ in [0, 100]",
+            Self::InvalidLinearSrgb => "LCS requires linear sRGB channels in [0, 1]",
+            Self::OutsideModelDomain => "coordinates are outside the invertible CAM16 domain",
+            Self::DifferentViewingConditions => {
+                "cannot interpolate between different viewing conditions"
+            }
+            Self::InvalidInterpolationPosition => "LCS interpolation requires a fraction in [0, 1]",
+        })
+    }
+}
+
+impl std::error::Error for LcsCoordinateError {}
+
+impl LcsCoordinates {
+    /// An unquantised coordinate request. A finite request is not by itself a
+    /// physical colour; use `to_xyz` for the unprojected, fallible inverse.
+    pub fn new(jp: f64, uv: [f64; 2], vc: &ViewingConditions) -> Result<Self, LcsCoordinateError> {
+        if !(0.0..=100.0).contains(&jp) || !uv[0].hypot(uv[1]).is_finite() {
+            return Err(LcsCoordinateError::InvalidCoordinates);
+        }
+        Ok(Self { jp, uv, vc: *vc })
+    }
+
+    pub fn from_srgb8(rgb: Srgb8, vc: &ViewingConditions) -> Self {
+        Self::from_unit_linear_srgb(srgb_linear_from_srgb8(rgb), vc)
+    }
+
+    pub fn from_linear_srgb(
+        rgb: [f64; 3],
+        vc: &ViewingConditions,
+    ) -> Result<Self, LcsCoordinateError> {
+        if !rgb.iter().all(|v| (0.0..=1.0).contains(v)) {
+            return Err(LcsCoordinateError::InvalidLinearSrgb);
+        }
+        Ok(Self::from_unit_linear_srgb(rgb, vc))
+    }
+
+    fn from_unit_linear_srgb(rgb: [f64; 3], vc: &ViewingConditions) -> Self {
+        let (jp, a, b) = Self::raw_ucs(rgb, vc);
+        let uv = if rgb[0] == rgb[1] && rgb[0] == rgb[2] {
+            [0.0; 2]
+        } else {
+            let y = Self::gray_y(jp, vc);
+            let [na, nb] = Self::neutral_uv(y, vc);
+            [a - na, b - nb]
+        };
+        Self { jp, uv, vc: *vc }
+    }
+
+    fn raw_ucs(rgb: [f64; 3], vc: &ViewingConditions) -> (f64, f64, f64) {
+        let xyz = if rgb[0] == rgb[1] && rgb[0] == rgb[2] {
+            D65_WHITE.map(|w| w * rgb[0])
+        } else {
+            srgb_to_xyz(rgb)
+        };
+        let (j, m, h) = cam16::forward(xyz, vc);
+        // CAT16 × sRGB has positive entries, so J′ on the cube is monotone in
+        // every channel. The clamp only removes arithmetic endpoint round-off.
+        let jp = cam16::ucs_j(j).clamp(0.0, 100.0);
+        let [a, b] = cam16::ucs_ab(cam16::ucs_m(m), h);
+        (jp, a, b)
+    }
+
+    /// Retone in this coordinate system, retaining the centred chromatic vector.
+    pub fn with_srgb8_tone(self, sample: Srgb8) -> Self {
+        let (jp, _, _) = Self::raw_ucs(srgb_linear_from_srgb8(sample), &self.vc);
+        Self { jp, ..self }
+    }
+
+    /// Scale the centred vector by an already admitted fraction in [0, 1].
+    pub(crate) fn attenuate(self, strength: f64) -> Self {
+        debug_assert!((0.0..=1.0).contains(&strength));
+        Self {
+            uv: self.uv.map(|v| v * strength),
+            ..self
+        }
+    }
+
+    pub const fn jp(self) -> f64 {
+        self.jp
+    }
+
+    pub const fn uv(self) -> [f64; 2] {
+        self.uv
+    }
+
+    pub fn chroma(self) -> f64 {
+        self.uv[0].hypot(self.uv[1])
+    }
+
+    /// Hue of the centred vector in degrees [0, 360), absent at the origin.
+    pub fn hue(self) -> Option<f64> {
+        if self.uv == [0.0; 2] {
+            return None;
+        }
+        let angle = self.uv[1].atan2(self.uv[0]).to_degrees().rem_euclid(360.0);
+        Some(if angle == 0.0 || angle == 360.0 {
+            0.0
+        } else {
+            angle
+        })
+    }
+
+    /// Cartesian interpolation: the straight segment need not lie in gamut.
+    /// Mixing viewing conditions requires an explicit choice of stimulus or
+    /// appearance to preserve; this operation never makes that choice.
+    pub fn interpolate(
+        self,
+        other: Self,
+        position: CurvePosition,
+    ) -> Result<Self, LcsCoordinateError> {
+        if !self.vc.same_appearance_as(other.vc) {
+            return Err(LcsCoordinateError::DifferentViewingConditions);
+        }
+        let t = position.get();
+        let lerp = |a: f64, b: f64| (1.0 - t) * a + t * b;
+        Self::new(
+            lerp(self.jp, other.jp).clamp(0.0, 100.0),
+            std::array::from_fn(|i| lerp(self.uv[i], other.uv[i])),
+            &self.vc,
+        )
+    }
+
+    /// Analytic CAM16 inverse with the neutral offset restored. The result is
+    /// D65-relative XYZ (white Y = 1) on the mathematical model branch. This
+    /// does not imply that the stimulus can be emitted by sRGB or any device.
+    pub fn to_xyz(self) -> Result<[f64; 3], LcsCoordinateError> {
+        let y = Self::gray_y(self.jp, &self.vc);
+        if self.uv == [0.0; 2] {
+            return Ok(D65_WHITE.map(|w| w * y));
+        }
+        if self.jp == 0.0 {
+            return Err(LcsCoordinateError::OutsideModelDomain);
+        }
+        self.inverse_at(self.uv, Self::neutral_uv(y, &self.vc))
+            .ok_or(LcsCoordinateError::OutsideModelDomain)
+    }
+
+    /// Deliberately lossy gamut mapping. Keep J′ and the centred hue; if needed
+    /// reduce chroma along the ray to a feasible point near a gamut boundary.
+    /// This is not a claim that every slice is convex or of a global maximum.
+    pub fn project_linear_srgb(self) -> [f64; 3] {
+        let y = Self::gray_y(self.jp, &self.vc);
+        if self.uv == [0.0; 2] || self.jp == 0.0 || self.jp == 100.0 {
+            return [y; 3];
+        }
+        let offset = Self::neutral_uv(y, &self.vc);
+        let project = |uv| {
+            let rgb = xyz_to_srgb(self.inverse_at(uv, offset)?);
+            // SSOT-TRACKED: empirical inventory #55, numerical margin only.
+            const FACE_ROUNDOFF: f64 = 1.0e-12;
+            rgb.iter()
+                .all(|v| (-FACE_ROUNDOFF..=1.0 + FACE_ROUNDOFF).contains(v))
+                .then(|| rgb.map(|v| v.clamp(0.0, 1.0)))
+        };
+        if let Some(rgb) = project(self.uv) {
+            return rgb;
+        }
+        let extent = self.uv[0].abs().max(self.uv[1].abs());
+        let direction = self.uv.map(|v| v / extent);
+        let at = |radius| project(direction.map(|v| v * radius));
+        let mut rgb = [y; 3];
+        let (mut lower, mut upper) = (0.0, extent);
+        if extent > 128.0 {
+            // Very large authored requests need an exponential bracket before
+            // the usual bisection can resolve a display-sized chroma.
+            let (mut low_exp, mut high_exp) = (0, extent.log2().ceil() as i32);
+            while high_exp - low_exp > 1 {
+                let exp = (low_exp + high_exp) / 2;
+                let trial = 2.0_f64.powi(exp);
+                if let Some(candidate) = at(trial) {
+                    low_exp = exp;
+                    lower = trial;
+                    rgb = candidate;
+                } else {
+                    high_exp = exp;
+                    upper = trial;
+                }
+            }
+        }
+        for _ in 0..32 {
+            let middle = lower + (upper - lower) * 0.5;
+            if let Some(candidate) = at(middle) {
+                lower = middle;
+                rgb = candidate;
+            } else {
+                upper = middle;
+            }
+        }
+        rgb
+    }
+
+    /// Quantise the explicitly projected linear result through the output profile.
+    pub fn project_srgb8(self) -> Srgb8 {
+        srgb8_from_linear(self.project_linear_srgb())
+    }
+
+    fn gray_y(jp: f64, vc: &ViewingConditions) -> f64 {
+        if jp == 100.0 {
+            1.0
+        } else {
+            cam16::gray_y(cam16::ucs_j_inv(jp), vc)
+        }
+    }
+
+    fn neutral_uv(y: f64, vc: &ViewingConditions) -> [f64; 2] {
+        let (_, m, h) = cam16::forward(D65_WHITE.map(|v| y * v), vc);
+        cam16::ucs_ab(cam16::ucs_m(m), h)
+    }
+
+    fn inverse_at(self, [u, v]: [f64; 2], [na, nb]: [f64; 2]) -> Option<[f64; 3]> {
+        let [a, b] = [u + na, v + nb];
+        let j = cam16::ucs_j_inv(self.jp);
+        let m = cam16::ucs_m_inv(a.hypot(b));
+        cam16::inverse(j, m, b.atan2(a).to_degrees(), &self.vc)
+    }
+}
 
 /// Физическое подмногообразие, сохраняемое преобразованиями до эмиссии.
 ///
@@ -219,43 +472,12 @@ impl LcsColor {
     }
 
     fn to_xyz_general(self, vc: &ViewingConditions) -> [f64; 3] {
-        // Inverse CAM16-UCS rescaling (Li et al. 2017, DOI 10.1002/col.22131),
-        // single source of truth in `cam16`.
-        let j = cam16::ucs_j_inv(self.jp);
-        let m = cam16::ucs_m_inv(self.mp());
-        let hr = self.h_cam.to_radians();
-        // `hr.cos()` / `hr.sin()` ниже вычислялись дважды каждый; считаем один раз
-        // и переиспользуем — байт-идентичный CSE (тот же аргумент, тот же
-        // libm-вызов). `e_hue` берёт другой аргумент (`hr + 2.0`) и не трогается.
-        let cos_hr = hr.cos();
-        let sin_hr = hr.sin();
-
-        let e_hue = 0.25 * ((hr + 2.0).cos() + 3.8);
-        // `vc.t_inner` == `(1.64 - 0.29^n)^0.73`, `vc.fl_pow_025` == `fl^0.25`: те
-        // же пер-VC константы, что и в прямом ходе, вынесенные из пер-цветовой
-        // инверсии. Порядок умножения сохранён → байт-идентично прежнему инлайну
-        // `t_inner * vc.fl.powf(0.25)`.
-        let t = (m / ((j / 100.0).sqrt() * vc.t_inner * vc.fl_pow_025)).powf(1.0 / 0.9);
-
-        let p1 = e_hue * (50000.0 / 13.0) * vc.nc * vc.nbb;
-        let p2 = (vc.aw * (j / 100.0).powf(1.0 / (vc.c * vc.z))) / vc.nbb;
-        let gamma = 23.0 * (p2 + 0.305) * t / (23.0 * p1 + 11.0 * t * cos_hr + 108.0 * t * sin_hr);
-
-        let a = gamma * cos_hr;
-        let b = gamma * sin_hr;
-
-        let r_a = (460.0 * p2 + 451.0 * a + 288.0 * b) / 1403.0;
-        let g_a = (460.0 * p2 - 891.0 * a - 261.0 * b) / 1403.0;
-        let b_a = (460.0 * p2 - 220.0 * a - 6300.0 * b) / 1403.0;
-
-        let r_c = cam16::unadapt(r_a, vc.fl);
-        let g_c = cam16::unadapt(g_a, vc.fl);
-        let b_c = cam16::unadapt(b_a, vc.fl);
-
-        let lms = [r_c / vc.rgb_d[0], g_c / vc.rgb_d[1], b_c / vc.rgb_d[2]];
-        let xyz = cat16::cone_to_xyz(lms);
-
-        [xyz[0] / 100.0, xyz[1] / 100.0, xyz[2] / 100.0]
+        cam16::inverse_legacy_curve(
+            cam16::ucs_j_inv(self.jp),
+            cam16::ucs_m_inv(self.mp()),
+            self.h_cam,
+            vc,
+        )
     }
 }
 

@@ -36,7 +36,7 @@ export async function compileColorSystem(entries, options) {
   const ensureLive = () => {
     if (disposed) authoringError("program", "program is disposed", "color_disposed");
   };
-  const source = Object.freeze({ graph, ensureLive,
+  const source = Object.freeze({ graph, ensureLive, chooseCleaner,
     createRuntime() {
       ensureLive();
       if (reserved !== undefined) {
@@ -46,15 +46,27 @@ export async function compileColorSystem(entries, options) {
       }
       return instantiate();
     } });
-  function rasterSession() {
-    const anchors = acceptedAnchors(headless);
-    const definition = anchors ? {...lowering, anchors} : lowering;
+  function rasterSession(anchors = acceptedAnchors(headless)) {
+    const definition = anchors?.size ? {...lowering, anchors} : lowering;
     const constrained = proposal => {
       const graph = lowerColorSystem(entries, definition, proposal);
       return {graph, runtime: open(graph.wire, 1)};
     };
-    const current = anchors ? constrained() : {graph, runtime: source.createRuntime()};
+    const current = definition === lowering ? {graph, runtime: source.createRuntime()} : constrained();
     return {...current, constrained};
+  }
+  function chooseCleaner(values, observation, anchors) {
+    ensureLive();
+    if (graph.materialField) authoringError("preferCleaner", "one bitmap cannot represent a material transition", "color_unsupported_context");
+    if (busy) authoringError("preferCleaner", "program is already updating", "color_busy");
+    busy = true;
+    let session;
+    try {
+      session = rasterSession(anchors);
+      return preferCleaner(values, observation, session.graph, session.runtime, session.constrained, options.reference);
+    } finally {
+      try { session?.runtime.free(); } finally { busy = false; }
+    }
   }
   const program = Object.freeze({
     inputs: graph.inputNames,
@@ -105,17 +117,7 @@ export async function compileColorSystem(entries, options) {
       } finally { session?.runtime.free(); busy = false; }
     },
     preferCleaner(values, observation) {
-      ensureLive();
-      if (graph.materialField) authoringError("preferCleaner", "one swatch cannot represent a material transition", "color_unsupported_context");
-      if (busy) authoringError("preferCleaner", "program is already updating", "color_busy");
-      busy = true;
-      let session;
-      try {
-        session = rasterSession();
-        return preferCleaner(values, observation, session.graph, session.runtime, session.constrained);
-      } finally {
-        try { session?.runtime.free(); } finally { busy = false; }
-      }
+      return chooseCleaner(values, observation);
     },
     matchComposition(reference, values) {
       ensureLive();

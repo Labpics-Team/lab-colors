@@ -67,5 +67,6 @@ fun main(args: Array<String>) {
     verifyProgramAuthoringV3(authoringV3Wires)
     verifyCompositionReplay()
     verifyCleanerSwatch()
+    verifyLcsPalette()
     println("Installed desktop Program on ${Platform.RESOURCE_PREFIX}: history, computed authoring, atomic callback, owned reports and outputs, disposal passed")
 }

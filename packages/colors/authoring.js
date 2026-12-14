@@ -21,8 +21,8 @@ const contrastCriteria = new Set([
 ]);
 
 export class ColorAuthoringError extends Error {
-  constructor(code, path, message) {
-    super(`${path}: ${message}`);
+  constructor(code, path, message, options) {
+    super(`${path}: ${message}`, options);
     this.name = "ColorAuthoringError";
     this.code = code;
     this.path = path;
@@ -77,6 +77,13 @@ export function prepareAnchorRuntime(runtime, graph, options, operation) {
   const changes = read(options, "anchors", path);
   if (changes === undefined) return undefined;
   if (Array.isArray(changes)) authoringError(path, "expected role names and colors");
+  const { targets, colors, edits } = colorAnchorEdits(graph, changes, path);
+  const changed = targets.length ? runtime.withAnchors(targets, colors) : undefined;
+  if (changed) runtimeAnchors.set(changed, new Map([...(acceptedAnchors(runtime) ?? []), ...edits]));
+  return changed;
+}
+
+function roleTargets(graph) {
   let byRole = roleTargetIndex.get(graph);
   if (byRole === undefined) {
     byRole = new Map();
@@ -86,6 +93,11 @@ export function prepareAnchorRuntime(runtime, graph, options, operation) {
     }
     roleTargetIndex.set(graph, byRole);
   }
+  return byRole;
+}
+
+export function colorAnchorEdits(graph, changes, path) {
+  const byRole = roleTargets(graph);
   const targets = [], colors = [], edits = [];
   for (const name of keys(changes, path)) {
     const slots = byRole.get(name), at = path + "." + name;
@@ -97,9 +109,7 @@ export function prepareAnchorRuntime(runtime, graph, options, operation) {
       colors.push(...rgb);
     }
   }
-  const changed = targets.length ? runtime.withAnchors(Uint32Array.from(targets), Uint8Array.from(colors)) : undefined;
-  if (changed) runtimeAnchors.set(changed, new Map([...(acceptedAnchors(runtime) ?? []), ...edits]));
-  return changed;
+  return {targets: Uint32Array.from(targets), colors: Uint8Array.from(colors), edits};
 }
 
 function name(value, path) {
@@ -197,8 +207,21 @@ function localUse(value, owner, path) {
   return node;
 }
 
-function usePolicy(value = {}, owner, path = "role.on.policy", defaultOpacity = 1) {
-  allowedKeys(value, ["contrast", "opacity", "tone", "separation"], path);
+function separationPolicy(value, path, hasReference) {
+  if (value === undefined) return undefined;
+  if (Array.isArray(value)) return range(value, path, 0, 2);
+  allowedKeys(value, ["reference"], path);
+  if (!hasReference) authoringError(path, "reference separation requires an authored reference context");
+  const at = path + ".reference";
+  const [minimum, maximum] = array(read(value, "reference", path), at, 2, 2);
+  return Object.freeze({ reference: Object.freeze([
+    number(minimum, at + "[0]", 0, 1), number(maximum, at + "[1]", 1, Number.MAX_VALUE),
+  ]) });
+}
+
+function usePolicy(value, owner, path, defaultOpacity, hasReference) {
+  if (value === undefined) value = {};
+  allowedKeys(value, ["contrast", "opacity", "tone", "separation", "character"], path);
   const contrast = read(value, "contrast", path);
   if (contrast !== undefined && !contrastCriteria.has(contrast)) authoringError(`${path}.contrast`, "unknown contrast criterion");
   const authoredOpacity = read(value, "opacity", path);
@@ -211,6 +234,16 @@ function usePolicy(value = {}, owner, path = "role.on.policy", defaultOpacity = 
   }
   const tone = read(value, "tone", path);
   const separation = read(value, "separation", path);
+  const character = read(value, "character", path);
+  let copiedCharacter;
+  if (character !== undefined) {
+    allowedKeys(character, ["strength", "at"], path + ".character");
+    const at = read(character, "at", path + ".character");
+    copiedCharacter = Object.freeze({
+      strength: number(read(character, "strength", path + ".character"), path + ".character.strength", 0, 1),
+      at: at === undefined ? undefined : authoredRgb(at, path + ".character.at"),
+    });
+  }
   let copiedTone;
   if (tone === "reference") {
     copiedTone = tone;
@@ -226,17 +259,22 @@ function usePolicy(value = {}, owner, path = "role.on.policy", defaultOpacity = 
             ? number(coordinate, coordinatePath, 0, 1)
             : authoredRgb(coordinate, coordinatePath);
         })));
-    // Ordering swatches requires their Oklab projection in Core.
+    // Black and white are exact endpoints. Only the ordering of interior
+    // swatches requires their projection in Core.
+    const endpoint = (input, end) => typeof input === "number"
+      ? input === end : input.every(channel => channel === 255 * end);
+    if (!endpoint(curve[0][0], 0) || !endpoint(curve.at(-1)[0], 1)) {
+      authoringError(`${path}.tone.curve`, "the first input must be 0 or black; the last must be 1 or white");
+    }
     if (curve.every(([input]) => typeof input === "number")) {
-      if (curve[0][0] !== 0 || curve.at(-1)[0] !== 1) authoringError(`${path}.tone.curve`, "input endpoints must be 0 and 1");
       for (let i = 1; i < curve.length; i++) {
         if (curve[i - 1][0] >= curve[i][0]) authoringError(`${path}.tone.curve`, "input coordinates must strictly increase");
       }
     }
     copiedTone = Object.freeze({ from, curve: Object.freeze(curve) });
   }
-  return Object.freeze({ contrast, opacity, tone: copiedTone,
-    separation: separation === undefined ? undefined : range(separation, `${path}.separation`, 0, 2) });
+  return Object.freeze({ contrast, opacity, tone: copiedTone, character: copiedCharacter,
+    separation: separationPolicy(separation, `${path}.separation`, hasReference) });
 }
 
 function selectedOpacity(domain, owner) {
@@ -269,6 +307,11 @@ function selectedOpacity(domain, owner) {
 }
 
 export function colors(options = {}) {
+  return createAuthoringGraph(options, false);
+}
+
+// The ordinary API separates a palette edit from a change of declared intent.
+export function createAuthoringGraph(options, stableReference) {
   allowedKeys(options, ["cleanliness", "reference"], "colors.options");
   const cleanliness = read(options, "cleanliness", "colors.options.cleanliness");
   if (cleanliness !== undefined && cleanliness !== "nominal-srgb8-v2") {
@@ -281,7 +324,7 @@ export function colors(options = {}) {
       authoredRgb(read(referenceInput, key, `colors.options.reference.${key}`), `colors.options.reference.${key}`),
     ]),
   );
-  const systemOptions = Object.freeze({ cleanliness, reference });
+  const systemOptions = Object.freeze({ cleanliness, reference, stableReference });
   const owner = {};
   const roleNames = new Set();
   const surfaceNames = new Set();
@@ -365,8 +408,8 @@ export function colors(options = {}) {
       anchor: copiedAnchor,
       on(against, policy) {
         const parent = surface(against, owner, "role.on.surface");
-        const copiedPolicy = usePolicy(policy, owner);
-        if (!adaptive && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
+        const copiedPolicy = usePolicy(policy, owner, "role.on.policy", 1, reference !== undefined);
+        if (!adaptive && copiedPolicy.character === undefined && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
         if (copiedPolicy.tone === "reference" && reference === undefined) {
           authoringError("role.on.policy.tone", "reference tone requires an authored reference context");
         }
@@ -402,8 +445,9 @@ export function colors(options = {}) {
     reapply(application, against, policy) {
       const source = localUse(application, owner, "reapply.application");
       const parent = surface(against, owner, "reapply.surface");
-      const copied = usePolicy(policy, owner, "reapply.policy", source.policy.opacity);
+      const copied = usePolicy(policy, owner, "reapply.policy", source.policy.opacity, reference !== undefined);
       if (copied.tone !== undefined) authoringError("reapply.policy.tone", "tone belongs to the original selection");
+      if (copied.character !== undefined) authoringError("reapply.policy.character", "character belongs to the original selection");
       return declareUse(application.role, against, parent, copied, source);
     },
     separate(left, right, bounds) {
@@ -446,6 +490,8 @@ export function colors(options = {}) {
             return byte === undefined ? [] : [Object.freeze([id, byte])];
           }))} : {}),
         inputs: Object.freeze(graph.inputs.map(({ name, port }) => Object.freeze({ name, port }))),
+        anchors: Object.freeze(Object.fromEntries(Array.from(roleTargets(graph),
+          ([name, targets]) => [name, Object.freeze([...targets])]))),
         ...(graph.materials.length ? { opacities: Object.freeze(graph.materials.map(({ name, port }) => Object.freeze({ name, port }))) } : {}),
         outputs: Object.freeze(graph.outputs.map(({ name, slot }) => Object.freeze({ name, slot }))),
       });

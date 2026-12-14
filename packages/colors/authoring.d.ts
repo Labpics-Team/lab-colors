@@ -170,6 +170,7 @@ export type ColorAuthoringErrorCode =
   | "color_invalid_definition"
   | "color_foreign_reference"
   | "color_invalid_context"
+  | "color_unavailable"
   | "color_unsupported_context"
   | "color_disposed"
   | "color_busy"
@@ -179,7 +180,7 @@ export type ColorAuthoringErrorCode =
 export class ColorAuthoringError extends Error {
   readonly code: ColorAuthoringErrorCode;
   readonly path: string;
-  constructor(code: ColorAuthoringErrorCode, path: string, message: string);
+  constructor(code: ColorAuthoringErrorCode, path: string, message: string, options?: ErrorOptions);
 }
 
 /** Геометрическая политика идентичности, а не категория человеческого восприятия. */
@@ -228,21 +229,36 @@ export interface ColorOpacityInput {
   readonly reference: number;
 }
 
+/** Relative chroma of the authored pigment, at an optional reference tone.
+ * Core forms the quantized anchor and adapts it with the other applications.
+ * Not a guarantee of perceptual saturation or an opacity. */
+export interface ColorCharacter {
+  readonly strength: number;
+  readonly at?: AuthoredColor;
+}
+
+/** Диапазон Oklab ΔE или множители его границ для исходного видимого нанесения.
+ * Проверяется относительно фактической подложки; не читаемость и не JND. */
+export type ColorSeparation = readonly [number, number] | Readonly<{ reference: readonly [number, number] }>;
+
 export interface ColorUsePolicy {
+  readonly character?: ColorCharacter;
   readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic";
   /** Opacity самого paint, а не CSS opacity всей группы с дочерними элементами. */
   readonly opacity?: number | ColorOpacityInput | ColorSelectedOpacity;
   /** "reference" предпочитает видимый цвет этого применения в исходном окружении, включая его материал. */
   readonly tone?: ColorTonePolicy | "reference";
-  /** Требуемый диапазон прямого ΔE Oklab между final visible и backdrop; не JND. */
-  readonly separation?: readonly [number, number];
+  /** Обязательное геометрическое различие с фактической подложкой. */
+  readonly separation?: ColorSeparation;
 }
 
-export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone"> {
+export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character"> {
   readonly tone?: never;
+  readonly character?: never;
 }
 
-export interface ColorFixedUsePolicy extends ColorMaterialPolicy {}
+/** An explicit character derives an adaptive paint from the fixed authored pigment. */
+export type ColorFixedUsePolicy = ColorMaterialPolicy | (ColorUsePolicy & {readonly character: ColorCharacter});
 
 export type ColorRole = ColorAdaptiveRole | ColorFixedRole;
 
@@ -547,7 +563,7 @@ export type ColorFieldRenderInput<Name extends string = string> = MaterialRender
 export type ColorFieldPresentation = "scene" | "isolated-swatch";
 export type ColorCleanlinessChoice<Name extends string = string> =
   | Readonly<{state:"ready"; model:string | null;
-      decision:"improved" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
+      decision:"improved" | "toward-reference" | "at-reference" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
         "no-alternative" | "ambiguous-material" | "search-limit" | "proposal-limit";
       frame:Extract<ColorResolution<Name>, {state:"ready" | "modeled"}>; image:ImageData;
       rendering:ColorFieldRenderInput<Name>;
@@ -555,12 +571,17 @@ export type ColorCleanlinessChoice<Name extends string = string> =
   | Readonly<{state:"unavailable"; decision:"unavailable"; model:string | null; frame:UnresolvedColorFrame;
       image:null; rendering:null; ordinaryRgb:null; selectedRgb:null}>;
 
+export type ColorFieldObservation<Name extends string = string> = {
+  readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
+} & (
+  | {readonly presentation?: ColorFieldPresentation; readonly reference?: never}
+  /** Compare co-registered complete renders; not a prediction of human cleanliness. */
+  | {readonly presentation?: "scene"; readonly reference: "authored"}
+);
+
 export interface ColorProgram<Name extends string = string> {
-  /** Prefer a verified improvement in the applicable empirical model for the entire rendered field. */
-  preferCleaner(current: ColorContext, observation: {
-    readonly presentation?: ColorFieldPresentation;
-    readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
-  }): ColorCleanlinessChoice<Name>;
+  /** Preview a feasible material against a supported swatch observation or the author's registered field. */
+  preferCleaner(current: ColorContext, observation: ColorFieldObservation<Name>): ColorCleanlinessChoice<Name>;
   /** Подбирает краски для повторения объявленных source-over нанесений во всех позициях исходного поля. */
   matchComposition(reference: GradientColorContext, current: GradientColorContext): ColorCompositionMatch<Name>;
   /** Capture the authored reference using the application's complete opaque bitmap renderer.
@@ -594,6 +615,8 @@ export interface EncodedColorSystem<Name extends string = string> {
   /** Portable witness map from a Core hard-constraint id to its physical byte state. */
   readonly materialConstraintBytes?: readonly (readonly [constraintId: number, byte: number])[];
   readonly inputs: readonly Readonly<{ name: string; port: number }>[];
+  /** Editable palette names and every target driven by each pigment. An unused input has no targets. */
+  readonly anchors: Readonly<Record<string, readonly number[]>>;
   readonly opacities?: readonly Readonly<{ name: string; port: number }>[];
   readonly outputs: readonly Readonly<{ name: Name; slot: number }>[];
 }

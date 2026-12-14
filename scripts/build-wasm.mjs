@@ -83,13 +83,17 @@ export function createWasmBuildEnvironment(budget, sourceRoot, environment = pro
     RUSTC: "rustc",
     CARGO_INCREMENTAL: budget.recipe.cargoProfile.incremental ? "1" : "0",
   };
-  buildEnvironment.CARGO_ENCODED_RUSTFLAGS = budget.recipe.rustPathRemap.map((mapping) => {
+  const pathFlags = budget.recipe.rustPathRemap.map((mapping) => {
     const separator = mapping.indexOf("=");
     assert.ok(separator > 0 && separator < mapping.length - 1, "invalid Rust path mapping");
     const source = buildEnvironment[mapping.slice(0, separator)];
     assert.ok(source, `missing build path ${mapping.slice(0, separator)}`);
     return `--remap-path-prefix=${source}=${mapping.slice(separator + 1)}`;
-  }).join("\x1f");
+  });
+  // Keep small hot calls inline without giving up LLVM's other size-first passes.
+  buildEnvironment.CARGO_ENCODED_RUSTFLAGS = [
+    ...pathFlags, `-Cllvm-args=--inline-threshold=${budget.recipe.llvmInlineThreshold}`,
+  ].join("\x1f");
   return buildEnvironment;
 }
 

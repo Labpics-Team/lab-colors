@@ -34,6 +34,39 @@ fn cached_character_sources_match_pointwise_encoding_across_polarities() -> Resu
     Ok(())
 }
 
+#[test]
+fn exact_character_enumeration_is_atomic_and_cache_independent() -> Result<(), ()> {
+    let source = Srgb8::new([255, 161, 0]);
+    let character = SourceCharacterV1 {
+        reference: HueChromaReferenceV1::new(source),
+        exact: Default::default(),
+    };
+    let mut tiny = 1;
+    assert!(character.exact_sources_within(&mut tiny)?.is_none());
+    assert_eq!(tiny, 0);
+    assert!(character.exact.get().is_none());
+    let mut budget = 1_000_000;
+    let initial = budget;
+    let exact = character
+        .exact_sources_within(&mut budget)?
+        .expect("complete source set");
+    let work = initial - budget;
+    assert!(exact.contains(&source));
+    assert!(exact.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(
+        exact
+            .iter()
+            .all(|&rgb| character.reference.loss(rgb, lab(rgb)) == 0.0)
+    );
+    let mut insufficient = work - 1;
+    assert!(character.exact_sources_within(&mut insufficient)?.is_none());
+    assert_eq!(insufficient, 0);
+    let mut cached = work;
+    assert_eq!(character.exact_sources_within(&mut cached)?, Some(exact));
+    assert_eq!(cached, 0);
+    Ok(())
+}
+
 // Только сборка декларации; исполнение принадлежит обычному Program/Session.
 pub(super) fn compile_assignment<E: ProgramConstraintEvaluatorSetV1>(
     mut program: Program<E>,
@@ -962,6 +995,7 @@ fn compiled_preferences_keep_declaration_errors_before_order_validation() {
                 intent: None,
                 reference_appearance: false,
                 prefer_hue_chroma: false,
+                derived_character: None,
                 domain,
                 anchor: Srgb8::new([160; 3]),
                 max_delta_bits,

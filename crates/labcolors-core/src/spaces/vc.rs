@@ -172,6 +172,38 @@ impl ViewingConditions {
         )
     }
 
+    /// Compare the complete CAM16 state, excluding the separate WCAG policy.
+    pub(crate) fn same_appearance_as(&self, other: Self) -> bool {
+        let Self {
+            n,
+            aw,
+            nbb,
+            ncb,
+            fl,
+            z,
+            c,
+            nc,
+            rgb_d,
+            high_contrast: _,
+            fl_pow_025,
+            t_inner,
+        } = *self;
+        [n, aw, nbb, ncb, fl, z, c, nc, fl_pow_025, t_inner]
+            == [
+                other.n,
+                other.aw,
+                other.nbb,
+                other.ncb,
+                other.fl,
+                other.z,
+                other.c,
+                other.nc,
+                other.fl_pow_025,
+                other.t_inner,
+            ]
+            && rgb_d == other.rgb_d
+    }
+
     /// Коэффициент фоновой яркости CAM16: `n = Y_b / Y_w`.
     pub fn n(&self) -> f64 {
         self.n

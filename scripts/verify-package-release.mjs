@@ -1155,8 +1155,10 @@ assert.deepEqual(Object.keys(colors).sort(), [
   "ProgramRuntime",
   "ProgramSnapshot",
   "attachProgramWire",
+  "colorFamily",
   "colors",
   "compileProgramWire",
+  "createColors",
   "decodeCertificateEnvelope",
   "default",
   "evaluateWcag22",
@@ -1166,6 +1168,10 @@ assert.deepEqual(Object.keys(colors).sort(), [
   "isCertificateError",
   "isProgramError",
   "issueSourceCertificateEnvelope",
+  "lcsFromSrgb",
+  "lcsInterpolate",
+  "lcsProjectSrgb",
+  "lcsToXyz",
   "numericalCapabilityManifest",
   "pixelGrid",
 ]);
@@ -1195,6 +1201,16 @@ assert.match(metadata.sourceSha, /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u);
 assert.deepEqual(metadata.wasm.map(({ role }) => role), ["runtime"]);
 assert.equal(metadata.wasm[0].path, "pkg/labcolors_bg.wasm");
 assert.equal(metadata.wasm[0].bytes, wasm.length);
+const simple = await colors.createColors({
+  surfaces: { canvas: "#ffffff" },
+  palette: { ink: "#000000" },
+  tokens: { label: { color: "ink", on: "canvas", as: "text" } },
+});
+try {
+  const resolved = simple.resolve();
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.css["--label"], "rgb(0 0 0 / 1)");
+} finally { simple.dispose(); }
 await colors.init({ module_or_path: wasm });
 assert.throws(
   () => colors.evaluateWcag22("#GGGGGG", "#FFFFFF", "sc-1.4.3-text-default"),

@@ -56,6 +56,9 @@ test("WASM recipe requires an explicit complete profile and supported build targ
     (value) => { value.recipe.cargoProfile["opt-level"] = "2"; },
     (value) => { value.recipe.cargoProfile["debug-assertions"] = "false"; },
     (value) => { value.recipe.cargoProfile["codegen-units"] = 0; },
+    (value) => { delete value.recipe.llvmInlineThreshold; },
+    (value) => { value.recipe.llvmInlineThreshold = 0; },
+    (value) => { value.recipe.llvmInlineThreshold = "42 --other-flag"; },
     (value) => { value.toolchain.cargoProfile = "dev"; },
     (value) => { value.toolchain.target = "native"; },
   ]) {

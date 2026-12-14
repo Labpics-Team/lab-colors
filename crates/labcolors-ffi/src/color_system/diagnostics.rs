@@ -14,6 +14,7 @@ pub enum ColorRequirement {
     Identity,
     MaxChange,
     LightnessOrder,
+    BackdropSeparation,
 }
 
 #[derive(uniffi::Record)]
@@ -161,6 +162,9 @@ impl CompiledApplications {
             D::HardConstraint { constraint_id, .. } => match self.origins.get(&constraint_id) {
                 Some(Origin::Contrast(node)) => (R::Contrast, std::slice::from_ref(node)),
                 Some(Origin::Separation(nodes)) => (R::PairSeparation, nodes),
+                Some(Origin::BackdropSeparation(node)) => {
+                    (R::BackdropSeparation, std::slice::from_ref(node))
+                }
                 Some(Origin::Hierarchy(nodes)) => (R::TonalHierarchy, nodes),
                 Some(Origin::LightnessOrder(nodes)) => (R::LightnessOrder, nodes),
                 _ => return Err(invariant()),

@@ -241,3 +241,108 @@ async function empiricallyRatedField() {
   program.dispose();
 }
 void empiricallyRatedField;
+
+import { createColors, colorFamily, type PaletteColor } from "@labpics/colors";
+
+async function simpleColors(element: HTMLElement) {
+  const ui = await createColors({
+    surfaces: { canvas: "#ffffff", card: "#eeeeee" },
+    palette: { brand: {color:"#007aff",input:true}, ink: { color: "#111111", fixed: true } },
+    materials: { tint: 0.2, coating: {preferred: 0.6, alternatives: [0.8]} },
+    tokens: {
+      text: { color: "ink", on: "button", as: "text" },
+      button: { color: "brand", on: "canvas", as:"surface" },
+      badge: { paint: "button", on: "card", opacity: "tint" },
+      glaze: { paint: "button", on: "canvas", opacity: "coating" },
+      alias: "button",
+    },
+    distinct: [["button", "badge"]],
+  });
+  const result = ui.resolve({ surfaces: { canvas: "#eeeeee" } });
+  const glyphs = pixelGrid({width:2,height:1}).mask(Uint8Array.of(255,0));
+  ui.resolve({placements:{text:glyphs}});
+  // @ts-expect-error the registered area refers to a declared token
+  ui.resolve({placements:{unknown:glyphs}});
+  type Update = NonNullable<Parameters<typeof ui.resolve>[0]>;
+  const allowedMaterial: keyof NonNullable<Update["materials"]> = "tint";
+  const onlyObserved: Exclude<keyof NonNullable<Update["materials"]>, "tint"> extends never ? true : false = true;
+  void allowedMaterial; void onlyObserved;
+  const field = ui.preferCleaner({surfaces:{canvas:"#dddddd"}}, {reference:"authored", draw(input) {
+    const paint: string = input.values.badge.css;
+    void paint;
+    return new ImageData(2,1);
+  }});
+  if (field.decision === "toward-reference") {
+    const image: ImageData = field.image;
+    void image;
+  }
+  if (result.ok) {
+    const css: string = result.css["--button"];
+    const rgb: readonly [number, number, number] = result.values.text.rgb;
+    void css; void rgb;
+    // @ts-expect-error unknown output
+    result.values.missing;
+  }
+  // @ts-expect-error misspelled surface
+  ui.resolve({surfaces: {canavs: "#eeeeee"}});
+  // @ts-expect-error misspelled paint
+  ui.resolve({palette: {brnad: "#eeeeee"}});
+  const scope = await ui.attach(element, undefined, {signal: new AbortController().signal});
+  const preview = await ui.preview(element, {surfaces:{canvas:{kind:"affine-srgb8",from:"#eeeeee",to:"#ffffff"}}});
+  if (preview.current.frame.state === "modeled") {
+    const rendering: "unknown" = preview.current.frame.coverage.rendering;
+    void rendering;
+  }
+  preview.dispose();
+  const pending = scope.update({materials: {tint: 0.4}});
+  const updated: typeof result = await pending;
+  const settled: typeof scope.current = await scope.settled;
+  void updated; void settled;
+  scope.dispose();
+  ui.dispose();
+  // @ts-expect-error typo in a referenced palette key
+  await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#000000"},tokens:{label:{color:"nik",on:"canvas", as:"surface"}}});
+  // @ts-expect-error typo in a referenced token or surface key
+  await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#000000"},tokens:{label:{color:"ink",on:"canavs", as:"surface"}}});
+  // @ts-expect-error typo in a shared paint key
+  await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#000000"},tokens:{label:{color:"ink",on:"canvas", as:"surface"},copy:{paint:"lable",on:"canvas"}}});
+}
+void simpleColors;
+
+async function annotatedPalette(input: Record<"accent", PaletteColor>) {
+  const brand: PaletteColor = {color:"#007aff", input:true};
+  const ui = await createColors({
+    surfaces: {canvas:"#ffffff"},
+    palette: {...input, brand, ink:{color:"#000000"}, muted:{color:"#555555", input:false}},
+    tokens: {button:{color:"brand",on:"canvas",as:"surface"}, dot:{color:"accent",on:"canvas",as:"graphic"}},
+  });
+  ui.resolve({palette:{brand:"#8855dd", accent:"#8855dd"}});
+  // @ts-expect-error the literal has no input flag
+  ui.resolve({palette:{ink:"#333333"}});
+  // @ts-expect-error input was explicitly disabled
+  ui.resolve({palette:{muted:"#333333"}});
+  ui.dispose();
+}
+void annotatedPalette;
+
+async function familyColors() {
+  const ui = await createColors({
+    surfaces: { canvas: "#ffffff" },
+    families: [colorFamily({ brand: {color:"#007aff", input:true}, warning:"#ffa100" }, {
+      "fill-*": {on:"canvas", as:"surface"},
+      "label-*": {on:"fill-*",as:"text",character:{strength:.12,at:"#101012"}},
+      "icon-*": {on:"fill-*",as:"graphic",character:{strength:.32,at:"#303030"}},
+    }, {distinct:["fill-*"],hierarchy:[["label-*","icon-*"]]})],
+  });
+  const result = ui.resolve({palette:{brand:"#8855dd"}});
+  if (result.ok) {
+    const css: string = result.css["--label-warning"];
+    void css;
+    // @ts-expect-error unknown family member
+    result.values["label-other"];
+  }
+  // @ts-expect-error authored semantic color is not a runtime input
+  ui.resolve({palette:{warning:"#ff3b30"}});
+  ui.dispose();
+}
+void familyColors;

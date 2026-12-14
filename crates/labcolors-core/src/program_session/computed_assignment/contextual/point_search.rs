@@ -1013,6 +1013,10 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         let constraints = region_constraints(epoch, context.constraint_indices)
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
         let mut bounds = BoundsV1 {
+            constraint_memo: buffer(constraints.len(), BoundMemo::new())
+                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
+            target_memo: buffer(count, BoundMemo::new())
+                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
             constraint_lower: buffer(constraints.len(), None)
                 .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
             constraints,

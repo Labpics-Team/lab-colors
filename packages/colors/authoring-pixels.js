@@ -11,10 +11,10 @@ export function retainPixelScene(values, descriptor) {
   return values;
 }
 
-function retainArea(region, create) {
+function retainArea(grid, create) {
   const area = Object.freeze({});
   let owned;
-  areas.set(area, {region, load() {
+  areas.set(area, {grid, load() {
     if (create) {
       owned = create();
       create = undefined;
@@ -22,6 +22,26 @@ function retainArea(region, create) {
     return owned;
   }});
   return area;
+}
+
+// Named tokens and graph handles share the same physical registration.
+export function registerPlacements(placements, expectedGrid) {
+  const proposed = [], seen = new Set();
+  let grid = expectedGrid;
+  try {
+    for (const [use, area] of placements) {
+      const data = areas.get(area);
+      grid ??= data?.grid;
+      if (!data || data.grid !== grid || seen.has(use)) invalid("pixelGrid.scene", "expected distinct uses with areas from this grid");
+      proposed.push({use, area, data});
+      seen.add(use);
+    }
+  } catch (error) {
+    if (error?.code === "color_invalid_context") throw error;
+    invalid("pixelGrid.scene", "expected an iterable of use and area pairs");
+  }
+  if (!proposed.length) invalid("pixelGrid.scene", "expected at least one placed use");
+  return {...grid, proposed};
 }
 const typedArray = Object.getPrototypeOf(Uint8Array.prototype);
 const typedGetter = key => Object.getOwnPropertyDescriptor(typedArray, key).get;
@@ -94,6 +114,7 @@ export function pixelGrid(options) {
   let registered;
   // A surface may be declared before async WASM initialization by colors().compile().
   const storage = () => registered ??= new wasm.ColorPixelGrid(x, y, width, height);
+  const grid = {region, storage};
   function subregion(options, path) {
     const rect = readRegion(options, path, true);
     if (rect.x < x || rect.y < y || rect.x + rect.width > x + width || rect.y + rect.height > y + height) {
@@ -136,7 +157,7 @@ export function pixelGrid(options) {
     region,
     rectangle(bounds) {
       const rect = subregion(bounds, "pixelGrid.rectangle");
-      return retainArea(region, () => storage().rectangle(rect.x, rect.y, rect.width, rect.height));
+      return retainArea(grid, () => storage().rectangle(rect.x, rect.y, rect.width, rect.height));
     },
     points(coordinates) {
       if (Reflect.apply(tagOf, coordinates, []) !== "Int32Array") invalid("pixelGrid.points", "expected packed signed x, y coordinates");
@@ -149,15 +170,15 @@ export function pixelGrid(options) {
       for (let i = 0; i < xy.length; i += 2) {
         if (xy[i] < x || xy[i] >= x + width || xy[i + 1] < y || xy[i + 1] >= y + height) invalid("pixelGrid.points", "point exceeds the registered grid");
       }
-      return retainArea(region, () => storage().points(xy));
+      return retainArea(grid, () => storage().points(xy));
     },
     correspond(members) {
       let list;
       try { list = Array.from(members, member => areas.get(member)); }
       catch { invalid("pixelGrid.correspond", "expected an iterable of areas"); }
-      if (list.length < 2 || list.some(area => area?.region !== region)) invalid("pixelGrid.correspond", "expected at least two areas of this grid");
+      if (list.length < 2 || list.some(area => area?.grid !== grid)) invalid("pixelGrid.correspond", "expected at least two areas of this grid");
       let axis;
-      return Object.freeze(list.map(area => retainArea(region, () => {
+      return Object.freeze(list.map(area => retainArea(grid, () => {
         axis ??= list[0].load().correspondence();
         return area.load().onAxis(axis);
       })));
@@ -177,29 +198,17 @@ export function pixelGrid(options) {
         for (let i = 0; i < bytes.length; i++) bytes[i] = rgba[i * 4 + 3];
       }
       if (!bytes.some(Boolean)) invalid("pixelGrid.mask", "expected at least one covered device pixel");
-      return retainArea(region, () => storage().mask(bytes));
+      return retainArea(grid, () => storage().mask(bytes));
     },
     scene(inputs, placements) {
       if (!inputs || typeof inputs !== "object") invalid("pixelGrid.scene", "expected surface inputs");
-      const proposed = [], seen = new Set();
-      try {
-        for (const [use, area] of placements) {
-          const data = areas.get(area);
-          if (data?.region !== region || seen.has(use)) invalid("pixelGrid.scene", "expected distinct uses with areas from this grid");
-          proposed.push({use, area, data});
-          seen.add(use);
-        }
-      } catch (error) {
-        if (error?.code === "color_invalid_context") throw error;
-        invalid("pixelGrid.scene", "expected an iterable of use and area pairs");
-      }
-      if (!proposed.length) invalid("pixelGrid.scene", "expected at least one placed use");
+      const scene = registerPlacements(placements, grid);
       let values;
       try {
         values = Object.freeze(Object.fromEntries(Object.entries(observationInputs(inputs)).map(([name, value]) =>
           [name, Array.isArray(value) ? Object.freeze([...value]) : value])));
       } catch { invalid("pixelGrid.scene", "surface inputs could not be read"); }
-      return retainPixelScene(values, {region, storage, proposed});
+      return retainPixelScene(values, scene);
     },
     surface(source) { return surface({rgba: captureSurface(source, region, "pixelGrid.surface")}); },
   });

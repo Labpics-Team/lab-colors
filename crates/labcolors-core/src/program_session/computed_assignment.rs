@@ -182,6 +182,7 @@ pub(crate) struct ComputedTargetV1 {
     intent: Option<ColorUseIntentV1>,
     reference_appearance: bool,
     prefer_hue_chroma: bool,
+    derived_character: Option<crate::color_intent::DerivedCharacterV1>,
 }
 
 /// Геометрия авторского характера без знания имён ролей. Explicit appearance
@@ -250,6 +251,7 @@ impl ComputedTargetV1 {
             intent,
             reference_appearance: self.reference_appearance,
             prefer_hue_chroma: self.prefer_hue_chroma,
+            derived_character: self.derived_character,
         })
     }
 
@@ -266,6 +268,7 @@ impl ComputedTargetV1 {
             intent: None,
             reference_appearance: false,
             prefer_hue_chroma: false,
+            derived_character: None,
         }
     }
 
@@ -297,6 +300,14 @@ impl ComputedTargetV1 {
                 ColorAppearanceV1::AuthoredHueChroma | ColorAppearanceV1::ReferenceHueChroma
             );
         }
+        self
+    }
+
+    pub(crate) fn with_derived_character(
+        mut self,
+        character: Option<crate::color_intent::DerivedCharacterV1>,
+    ) -> Self {
+        self.derived_character = character;
         self
     }
 
@@ -361,6 +372,13 @@ impl ComputedTargetV1 {
                 }
             }
         }
+        if let Some(character) = self.derived_character {
+            bytes
+                .try_reserve_exact(15 + b"derived-character.v1".len())
+                .map_err(|_| ProgramCompileError::ResourceExhausted)?;
+            bytes.extend_from_slice(b"derived-character.v1");
+            bytes.extend_from_slice(&character.identity_bytes());
+        }
         Ok(*crate::sha256::digest(&bytes).as_bytes())
     }
 
@@ -390,6 +408,7 @@ impl ComputedTargetV1 {
             intent: None,
             reference_appearance: false,
             prefer_hue_chroma: false,
+            derived_character: None,
         })
     }
 
@@ -505,45 +524,79 @@ impl SharedPaintExposureV1 {
     }
 }
 
+struct ExactCharacterSourcesV1 {
+    colors: Box<[Srgb8]>,
+    work: u64,
+}
+
 struct SourceCharacterV1 {
     reference: HueChromaReferenceV1,
-    exact: std::sync::OnceLock<Box<[Srgb8]>>,
+    exact: std::sync::OnceLock<ExactCharacterSourcesV1>,
 }
 
 impl SourceCharacterV1 {
     // Reuse the same finite source set across applications of one color and
     // across observations. Constant authored frames never need to build it.
     fn exact_sources(&self) -> Result<&[Srgb8], ()> {
-        if let Some(colors) = self.exact.get() {
-            return Ok(colors);
+        let mut work = u64::MAX;
+        self.exact_sources_within(&mut work)?.ok_or(())
+    }
+
+    /// The same logical charge applies to a cold and a cached enumeration.
+    /// Exhaustion returns no restriction, never a partial exact domain.
+    fn exact_sources_within(&self, work: &mut u64) -> Result<Option<&[Srgb8]>, ()> {
+        if let Some(exact) = self.exact.get() {
+            if let Some(rest) = work.checked_sub(exact.work) {
+                *work = rest;
+                return Ok(Some(&exact.colors));
+            }
+            *work = 0;
+            return Ok(None);
         }
         fn collect(
             reference: HueChromaReferenceV1,
             domain: AssignmentDomainV1,
             colors: &mut Vec<Srgb8>,
-        ) -> Result<(), ()> {
+            work: &mut u64,
+        ) -> Result<bool, ()> {
+            let Some(rest) = work.checked_sub(1) else {
+                return Ok(false);
+            };
+            *work = rest;
             let (low, high) = domain.bounds();
             if reference.lower_bound(low, high) > 0.0 {
-                return Ok(());
+                return Ok(true);
             }
             if low == high {
                 colors.try_reserve(1).map_err(|_| ())?;
                 colors.push(Srgb8::new(low));
             } else {
                 let (left, right) = domain.split();
-                collect(reference, left, colors)?;
-                collect(reference, right, colors)?;
+                if !collect(reference, left, colors, work)?
+                    || !collect(reference, right, colors, work)?
+                {
+                    return Ok(false);
+                }
             }
-            Ok(())
+            Ok(true)
         }
         let mut colors = Vec::new();
         let domain = AssignmentDomainV1::Cube {
             lower: [0; 3],
             upper: [255; 3],
         };
-        collect(self.reference, domain, &mut colors)?;
-        let _ = self.exact.set(colors.into_boxed_slice());
-        Ok(self.exact.get().expect("initialized source set"))
+        let initial = *work;
+        if !collect(self.reference, domain, &mut colors, work)? {
+            return Ok(None);
+        }
+        colors.sort_unstable();
+        let _ = self.exact.set(ExactCharacterSourcesV1 {
+            colors: colors.into_boxed_slice(),
+            work: initial - *work,
+        });
+        Ok(Some(
+            &self.exact.get().expect("initialized source set").colors,
+        ))
     }
 }
 
@@ -623,6 +676,15 @@ impl CompiledComputedTargetV1 {
             tone: authored.tone.as_ref().and_then(ToneIntentV1::curve),
         })
     }
+    /// For an ordinary source this equals its authored physical anchor.
+    /// A derived paint has independent chromatic and tonal references.
+    fn character_source(&self) -> Srgb8 {
+        self.declaration
+            .intent
+            .as_ref()
+            .map_or(self.declaration.anchor, |intent| intent.identity.source())
+    }
+
     fn effective_anchor(&self) -> Srgb8 {
         self.effective_anchor
     }
@@ -1326,10 +1388,14 @@ pub(super) fn compile_selection(
         if !delta.is_finite() || delta < 0.0 || !(delta * delta).is_finite() {
             return Err(invalid(ComputedAdmissionErrorV1::InvalidTolerance));
         }
+        let character_source = declaration.derived_character.map_or(
+            declaration.anchor,
+            crate::color_intent::DerivedCharacterV1::character_anchor,
+        );
         if declaration
             .intent
             .as_ref()
-            .is_some_and(|intent| intent.identity.source() != declaration.anchor)
+            .is_some_and(|intent| intent.identity.source() != character_source)
         {
             return Err(invalid(ComputedAdmissionErrorV1::InvalidColorIntent));
         }
@@ -1339,9 +1405,9 @@ pub(super) fn compile_selection(
                 .try_reserve(1)
                 .map_err(|_| ProgramCompileError::ResourceExhausted)?;
             Some(Arc::clone(
-                characters.entry(declaration.anchor).or_insert_with(|| {
+                characters.entry(character_source).or_insert_with(|| {
                     Arc::new(SourceCharacterV1 {
-                        reference: HueChromaReferenceV1::new(declaration.anchor),
+                        reference: HueChromaReferenceV1::new(character_source),
                         exact: std::sync::OnceLock::new(),
                     })
                 }),
@@ -1559,13 +1625,13 @@ enum RegionConstraintV1 {
     },
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct RegionPointV1 {
     visible: [u8; 3],
     backdrop: [u8; 3],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct RegionConstraintPointV1 {
     subject: SourceOverCertificateV1,
     comparison: [u8; 3],

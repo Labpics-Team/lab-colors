@@ -30,6 +30,8 @@ sealed interface ProgramWireToneCoordinateV3 {
     data class Lightness(val value: Double) : ProgramWireToneCoordinateV3
     class Swatch(val rgb: ByteArray) : ProgramWireToneCoordinateV3
 }
+data class ProgramWireColorCharacterV3(val strength: Double, val at: ByteArray? = null)
+
 data class ProgramWireColorOptionsV3(
     val domain: ProgramWireColorDomainV3 = ProgramWireColorDomainV3.SRGB,
     val identity: ProgramWireColorIdentityV3? = null,
@@ -37,8 +39,28 @@ data class ProgramWireColorOptionsV3(
     val appearance: UInt? = null,
     val tone: ProgramWireToneV3? = null,
     val referenceAppearance: UInt? = null,
+    val character: ProgramWireColorCharacterV3? = null,
 ) {
-    // Скомпилированный SDK v0.3 вызывает эти JVM-сигнатуры вместе с default-mask bridges.
+    // Скомпилированные потребители вызывают эти JVM-сигнатуры вместе с default-mask bridges.
+    @Deprecated("Binary compatibility before derived character", level = DeprecationLevel.HIDDEN)
+    constructor(
+        domain: ProgramWireColorDomainV3 = ProgramWireColorDomainV3.SRGB,
+        identity: ProgramWireColorIdentityV3? = null,
+        maxChange: Double? = null,
+        appearance: UInt? = null,
+        tone: ProgramWireToneV3? = null,
+        referenceAppearance: UInt? = null,
+    ) : this(domain, identity, maxChange, appearance, tone, referenceAppearance, null)
+
+    @Deprecated("Binary compatibility before derived character", level = DeprecationLevel.HIDDEN)
+    fun copy(
+        domain: ProgramWireColorDomainV3 = this.domain,
+        identity: ProgramWireColorIdentityV3? = this.identity,
+        maxChange: Double? = this.maxChange,
+        appearance: UInt? = this.appearance,
+        tone: ProgramWireToneV3? = this.tone,
+        referenceAppearance: UInt? = this.referenceAppearance,
+    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character)
     @Deprecated("Binary compatibility with v0.3", level = DeprecationLevel.HIDDEN)
     constructor(
         domain: ProgramWireColorDomainV3 = ProgramWireColorDomainV3.SRGB,
@@ -46,7 +68,7 @@ data class ProgramWireColorOptionsV3(
         maxChange: Double? = null,
         appearance: UInt? = null,
         tone: ProgramWireToneV3? = null,
-    ) : this(domain, identity, maxChange, appearance, tone, null)
+    ) : this(domain, identity, maxChange, appearance, tone, null, null)
 
     @Deprecated("Binary compatibility with v0.3", level = DeprecationLevel.HIDDEN)
     fun copy(
@@ -55,10 +77,11 @@ data class ProgramWireColorOptionsV3(
         maxChange: Double? = this.maxChange,
         appearance: UInt? = this.appearance,
         tone: ProgramWireToneV3? = this.tone,
-    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance)
+    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character)
 }
 
 data class ProgramWireReferenceInputV3(val port: UInt, val rgb: ByteArray)
+data class ProgramWireReferencePaintV3(val target: UInt, val rgb: ByteArray)
 
 data class ProgramWireAssignmentOptionsV3(
     /** null omits the reference; an empty list explicitly declares a reference without input ports. */
@@ -294,7 +317,18 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         val hue = identity?.maxHueDeviation
         val chroma = identity?.chroma
         val lightness = identity?.lightness
-        out.u32(id); out.u8(4); out.rgb(anchor); out.u8(options.domain.tag)
+        val character = options.character
+        out.u32(id); out.u8(if (character == null) 4 else 5); out.rgb(anchor)
+        if (character != null) {
+            if (prefer != ProgramWireColorPreferenceV3.HUE_AND_CHROMA ||
+                (options.appearance == null && options.referenceAppearance == null)) {
+                throw ProgramWireException.InvalidDeclaration("derived character requires a hue-and-chroma preference and occurrence")
+            }
+            out.f64(bounded(character.strength, 1.0, "character strength"))
+            out.u8(if (character.at == null) 0 else 1)
+            character.at?.let(out::rgb)
+        }
+        out.u8(options.domain.tag)
         out.u8((if (hue != null) 1 else 0) or (if (chroma != null) 2 else 0) or (if (lightness != null) 4 else 0))
         if (hue != null) out.f64(bounded(hue, 180.0, "identity maxHueDeviation"))
         if (chroma != null) writeRange(out, chroma, "identity chroma")
@@ -360,9 +394,19 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         if (lower > upper) throw ProgramWireException.InvalidDeclaration("visible separation bounds must be increasing")
         out.f64(lower); out.f64(upper)
     }
-    internal fun visibleSeparationV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) = v3Entry(11) {
-        it.u32(id); it.u8(11); it.u32(occurrence); writeSeparationBounds(it, minimum, maximum)
+    private inline fun backdropSeparationV3(id: UInt, occurrence: UInt, tag: Int, crossinline bounds: (WireBytes) -> Unit) = v3Entry(11) {
+        it.u32(id); it.u8(tag); it.u32(occurrence); bounds(it)
     }
+    internal fun visibleSeparationV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) =
+        backdropSeparationV3(id, occurrence, 11) { writeSeparationBounds(it, minimum, maximum) }
+    internal fun referenceBackdropSeparationV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) =
+        backdropSeparationV3(id, occurrence, 17) {
+            val lower = bounded(minimum, 1.0, "reference separation minimum factor")
+            if (!maximum.isFinite() || maximum < 1.0) {
+                throw ProgramWireException.InvalidDeclaration("reference separation maximum factor must be finite and at least 1")
+            }
+            it.f64(lower); it.f64(maximum)
+        }
     internal fun visiblePairSeparationV3(id: UInt, left: UInt, right: UInt, bounds: Pair<Double, Double>?) = v3Entry(11) {
         if (left == right) throw ProgramWireException.InvalidDeclaration("pair occurrences must be distinct")
         it.u32(id); it.u8(if (bounds == null) 15 else 14); it.u32(left); it.u32(right)
@@ -410,7 +454,8 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
     }
     internal fun selectionV3(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>?,
                              tag: Int, operation: String, opacities: List<UInt> = emptyList(),
-                             selected: Map<UInt, ProgramWireOpacityAlternativesV3> = emptyMap()) {
+                             selected: Map<UInt, ProgramWireOpacityAlternativesV3> = emptyMap(),
+                             relationReference: List<ProgramWireReferencePaintV3>? = null) {
         if (sections[3].count != 0) throw ProgramWireException.InvalidDeclaration("$operation is already declared")
         v3Entry(3) { out ->
             val size = targets.size
@@ -425,7 +470,10 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             val selectionTag = if (reference != null) tag + 1 else tag
             if (selected.size !in 0..4096) throw ProgramWireException.TooManyEntries()
             val choices = selected.toSortedMap()
-            out.u8(selectionTag or (if (materials.isEmpty()) 0 else 0x10) or (if (choices.isEmpty()) 0 else 0x20))
+            val relationSize = relationReference?.size ?: 0
+            if (relationSize !in 0..4096) throw ProgramWireException.TooManyEntries()
+            out.u8(selectionTag or (if (materials.isEmpty()) 0 else 0x10) or (if (choices.isEmpty()) 0 else 0x20) or
+                (if (relationReference == null) 0 else 0x40))
             out.u8(0); out.u32(size.toUInt())
             for (index in 0 until size) out.u32(targets[index])
             if (reference != null) {
@@ -438,6 +486,15 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
                     val input = reference[index]
                     if (!ports.add(input.port)) throw ProgramWireException.InvalidDeclaration("reference input ports must be distinct")
                     out.u32(input.port); out.rgb(input.rgb)
+                }
+            }
+            if (relationReference != null) {
+                val referenceTargets = HashSet<UInt>(relationSize)
+                out.u32(relationSize.toUInt())
+                for (index in 0 until relationSize) {
+                    val paint = relationReference[index]
+                    if (!referenceTargets.add(paint.target)) throw ProgramWireException.InvalidDeclaration("duplicate reference target")
+                    out.u32(paint.target); out.rgb(paint.rgb)
                 }
             }
             if (materials.isNotEmpty()) {
@@ -539,6 +596,11 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
         visibleSeparationV3(id, occurrence, minimum, maximum)
         return this
     }
+    /** Множители различия с подложкой в исходной композиции: 0 ≤ minimumFactor ≤ 1 ≤ maximumFactor. */
+    fun referenceBackdropSeparationHard(id: UInt, occurrence: UInt, minimumFactor: Double, maximumFactor: Double): ProgramWireBuilderV3 {
+        referenceBackdropSeparationV3(id, occurrence, minimumFactor, maximumFactor)
+        return this
+    }
     fun visiblePairSeparationHard(id: UInt, left: UInt, right: UInt, minimum: Double, maximum: Double): ProgramWireBuilderV3 {
         visiblePairSeparationV3(id, left, right, minimum to maximum)
         return this
@@ -597,6 +659,14 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
     fun composeReference(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>,
                          opacities: List<UInt> = emptyList(), selectedOpacities: Map<UInt, ProgramWireOpacityAlternativesV3>): ProgramWireBuilderV3 {
         selectionV3(targets, reference, 6, "composeReference", opacities, selectedOpacities)
+        return this
+    }
+
+    /** Supplies the original pigment for every target; only reference-derived requirements use these paints. */
+    fun composeReference(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>,
+                         opacities: List<UInt> = emptyList(), selectedOpacities: Map<UInt, ProgramWireOpacityAlternativesV3> = emptyMap(),
+                         relationReference: List<ProgramWireReferencePaintV3>): ProgramWireBuilderV3 {
+        selectionV3(targets, reference, 6, "composeReference", opacities, selectedOpacities, relationReference)
         return this
     }
 }

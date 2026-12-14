@@ -55,6 +55,10 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
+        pin: Option<BackdropPins<'_>>,
+        supports: &mut MovableBackdrops,
+        reserve: u64,
+        other_supports: bool,
         work: &mut u64,
     ) -> Result<Option<bool>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
@@ -161,6 +165,21 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             let mut darker = true;
             let mut lighter = true;
             for (member, endpoint) in members.iter_mut().zip(endpoints) {
+                if pin.is_none()
+                    && !supports
+                        .observe(
+                            endpoint.slot,
+                            member.local,
+                            &view,
+                            sources,
+                            &self.context,
+                            work,
+                        )
+                        .map_err(allocation)?
+                {
+                    return Ok(None);
+                }
+
                 let paint = view
                     .paint_on_backdrop(endpoint.slot)
                     .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
@@ -212,6 +231,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         ) == TonalPolarityV1::Darker;
         let first_end = if darker { 0 } else { 255 };
         let mut trial = cloned(values).map_err(allocation)?;
+        let held = if supports.movable() || other_supports {
+            reserve
+        } else {
+            0
+        };
         // First keep the individual preferences as far as their predecessors
         // allow. A weaker role's hard minimum may require more headroom. The
         // two endpoint walks try to leave it on either side of the backdrop.
@@ -224,14 +248,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     .len()
                     .saturating_add(1)
                     .saturating_add(edges[local].len().saturating_mul(rows.len()));
-                // Keep work for the other joint direction and physical panel.
-                // A locally repaired off-ray pigment is tried as the guided origin.
-                let next = source_on_tonal_ray(
-                    origin,
-                    self.context.targets[local].declaration.anchor,
-                    self.context.domains[local],
-                    |color| {
-                        *work = work.checked_sub(cost as u64)?;
+                let next = spend_above(work, held, |available| {
+                    let mut accept = |color| {
+                        *available = available.checked_sub(cost as u64)?;
                         if !self.admits_source(local, color, &uses[local], &epoch.evaluator) {
                             return Some(false);
                         }
@@ -244,8 +263,18 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                                 })
                         });
                         Some(passes)
-                    },
-                );
+                    };
+                    if let Some(fixed) = pin.and_then(|p| p.source(local)) {
+                        accept(fixed)?.then_some(fixed)
+                    } else {
+                        source_on_tonal_ray(
+                            origin,
+                            self.context.targets[local].character_source(),
+                            self.context.domains[local],
+                            accept,
+                        )
+                    }
+                });
                 let Some(source) = next else {
                     continue 'attempt;
                 };

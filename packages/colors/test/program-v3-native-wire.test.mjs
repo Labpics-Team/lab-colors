@@ -29,6 +29,10 @@ const contextual = {
 
 test("V3 independent wire vectors cover native and JavaScript authoring", () => {
   assert.equal(fixture.schemaVersion, 1);
+  assert.equal(hex(new ProgramWireBuilderV3()
+    .referenceBackdropSeparationHard(0x01020304, 0x10203040, 0.375, 3.25)
+    .referenceBackdropSeparationHard(0xffffffff, 0x80706050, -0, 1)
+    .referenceBackdropSeparationHard(0, 0xffffffff, 1, Number.MAX_VALUE)), fixture.referenceBackdropSeparation);
   assert.equal(hex(new ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304, 0x10203040, 0xffffffff, -0, 0.75)),
     fixture.visiblePairSeparation);
   assert.equal(hex(new ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304, 0x10203040, 0xffffffff)),
@@ -101,6 +105,15 @@ test("reference tone requires a reference appearance and uses the native wire on
   assert.deepEqual(empty.finish(), before);
 });
 
+test("derived character preserves the native encoding with and without a tone swatch", () => {
+  const pigment = [255, 59, 48], prefer = "hue-and-chroma";
+  assert.equal(hex(graph(new ProgramWireBuilderV3().colorTarget(21, pigment,
+    {appearance: 61, prefer, character: {strength: 0.12, at: [16, 16, 18]}}), false).compose([21])), fixture.derivedCharacter);
+  assert.equal(hex(graph(new ProgramWireBuilderV3().colorTarget(21, pigment,
+    {referenceAppearance: 61, prefer, character: {strength: 0.7}, tone: "reference"}), false)
+    .composeReference([21], [[31, [255, 255, 255]]])), fixture.derivedCharacterReferenceTone);
+});
+
 test("composition uses distinct tags with the unchanged assignment field grammar", () => {
   const targets = [0x01020304, 0xffffffff, 0];
   const reference = [[0x10203040, [1, 128, 255]], [0xffffffff, [254, 129, 0]]];
@@ -110,6 +123,9 @@ test("composition uses distinct tags with the unchanged assignment field grammar
   const selectedOpacities = [[9, {throughByte: 42}], [4, {alternatives: [0.90123, 0.5]}]];
   assert.equal(hex(new ProgramWireBuilderV3().compose(targets, {reference, opacities: materials, selectedOpacities})),
     fixture.composeOpacityChoices);
+  const pigments = [[0xffffffff, [200, 70, 0]], [0x01020304, [10, 170, 140]], [0, [53, 78, 210]]];
+  assert.equal(hex(new ProgramWireBuilderV3().composeReference(targets, reference, materials, selectedOpacities, pigments)),
+    fixture.composeStableRelations);
   const withMaterials = builder.composeReference(targets, reference, materials).finish();
   assert.equal(withMaterials[26], 23);
   withMaterials[26] = 22;

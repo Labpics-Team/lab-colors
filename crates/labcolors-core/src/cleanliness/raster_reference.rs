@@ -20,6 +20,10 @@ pub enum RasterReferenceError {
 }
 
 impl OpaqueRasterReference {
+    pub(super) fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+
     /// Takes ownership of a complete sRGB RGBA8 readback, without copying its pixels.
     pub fn capture(width: u32, height: u32, rgba: Vec<u8>) -> Result<Self, RasterReferenceError> {
         let length = u64::from(width)

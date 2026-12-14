@@ -1,8 +1,9 @@
-//! Ordinal evidence for a complete, separately presented nominal sRGB8 swatch.
+//! Material choice from a registered observation or the author's complete reference field.
 //! The renderer owns its drawing pipeline. Every proposed pigment assignment
 //! must already satisfy the original program at the proposed material values.
 use super::raster_reference::{
-    MAX_RASTER_OPACITY_TRIALS, MaterialOpacityTrial, RasterOpacityDomains, RasterPreparation,
+    MAX_RASTER_OPACITY_TRIALS, MaterialOpacityTrial, OpaqueRasterReference, RasterOpacityDomains,
+    RasterPreparation,
 };
 use crate::Srgb8;
 use std::cmp::Ordering;
@@ -17,7 +18,7 @@ pub enum CleanlinessPresentation {
     /// Complete scene without a registered isolated stimulus.
     #[default]
     Scene,
-    /// An individually presented nominal sRGB swatch.
+    /// An individually presented nominal sRGB swatch from the measured catalogue.
     IsolatedSwatch,
 }
 
@@ -31,6 +32,113 @@ impl CleanlinessPresentation {
     }
 }
 
+/// An empirical comparison and fidelity to an authored field are different objectives.
+#[derive(Clone, Copy)]
+pub enum MaterialFieldPreference<'a> {
+    /// Require evidence applicable to the given presentation.
+    Presentation(CleanlinessPresentation),
+    /// Compare each final channel at the same registered pixel to the author's render.
+    TowardReference(&'a OpaqueRasterReference),
+}
+
+impl<'a> From<CleanlinessPresentation> for MaterialFieldPreference<'a> {
+    fn from(presentation: CleanlinessPresentation) -> Self {
+        Self::Presentation(presentation)
+    }
+}
+
+enum Baseline<'a> {
+    Swatch(&'static Swatch),
+    Field(&'a OpaqueRasterReference),
+}
+
+impl<'a> MaterialFieldPreference<'a> {
+    fn baseline(self, ordinary: &SwatchRaster) -> Result<Baseline<'a>, SwatchDecision> {
+        match self {
+            Self::Presentation(CleanlinessPresentation::Scene) => Err(SwatchDecision::OutsideModel),
+            Self::Presentation(CleanlinessPresentation::IsolatedSwatch) => ordinary
+                .measured_swatch()
+                .map(Baseline::Swatch)
+                .ok_or(SwatchDecision::OutsideModel),
+            Self::TowardReference(reference) => {
+                match reference.same_field(ordinary.width, ordinary.height, &ordinary.rgba) {
+                    None => Err(SwatchDecision::OutsideModel),
+                    Some(true) => Err(SwatchDecision::AtReference),
+                    Some(false) => Ok(Baseline::Field(reference)),
+                }
+            }
+        }
+    }
+}
+
+impl Baseline<'_> {
+    fn rgb(&self) -> Option<Srgb8> {
+        match self {
+            Self::Swatch(swatch) => Some(Srgb8::new(swatch.rgb)),
+            Self::Field(_) => None,
+        }
+    }
+
+    fn compare(
+        &self,
+        ordinary: &SwatchRaster,
+        trial: &SwatchRaster,
+    ) -> (SwatchDecision, Option<Srgb8>) {
+        use SwatchDecision::*;
+        if (trial.width, trial.height) != (ordinary.width, ordinary.height) {
+            return (OutsideModel, None);
+        }
+        match self {
+            Self::Swatch(baseline) => {
+                let Some(sample) = trial.measured_swatch() else {
+                    return (OutsideModel, None);
+                };
+                let decision = if sample.rgb == baseline.rgb {
+                    Identical
+                } else if sample.dominates(baseline) {
+                    Improved
+                } else if baseline.dominates(sample) {
+                    OrdinaryPreferred
+                } else {
+                    Incomparable
+                };
+                (decision, Some(Srgb8::new(sample.rgb)))
+            }
+            Self::Field(reference) => (
+                registered_direction(reference.rgba(), &ordinary.rgba, &trial.rgba),
+                None,
+            ),
+        }
+    }
+}
+
+// The same non-overshooting channel order holds under any strictly increasing
+// transfer function. No distance, perceptual scale, mask or area weight is needed.
+fn registered_direction(reference: &[u8], ordinary: &[u8], trial: &[u8]) -> SwatchDecision {
+    use SwatchDecision::*;
+    let (mut toward, mut away) = (true, true);
+    for ((goal, before), after) in reference
+        .chunks_exact(4)
+        .zip(ordinary.chunks_exact(4))
+        .zip(trial.chunks_exact(4))
+    {
+        if after[3] != 255 {
+            return OutsideModel;
+        }
+        for c in 0..3 {
+            let (r, b, a) = (goal[c], before[c], after[c]);
+            toward &= (b.min(r)..=b.max(r)).contains(&a);
+            away &= (a.min(r)..=a.max(r)).contains(&b);
+        }
+    }
+    match (toward, away) {
+        (true, true) => Identical,
+        (true, false) => TowardReference,
+        (false, true) => OrdinaryPreferred,
+        (false, false) => Incomparable,
+    }
+}
+
 struct Swatch {
     rgb: [u8; 3],
     lower: [(u16, u16); 4],
@@ -41,11 +149,8 @@ struct Swatch {
 mod data;
 
 impl Swatch {
-    fn from_pixel([r, g, b, alpha]: [u8; 4]) -> Option<&'static Self> {
-        if alpha != 255 {
-            return None;
-        }
-        data::SWATCHES.iter().find(|item| item.rgb == [r, g, b])
+    fn from_rgb(rgb: Srgb8) -> Option<&'static Self> {
+        data::SWATCHES.iter().find(|item| item.rgb == rgb.bytes())
     }
 
     fn dominates(&self, other: &Self) -> bool {
@@ -87,10 +192,30 @@ impl SwatchRaster {
         (pixels != 0).then_some(pixels)?.checked_mul(4)
     }
 
-    /// A single disqualifying pixel or a different extent rules out a trial.
-    /// A matching pixel still requires verification of the entire readback.
+    /// Single-pixel preflight for the original measured-catalogue mode.
     pub fn admits_trial_pixel(&self, width: u32, height: u32, rgba: [u8; 4]) -> bool {
-        self.width == width && self.height == height && Swatch::from_pixel(rgba).is_some()
+        self.admits_trial_pixel_for(CleanlinessPresentation::IsolatedSwatch, width, height, rgba)
+    }
+
+    /// A disqualifying pixel or extent rules out a trial. A matching pixel
+    /// still requires verification of the entire readback.
+    pub fn admits_trial_pixel_for<'a>(
+        &self,
+        preference: impl Into<MaterialFieldPreference<'a>>,
+        width: u32,
+        height: u32,
+        [r, g, b, a]: [u8; 4],
+    ) -> bool {
+        self.width == width
+            && self.height == height
+            && a == 255
+            && match preference.into() {
+                MaterialFieldPreference::Presentation(CleanlinessPresentation::Scene) => false,
+                MaterialFieldPreference::Presentation(CleanlinessPresentation::IsolatedSwatch) => {
+                    Swatch::from_rgb(Srgb8::new([r, g, b])).is_some()
+                }
+                MaterialFieldPreference::TowardReference(_) => true,
+            }
     }
 
     /// Width of the selected complete image.
@@ -106,28 +231,40 @@ impl SwatchRaster {
         self.rgba
     }
 
-    fn swatch(&self) -> Option<&'static Swatch> {
+    /// Keep a complete opaque render as a target, never a predicted clean score.
+    pub fn into_reference(self) -> Option<OpaqueRasterReference> {
+        OpaqueRasterReference::capture(self.width, self.height, self.rgba).ok()
+    }
+
+    fn measured_swatch(&self) -> Option<&'static Swatch> {
         let mut pixels = self.rgba.chunks_exact(4);
-        let first = pixels.next()?;
-        let item = Swatch::from_pixel(first.try_into().ok()?)?;
-        pixels.all(|pixel| pixel == first).then_some(item)
+        let [r, g, b, 255] = pixels.next()? else {
+            return None;
+        };
+        let sample = Swatch::from_rgb(Srgb8::new([*r, *g, *b]))?;
+        pixels
+            .all(|pixel| pixel == [*r, *g, *b, 255])
+            .then_some(sample)
     }
 }
 
-/// Outcome of comparing admissible material assignments to the ordinary
-/// field. Only Improved selects a replacement. Empirical dominance concerns
-/// the published group frequencies at all four ordinal cut points.
+/// Outcome of comparing admissible material assignments to the ordinary field.
+/// An improvement or a movement toward the author's target is a preview, not a commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwatchDecision {
-    /// A different material strictly improves the measured ordinal distribution.
+    /// A different measured swatch strictly dominates the ordinary distribution.
     Improved,
-    /// The ordinary swatch dominates the other supported alternatives.
+    /// Strict non-overshooting progress toward the authored render, not an empirical judgement.
+    TowardReference,
+    /// The ordinary image already equals the registered target.
+    AtReference,
+    /// The model favors NoMove over the comparable changes.
     OrdinaryPreferred,
-    /// All ready alternatives reproduced the same registered nominal.
+    /// Distinct physical inputs reproduced the same supported field.
     Identical,
-    /// Distinct registered swatches have no established order.
+    /// The supported fields are unordered under the selected preference.
     Incomparable,
-    /// An image or its extent was outside the comparable observation domain.
+    /// An image, extent or pair lay outside the observation domain.
     OutsideModel,
     /// The graph supplied no ready material alternative.
     NoAlternative,
@@ -144,6 +281,8 @@ impl SwatchDecision {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Improved => "improved",
+            Self::TowardReference => "toward-reference",
+            Self::AtReference => "at-reference",
             Self::OrdinaryPreferred => "ordinary-preferred",
             Self::Identical => "identical",
             Self::Incomparable => "incomparable",
@@ -164,24 +303,24 @@ pub struct SwatchSelection<F> {
     pub frame: F,
     /// The complete field produced from that input.
     pub image: SwatchRaster,
-    /// Recognized nominal of the ordinary readback.
+    /// Observed RGB of the ordinary readback, when in scope.
     pub ordinary_rgb: Option<Srgb8>,
-    /// Recognized nominal of the selected readback.
+    /// Observed RGB of the selected readback, when in scope.
     pub selected_rgb: Option<Srgb8>,
 }
 
-/// Prefer strict empirical improvement on a separately presented flat
-/// swatch. The renderer supplies every pixel under the same registration.
+/// Compare ready alternatives with NoMove under one declared field preference.
+/// The renderer supplies every pixel under the same registration.
 /// Among improving assignments one must achieve the best available authored
 /// rank on each material port. Conflicting ranks keep the ordinary frame.
-pub fn prefer_cleaner<F: PartialEq, E>(
-    presentation: CleanlinessPresentation,
+pub fn prefer_cleaner<'a, F: PartialEq, E>(
+    preference: impl Into<MaterialFieldPreference<'a>>,
     ordinary: F,
     domains: RasterOpacityDomains,
     prepare: impl FnMut(MaterialOpacityTrial<'_>) -> Result<RasterPreparation<F>, E>,
     mut draw: impl FnMut(&F) -> Result<SwatchRaster, E>,
 ) -> Result<SwatchSelection<F>, E> {
-    draw(&ordinary)?.select_material(presentation, ordinary, domains, prepare, |frame, _| {
+    draw(&ordinary)?.select_material(preference, ordinary, domains, prepare, |frame, _| {
         draw(frame).map(Some)
     })
 }
@@ -190,32 +329,27 @@ impl SwatchRaster {
     /// Select a material against this complete ordinary image. The trial renderer may
     /// return None when an actual pixel or extent excludes the field from the model.
     /// Positive decisions always require the owned, complete trial readback.
-    pub fn select_material<F: PartialEq, E>(
+    pub fn select_material<'a, F: PartialEq, E>(
         self,
-        presentation: CleanlinessPresentation,
+        preference: impl Into<MaterialFieldPreference<'a>>,
         ordinary: F,
         domains: RasterOpacityDomains,
         mut prepare: impl FnMut(MaterialOpacityTrial<'_>) -> Result<RasterPreparation<F>, E>,
         mut draw: impl FnMut(&F, &Self) -> Result<Option<Self>, E>,
     ) -> Result<SwatchSelection<F>, E> {
         use SwatchDecision::*;
-        let image = self;
-        let baseline = match presentation {
-            CleanlinessPresentation::IsolatedSwatch => image.swatch(),
-            CleanlinessPresentation::Scene => None,
-        };
-        let rgb = baseline.map(|s| Srgb8::new(s.rgb));
+        let baseline = preference.into().baseline(&self);
+        let rgb = baseline.as_ref().ok().and_then(Baseline::rgb);
         let mut retained = SwatchSelection {
-            decision: OutsideModel,
+            decision: baseline.as_ref().err().copied().unwrap_or(NoAlternative),
             frame: ordinary,
-            image,
+            image: self,
             ordinary_rgb: rgb,
             selected_rgb: rgb,
         };
-        let Some(baseline) = baseline else {
+        let Ok(baseline) = baseline else {
             return Ok(retained);
         };
-        retained.decision = NoAlternative;
         if domains.inputs().is_empty() {
             return Ok(retained);
         }
@@ -265,17 +399,12 @@ impl SwatchRaster {
             if frame == retained.frame {
                 continue;
             }
-            let measured = draw(&frame, &retained.image)?.and_then(|image| {
-                if image.width != retained.image.width || image.height != retained.image.height {
-                    return None;
-                }
-                Some((image.swatch()?, image))
-            });
-            let Some((item, image)) = measured else {
+            let Some(image) = draw(&frame, &retained.image)? else {
                 retained.decision = OutsideModel;
                 continue;
             };
-            if item.dominates(baseline) {
+            let (decision, trial_rgb) = baseline.compare(&retained.image, &image);
+            if matches!(decision, Improved | TowardReference) {
                 if improved.is_some() {
                     // The componentwise minimum of these two tuples occurs before
                     // the first improvement in the original mixed-radix order.
@@ -283,26 +412,23 @@ impl SwatchRaster {
                     return Ok(retained);
                 }
                 let selection = SwatchSelection {
-                    decision: Improved,
+                    decision,
                     frame,
                     image,
                     ordinary_rgb: rgb,
-                    selected_rgb: Some(Srgb8::new(item.rgb)),
+                    selected_rgb: trial_rgb,
                 };
                 if ranks[..ranks.len() - 1].iter().all(|&rank| rank == 0) {
                     return Ok(selection);
                 }
                 improved = Some((ranks.clone(), selection));
-            } else if retained.decision != OutsideModel {
-                if item.rgb == baseline.rgb {
-                    if retained.decision == NoAlternative {
-                        retained.decision = Identical;
-                    }
-                } else if !baseline.dominates(item) {
-                    retained.decision = Incomparable;
-                } else if retained.decision != Incomparable {
-                    retained.decision = OrdinaryPreferred;
-                }
+            } else if decision == OutsideModel
+                || (decision == Incomparable && retained.decision != OutsideModel)
+                || (decision == OrdinaryPreferred
+                    && matches!(retained.decision, NoAlternative | Identical))
+                || retained.decision == NoAlternative
+            {
+                retained.decision = decision;
             }
         }
         if total > limit {
@@ -322,6 +448,54 @@ mod tests {
     fn swatch(i: usize) -> SwatchRaster {
         let [r, g, b] = data::SWATCHES[i].rgb;
         SwatchRaster::new(2, 1, vec![r, g, b, 255, r, g, b, 255]).expect("two complete pixels")
+    }
+
+    #[test]
+    fn registered_order_preserves_every_channel_in_place_and_excludes_partial_images()
+    -> Result<(), &'static str> {
+        use SwatchDecision::*;
+        // An overshoot can reduce even the maximum and sum of absolute errors.
+        // The order uses neither, and will not spend a matched accent on a larger region.
+        let original = [[40, 90, 20, 255], [180, 130, 80, 255]];
+        let goal = [[100, 20, 50, 255], [70, 180, 80, 255]];
+        let middle = [[80, 60, 30, 255], [140, 150, 80, 255]];
+        let image = |pixels: [[u8; 4]; 2]| {
+            SwatchRaster::new(2, 1, pixels.concat()).ok_or("expected two RGBA pixels")
+        };
+        let reference = image(goal)?
+            .into_reference()
+            .ok_or("expected an opaque reference")?;
+        let policy = MaterialFieldPreference::TowardReference(&reference);
+        let ordinary = image(original)?;
+        let baseline = policy
+            .baseline(&ordinary)
+            .map_err(|decision| decision.as_str())?;
+        for (pixels, expected) in [
+            (middle, TowardReference),
+            (goal, TowardReference),
+            (original, Identical),
+            ([[101, 60, 30, 255], middle[1]], Incomparable),
+            ([middle[0], [140, 150, 81, 255]], Incomparable),
+            ([[30, 92, 18, 255], original[1]], OrdinaryPreferred),
+            ([middle[1], middle[0]], Incomparable),
+            ([middle[0], [140, 150, 80, 254]], OutsideModel),
+        ] {
+            assert_eq!(
+                baseline.compare(&ordinary, &image(pixels)?),
+                (expected, None)
+            );
+        }
+        let reshaped =
+            SwatchRaster::new(1, 2, middle.concat()).ok_or("expected two stacked pixels")?;
+        assert_eq!(baseline.compare(&ordinary, &reshaped), (OutsideModel, None));
+        assert!(matches!(policy.baseline(&reshaped), Err(OutsideModel)));
+        assert!(matches!(policy.baseline(&image(goal)?), Err(AtReference)));
+        assert!(image([[0; 4], goal[1]])?.into_reference().is_none());
+        assert!(matches!(
+            policy.baseline(&image([original[0], [1; 4]])?),
+            Err(OutsideModel)
+        ));
+        Ok(())
     }
 
     #[test]

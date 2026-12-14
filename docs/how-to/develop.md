@@ -24,8 +24,9 @@ npm --prefix packages/colors run build
 профиль задан в `bench/wasm.json` → `recipe.cargoProfile` и передаётся Cargo
 через `--config`. Native release остаётся в корневом `Cargo.toml`.
 Скрипт выбирает закреплённый `rustc` через rustup, задаёт `CARGO_INCREMENTAL`
-из рецепта и передаёт remap через `CARGO_ENCODED_RUSTFLAGS`. Cargo использует
-эти флаги вместо остальных источников rustflags. `--config` перекрывает
+из рецепта и передаёт remap и `recipe.llvmInlineThreshold` через
+`CARGO_ENCODED_RUSTFLAGS`. Cargo использует эти флаги вместо остальных
+источников rustflags. `--config` перекрывает
 одноимённые настройки профиля из среды и конфигурационных файлов. Настройки
 параллелизма, кэшей, offline, proxy и compiler wrappers продолжают работать.
 

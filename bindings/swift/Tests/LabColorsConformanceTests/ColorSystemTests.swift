@@ -114,6 +114,62 @@ final class ColorSystemTests: XCTestCase {
         XCTAssertEqual(try p.resolve(surfaces: context).paint(application: dark)?.rgb, gray(70))
     }
 
+    func testReferenceRelationsKeepTheOriginalRequirementsDuringAnchorEdits() throws {
+        func gray(_ value: UInt8) -> ProgramRgb8 { .init(red: value, green: value, blue: value) }
+        let reference = ["page": gray(255)]
+        for hierarchy in [false, true] {
+            for stable in [false, true] {
+                let c = stable ? colorsWithStableRelations(reference: reference) : colors(reference: reference)
+                let page = try c.surface(name: "page")
+                let strong = try c.fixed(name: "strong", anchor: gray(32)).on(surface: page)
+                let weak = try c.fixed(name: "weak", anchor: gray(120)).on(surface: page)
+                if hierarchy { try c.preserveTonalHierarchy(uses: [strong, weak]) }
+                else { try c.separate(left: strong, right: weak) }
+                let program = try c.compile(outputs: [strong])
+                XCTAssertEqual(try program.resolve(surfaces: reference).state(), "ready")
+                let edits = ["strong": gray(hierarchy ? 80 : 120)]
+                if stable {
+                    let attempt = try program.resolveWith(surfaces: reference, anchors: edits, host: UnexpectedColorInstall())
+                    XCTAssertFalse(attempt.accepted)
+                    XCTAssertEqual(attempt.frame.state(), "unsatisfied")
+                    XCTAssertEqual(try attempt.frame.violations(application: strong).first?.requirement,
+                                   hierarchy ? .tonalHierarchy : .pairSeparation)
+                    XCTAssertEqual(try program.resolve(surfaces: reference).paint(application: strong)?.rgb, gray(32))
+                } else {
+                    let frame = try program.resolve(surfaces: reference, anchors: edits)
+                    XCTAssertEqual(frame.state(), "ready")
+                    XCTAssertEqual(try frame.paint(application: strong)?.rgb, edits["strong"])
+                }
+            }
+        }
+    }
+
+    func testDerivedCharacterFollowsTheEditedPigmentAndCanBeReapplied() throws {
+        let white = ProgramRgb8(red: 255, green: 255, blue: 255)
+        let red = ProgramRgb8(red: 255, green: 59, blue: 48)
+        let green = ProgramRgb8(red: 52, green: 199, blue: 89)
+        let reference = ["page": white], c = colorsWithStableRelations(reference: reference)
+        let page = try c.surface(name: "page"), role = try c.fixed(name: "brand", anchor: red)
+        XCTAssertThrowsError(try role.withCharacter(strength: .nan))
+        let fill = try role.on(surface: page)
+        let alpha = try c.opacity(name: "label-alpha", reference: 1)
+        let label = try role.withCharacter(strength: 0.12, at: .init(red: 16, green: 16, blue: 18))
+            .on(surface: fill.surface(), opacity: alpha, contrast: .sc143TextDefault)
+        let repeated = try c.reapply(application: label, surface: page)
+        let program = try c.compile(outputs: [fill, label, repeated])
+        let original = try program.resolve(surfaces: reference, opacities: ["label-alpha": 1])
+        let revised = try program.resolve(surfaces: reference, anchors: ["brand": green], opacities: ["label-alpha": 1])
+        for (frame, pigment) in [(original, red), (revised, green)] {
+            XCTAssertEqual(frame.state(), "ready")
+            XCTAssertEqual(try frame.paint(application: fill)?.rgb, pigment)
+            let ink = try XCTUnwrap(frame.paint(application: label))
+            XCTAssertEqual(ink, try frame.paint(application: repeated))
+            XCTAssertEqual(ink.opacity, 1)
+            if pigment == red { XCTAssertGreaterThan(ink.rgb.red, ink.rgb.green) }
+            else { XCTAssertGreaterThan(ink.rgb.green, ink.rgb.red) }
+        }
+    }
+
     func testSelectedSeparatorMaterialFollowsBothApplications() throws {
         func gray(_ code: UInt8) -> ProgramRgb8 { ProgramRgb8(red: code, green: code, blue: code) }
         let c = colors(reference: ["page": gray(255), "card": gray(128)])

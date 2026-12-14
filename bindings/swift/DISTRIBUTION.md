@@ -63,6 +63,29 @@ let tint = try ink.on(surface: page, opacity: 0.5)
 У полупрозрачного `tint` её видимый цвет определяется наложением. Обязательные
 условия применения и явная локальная кривая `tone` сохраняют приоритет.
 
+Чтобы вывести лёгкий оттенок надписи из краски заливки, переиспользуйте
+опору через `withCharacter(strength:at:)`. Даже у закреплённой опоры
+это даёт отдельное адаптивное нанесение, не меняя саму заливку:
+
+```swift
+let reference = ["page": ProgramRgb8(red: 255, green: 255, blue: 255)]
+let c = colorsWithStableRelations(reference: reference)
+let page = try c.surface(name: "page")
+let brand = try c.fixed(name: "brand", anchor: .init(red: 255, green: 59, blue: 48))
+let fill = try brand.on(surface: page)
+let label = try brand.withCharacter(strength: 0.12, at: .init(red: 16, green: 16, blue: 18))
+    .on(surface: fill.surface(), contrast: .sc143TextDefault)
+let program = try c.compile(outputs: [fill, label])
+let frame = try program.resolve(surfaces: reference, anchors: ["brand": .init(red: 52, green: 199, blue: 89)])
+```
+
+`strength` от `0` до `1` задаёт долю хроматического характера; `at` задаёт
+только опорную светлоту и может быть опущен. Замена `anchors` обновляет исходный
+пигмент всех применений роли, в том числе производного текста.
+`colorsWithStableRelations` сохраняет исходную базу `separate(left:right:)`
+без числовых границ и `preserveTonalHierarchy(uses:)`, даже когда меняются опоры.
+Обычный `colors(reference:)` сохраняет прежнее поведение: база следует палитре.
+
 ### Сравнить совмещённые текстуры
 
 Прочитайте обе видимые подложки из одного кадра, в единой системе координат
@@ -178,7 +201,17 @@ if frame.state() == "ready" {
 Пары для `colorTarget(_:anchor:options:tone:from:)` принимают `.lightness(0.5)`
 и `.swatch([244, 244, 244])` на обеих осях. Без `from` кривая читает
 подложку, с `from` — указанный внешний вход. Core вычисляет Oklab L образцов
-при компиляции.
+при компиляции. `ProgramWireColorOptionsV3(character: …)` принимает
+`ProgramWireColorCharacterV3(strength:at:)` в `colorTarget` с `prefer: .hueAndChroma`
+и `appearance` либо `referenceAppearance`. `anchor` по-прежнему содержит
+исходный пигмент, не вычисленный оттенок.
+
+`composeReference(_:reference:opacities:selectedOpacities:relationReference:)`
+дополнительно принимает исходные пигменты `ProgramWireReferencePaintV3` по ID
+всех targets, включая фиксированные. Они участвуют только в исходных отношениях;
+для выбора краски используются текущие опоры. Обычно список составляет Core из
+`colorsWithStableRelations`, а не приложение вручную.
+
 Пропущенные настройки сохраняют пакетные дефолты Core. `computedTarget`
 отдельно принимает явный RGB-box или серую ось, а `visibleSeparationHard`
 ограничивает расстояние Oklab от итогового цвета до его подложки.

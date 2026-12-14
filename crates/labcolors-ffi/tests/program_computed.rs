@@ -68,7 +68,52 @@ fn native_wire_observes_materials_in_point_field_and_pixel_revisions() -> TestRe
         .expect("authored program");
     let ports = encoded.opacity_ports.into_iter().collect::<HashMap<_, _>>();
     let materials = |first, second| HashMap::from([(ports[&11], second), (ports[&10], first)]);
-    let runtime = compile_color_program(encoded.composition.bytes, 7)?;
+    let targets: Vec<_> = encoded
+        .anchor_targets
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect();
+    let bytes = encoded.composition.bytes;
+    let split = HashMap::from([
+        ("ink".into(), vec![targets[0]]),
+        ("other".into(), vec![targets[1]]),
+    ]);
+    assert!(compile_color_system(bytes.clone(), 7, split).is_err());
+    assert!(
+        compile_color_system(
+            bytes.clone(),
+            7,
+            HashMap::from([("bad".into(), vec![u32::MAX])])
+        )
+        .is_err()
+    );
+    let runtime = compile_color_system(
+        bytes,
+        7,
+        HashMap::from([("ink".into(), targets), ("unused".into(), vec![])]),
+    )?;
+    assert!(
+        runtime
+            .with_palette(HashMap::from([("other".into(), rgb(77))]))
+            .is_err()
+    );
+    assert!(
+        runtime
+            .with_palette(HashMap::from([("unused".into(), rgb(77))]))?
+            .is_none()
+    );
+    let edited = runtime
+        .with_palette(HashMap::from([("ink".into(), rgb(77))]))?
+        .ok_or("changing the shared ink should produce a new runtime")?;
+    let repainted =
+        edited.update_observed_with_opacities(1, vec![1], vec![255; 3], 1, materials(0.2, 0.8))?;
+    assert_eq!(repainted.output_rgb(0)?, [77; 3]);
+    assert_eq!(repainted.output_rgb(1)?, [77; 3]);
+    assert!(
+        edited
+            .with_palette(HashMap::from([("ink".into(), rgb(77))]))?
+            .is_none()
+    );
     let alphas = |snapshot: &ProgramSnapshot| -> Result<_, LabColorsError> {
         Ok([snapshot.output_opacity(0)?, snapshot.output_opacity(1)?])
     };

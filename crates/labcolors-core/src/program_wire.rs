@@ -10,9 +10,9 @@
 
 use crate::Srgb8;
 pub use crate::appearance::raster_paints::ProgramRasterPaints;
-pub use crate::cleanliness::ordinal_swatch::{
-    CleanlinessPresentation, ORDINAL_SWATCH_MODEL, SwatchDecision, SwatchRaster, SwatchSelection,
-    prefer_cleaner,
+pub use crate::cleanliness::material_selection::{
+    CleanlinessPresentation, MaterialFieldPreference, ORDINAL_SWATCH_MODEL, SwatchDecision,
+    SwatchRaster, SwatchSelection, prefer_cleaner,
 };
 pub use crate::constraints::{
     ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
@@ -28,10 +28,10 @@ pub use crate::program_diagnostics::{
     ProgramDiagnosticV1, ProgramDiagnosticsV1, ProgramFieldCaseV1,
 };
 pub use authoring::{
-    AuthoredColorGraph, AuthoredColorIdentity, AuthoredColorNode, AuthoredColorOptions,
-    AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole, AuthoredOpacityChoice,
-    AuthoredRoleLimits, AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate,
-    EncodedColorComposition, EncodedColorGraph,
+    AuthoredColorCharacter, AuthoredColorGraph, AuthoredColorIdentity, AuthoredColorNode,
+    AuthoredColorOptions, AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole,
+    AuthoredOpacityChoice, AuthoredRoleLimits, AuthoredToneCurve, ColorRolePreference,
+    ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
 };
 pub use material_document::compile_color_program_with_byte_material;
 pub use raster_proposals::{ProgramRasterDefinition, ProgramRasterProposals};
@@ -2309,6 +2309,48 @@ impl SchemaOrderedScenarioSourceV1 for MaterialScenario<'_> {
 }
 
 impl ProgramSessionV1 {
+    /// Validate the consumer's names against editable wire targets. Targets sharing a
+    /// physical source must belong to the same name, even when their IDs differ.
+    pub fn validate_anchor_groups<'a>(
+        &self,
+        groups: impl IntoIterator<Item = &'a [u32]>,
+    ) -> Result<(), ProgramRuntimeErrorV1> {
+        let (_, layout) = self.anchor_layout()?;
+        let mut owners = std::collections::BTreeMap::new();
+        for (group, targets) in groups.into_iter().enumerate() {
+            for target in targets {
+                let offset = layout.get(target).ok_or(ProgramRuntimeErrorV1::Update)?;
+                if owners
+                    .insert(offset, group)
+                    .is_some_and(|prior| prior != group)
+                {
+                    return Err(ProgramRuntimeErrorV1::Update);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn anchor_layout(
+        &self,
+    ) -> Result<(usize, &std::collections::BTreeMap<u32, usize>), ProgramRuntimeErrorV1> {
+        let template = self.scenes.as_ref().ok_or(ProgramRuntimeErrorV1::Update)?;
+        let start = self
+            .material_field
+            .as_ref()
+            .map_or(0, |field| field.graph_start);
+        let layout = template
+            .anchor_offsets
+            .get_or_init(|| {
+                crate::program::wire::decode_color_anchor_offsets(&template.bytes[start..])
+                    .map(|layout| layout.targets)
+                    .map_err(runtime_wire_error)
+            })
+            .as_ref()
+            .map_err(|e| *e)?;
+        Ok((start, layout))
+    }
+
     /// Accept one RGB triplet per authored target from a packed SDK call.
     pub fn with_anchor_bytes(
         &self,
@@ -2344,19 +2386,7 @@ impl ProgramSessionV1 {
             return Ok(None);
         }
 
-        let graph_start = self
-            .material_field
-            .as_ref()
-            .map_or(0, |field| field.graph_start);
-        let layout = template
-            .anchor_offsets
-            .get_or_init(|| {
-                crate::program::wire::decode_color_anchor_offsets(&template.bytes[graph_start..])
-                    .map(|layout| layout.targets)
-                    .map_err(runtime_wire_error)
-            })
-            .as_ref()
-            .map_err(|e| *e)?;
+        let (graph_start, layout) = self.anchor_layout()?;
         let mut writes = std::collections::BTreeMap::new();
         for &(target, rgb) in changes {
             let &offset = layout.get(&target).ok_or(ProgramRuntimeErrorV1::Update)?;

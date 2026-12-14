@@ -1,8 +1,9 @@
 import { authoringError, authoredRgb, observationInputs, snapshotOpacities } from "./authoring.js";
 import { observedPixelScope, pixelObservation, pixelScene, retainPixelScene, updateObservedPixels } from "./authoring-pixels.js";
 
-function contextValue(value, path) {
+export function contextValue(value, path) {
   try {
+    if (pixelObservation(value)) return value;
     if (value === null || typeof value !== "object" || Array.isArray(value)) return authoredRgb(value, path);
     const own = (key) => Object.hasOwn(value, key) ? value[key] : undefined;
     const kind = own("kind"), gradient = kind === "linear-srgb8";

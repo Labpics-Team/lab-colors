@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import init, { colors } from "../index.js";
+import init, { colors, createColors } from "../index.js";
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
 
@@ -579,4 +579,16 @@ test("a preview rechecks an accepted contour over both field axes before install
       assert.deepEqual(normal.frame.values,fresh.resolve(context(18)).values);
     } finally {fresh.dispose();}
   } finally {v.dispose();c.dispose();reference.dispose();}
+});
+
+test("a DOM host without Workers refuses attachment and releases the CSS scope", async () => {
+  const h = host();
+  const ui = await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#8ac0f0"},
+    tokens:{ink:{color:"ink",on:"canvas",as:"text",opacity:.5}}});
+  try {
+    await assert.rejects(async () => ui.attach(h.root), {code: "color_unsupported_context"});
+    assert.equal(h.document.head.children.length, 0);
+    assert.equal(h.root.hasAttribute("data-lab-colors-scope"), false);
+    assert.equal(ui.resolve({surfaces:{canvas:"#000000"}}).ok, true);
+  } finally { ui.dispose(); }
 });
