@@ -459,17 +459,23 @@ fn native_registered_swatch_selects_declared_paint_without_changing_coverage()
         vec![ink.clone().at(grid.rectangle(-1, 4, 3, 1)?)],
         None,
     )?;
-    struct PigmentField(Arc<ColorUse>);
+    struct PigmentField {
+        ink: Arc<ColorUse>,
+        allow_authored_surface: bool,
+    }
     impl ColorFieldRenderer for PigmentField {
         fn draw(
             &self,
             input: Arc<ColorMaterialRenderInput>,
         ) -> Result<MaterialRasterImage, LabColorsError> {
-            let paint = input.paint(self.0.clone())?;
+            let paint = input.paint(self.ink.clone())?;
             assert_eq!(paint.opacity, 1.);
             let mut rgba = if let Some(substrate) = input.pixel_surface("paper".into()) {
-                substrate.copy_rgba8()?
+                let bytes = substrate.copy_rgba8()?;
+                assert_eq!(bytes, [0, 0, 0, 255].repeat(3));
+                bytes
             } else {
+                assert!(self.allow_authored_surface, "missing registered pixel plane");
                 let rgb = input.surface("paper".into()).expect("authored substrate");
                 assert_eq!(rgb, WHITE);
                 [rgb.red, rgb.green, rgb.blue, 255].repeat(3)
@@ -488,7 +494,10 @@ fn native_registered_swatch_selects_declared_paint_without_changing_coverage()
         scene.clone(),
         HashMap::new(),
         IsolatedSwatch,
-        Box::new(PigmentField(ink.clone())),
+        Box::new(PigmentField {
+            ink: ink.clone(),
+            allow_authored_surface: false,
+        }),
     )?;
     assert_eq!(observed.decision, "improved");
     assert_eq!(observed.ordinary_rgb, Some(BROWN));
@@ -504,7 +513,10 @@ fn native_registered_swatch_selects_declared_paint_without_changing_coverage()
     let replay = program.prefer_authored_pixel_field(
         scene.clone(),
         HashMap::new(),
-        Box::new(PigmentField(ink.clone())),
+        Box::new(PigmentField {
+            ink: ink.clone(),
+            allow_authored_surface: true,
+        }),
     )?;
     assert_eq!(replay.decision, "at-reference");
     assert_eq!(replay.frame.paint(ink)?.expect("ordinary paint").rgb, BROWN);
