@@ -61,32 +61,46 @@ impl<'a> ObservedBest<'a> {
 }
 
 impl SwatchRaster {
-    /// Check the full original program and renderer at each declared source and
-    /// material assignment. Pigment array order is never a preference. A choice
+    /// Check the original program and renderer at each candidate. For a measured
+    /// isolated swatch the registered model also proposes visible colours at
+    /// adjustable applications. Pigment array order is never a preference. A choice
     /// must match the best observed field and the best ranks on every port among
     /// strict improvements. Otherwise retain the ordinary frame and its own image.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the solver owns the three physical domains and the host owns preparation and drawing"
+    )]
     pub fn select_composition<'a, F: PartialEq, E>(
         self,
         preference: impl Into<MaterialFieldPreference<'a>>,
         ordinary: F,
         opacities: RasterOpacityDomains,
         pigments: &[(u32, Arc<[Srgb8]>)],
+        occurrences: &[u32],
         mut prepare: impl FnMut(
             MaterialOpacityTrial<'_>,
             &[(u32, Srgb8)],
+            Option<(u32, Srgb8)>,
         ) -> Result<RasterPreparation<F>, E>,
         mut draw: impl FnMut(&F, &Self) -> Result<Option<Self>, E>,
     ) -> Result<SwatchSelection<F>, E> {
-        if pigments.is_empty() {
+        let preference = preference.into();
+        let nominees: Vec<_> = match preference {
+            MaterialFieldPreference::Presentation(presentation) if !occurrences.is_empty() => {
+                self.strict_swatch_candidates(presentation).collect()
+            }
+            _ => Vec::new(),
+        };
+        if pigments.is_empty() && nominees.is_empty() {
             return self.select_material(
                 preference,
                 ordinary,
                 opacities,
-                |t| prepare(t, &[]),
+                |t| prepare(t, &[], None),
                 draw,
             );
         }
-        let baseline = preference.into().baseline(&self);
+        let baseline = preference.baseline(&self);
         let rgb = baseline.as_ref().ok().and_then(Baseline::rgb);
         let mut retained = SwatchSelection {
             decision: baseline
@@ -108,9 +122,14 @@ impl SwatchRaster {
             .map(RasterOpacityDomains::count)
             .chain(pigments.iter().map(|(_, colors)| colors.len()))
             .collect();
+        // The ordinary direction also covers finite pigments and material-only
+        // changes. With neither, its one frame has already been drawn.
+        let ordinary_direction = usize::from(!counts.is_empty());
+        let directions =
+            ordinary_direction.saturating_add(occurrences.len().saturating_mul(nominees.len()));
         let total = counts
             .iter()
-            .fold(1usize, |n, &count| n.saturating_mul(count));
+            .fold(directions, |n, &count| n.saturating_mul(count));
         if total > MAX_RASTER_OPACITY_TRIALS {
             retained.decision = SwatchDecision::ProposalLimit;
             return Ok(retained);
@@ -137,7 +156,13 @@ impl SwatchRaster {
                     .zip(sources)
                     .map(|((id, colors), &i)| (*id, colors[i])),
             );
-            let frame = match prepare(opacities.trial(ports), &pins)? {
+            let visible = tuple.checked_sub(ordinary_direction).map(|index| {
+                (
+                    occurrences[index / nominees.len()],
+                    nominees[index % nominees.len()],
+                )
+            });
+            let frame = match prepare(opacities.trial(ports), &pins, visible)? {
                 RasterPreparation::Ready(frame) => frame,
                 RasterPreparation::NotReady => continue,
                 RasterPreparation::SearchLimit => {
@@ -206,6 +231,46 @@ mod tests {
     }
 
     #[test]
+    fn measured_visible_proposals_are_selected_by_the_actual_whole_render()
+    -> Result<(), &'static str> {
+        let brown = [185, 122, 87];
+        let blue = [0, 163, 232];
+        let yellow = [254, 242, 0];
+        for output in [blue, yellow, [0, 0, 0]] {
+            let mut visits = Vec::new();
+            let selection = image(brown).select_composition(
+                CleanlinessPresentation::IsolatedSwatch,
+                brown,
+                Default::default(),
+                &[],
+                &[41, 42],
+                |_, pins, visible| {
+                    assert!(pins.is_empty());
+                    let (use_id, nominal) = visible.ok_or("missing visible proposal")?;
+                    visits.push((use_id, nominal.bytes()));
+                    Ok(if nominal.bytes() == blue {
+                        // Both applications lead to the same physical paint.
+                        RasterPreparation::Ready(blue)
+                    } else {
+                        RasterPreparation::NotReady
+                    })
+                },
+                |_, _| Ok::<_, &'static str>(Some(image(output))),
+            )?;
+            assert_eq!(visits.len(), 6);
+            if output == blue || output == yellow {
+                assert_eq!(selection.frame, blue);
+                assert_eq!(selection.selected_rgb, Some(Srgb8::new(output)));
+                assert_eq!(selection.decision, SwatchDecision::Improved);
+            } else {
+                assert_eq!(selection.frame, brown);
+                assert_ne!(selection.decision, SwatchDecision::Improved);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_second_unordered_pigment_cannot_win_by_wire_position() -> Result<(), &'static str> {
         let brown = [185, 122, 87];
         let blue = [0, 163, 232];
@@ -222,7 +287,8 @@ mod tests {
                 brown,
                 Default::default(),
                 &palette,
-                |_ports, pins| Ok(RasterPreparation::Ready(pins[0].1.bytes())),
+                &[],
+                |_ports, pins, _| Ok(RasterPreparation::Ready(pins[0].1.bytes())),
                 |&frame, _| Ok(Some(image(frame))),
             )?;
             assert_eq!(selected.frame, if ambiguous { brown } else { blue });
@@ -283,7 +349,8 @@ mod tests {
                 ordinary,
                 RasterOpacityDomains::new(vec![material]),
                 &palette,
-                |trial, pins| {
+                &[],
+                |trial, pins, _| {
                     let (_, alpha) = trial.ports().next().ok_or("missing material")?;
                     let pigment = colors
                         .iter()

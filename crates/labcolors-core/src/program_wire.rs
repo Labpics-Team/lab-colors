@@ -2425,6 +2425,12 @@ impl ProgramSessionV1 {
         Ok(Some(next))
     }
 
+    /// Authored applications of adjustable source pigments outside exact palettes.
+    #[must_use]
+    pub fn raster_visible_occurrences(&self) -> Vec<u32> {
+        self.owner.raster_visible_occurrences()
+    }
+
     /// Unordered source alternatives explicitly admitted by the accepted declaration.
     #[must_use]
     pub fn raster_pigments(&self) -> Vec<(u32, std::sync::Arc<[Srgb8]>)> {

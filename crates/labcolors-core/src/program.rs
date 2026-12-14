@@ -2180,6 +2180,10 @@ impl OwnerV1 {
         self.compiled.raster_paints(verified.inner)
     }
 
+    pub(crate) fn raster_visible_occurrences(&self) -> Vec<u32> {
+        self.compiled.raster_visible_occurrences()
+    }
+
     pub(crate) fn raster_pigments(&self) -> Vec<(u32, std::sync::Arc<[crate::Srgb8]>)> {
         self.compiled.raster_pigments()
     }

@@ -887,6 +887,18 @@ impl ComputedSelectionV1 {
         Ok(())
     }
 
+    pub(super) fn raster_visible_sources(&self) -> std::collections::BTreeSet<PaintInputId> {
+        self.targets
+            .iter()
+            .filter(|target| {
+                let domain = target.declaration.source_domain();
+                !matches!(domain, SourceDomainV1::Palette(_))
+                    && domain.cardinality().is_some_and(|count| count > 1)
+            })
+            .map(|target| target_paint_input_id(target.id))
+            .collect()
+    }
+
     pub(super) fn raster_pigments(&self) -> Vec<(u32, Arc<[Srgb8]>)> {
         self.targets
             .iter()

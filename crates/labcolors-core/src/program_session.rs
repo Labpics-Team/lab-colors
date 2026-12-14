@@ -2714,6 +2714,23 @@ where
         Ok(())
     }
 
+    pub(crate) fn raster_visible_occurrences(&self) -> Vec<u32> {
+        let owner = &self.owner_generation;
+        let CompiledTargetSelectionV1::Computed(selection) = &owner.target_selection else {
+            return Vec::new();
+        };
+        let sources = selection.raster_visible_sources();
+        owner
+            .presentation_occurrence_contexts
+            .iter()
+            .filter_map(|context| {
+                let id = context.occurrence;
+                let input = owner.graph.occurrence_source_input(id)?;
+                sources.contains(&input).then_some(id.value())
+            })
+            .collect()
+    }
+
     pub(crate) fn raster_pigments(&self) -> Vec<(u32, std::sync::Arc<[crate::Srgb8]>)> {
         match &self.owner_generation.target_selection {
             CompiledTargetSelectionV1::Computed(selection) => selection.raster_pigments(),
