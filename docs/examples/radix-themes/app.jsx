@@ -30,6 +30,7 @@ async function renderReleaseDesk() {
 function ReleaseDesk({ model }) {
   const owner = useRef(null);
   const scope = useRef(null);
+  const desired = useRef(initial);
   const [settings, setSettings] = useState(initial);
   const [status, setStatus] = useState("Loading");
   const [paint, setPaint] = useState("stock");
@@ -50,32 +51,40 @@ function ReleaseDesk({ model }) {
   }
 
   useEffect(() => {
-    try {
+    let active = true;
+    async function connect() {
       if (model) {
-        scope.current = model.attach(owner.current, { surfaces: background(initial) });
-        trackPaint(scope.current);
+        const view = await model.attach(owner.current, { surfaces: background(initial) });
+        if (!active) { view.dispose(); return; }
+        scope.current = view;
+        trackPaint(view);
       }
       setStatus("Ready");
-    } catch (error) {
-      setStatus(`Could not start Lab Colors: ${reportError(error)}`);
     }
+    connect().catch(error => {
+      if (active) setStatus(`Could not start Lab Colors: ${reportError(error)}`);
+    });
     return () => {
+      active = false;
       const view = scope.current;
       scope.current = null;
       view?.dispose();
     };
-  }, []);
+  }, [model]);
 
-  function change(patch) {
-    const next = { ...settings, ...patch };
+  async function change(patch) {
     const view = scope.current;
     if (model && !view) return;
+    const next = { ...desired.current, ...patch };
+    desired.current = next;
     try {
-      const result = view?.update({
-        ...(patch.appearance || "tinted" in patch ? { surfaces: background(next) } : {}),
-        ...(patch.brand ? { palette: { brand: brandSources[patch.brand] } } : {}),
+      const result = await view?.update({
+        surfaces: background(next),
+        palette: { brand: brandSources[next.brand] },
       });
+      if (desired.current !== next || scope.current !== view) return;
       if (result && !result.ok) {
+        desired.current = settings;
         setStatus(`Not changed: ${result.frame.state}`);
         return;
       }
@@ -83,6 +92,8 @@ function ReleaseDesk({ model }) {
       setStatus("Ready");
       setSettings(next);
     } catch (error) {
+      if (desired.current !== next || scope.current !== view || error.name === "AbortError") return;
+      desired.current = settings;
       setStatus(`Not changed: ${reportError(error)}`);
     }
   }
@@ -109,11 +120,11 @@ function ReleaseDesk({ model }) {
         <Flex mb="8" gap="4" direction={{ initial: "column", md: "row" }} justify="between" align={{ initial: "start", md: "center" }}>
           <Text size="2" weight="bold">FIELDWORK / Operations</Text>
           <Flex gap="2" wrap="wrap" aria-label="Preview settings">
-            <Button id="toggle-appearance" color="gray" variant="outline" onClick={() => change({ appearance: settings.appearance === "light" ? "dark" : "light", tinted: false })}>
+            <Button id="toggle-appearance" color="gray" variant="outline" disabled={status === "Loading"} onClick={() => change({ appearance: desired.current.appearance === "light" ? "dark" : "light", tinted: false })}>
               {settings.appearance === "light" ? "Dark appearance" : "Light appearance"}
             </Button>
-            <Button id="toggle-surface" color="gray" variant="outline" aria-pressed={settings.tinted} disabled={settings.appearance !== "dark"} onClick={() => change({ tinted: !settings.tinted })}>Tint panel</Button>
-            <Button id="toggle-brand" color="gray" variant="outline" onClick={() => change({ brand: settings.brand === "harbor" ? "orchard" : "harbor" })}>
+            <Button id="toggle-surface" color="gray" variant="outline" aria-pressed={settings.tinted} disabled={status === "Loading" || settings.appearance !== "dark"} onClick={() => change({ tinted: !desired.current.tinted })}>Tint panel</Button>
+            <Button id="toggle-brand" color="gray" variant="outline" disabled={status === "Loading"} onClick={() => change({ brand: desired.current.brand === "harbor" ? "orchard" : "harbor" })}>
               Brand: {settings.brand === "harbor" ? "Harbor" : "Orchard"}
             </Button>
           </Flex>

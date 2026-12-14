@@ -12,5 +12,5 @@ const ui = await createColors({
 
 const element = document.querySelector<HTMLElement>(".app");
 if (!element) throw new Error("Missing .app");
-const view = ui.attach(element);
-view.update({ surfaces: { canvas: "#44515f" } });
+const view = await ui.attach(element);
+await view.update({ surfaces: { canvas: "#44515f" } });

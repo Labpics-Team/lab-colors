@@ -21,7 +21,7 @@ const wasmPath = `pkg/${wasmName}`;
 const manifest = json(await readFile(new URL("./package.json", import.meta.url)));
 const installed = json(await readPackage(`${name}/package.json`));
 const metadata = json(await readPackage(`${name}/build-metadata.json`));
-const wasm = await readFile(packageAssets[wasmName]);
+const wasm = await readFile(packageAssets[`colors/${wasmPath}`]);
 assert.match(metadata.sourceSha, /^[\da-f]{40}$/);
 if (expectedSource !== undefined) assert.equal(metadata.sourceSha, expectedSource, "Installed source does not match the requested SHA");
 const runtime = metadata.wasm.find(entry => entry.role === "runtime" && entry.path === wasmPath);
@@ -51,7 +51,7 @@ if (tarball !== undefined) {
 }
 const radixVersion = json(await readPackage("@radix-ui/themes/package.json")).version;
 assert.equal(radixVersion, manifest.dependencies["@radix-ui/themes"]);
-const assets = { [wasmName]: runtime.sha256, "radix.css": sha256(await readFile(packageAssets["radix.css"])) };
+const assets = { [`colors/${wasmPath}`]: runtime.sha256, "radix.css": sha256(await readFile(packageAssets["radix.css"])) };
 const report = { status: "running", installedMeta: metadata, tarballSha256, radixVersion, assets, frames: {}, failures: [] };
 const evidence = new URL("./evidence/", import.meta.url);
 await mkdir(evidence, { recursive: true });

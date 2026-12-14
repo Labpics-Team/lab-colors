@@ -4,7 +4,7 @@ import { verifyObservedPixels } from "./browser-observed-pixels.mjs";
 const NONCE = "Y29sb3JzLWF1dGhvcmluZy1wcm9vZg==";
 const CHECKS = {
   ownership: ["independent-modules", "independent-roots", "independent-dispose",
-    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme"],
+    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme", "theme-refinement"],
   csp: ["csp-refusal"],
   nonce: ["nonce-acceptance", "field-preview", "positioned-preview", "preview-solid-update", "raster-reference", "observed-pixels"],
 };
@@ -26,13 +26,13 @@ export function authoringBrowserCases(browserCleanup) {
     scenario(origin) {
       return `const done=arguments[arguments.length-1];
         const browserCleanup=${browserCleanup.toString()};
-        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()})
+        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()},${verifyThemeRefinement.toString()})
           .then(proof=>done({proof}),error=>done({proof:browserCleanup(error,[])}));`;
     },
   }));
 }
 
-async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme) {
+async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme, verifyRefinement) {
   const resources = [];
   const evidence = { acquired: [], released: [], readback: {} };
   const result = { mode, checks: [] };
@@ -114,6 +114,7 @@ async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRast
       }
       check("managed-first-frame", await verifyFirstFrame(api, host));
       check("simple-theme", await verifyTheme(api, host));
+      check("theme-refinement", await verifyRefinement(api, host));
     } else if (mode === "csp") {
       let rejection;
       try { attach(program, first, "authoring-unexpected-view"); } catch (error) { rejection = error; }
@@ -233,28 +234,80 @@ async function verifySimpleTheme(api, host) {
   const ui = await api.createColors({
     surfaces: { canvas: "#ffffff", card: "#eeeeee" },
     palette: { ink: { color: "#000000", fixed: true }, accent: {color:"#007aff",input:true} },
+    materials: { tint: 0.5 },
     tokens: {
       ink: { color: "ink", on: "canvas", as: "text" },
-      fill: { color: "accent", on: "card", as:"surface" },
+      fill: { color: "accent", on: "card", as:"surface", opacity: "tint" },
       alias: "fill",
     },
   });
   const a = document.createElement("section"), b = document.createElement("section");
-  host.append(a, b);
+  const c = document.createElement("section");
+  host.append(a, b, c);
   try {
-    const first = ui.attach(a), second = ui.attach(b);
-    const original = first.current;
-    const rejected = first.update({surfaces:{canvas:"#000000"},palette:{accent:"#8855dd"}});
-    if (rejected.ok || first.current !== original) return false;
-    const edited = first.update({palette:{accent:"#8855dd"}});
-    if (!edited.ok || !first.update({surfaces:{card:"#dddddd"}}).ok) return false;
+    const [first, second] = await Promise.all([ui.attach(a), ui.attach(b)]);
+    const original = await first.settled;
+    const reentry = {get surfaces() { ui.dispose(); return {}; }};
+    let busy;
+    try { await first.update(reentry); } catch (error) { busy = error.code; }
+    if (busy !== "color_busy" || first.current !== original) return false;
+    let failed;
+    try { await ui.attach(c, {surfaces:{canvas:"#000000"}}); } catch (error) { failed = error; }
+    if (failed?.code !== "color_unavailable" || failed.cause?.state !== "conflict" ||
+        c.hasAttribute("data-lab-colors-scope")) return false;
+    const rejected = await first.update({surfaces:{canvas:"#000000"},palette:{accent:"#8855dd"}});
+    const diagnostic = rejected.frame.diagnostics.find(d => d.kind === "requirement" && d.outputs.includes("ink"));
+    if (rejected.ok || first.current !== original || typeof diagnostic?.use.role.on !== "function") return false;
+    const abandoned = first.update({surfaces:{card:"#443322"}}).catch(error => error.name);
+    const edited = await first.update({palette:{accent:"#8855dd"},materials:{tint:.25}});
+    if (await abandoned !== "AbortError" || !edited.ok || edited.frame.context.card.join() !== "238,238,238") return false;
+    const beforeHostFailure = await first.settled;
+    a.style.setProperty("--fill", "red");
+    let hostError;
+    try { await first.update({palette:{accent:"#00aacc"}}); } catch (error) { hostError = error.code; }
+    a.style.removeProperty("--fill");
+    if (hostError !== "color_host_changed" || first.current !== beforeHostFailure) return false;
+    const retained = await first.update({surfaces:{card:"#dddddd"}});
+    const expected = ui.resolve({surfaces:{card:"#dddddd"},palette:{accent:"#8855dd"},materials:{tint:.25}});
+    if (!retained.ok || !expected.ok || retained.values.fill.opacity !== .25 ||
+        (await first.settled).values.fill.css !== expected.values.fill.css) return false;
     if (second.current.values.fill.css !== original.values.fill.css ||
         first.current.values.alias !== first.current.values.fill ||
         first.current.frame.context.canvas.join() !== "255,255,255" ||
         ui.resolve().values.fill.css !== original.values.fill.css) return false;
     for (const [name, value] of Object.entries(first.current.css))
       if (getComputedStyle(a).getPropertyValue(name).trim() !== value) return false;
+    const unfinished = first.update({surfaces:{card:"#eeeeee"}}).catch(error => error.name);
+    const attaching = ui.attach(c).catch(error => error.name);
     ui.dispose();
-    return !a.hasAttribute("data-lab-colors-scope") && !b.hasAttribute("data-lab-colors-scope");
-  } finally { ui.dispose(); a.remove(); b.remove(); }
+    if (await unfinished !== "AbortError" || await attaching !== "AbortError") return false;
+    return [a,b,c].every(element => !element.hasAttribute("data-lab-colors-scope"));
+  } finally { ui.dispose(); a.remove(); b.remove(); c.remove(); }
+}
+
+async function verifyThemeRefinement(api, host) {
+  const ui = await api.createColors({
+    surfaces: { canvas: "#ffffff" }, palette: { ink: "#8ac0f0" },
+    tokens: { ink: { color: "ink", on: "canvas", as: "text", opacity: 0.5 } },
+  });
+  const element = document.createElement("section");
+  host.append(element);
+  const dark = { surfaces: { canvas: "#000000" } };
+  try {
+    const scope = await ui.attach(element, dark);
+    const early = scope.current;
+    const quality = await scope.settled;
+    if (early.frame.optimality !== "unfinished" || early.values.ink.css === quality.values.ink.css ||
+        quality !== scope.current || quality.values.ink.css !== ui.resolve(dark).values.ink.css ||
+        getComputedStyle(element).getPropertyValue("--ink").trim() !== quality.values.ink.css) return false;
+    const changed = await scope.update({ surfaces: { canvas: "#010101" } });
+    if (!changed.ok) return false;
+    const refining = scope.settled;
+    const latest = scope.update(dark);
+    if (await refining !== changed) return false;
+    const current = await latest;
+    const last = scope.settled;
+    scope.dispose();
+    return await last === current && !element.hasAttribute("data-lab-colors-scope");
+  } finally { ui.dispose(); element.remove(); }
 }

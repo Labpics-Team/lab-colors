@@ -64,14 +64,14 @@ const ui = await createColors({
   },
 });
 
-const view = ui.attach(document.querySelector(".app"));
-view.update({ surfaces: { canvas: "#44515f" } });
+const view = await ui.attach(document.querySelector(".app"));
+await view.update({ surfaces: { canvas: "#44515f" } });
 ```
 
 Кнопка получает фон из `var(--action)` и цвет надписи из `var(--actionLabel)`,
 ссылка — из `var(--link)`. Ядро на Rust поставляется в пакете как WASM.
-При обновлении через `view.update` фон и связанные цвета применяются вместе;
-если новый контекст не принят, интерфейс сохраняет прежнее состояние.
+При обновлении через `view.update` фон и связанные цвета применяются вместе.
+Пока браузер ждёт пригодный кадр, интерфейс показывает предыдущий.
 [Полный пример с HTML и CSS](packages/colors/README.md#первый-запуск-в-браузере).
 
 ## Качество цвета
