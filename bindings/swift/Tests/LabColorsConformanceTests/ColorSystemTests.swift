@@ -537,6 +537,8 @@ final class ColorSystemTests: XCTestCase {
         let old = try program.resolvePixels(planes: ["left": a, "right": b])
         XCTAssertEqual(old.state(), "ready")
         let changed = try b.patchRgba8(x: -3, y: 8, width: 1, height: 1, bytes: rgba([0]))
+        XCTAssertEqual(try changed.copyRgba8(), rgba([255, 0, 0, 0]))
+        XCTAssertEqual(try b.copyRgba8(), rgba([255, 0, 0, 255]))
         let issue = try program.resolvePixelsWith(planes: ["left": a, "right": changed], host: UnexpectedColorInstall())
         XCTAssertFalse(issue.accepted)
         let found = try XCTUnwrap(issue.frame.pixelViolations(application: right).first)

@@ -74,6 +74,11 @@ impl ProgramPixelPlaneV1 {
         &self.grid
     }
 
+    /// Копирует текущее наблюдение целиком в построчный непрозрачный RGBA8 sRGB.
+    pub fn copy_rgba8(&self) -> Result<Vec<u8>, ProgramRuntimeErrorV1> {
+        self.bytes.copy_rgba8()
+    }
+
     /// Создаёт новую плоскость, заменяя только прямоугольник в абсолютных координатах этой сетки.
     pub fn patch_rgba8(
         &self,

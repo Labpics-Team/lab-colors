@@ -181,6 +181,13 @@ impl ColorUse {
 
 #[uniffi::export]
 impl ColorPixelPlane {
+    /// Независимая построчная копия текущей плоскости, включая все прямоугольные правки.
+    pub fn copy_rgba8(&self) -> Result<Vec<u8>> {
+        self.plane
+            .copy_rgba8()
+            .map_err(|error| crate::program::runtime_error(error, "copyRgba8"))
+    }
+
     /// Заменяет прямоугольник в координатах регистрации, сохраняя прежнюю плоскость.
     pub fn patch_rgba8(
         &self,

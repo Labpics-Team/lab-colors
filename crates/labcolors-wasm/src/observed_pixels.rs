@@ -163,6 +163,13 @@ impl ColorPixelArea {
 
 #[wasm_bindgen]
 impl ColorPixelPlane {
+    #[wasm_bindgen(js_name = copyRgba8)]
+    pub fn copy_rgba8(&self) -> Result<Vec<u8>, JsValue> {
+        self.plane
+            .copy_rgba8()
+            .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))
+    }
+
     #[wasm_bindgen(js_name = patchRgba8)]
     pub fn patch_rgba8(
         &self,
