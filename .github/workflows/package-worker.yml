@@ -156,6 +156,9 @@ jobs:
           npm run typecheck
           npm test
           node --test ../../scripts/test_distribution_notices.mjs
+      - name: Check Swift API comparisons
+        if: github.event_name == 'pull_request'
+        run: node --test scripts/test_swift_surface.mjs
       - name: verify byte-exact npm release artifact
         id: verified-release
         working-directory: packages/colors
