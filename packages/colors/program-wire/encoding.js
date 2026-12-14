@@ -36,6 +36,8 @@ export const WCAG22_SC143_TEXT_DEFAULT_V1 = 1;
 export const WCAG22_SC143_TEXT_LARGE_SCALE_V1 = 2;
 export const WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1 = 3;
 export const WCAG22_SC1411_GRAPHICAL_OBJECT_V1 = 4;
+export const WCAG22_SC146_TEXT_DEFAULT_V1 = 5;
+export const WCAG22_SC146_TEXT_LARGE_SCALE_V1 = 6;
 
 /** Typed-отказ канонического builder-а — зеркало Rust ProgramWireEncodeErrorV1. */
 export class ProgramWireError extends Error {
@@ -120,6 +122,8 @@ export const WCAG22_CRITERIA_V1 = Object.freeze([
   WCAG22_SC143_TEXT_LARGE_SCALE_V1,
   WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1,
   WCAG22_SC1411_GRAPHICAL_OBJECT_V1,
+  WCAG22_SC146_TEXT_DEFAULT_V1,
+  WCAG22_SC146_TEXT_LARGE_SCALE_V1,
 ]);
 
 // Объявление задаёт индексные элементы массива, а не его переопределяемый

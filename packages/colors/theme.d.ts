@@ -14,7 +14,8 @@ export type PaletteColor = AuthoredColor | Readonly<{
   domain?: "srgb" | "neutral";
 }> | Readonly<{color: AuthoredColor; fixed: true; input?: boolean}>;
 
-export type ColorUsage = "surface" | "text" | "large-text" | "ui" | "graphic" | "decorative";
+export type ColorUsage = "surface" | "text" | "large-text" | "enhanced-text" | "enhanced-large-text"
+  | "ui" | "graphic" | "decorative";
 
 type CommonToken<Surface extends string, Material extends string> = Readonly<{
   on: Surface;

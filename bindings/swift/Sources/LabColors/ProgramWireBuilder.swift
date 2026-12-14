@@ -200,6 +200,8 @@ public class ProgramWireBuilderV1 {
         case .sc143TextLargeScale: key = 2
         case .sc1411UiComponentOrState: key = 3
         case .sc1411GraphicalObject: key = 4
+        case .sc146TextDefault: key = 5
+        case .sc146TextLargeScale: key = 6
         }
         try append(hard ? 11 : 12) { b in
             b.u32(id); b.u8(9); b.u32(occurrence); b.u8(key)

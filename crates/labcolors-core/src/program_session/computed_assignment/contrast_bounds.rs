@@ -13,12 +13,14 @@ use crate::wcag22::{
 pub(super) const IDENTITY: &[u8] = b"labcolors.hard-region.coupled-source-over-q55.v1\0";
 
 /// Upper bound for the oriented threshold residual, before subtracting the
-/// constant term. With t = twice the minimum contrast and S = 2^55,
-/// a passing pair necessarily satisfies 40L - 20tD >= (t - 2)S.
+/// constant term. For threshold n/d and S = 2^55, a passing pair
+/// satisfies 20dL - 20nD >= (n - d)S. The reduced ratio keeps the
+/// largest product (180 times a Q55 luminance) within signed 64 bits.
 /// The Q55 kernel's outward luminance bounds preserve this necessary condition.
-fn residual_upper(light: [u8; 3], dark: [u8; 3], t: i64) -> i64 {
+fn residual_upper(light: [u8; 3], dark: [u8; 3], numerator: i64, denominator: i64) -> i64 {
     let m = measure_wcag22_srgb8(light, dark);
-    40 * m.foreground_luminance.upper() as i64 - 20 * t * m.background_luminance.lower() as i64
+    20 * denominator * m.foreground_luminance.upper() as i64
+        - 20 * numerator * m.background_luminance.lower() as i64
 }
 
 pub(super) fn source_over_may_pass(
@@ -39,7 +41,8 @@ pub(super) fn source_over_may_pass(
         // region, so its contrast is exactly one.
         return Ok(t <= 2);
     }
-    let required = (t - 2) * Wcag22LuminanceBoundsQ55V1::scale() as i64;
+    let (numerator, denominator) = if t % 2 == 0 { (t / 2, 1) } else { (t, 2) };
+    let required = (numerator - denominator) * Wcag22LuminanceBoundsQ55V1::scale() as i64;
     let bg = (lower.backdrop_rgb(), upper.backdrop_rgb());
     let visible = (lower.output_rgb(), upper.output_rgb());
     let tint = (lower.subject_rgb(), upper.subject_rgb());
@@ -48,7 +51,7 @@ pub(super) fn source_over_may_pass(
         (true, tint.1, visible.1, bg.0),
         (false, tint.0, bg.1, visible.0),
     ] {
-        if residual_upper(light, dark, t) < required {
+        if residual_upper(light, dark, numerator, denominator) < required {
             continue;
         }
         if opacity == AdmittedOpacityV1::OPAQUE || bg.0 == bg.1 {
@@ -59,9 +62,9 @@ pub(super) fn source_over_may_pass(
         // broad regions which already contain a sufficiently contrasting pair.
         let oriented = |visible, backdrop| {
             if lighter_foreground {
-                residual_upper(visible, backdrop, t)
+                residual_upper(visible, backdrop, numerator, denominator)
             } else {
-                residual_upper(backdrop, visible, t)
+                residual_upper(backdrop, visible, numerator, denominator)
             }
         };
         if [bg.0, bg.1].into_iter().any(|b| {
@@ -136,6 +139,7 @@ mod tests {
             for criterion in [
                 Wcag22CriterionV1::Sc143TextDefault,
                 Wcag22CriterionV1::Sc143TextLargeScale,
+                Wcag22CriterionV1::Sc146TextDefault,
             ] {
                 assert!(
                     !source_over_may_pass(
@@ -157,6 +161,7 @@ mod tests {
         let criteria = [
             Wcag22CriterionV1::Sc143TextDefault,
             Wcag22CriterionV1::Sc143TextLargeScale,
+            Wcag22CriterionV1::Sc146TextDefault,
         ];
         for alpha in [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] {
             for s in (0..=255_u8).step_by(32) {
@@ -196,6 +201,7 @@ mod tests {
             for criterion in [
                 Wcag22CriterionV1::Sc143TextDefault,
                 Wcag22CriterionV1::Sc143TextLargeScale,
+                Wcag22CriterionV1::Sc146TextDefault,
             ] {
                 let allowed = source_over_may_pass(
                     cert(sources[0], alpha, backdrops[0]),

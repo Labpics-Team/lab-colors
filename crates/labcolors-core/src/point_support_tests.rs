@@ -473,13 +473,8 @@ fn exact_wcag_and_stability_are_independent_axes_and_baseline_binds_once() {
 }
 
 #[test]
-fn all_four_wcag_criterion_identities_survive_the_full_support_path() {
-    let criteria = [
-        Wcag22CriterionV1::Sc143TextDefault,
-        Wcag22CriterionV1::Sc143TextLargeScale,
-        Wcag22CriterionV1::Sc1411UiComponentOrState,
-        Wcag22CriterionV1::Sc1411GraphicalObject,
-    ];
+fn all_wcag_criterion_identities_survive_the_full_support_path() {
+    let criteria = Wcag22CriterionV1::ALL;
     let shared_paint = paint(PAINT_A, [0; 3], 1.0);
     let requirements = compiled(
         criteria

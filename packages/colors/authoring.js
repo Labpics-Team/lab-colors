@@ -18,6 +18,7 @@ export function observationInputs(values) {
 
 const contrastCriteria = new Set([
   "wcag22-text", "wcag22-large-text", "wcag22-ui", "wcag22-graphic",
+  "wcag22-enhanced-text", "wcag22-enhanced-large-text",
 ]);
 
 export class ColorAuthoringError extends Error {

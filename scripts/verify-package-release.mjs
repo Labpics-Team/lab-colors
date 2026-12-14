@@ -299,12 +299,11 @@ async function validateWcag22Evidence(artifacts) {
   if (proof.rows !== 768 || proof.artifact_words !== 1536 || proof.colors !== 16_777_216) {
     fail("WCAG22 proof has incomplete row or finite-domain coverage");
   }
-  if (
-    !Array.isArray(proof.thresholds) ||
-    proof.thresholds.length !== 2 ||
-    !proof.thresholds.every((threshold) => threshold.unresolved === 0)
-  ) {
-    fail("WCAG22 proof contains an unresolved supported threshold");
+  const thresholds = new Set([profile.normalTextRatio, profile.largeTextRatio, profile.requiredNonTextRatio,
+    profile.enhancedNormalTextRatio, profile.enhancedLargeTextRatio]);
+  if (!Array.isArray(proof.thresholds) || proof.thresholds.length !== thresholds.size ||
+      !proof.thresholds.every(row => row.unresolved === 0 && thresholds.delete(row.threshold))) {
+    fail("WCAG22 verification must cover every declared threshold with zero unresolved pairs");
   }
   return {
     profileId: profile.profileId,
@@ -992,8 +991,8 @@ export function validateSolveFamily(family) {
 }
 
 async function validateConformance(conformance) {
-  if (conformance.packVersion !== "13.0.0") {
-    fail(`release requires conformance pack 13.0.0, got ${conformance.packVersion}`);
+  if (conformance.packVersion !== "14.0.0") {
+    fail(`release requires conformance pack 14.0.0, got ${conformance.packVersion}`);
   }
   if (!/^[0-9a-f]{8}$/u.test(conformance.packDigest ?? "")) {
     fail(`invalid conformance packDigest: ${conformance.packDigest}`);

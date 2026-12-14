@@ -237,7 +237,9 @@ export type Wcag22CriterionV1 =
   | "sc-1.4.3-text-default"
   | "sc-1.4.3-text-large-scale"
   | "sc-1.4.11-ui-component-or-state"
-  | "sc-1.4.11-graphical-object";
+  | "sc-1.4.11-graphical-object"
+  | "sc-1.4.6-text-default"
+  | "sc-1.4.6-text-large-scale";
 export type Wcag22DecisionV1 = "pass" | "fail";
 export interface Wcag22Q55BoundsV1 {
   /** Decimal u64 string: Q55 values exceed JavaScript's safe integer range. */

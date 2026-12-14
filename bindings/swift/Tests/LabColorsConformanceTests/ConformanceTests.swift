@@ -63,6 +63,8 @@ final class ConformanceTests: XCTestCase {
         case "sc-1.4.3-text-large-scale": return .sc143TextLargeScale
         case "sc-1.4.11-ui-component-or-state": return .sc1411UiComponentOrState
         case "sc-1.4.11-graphical-object": return .sc1411GraphicalObject
+        case "sc-1.4.6-text-default": return .sc146TextDefault
+        case "sc-1.4.6-text-large-scale": return .sc146TextLargeScale
         default: fatalError("unknown WCAG22 criterion in pack: \(key)")
         }
     }
@@ -90,7 +92,7 @@ final class ConformanceTests: XCTestCase {
 
     func testCoreVersionMatchesManifest() throws {
         let manifest = try load("manifest.json", as: Manifest.self)
-        XCTAssertEqual(manifest.packVersion, "13.0.0", "Swift проверяет действующий пакет conformance v13")
+        XCTAssertEqual(manifest.packVersion, "14.0.0", "Swift проверяет действующий пакет conformance v14")
         XCTAssertFalse(coreVersion().isEmpty)
         XCTAssertEqual(
             coreVersion(), manifest.coreVersion,

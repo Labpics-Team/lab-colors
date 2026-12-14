@@ -6,6 +6,8 @@ import { pixelScene, registerPlacements, retainPixelScene } from "./authoring-pi
 const usages = new Map([
   ["decorative", undefined], ["surface", undefined], ["text", "wcag22-text"], ["large-text", "wcag22-large-text"],
   ["ui", "wcag22-ui"], ["graphic", "wcag22-graphic"],
+  ["enhanced-text", "wcag22-enhanced-text"],
+  ["enhanced-large-text", "wcag22-enhanced-large-text"],
 ]);
 
 function entries(value, path, allowed) {

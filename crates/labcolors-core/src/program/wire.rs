@@ -1035,6 +1035,8 @@ fn decode_constraint(
                 2 => Wcag22CriterionV1::Sc143TextLargeScale,
                 3 => Wcag22CriterionV1::Sc1411UiComponentOrState,
                 4 => Wcag22CriterionV1::Sc1411GraphicalObject,
+                5 => Wcag22CriterionV1::Sc146TextDefault,
+                6 => Wcag22CriterionV1::Sc146TextLargeScale,
                 _ => return Err(reader.declaration_error(entry_offset)),
             };
             if hard {
