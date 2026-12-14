@@ -13,22 +13,16 @@ use crate::spaces::vc::ViewingConditions;
 pub(crate) mod character;
 pub(crate) mod reference_transport;
 
-/// Authored chromatic contribution at an independently chosen reference tone.
-/// This forms an anchor, never an accepted application. All subsequent
-/// identity, composition, recourse and contrast checks remain unchanged.
+/// An authored color character creates a preferred paint for a particular brand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DerivedCharacterV1 {
-    pigment: Srgb8,
-    source: CharacterSource,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CharacterSource {
+pub(crate) enum DerivedCharacterV1 {
     Fraction {
+        pigment: Srgb8,
         strength_bits: u64,
         tone: Option<Srgb8>,
     },
     Sample {
+        pigment: Srgb8,
         reference: Srgb8,
         sample: Srgb8,
     },
@@ -48,12 +42,10 @@ impl DerivedCharacterV1 {
         } else {
             strength.to_bits()
         };
-        Ok(Self {
+        Ok(Self::Fraction {
             pigment,
-            source: CharacterSource::Fraction {
-                strength_bits,
-                tone,
-            },
+            strength_bits,
+            tone,
         })
     }
 
@@ -65,38 +57,44 @@ impl DerivedCharacterV1 {
         if reference.is_achromatic() && !sample.is_achromatic() {
             return Err(ColorIntentErrorV1::NeutralChroma);
         }
-        Ok(Self {
+        Ok(Self::Sample {
             pigment,
-            source: CharacterSource::Sample { reference, sample },
+            reference,
+            sample,
         })
     }
 
-    pub(crate) fn with_pigment(self, pigment: Srgb8) -> Self {
-        Self { pigment, ..self }
+    pub(crate) fn with_pigment(mut self, replacement: Srgb8) -> Self {
+        let (Self::Fraction { pigment, .. } | Self::Sample { pigment, .. }) = &mut self;
+        *pigment = replacement;
+        self
     }
 
     pub(crate) fn anchor(self) -> Srgb8 {
-        match self.source {
-            CharacterSource::Sample { reference, sample } => {
-                if self.pigment == reference {
+        match self {
+            Self::Sample {
+                pigment,
+                reference,
+                sample,
+            } => {
+                if pigment == reference {
                     sample
                 } else if sample == reference {
-                    self.pigment
+                    pigment
                 } else {
-                    LcsCoordinates::transferred_sample(reference, self.pigment, sample)
-                        .project_srgb8()
+                    LcsCoordinates::transferred_sample(reference, pigment, sample).project_srgb8()
                 }
             }
-            CharacterSource::Fraction {
+            Self::Fraction {
+                pigment,
                 strength_bits,
                 tone,
             } => {
-                if tone.is_none()
-                    && (strength_bits == 1.0_f64.to_bits() || self.pigment.is_achromatic())
+                if tone.is_none() && (strength_bits == 1.0_f64.to_bits() || pigment.is_achromatic())
                 {
-                    return self.pigment;
+                    return pigment;
                 }
-                let pigment = LcsCoordinates::from_srgb8(self.pigment, &ViewingConditions::srgb());
+                let pigment = LcsCoordinates::from_srgb8(pigment, &ViewingConditions::srgb());
                 tone.map_or(pigment, |sample| pigment.with_srgb8_tone(sample))
                     .attenuate(f64::from_bits(strength_bits))
                     .project_srgb8()
@@ -105,32 +103,22 @@ impl DerivedCharacterV1 {
     }
 
     /// An independent tone preserves the source chroma. A sampled paint supplies both coordinates.
-    pub(crate) fn character_anchor(self) -> Srgb8 {
-        match self.source {
-            CharacterSource::Fraction {
-                strength_bits,
-                tone: Some(_),
-            } => Self {
-                source: CharacterSource::Fraction {
-                    strength_bits,
-                    tone: None,
-                },
-                ..self
-            }
-            .anchor(),
-            _ => self.anchor(),
+    pub(crate) fn character_anchor(mut self) -> Srgb8 {
+        if let Self::Fraction { tone, .. } = &mut self {
+            *tone = None;
         }
+        self.anchor()
     }
 
     pub(crate) fn sampled(self) -> bool {
-        matches!(self.source, CharacterSource::Sample { .. })
+        matches!(self, Self::Sample { .. })
     }
 
     pub(crate) fn identity_bytes(self) -> [u8; 15] {
         let mut bytes = [0; 15];
-        bytes[..3].copy_from_slice(&self.pigment.bytes());
-        match self.source {
-            CharacterSource::Fraction {
+        let pigment = match self {
+            Self::Fraction {
+                pigment,
                 strength_bits,
                 tone,
             } => {
@@ -139,13 +127,20 @@ impl DerivedCharacterV1 {
                     bytes[11] = 1;
                     bytes[12..].copy_from_slice(&tone.bytes());
                 }
+                pigment
             }
-            CharacterSource::Sample { reference, sample } => {
+            Self::Sample {
+                pigment,
+                reference,
+                sample,
+            } => {
                 bytes[3..6].copy_from_slice(&reference.bytes());
                 bytes[11] = 2;
                 bytes[12..].copy_from_slice(&sample.bytes());
+                pigment
             }
-        }
+        };
+        bytes[..3].copy_from_slice(&pigment.bytes());
         bytes
     }
 }
