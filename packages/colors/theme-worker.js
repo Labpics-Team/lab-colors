@@ -22,24 +22,37 @@ self.onmessage = ({data}) => {
       initSync({module: data.module});
       base = compileColorProgram(data.wire, 1);
     }
-    if (!equal(data.targets, previousTargets) || !equal(data.colors, previousColors)) {
-      if (runtime && runtime !== base) runtime.free();
-      runtime = data.targets.length ? (base.withAnchors(data.targets, data.colors) ?? base) : base;
-      previousTargets = data.targets;
-      previousColors = data.colors;
-    }
+    const sameAnchors = equal(data.targets, previousTargets) && equal(data.colors, previousColors);
+    let proposed = runtime;
+    if (!sameAnchors) proposed = data.targets.length ? (base.withAnchors(data.targets, data.colors) ?? base) : base;
+    const accepts = state => state === "ready" && (!data.fields.length || data.preview);
     const evaluate = (revision, priority) => {
-      const snapshot = data.fields.length ? updateColorField(runtime, revision, data, undefined, priority)
-        : runtime.updateObserved(revision, scenario, data.rgb, data.rgb.length / 3, data.opacities, priority);
-      try { return snapshotReport(snapshot, data.fields.length); }
-      finally { snapshot.free(); }
+      let report, snapshot;
+      const accept = candidate => {
+        snapshot = candidate;
+        report = snapshotReport(candidate, data.fields.length);
+        return accepts(report.state);
+      };
+      try {
+        if (data.fields.length) updateColorField(proposed, revision, data, accept, priority);
+        else proposed.updateObservedWith(revision, scenario, data.rgb, data.rgb.length / 3, accept, data.opacities, priority);
+      } finally { snapshot?.free(); }
+      // Preserve the last accepted palette and material assignment across a refusal.
+      if (accepts(report.state) && !sameAnchors) {
+        if (runtime && runtime !== base && runtime !== proposed) runtime.free();
+        runtime = proposed;
+        previousTargets = data.targets;
+        previousColors = data.colors;
+      }
+      return report;
     };
     const early = evaluate(data.revision, "first-frame");
-    const refine = early.state === "ready" && early.optimality === "unfinished" && (!data.fields.length || data.preview);
+    const refine = accepts(early.state) && early.optimality === "unfinished";
     if (early.state !== "incomplete") self.postMessage({report: early, done: !refine});
     if (refine || early.state === "incomplete") {
       self.postMessage({report: evaluate(data.revision + 1n, "quality"), done: true});
     }
+    if (proposed !== base && proposed !== runtime) proposed.free();
   } catch (error) {
     self.postMessage({error: {message: error?.message ?? String(error), code: error?.code}});
   }

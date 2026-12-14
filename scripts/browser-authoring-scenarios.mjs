@@ -4,7 +4,7 @@ import { verifyObservedPixels } from "./browser-observed-pixels.mjs";
 const NONCE = "Y29sb3JzLWF1dGhvcmluZy1wcm9vZg==";
 const CHECKS = {
   ownership: ["independent-modules", "independent-roots", "independent-dispose",
-    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme", "theme-refinement"],
+    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme", "theme-refinement", "theme-field-rollback"],
   csp: ["csp-refusal"],
   nonce: ["nonce-acceptance", "field-preview", "positioned-preview", "preview-solid-update", "raster-reference", "observed-pixels"],
 };
@@ -26,13 +26,13 @@ export function authoringBrowserCases(browserCleanup) {
     scenario(origin) {
       return `const done=arguments[arguments.length-1];
         const browserCleanup=${browserCleanup.toString()};
-        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()},${verifyThemeRefinement.toString()})
+        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()},${verifyThemeRefinement.toString()},${verifyThemeFieldRollback.toString()})
           .then(proof=>done({proof}),error=>done({proof:browserCleanup(error,[])}));`;
     },
   }));
 }
 
-async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme, verifyRefinement) {
+async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme, verifyRefinement, verifyFieldRollback) {
   const resources = [];
   const evidence = { acquired: [], released: [], readback: {} };
   const result = { mode, checks: [] };
@@ -115,6 +115,7 @@ async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRast
       check("managed-first-frame", await verifyFirstFrame(api, host));
       check("simple-theme", await verifyTheme(api, host));
       check("theme-refinement", await verifyRefinement(api, host));
+      check("theme-field-rollback", await verifyFieldRollback(api, host));
     } else if (mode === "csp") {
       let rejection;
       try { attach(program, first, "authoring-unexpected-view"); } catch (error) { rejection = error; }
@@ -331,5 +332,27 @@ async function verifyThemeRefinement(api, host) {
     const last = scope.settled;
     scope.dispose();
     return await last === current && !element.hasAttribute("data-lab-colors-scope");
+  } finally { ui.dispose(); element.remove(); }
+}
+
+async function verifyThemeFieldRollback(api, host) {
+  const ui = await api.createColors({
+    surfaces: { canvas: "#ffffff" }, palette: { ink: {color:"#7799ac", input:true} },
+    tokens: { ink: {on:"canvas", color:"ink", as:"text"} },
+  });
+  const element = document.createElement("section");
+  host.append(element);
+  try {
+    const scope = await ui.attach(element, {palette:{ink:"#8ac0f0"}});
+    const accepted = await scope.settled;
+    const refused = await scope.update({
+      palette: {ink:"#9b2d37"},
+      surfaces: {canvas:{kind:"affine-srgb8", from:"#000000", to:"#020202"}},
+    });
+    if (refused.ok || refused.frame.state !== "modeled" || scope.current !== accepted ||
+        await scope.settled !== accepted) return false;
+    const replay = await scope.update({});
+    return replay.ok && replay.values.ink.css === accepted.values.ink.css &&
+      getComputedStyle(element).getPropertyValue("--ink").trim() === accepted.values.ink.css;
   } finally { ui.dispose(); element.remove(); }
 }
