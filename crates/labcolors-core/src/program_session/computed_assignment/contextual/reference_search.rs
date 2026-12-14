@@ -1104,8 +1104,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
 
     // Siblings at one known dependency level cannot change each other's
     // preferred source. Compute their local backdrops in one physical pass.
+    // Only a jointly assessed invalid projection returns a failure count for repair.
     #[allow(clippy::too_many_arguments)]
-    fn compose_start(
+    fn project_start(
         &mut self,
         proposal: &mut [Srgb8],
         order: &[(usize, usize)],
@@ -1114,7 +1115,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
         arena: &mut ProgramEvaluationArenaV1<E>,
-    ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    ) -> Result<Option<usize>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let case = self.context.local_cases.order[0];
         let inputs = scenarios
             .physical_values(case)
@@ -1123,7 +1124,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             if runtime.goal == ProgramResolutionGoalV1::FirstFrame
                 && !self.reserve_projection(work, runtime, epoch, 1, batch.len())
             {
-                return Ok(());
+                return Ok(None);
             }
             self.context.expand_sources(proposal);
             apply_targets::<E>(self.context.targets, runtime, proposal)?;
@@ -1142,25 +1143,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 proposal[target] = self.guided_source(target, case, Srgb8::new(backdrop), alpha);
             }
         }
-        let failures = self.assess_tuple(runtime, epoch, scenarios, proposal, arena)?;
-        if let Some(count) = failures.filter(|&n| n != 0) {
-            let assessed =
-                cloned(proposal).map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-            self.repair_sources(
-                proposal,
-                order,
-                runtime,
-                epoch,
-                scenarios,
-                work,
-                arena,
-                source_repair::RepairStart::Assessed {
-                    values: &assessed,
-                    failures: count,
-                },
-            )?;
-        }
-        Ok(())
+        Ok(self
+            .assess_tuple(runtime, epoch, scenarios, proposal, arena)?
+            .filter(|&failures| failures != 0))
     }
 
     fn assess_tuple(
@@ -2335,6 +2320,34 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         } else {
             false
         };
+        // Try current intent on its physical supports before searching support
+        // combinations. Retain a failed projection for repair without replaying it.
+        let failed_projection = if !used_retained_fallback
+            && *work != 0
+            && !search.authored_exact()
+            && search.evidence.visited < search.budget
+            && search
+                .context
+                .targets
+                .iter()
+                .all(|target| target.backdrop_level.is_some())
+        {
+            let order = search.repair_order(epoch)?;
+            let mut projected = cloned(&authored).map_err(allocation)?;
+            search
+                .project_start(
+                    &mut projected,
+                    &order,
+                    work,
+                    runtime,
+                    epoch,
+                    scenarios,
+                    arena,
+                )?
+                .map(|failures| (projected, order, failures))
+        } else {
+            None
+        };
         let limit = search.budget;
         separation::start(
             &mut search,
@@ -2346,21 +2359,20 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             scenarios,
             arena,
         )?;
-        // Feasible authored paints compete with the projected current intent.
-        // A fallback to revalidated retained paints is already an early result.
-        if !used_retained_fallback
+        if let Some((mut projected, order, failures)) = failed_projection
+            && search.best.is_none()
             && *work != 0
-            && !search.authored_exact()
-            && search.evidence.visited < search.budget
-            && search
-                .context
-                .targets
-                .iter()
-                .all(|target| target.backdrop_level.is_some())
         {
-            let order = search.repair_order(epoch)?;
-            working.copy_from_slice(&authored);
-            search.compose_start(&mut working, &order, work, runtime, epoch, scenarios, arena)?;
+            search.repair_sources(
+                &mut projected,
+                &order,
+                runtime,
+                epoch,
+                scenarios,
+                work,
+                arena,
+                source_repair::RepairStart::Assessed { failures },
+            )?;
         }
         if !used_retained_fallback && !search.authored_exact() && *work != 0 {
             search.polish_character(&mut working, work, runtime, epoch, scenarios, arena)?;
@@ -2457,7 +2469,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             // reference polarity clips, try its attainable opposite locally.
             // The candidate still goes through the joint objective and all constraints.
             proposal.copy_from_slice(&authored);
-            search.compose_start(
+            if let Some(failures) = search.project_start(
                 &mut proposal,
                 &repair_order,
                 work,
@@ -2465,7 +2477,18 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                 epoch,
                 scenarios,
                 arena,
-            )?;
+            )? {
+                search.repair_sources(
+                    &mut proposal,
+                    &repair_order,
+                    runtime,
+                    epoch,
+                    scenarios,
+                    work,
+                    arena,
+                    source_repair::RepairStart::Assessed { failures },
+                )?;
+            }
         }
         for siblings in opposite_siblings.chunk_by_mut(|left, right| left.0 == right.0) {
             siblings.reverse();

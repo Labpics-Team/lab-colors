@@ -111,14 +111,9 @@ enum Repair {
     Unsupported(MovableBackdrops),
 }
 
-pub(super) enum RepairStart<'a> {
-    Assessed {
-        values: &'a [Srgb8],
-        failures: usize,
-    },
-    Conditioned {
-        limit: u64,
-    },
+pub(super) enum RepairStart {
+    Assessed { failures: usize },
+    Conditioned { limit: u64 },
 }
 
 /// A pigment probe cannot consume work retained for changing its support.
@@ -236,7 +231,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         scenarios: NonEmptyScenarioSetV1<'_>,
         work: &mut u64,
         arena: &mut ProgramEvaluationArenaV1<E>,
-        start: RepairStart<'_>,
+        start: RepairStart,
     ) -> Result<Option<usize>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let Some(indices) = self.context.constraint_indices else {
             return Ok(None);
@@ -362,16 +357,14 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
             return Ok(result);
         }
+        let assessed = cloned(values).map_err(allocation)?;
         match project(self, values, None, false, runtime, work)? {
             Repair::Projected(true) => {
                 self.assess_tuple(runtime, epoch, scenarios, values, arena)?;
             }
             Repair::Unsupported(supports) => {
                 let failures = match start {
-                    RepairStart::Assessed {
-                        values: prior,
-                        failures,
-                    } if prior == values => failures,
+                    RepairStart::Assessed { failures } if assessed == values => failures,
                     _ => {
                         let Some(failures) =
                             self.assess_tuple(runtime, epoch, scenarios, values, arena)?
