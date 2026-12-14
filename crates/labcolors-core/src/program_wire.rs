@@ -2115,10 +2115,14 @@ pub(crate) struct ProgramPlacementV1 {
 /// retain their shared target. The ordinary owner has already validated the graph.
 fn compile_program_at_sites(
     bytes: &[u8],
+    trial: Option<&raster_proposals::RasterTrial>,
     shared_emissions: &[(u32, u32, u32)],
     placements: &[(u32, u32)],
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
     let mut draft = decode_program_wire(bytes).map_err(runtime_wire_error)?;
+    if let Some(trial) = trial {
+        trial.apply(&mut draft);
+    }
     let mut placement = draft.place(placements, shared_emissions)?;
     let inputs = &placement.inputs;
     let mut compiled = compile_draft(draft)?;
@@ -2248,12 +2252,11 @@ impl CompiledProgramV1 {
             material_field: self.material_field,
             scene_head: Default::default(),
             scenes: self.scene_bytes.map(|bytes| {
-                Box::new(scene_session::ScenePrograms {
-                    anchor_offsets: Default::default(),
-                    bytes: std::sync::Arc::new(bytes),
+                Box::new(scene_session::ScenePrograms::new(
+                    std::sync::Arc::new(bytes),
                     stream_id,
-                    sessions: Default::default(),
-                })
+                    None,
+                ))
             }),
             placement: self.placement,
             owner: self.owner,
@@ -2407,13 +2410,17 @@ impl ProgramSessionV1 {
         for (offset, rgb) in writes {
             bytes[offset..offset + 3].copy_from_slice(&rgb.bytes());
         }
-        let mut compiled = compile_document(&bytes, |draft| {
+        let mut compiled = compile_document(&bytes, |mut draft| {
+            if let Some(trial) = &template.trial {
+                trial.apply(&mut draft);
+            }
             compiled_owner(draft.compile_after_anchor_change(&self.owner, &self.session))
         })?;
         compiled.scene_bytes = Some(bytes);
         let mut next = compiled.instantiate(template.stream_id)?;
         if let Some(definition) = next.scenes.as_mut() {
             definition.anchor_offsets = std::sync::Arc::clone(&template.anchor_offsets);
+            definition.trial = template.trial.clone();
         }
         Ok(Some(next))
     }

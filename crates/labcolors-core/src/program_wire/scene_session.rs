@@ -95,8 +95,25 @@ pub(super) struct ScenePrograms {
         std::sync::OnceLock<Result<std::collections::BTreeMap<u32, usize>, ProgramRuntimeErrorV1>>,
     >,
     pub(super) bytes: Arc<Vec<u8>>,
+    pub(super) trial: Option<Arc<raster_proposals::RasterTrial>>,
     pub(super) stream_id: u32,
     pub(super) sessions: [Option<SceneSession>; 2],
+}
+
+impl ScenePrograms {
+    pub(super) fn new(
+        bytes: Arc<Vec<u8>>,
+        stream_id: u32,
+        trial: Option<Arc<raster_proposals::RasterTrial>>,
+    ) -> Self {
+        Self {
+            bytes,
+            stream_id,
+            trial,
+            anchor_offsets: Default::default(),
+            sessions: Default::default(),
+        }
+    }
 }
 
 impl ProgramSessionV1 {
@@ -216,7 +233,12 @@ impl ProgramSessionV1 {
                 Some(values) => values,
                 None => self.owner.shared_emission_relations(None)?,
             };
-            let owner = compile_program_at_sites(&programs.bytes, &emissions, &shape)?;
+            let owner = compile_program_at_sites(
+                &programs.bytes,
+                programs.trial.as_deref(),
+                &emissions,
+                &shape,
+            )?;
             let key = SceneShape {
                 sites: shape,
                 shared_emissions: emissions,
