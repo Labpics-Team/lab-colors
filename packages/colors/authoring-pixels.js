@@ -155,18 +155,20 @@ export function pixelGrid(options) {
   function baseBytes(base) {
     return base.rgba ?? base.plane.copyRgba8();
   }
-  function surface(base, pages, delta, plane, key = {}) {
+  function surface(state) {
+    const {base, delta} = state;
+    const key = delta ? {} : base.key;
     const full = () => {
-      if (plane) return plane.copyRgba8();
-      const bytes = baseBytes(base);
-      if (!pages) return bytes;
+      if (state.plane) return state.plane.copyRgba8();
+      const bytes = state.capture ?? base.rgba;
+      if (!state.pages) return bytes;
       // A newly built full frame must pass the same root admission as a delta.
-      if (base.rgba && !base.checked) {
+      if (!base.checked) {
         requireOpaque(bytes, "pixelGrid.surface");
         base.checked = true;
       }
-      const result = base.rgba ? bytes.slice() : bytes;
-      for (const [index, page] of pages) result.set(page, index * pageBytes);
+      const result = bytes.slice();
+      for (const [index, page] of state.pages) result.set(page, index * pageBytes);
       return result;
     };
     const result = Object.freeze({kind: "observed-pixels", region,
@@ -174,49 +176,36 @@ export function pixelGrid(options) {
         const rect = subregion(options, "pixelSurface.patch");
         const rgba = captureSurface(source, rect, "pixelSurface.patch");
         const update = {parent: key, rect, rgba};
-        if (!plane && base.plane) {
-          // An independent headless use may have released the captured bytes.
-          // Replay only the changed pages over the existing native base.
-          plane = base.plane;
-          for (const [index, page] of pages ?? []) {
-            let at = index * pageBytes / 4;
-            for (let src = 0; src < page.length;) {
-              const left = at % width;
-              const n = Math.min(width - left, (page.length - src) / 4);
-              plane = plane.patchRgba8(x + left, y + Math.floor(at / width), n, 1, page.subarray(src, src + n * 4));
-              src += n * 4;
-              at += n;
-            }
-          }
-          pages = undefined;
-        }
-        if (plane) {
+        if (state.plane) {
           try {
-            const next = plane.patchRgba8(rect.x, rect.y, rect.width, rect.height, rgba);
-            return surface(base, undefined, update, next);
+            const next = state.plane.patchRgba8(rect.x, rect.y, rect.width, rect.height, rgba);
+            return surface({base, delta: update, plane: next});
           } catch (error) { throw pixelUpdateError(error); }
         }
         // A later patch must not mask a previously transparent patch.
         requireOpaque(rgba, "pixelSurface.patch");
-        return surface(base, patchedPages(baseBytes(base), pages, rect, rgba), update);
+        // A sibling can enter headless Core while this branch still serves Workers.
+        const capture = state.capture ?? base.rgba;
+        const pages = patchedPages(capture, state.pages, rect, rgba);
+        return surface({base, capture, pages, delta: update});
       },
     });
     observations.set(result, {region, storage, plane: key, base: base.key, packet(known, intern) {
       if (delta) {
         const parent = known.get(delta.parent) ?? (delta.parent === base.key
-          ? intern(base.key, () => ({rgba: baseBytes(base)})) : undefined);
+          ? intern(base.key, () => ({rgba: state.capture ?? baseBytes(base)})) : undefined);
         if (parent !== undefined) return {parent, rect: delta.rect, rgba: delta.rgba};
       }
       return {rgba: full()};
     }, bind(inputs, slot) {
-      plane ??= storage().rgba8(full());
+      state.plane ??= storage().rgba8(full());
       // A later Worker can recover this capture from the same native plane.
       if (key === base.key) {
-        base.plane = plane;
+        base.plane = state.plane;
         base.rgba = undefined;
       }
-      pages = undefined;
-      inputs.bind(slot, plane);
+      state.capture = state.pages = undefined;
+      inputs.bind(slot, state.plane);
     }});
     return result;
   }
@@ -278,8 +267,7 @@ export function pixelGrid(options) {
       return retainPixelScene(values, scene);
     },
     surface(source) {
-      const key = {};
-      return surface({rgba: captureSurface(source, region, "pixelGrid.surface"), key}, undefined, undefined, undefined, key);
+      return surface({base: {key: {}, rgba: captureSurface(source, region, "pixelGrid.surface")}});
     },
   });
 }
@@ -288,8 +276,8 @@ export function pixelObservation(value) {
   return observations.get(value);
 }
 
-// Each Worker keeps only the current frame's immutable registrations. Repeated
-// updates refer to them by id, while a new Worker starts with a complete frame.
+// A Worker retains the current registrations and their shared original captures.
+// A new Worker receives enough data to reconstruct its first frame.
 export function pixelSender() {
   let previous = new Map(), serial = 0;
   return context => {
