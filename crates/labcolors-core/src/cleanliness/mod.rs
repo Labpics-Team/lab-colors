@@ -6,7 +6,6 @@
 //! остаются у существующего evaluator; числового балла здесь нет.
 
 pub(crate) mod assessment;
-mod gray_swatch;
 pub(crate) mod material_selection;
 pub(crate) mod raster_reference;
 

@@ -1,7 +1,6 @@
 //! Material choice from a registered observation or the author's complete reference field.
 //! The renderer owns its drawing pipeline. Every proposed pigment assignment
 //! must already satisfy the original program at the proposed material values.
-use super::gray_swatch::GraySwatch;
 use super::raster_reference::{
     MAX_RASTER_OPACITY_TRIALS, MaterialOpacityTrial, OpaqueRasterReference, RasterOpacityDomains,
     RasterPreparation,
@@ -21,26 +20,14 @@ pub enum CleanlinessPresentation {
     Scene,
     /// An individually presented nominal sRGB swatch from the measured catalogue.
     IsolatedSwatch,
-    /// Advisory transfer to a separately shown solid patch on a fixed medium-gray surround.
-    /// The renderer returns only the complete patch, not the surround or a crop of a scene.
-    GraySurroundSwatch,
 }
 
 impl CleanlinessPresentation {
-    /// The observational or advisory model registered for this presentation.
+    /// The observational model registered for this presentation.
     pub const fn model(self) -> Option<&'static str> {
         match self {
             Self::IsolatedSwatch => Some(ORDINAL_SWATCH_MODEL),
-            Self::GraySurroundSwatch => Some("sato-gray-swatch-direction-v1"),
             Self::Scene => None,
-        }
-    }
-
-    fn stimulus(self, rgb: Srgb8) -> Option<Stimulus> {
-        match self {
-            Self::Scene => None,
-            Self::IsolatedSwatch => Swatch::from_rgb(rgb).map(Stimulus::Measured),
-            Self::GraySurroundSwatch => GraySwatch::new(rgb).map(Stimulus::Advisory),
         }
     }
 }
@@ -61,16 +48,17 @@ impl<'a> From<CleanlinessPresentation> for MaterialFieldPreference<'a> {
 }
 
 enum Baseline<'a> {
-    Swatch(CleanlinessPresentation, Srgb8, Stimulus),
+    Swatch(&'static Swatch),
     Field(&'a OpaqueRasterReference),
 }
 
 impl<'a> MaterialFieldPreference<'a> {
     fn baseline(self, ordinary: &SwatchRaster) -> Result<Baseline<'a>, SwatchDecision> {
         match self {
-            Self::Presentation(p) => ordinary
-                .stimulus(p)
-                .map(|(rgb, sample)| Baseline::Swatch(p, rgb, sample))
+            Self::Presentation(CleanlinessPresentation::Scene) => Err(SwatchDecision::OutsideModel),
+            Self::Presentation(CleanlinessPresentation::IsolatedSwatch) => ordinary
+                .measured_swatch()
+                .map(Baseline::Swatch)
                 .ok_or(SwatchDecision::OutsideModel),
             Self::TowardReference(reference) => {
                 match reference.same_field(ordinary.width, ordinary.height, &ordinary.rgba) {
@@ -86,7 +74,7 @@ impl<'a> MaterialFieldPreference<'a> {
 impl Baseline<'_> {
     fn rgb(&self) -> Option<Srgb8> {
         match self {
-            Self::Swatch(_, rgb, _) => Some(*rgb),
+            Self::Swatch(swatch) => Some(Srgb8::new(swatch.rgb)),
             Self::Field(_) => None,
         }
     }
@@ -101,11 +89,21 @@ impl Baseline<'_> {
             return (OutsideModel, None);
         }
         match self {
-            Self::Swatch(p, original, baseline) => match trial.stimulus(*p) {
-                Some((rgb, _)) if rgb == *original => (Identical, Some(rgb)),
-                Some((rgb, sample)) => (baseline.compare(&sample), Some(rgb)),
-                None => (OutsideModel, None),
-            },
+            Self::Swatch(baseline) => {
+                let Some(sample) = trial.measured_swatch() else {
+                    return (OutsideModel, None);
+                };
+                let decision = if sample.rgb == baseline.rgb {
+                    Identical
+                } else if sample.dominates(baseline) {
+                    Improved
+                } else if baseline.dominates(sample) {
+                    OrdinaryPreferred
+                } else {
+                    Incomparable
+                };
+                (decision, Some(Srgb8::new(sample.rgb)))
+            }
             Self::Field(reference) => (
                 registered_direction(reference.rgba(), &ordinary.rgba, &trial.rgba),
                 None,
@@ -138,25 +136,6 @@ fn registered_direction(reference: &[u8], ordinary: &[u8], trial: &[u8]) -> Swat
         (true, false) => TowardReference,
         (false, true) => OrdinaryPreferred,
         (false, false) => Incomparable,
-    }
-}
-
-enum Stimulus {
-    Measured(&'static Swatch),
-    Advisory(GraySwatch),
-}
-
-impl Stimulus {
-    fn compare(&self, trial: &Self) -> SwatchDecision {
-        use SwatchDecision::*;
-        match (self, trial) {
-            (Self::Measured(a), Self::Measured(b)) if b.dominates(a) => Improved,
-            (Self::Measured(a), Self::Measured(b)) if a.dominates(b) => OrdinaryPreferred,
-            (Self::Advisory(a), Self::Advisory(b)) if !a.comparable(b) => OutsideModel,
-            (Self::Advisory(a), Self::Advisory(b)) if b.improves(a) => Suggested,
-            (Self::Advisory(a), Self::Advisory(b)) if a.improves(b) => OrdinaryPreferred,
-            _ => Incomparable,
-        }
     }
 }
 
@@ -231,8 +210,9 @@ impl SwatchRaster {
             && self.height == height
             && a == 255
             && match preference.into() {
-                MaterialFieldPreference::Presentation(p) => {
-                    p.stimulus(Srgb8::new([r, g, b])).is_some()
+                MaterialFieldPreference::Presentation(CleanlinessPresentation::Scene) => false,
+                MaterialFieldPreference::Presentation(CleanlinessPresentation::IsolatedSwatch) => {
+                    Swatch::from_rgb(Srgb8::new([r, g, b])).is_some()
                 }
                 MaterialFieldPreference::TowardReference(_) => true,
             }
@@ -256,16 +236,15 @@ impl SwatchRaster {
         OpaqueRasterReference::capture(self.width, self.height, self.rgba).ok()
     }
 
-    fn stimulus(&self, presentation: CleanlinessPresentation) -> Option<(Srgb8, Stimulus)> {
+    fn measured_swatch(&self) -> Option<&'static Swatch> {
         let mut pixels = self.rgba.chunks_exact(4);
         let [r, g, b, 255] = pixels.next()? else {
             return None;
         };
-        let rgb = Srgb8::new([*r, *g, *b]);
-        let sample = presentation.stimulus(rgb)?;
+        let sample = Swatch::from_rgb(Srgb8::new([*r, *g, *b]))?;
         pixels
             .all(|pixel| pixel == [*r, *g, *b, 255])
-            .then_some((rgb, sample))
+            .then_some(sample)
     }
 }
 
@@ -275,8 +254,6 @@ impl SwatchRaster {
 pub enum SwatchDecision {
     /// A different measured swatch strictly dominates the ordinary distribution.
     Improved,
-    /// The model predicts a better patch. The author can preview or ignore it.
-    Suggested,
     /// Strict non-overshooting progress toward the authored render, not an empirical judgement.
     TowardReference,
     /// The ordinary image already equals the registered target.
@@ -304,7 +281,6 @@ impl SwatchDecision {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Improved => "improved",
-            Self::Suggested => "suggested",
             Self::TowardReference => "toward-reference",
             Self::AtReference => "at-reference",
             Self::OrdinaryPreferred => "ordinary-preferred",
@@ -428,7 +404,7 @@ impl SwatchRaster {
                 continue;
             };
             let (decision, trial_rgb) = baseline.compare(&retained.image, &image);
-            if matches!(decision, Improved | Suggested | TowardReference) {
+            if matches!(decision, Improved | TowardReference) {
                 if improved.is_some() {
                     // The componentwise minimum of these two tuples occurs before
                     // the first improvement in the original mixed-radix order.
@@ -555,96 +531,6 @@ mod tests {
             pairs,
             [[0, 163, 232], [254, 242, 0], [255; 3]].map(|rgb| (rgb, [185, 122, 87]))
         );
-    }
-
-    #[test]
-    fn advisory_comparison_needs_ready_opaque_complete_patches_and_can_keep_no_move()
-    -> Result<(), &'static str> {
-        const ORDINARY: [u8; 4] = [0x46, 0x6a, 0x90, 255];
-        const BETTER: [u8; 4] = [0x39, 0x8e, 0xd9, 255];
-        const OTHER_DIRECTION: [u8; 4] = [0x31, 0x89, 0x9d, 255];
-        const LARGER_L_ONLY: [u8; 4] = [0x77, 0x9d, 0xc5, 255];
-        // Same preferred opacity for all comparisons: the signal is the
-        // resulting visible raster, not the source pigment or direction of alpha.
-        for (before, after, expected, render_trial) in [
-            (ORDINARY, [BETTER; 2], SwatchDecision::Suggested, true),
-            (
-                BETTER,
-                [ORDINARY; 2],
-                SwatchDecision::OrdinaryPreferred,
-                true,
-            ),
-            (ORDINARY, [ORDINARY; 2], SwatchDecision::Identical, true),
-            (
-                ORDINARY,
-                [OTHER_DIRECTION; 2],
-                SwatchDecision::OutsideModel,
-                true,
-            ),
-            (
-                ORDINARY,
-                [LARGER_L_ONLY; 2],
-                SwatchDecision::Incomparable,
-                true,
-            ),
-            (
-                ORDINARY,
-                [BETTER, ORDINARY],
-                SwatchDecision::OutsideModel,
-                true,
-            ),
-            (
-                ORDINARY,
-                [BETTER, [0x39, 0x8e, 0xd9, 254]],
-                SwatchDecision::OutsideModel,
-                true,
-            ),
-            (ORDINARY, [BETTER; 2], SwatchDecision::NoAlternative, false),
-        ] {
-            let mut drawn = Vec::new();
-            let domains = RasterOpacityDomains::new(vec![OpacityInput::selected(
-                OpacityInputId::new(0),
-                0.,
-                OpacityAlternativesV1::Unorm8 {
-                    from: 0,
-                    through: 1,
-                },
-            )]);
-            let chosen = prefer_cleaner(
-                CleanlinessPresentation::GraySurroundSwatch,
-                false,
-                domains,
-                |trial| {
-                    let change = trial.ports().any(|(_, v)| v > 0.);
-                    Ok(if change && !render_trial {
-                        RasterPreparation::NotReady
-                    } else {
-                        RasterPreparation::Ready(change)
-                    })
-                },
-                |&change| {
-                    drawn.push(change);
-                    let pixels = if change { after } else { [before; 2] };
-                    SwatchRaster::new(2, 1, pixels.concat()).ok_or("expected two RGBA pixels")
-                },
-            )?;
-            assert_eq!(chosen.decision, expected, "{before:?} -> {after:?}");
-            let suggested = expected == SwatchDecision::Suggested;
-            assert_eq!(chosen.frame, suggested);
-            assert_eq!(
-                chosen.image.into_rgba(),
-                if suggested { after } else { [before; 2] }.concat()
-            );
-            assert_eq!(
-                drawn.as_slice(),
-                if render_trial {
-                    &[false, true][..]
-                } else {
-                    &[false]
-                }
-            );
-        }
-        Ok(())
     }
 
     #[test]

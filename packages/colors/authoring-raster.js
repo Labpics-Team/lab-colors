@@ -294,8 +294,6 @@ export function preferCleaner(values, observation, graph, runtime, constrained, 
     return Object.freeze({state:"unavailable", decision:"unavailable", model, frame:ordinary.frame,
       ordinaryRgb:null, selectedRgb:null, image:null, rendering:null});
   }
-  const advisory = presentation === "gray-surround-swatch";
-  const observedPresentation = advisory && ordinary.frame.state !== "ready" ? "scene" : presentation;
   let session;
   const prepare = ports => {
     // Lower the same authored graph with its selected ports supplied by Core.
@@ -305,7 +303,7 @@ export function preferCleaner(values, observation, graph, runtime, constrained, 
     const trial = rasterFrame(session.runtime, session.graph, registration,
       {...current, opacities:ports}, 1n, false, ordinary.rendering, true);
     if (!trial.rendering) return trial.failure ?? "not-ready";
-    if ((advisory || originalContext) && trial.frame.state !== "ready") return "not-ready";
+    if (originalContext && trial.frame.state !== "ready") return "not-ready";
     // Every physical paint the draw callback can read is present in these rows.
     return trial.rows.every((v,i) => v === ordinary.rows[i]) ? ordinary : trial;
   };
@@ -323,7 +321,7 @@ export function preferCleaner(values, observation, graph, runtime, constrained, 
     }
     const [selected,decision,original,chosen,width,height,data] = referenceField
       ? runtime.preferReferenceMaterial(referenceField, ordinary, current.opacities, prepare, render)
-      : runtime.preferCleanerMaterial(observedPresentation, ordinary, current.opacities, prepare, render);
+      : runtime.preferCleanerMaterial(presentation, ordinary, current.opacities, prepare, render);
     const rgb = value => value === null ? null : Object.freeze(Array.from(value));
     return Object.freeze({state:"ready", model, decision, frame:selected.frame, rendering:selected.input,
       ordinaryRgb:rgb(original), selectedRgb:rgb(chosen), image:new ImageData(data,width,height,{colorSpace:"srgb"})});

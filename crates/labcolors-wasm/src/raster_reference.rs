@@ -11,7 +11,6 @@ fn presentation(value: &str) -> Result<CleanlinessPresentation, JsValue> {
     match value {
         "scene" => Ok(CleanlinessPresentation::Scene),
         "isolated-swatch" => Ok(CleanlinessPresentation::IsolatedSwatch),
-        "gray-surround-swatch" => Ok(CleanlinessPresentation::GraySurroundSwatch),
         _ => Err(JsValue::from_str("unknown field presentation")),
     }
 }

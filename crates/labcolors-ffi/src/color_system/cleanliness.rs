@@ -11,8 +11,6 @@ const DRAW: &str = "ColorFieldRenderer.draw";
 pub enum ColorFieldPresentation {
     Scene,
     IsolatedSwatch,
-    /// Advisory mode for a complete patch presented separately on a fixed medium-gray surround.
-    GraySurroundSwatch,
 }
 
 impl From<ColorFieldPresentation> for core::CleanlinessPresentation {
@@ -20,12 +18,11 @@ impl From<ColorFieldPresentation> for core::CleanlinessPresentation {
         match value {
             ColorFieldPresentation::Scene => Self::Scene,
             ColorFieldPresentation::IsolatedSwatch => Self::IsolatedSwatch,
-            ColorFieldPresentation::GraySurroundSwatch => Self::GraySurroundSwatch,
         }
     }
 }
 
-/// The registered observational or advisory model for this field presentation.
+/// The registered observational model for this field presentation.
 #[uniffi::export]
 pub fn presentation_model(presentation: ColorFieldPresentation) -> Option<String> {
     core::CleanlinessPresentation::from(presentation)
@@ -117,12 +114,6 @@ impl ColorProgram {
         let revision = session.1;
         drop(session);
 
-        let advisory = matches!(presentation, ColorFieldPresentation::GraySurroundSwatch);
-        let observed_presentation = if advisory && ordinary.frame.state() != "ready" {
-            ColorFieldPresentation::Scene
-        } else {
-            presentation
-        };
         let observed = self
             .opacity_inputs
             .iter()
@@ -143,7 +134,7 @@ impl ColorProgram {
             .transpose()?
             .and_then(core::SwatchRaster::into_reference);
         let preference = reference.as_ref().map_or_else(
-            || core::CleanlinessPresentation::from(observed_presentation).into(),
+            || core::CleanlinessPresentation::from(presentation).into(),
             core::MaterialFieldPreference::TowardReference,
         );
         let mut runtime = None;
@@ -166,8 +157,7 @@ impl ColorProgram {
                     OP,
                 )?;
                 Ok(
-                    if next.paints.is_some()
-                        && (!(advisory || source.is_some()) || next.frame.state() == "ready")
+                    if next.paints.is_some() && (source.is_none() || next.frame.state() == "ready")
                     {
                         RasterPreparation::Ready(next)
                     } else if next.frame.snapshot.inner.reason() == Some("limit") {

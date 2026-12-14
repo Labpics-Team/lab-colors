@@ -21,13 +21,12 @@ try {
   const report = await page.evaluate(async () => {
     const {colors, createColors} = await import("/index.js");
     const rgb = a => "rgb(" + a.join(" ") + ")";
-    document.body.style.background = "#797979";
     const preview = document.createElement("canvas");
     preview.width = 37;
     preview.height = 29;
     document.body.append(preview);
-    const swatch = "isolated-swatch", gray = "gray-surround-swatch";
-    const brown = [185,122,87], white = [255,255,255], blue = [70,106,144], brighterBlue = [57,142,217];
+    const swatch = "isolated-swatch";
+    const brown = [185,122,87], white = [255,255,255];
     const canvas = new OffscreenCanvas(37,29);
     const ctx = canvas.getContext("2d", {alpha:false, colorSpace:"srgb", willReadFrequently:true});
     async function run(ink, base, from, through, {presentation = swatch, defect, hard = false, endpoints = false} = {}) {
@@ -36,7 +35,7 @@ try {
       const field = c.fixed("paint", ink).on(surface, {opacity});
       const outputs = {field};
       if (hard) outputs.label = c.fixed("label", white).on(field, {
-        contrast: typeof hard === "string" ? hard : "wcag22-large-text",
+        contrast: "wcag22-large-text",
       });
       const p = await c.compile(outputs);
       try {
@@ -70,11 +69,6 @@ try {
         const uniform = result.image.data.every((v,i) => v === sample[i%4]);
         const verification = {draws, elapsedMs};
         assertPixels(draw(result.rendering).data, result.image.data);
-        if (result.decision === "suggested") {
-          const presenter = preview.getContext("2d", { alpha:false, colorSpace:"srgb" });
-          presenter.putImageData(result.image,0,0);
-          assertPixels(presenter.getImageData(0,0,preview.width,preview.height).data,result.image.data);
-        }
         const resolved = p.resolve({base}).values.field;
         return {decision:result.decision, model:result.model, ordinaryRgb:result.ordinaryRgb,
           selectedRgb:result.selectedRgb, opacity:result.frame.values.field.opacity, pigment:result.frame.values.field.rgb,
@@ -84,11 +78,11 @@ try {
     }
     async function palettePreview() {
       const theme = await createColors({
-        surfaces: {base: blue}, palette: {brand: {color:blue, fixed:true, input:true}},
+        surfaces: {base: brown}, palette: {brand: {color:brown, fixed:true, input:true}},
         materials: {coat: {preferred:0, alternatives:[1]}},
         tokens: {field: {color:"brand", on:"base", as:"surface", opacity:"coat"}},
       });
-      const observation = {presentation:gray, draw({context, values}) {
+      const observation = {presentation:swatch, draw({context, values}) {
         ctx.globalAlpha = 1;
         ctx.fillStyle = rgb(context.base);
         ctx.fillRect(0,0,canvas.width,canvas.height);
@@ -98,7 +92,7 @@ try {
         return ctx.getImageData(0,0,canvas.width,canvas.height);
       }};
       try {
-        const edited = theme.preferCleaner({palette:{brand:brighterBlue}}, observation);
+        const edited = theme.preferCleaner({palette:{brand:white}}, observation);
         const initial = theme.preferCleaner({}, observation);
         return {decision:edited.decision, selected:edited.selectedRgb, ordinary:edited.ordinaryRgb,
           next:initial.decision, original:theme.resolve().values.field.rgb};
@@ -242,12 +236,6 @@ try {
       incomparable:await run([254,242,0],white,0,255,{endpoints:true}),
       identical:await run(white,white,0,255,{endpoints:true}),
       separate:await layers(false), shared:await layers(true),
-      advisory:await run(brighterBlue,blue,0,255,{presentation:gray,endpoints:true}),
-      advisoryOnNewBackdrop:await run(brighterBlue,[57,95,135],0,255,{presentation:gray,endpoints:true}),
-      advisoryReverse:await run(blue,brighterBlue,0,255,{presentation:gray,endpoints:true}),
-      advisoryProtected:await run(brighterBlue,blue,0,255,{presentation:gray,endpoints:true,hard:"wcag22-text"}),
-      advisoryPartial:await run(brighterBlue,blue,0,255,{presentation:gray,endpoints:true,defect:true}),
-      advisoryWrongContext:await run(brighterBlue,blue,0,255,{presentation:"scene",endpoints:true}),
     };
   });
   const field = report.referenceField;
@@ -266,8 +254,8 @@ try {
   assert.equal(field.stillOrdinary,0.5);
   assert.deepEqual(report.freeField,{decision:"toward-reference",opacity:0.5,drawn:[0,0,0.5]});
   assert.deepEqual(report.protectedField,{decision:"no-alternative",opacity:0,drawn:[0,0]});
-  assert.deepEqual(report.palettePreview, {decision:"suggested", selected:[57,142,217],
-    ordinary:[70,106,144], next:"identical", original:[70,106,144]});
+  assert.deepEqual(report.palettePreview, {decision:"improved", selected:[255,255,255],
+    ordinary:[185,122,87], next:"identical", original:[185,122,87]});
   for (const [key,opacity] of [["up",1],["down",0]]) {
     const result = report[key];
     assert.equal(result.decision, "improved");
@@ -276,6 +264,7 @@ try {
     assert.equal(result.opacity, opacity);
     assert.deepEqual(result.sample, [255,255,255,255]);
     assert.equal(result.uniform, true);
+    assert.equal(result.unmodified, true);
   }
   assert.equal(report.scene.model,null);
   assert.equal(report.mixture.decision,"improved");
@@ -297,26 +286,5 @@ try {
   assert.equal(report.shared.decision,"improved");
   assert.deepEqual(report.shared.selected,[0,163,232]);
   assert.deepEqual(report.shared.values,[1,1]);
-  for (const [key, base] of [["advisory", [70,106,144]], ["advisoryOnNewBackdrop", [57,95,135]]]) {
-    const result = report[key];
-    assert.equal(result.decision,"suggested");
-    assert.equal(result.model,"sato-gray-swatch-direction-v1");
-    assert.deepEqual(result.ordinaryRgb,base);
-    assert.deepEqual(result.selectedRgb,[57,142,217]);
-    assert.deepEqual(result.pigment,[57,142,217]);
-    assert.equal(result.opacity,1);
-    assert.equal(result.uniform,true);
-    assert.equal(result.unmodified,true);
-  }
-  for (const [key, decision, draws] of [
-    ["advisoryReverse","ordinary-preferred",2], ["advisoryProtected","no-alternative",1],
-    ["advisoryPartial","outside-model",2], ["advisoryWrongContext","outside-model",1],
-  ]) {
-    const result = report[key];
-    assert.equal(result.decision,decision);
-    assert.equal(result.opacity,0);
-    assert.equal(result.draws,draws);
-    assert.equal(result.unmodified,true);
-  }
   console.log(JSON.stringify({browser:browser.version(),pixels:37*29, ...report},null,2));
 } finally {await browser.close();}
