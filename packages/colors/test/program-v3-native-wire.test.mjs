@@ -45,6 +45,9 @@ test("V3 independent wire vectors cover native and JavaScript authoring", () => 
     { kind: "box", lower: [0, 0, 0], upper: [15, 15, 15] }, [8, 9, 10], 2)).assignment([21])), fixture.computedBox);
   assert.equal(hex(graph(new ProgramWireBuilderV3().computedTarget(21,
     { kind: "gray", lower: 0, upper: 255 }, [128, 128, 128], 2)).assignment([21])), fixture.computedGray);
+  const pigments = [[128, 255, 1], [1, 128, 255], [128, 1, 255]];
+  assert.equal(hex(new ProgramWireBuilderV3().computedTarget(21, {kind:"palette", colors:pigments}, [30, 31, 32], 1.5)
+    .colorTarget(22, [17, 18, 19], {domain:{palette:pigments}})), fixture.pigmentSets);
   assert.equal(hex(graph(new ProgramWireBuilderV3().colorTarget(21, [0, 103, 244], contextual), false)
     .visibleSeparationHard(81, 61, .05, .8).assignment([21])), fixture.contextual);
   assert.equal(hex(graph(new ProgramWireBuilderV3().source(11, [0, 0, 0]).fixedTarget(21, 11))

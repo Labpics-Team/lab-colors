@@ -115,6 +115,13 @@ if __name__ == "__main__":
     path = ROOT / "conformance/program-authoring-v3.json"
     fixture = json.loads(path.read_text(encoding="utf-8"))
     original = fixture.copy()
+    pigment_sets = [[] for _ in range(14)]
+    palette = u32(3) + bytes([1, 128, 255, 128, 1, 255, 128, 255, 1])
+    pigment_sets[1] = [
+        u32(21) + bytes([3, 3]) + palette + bytes([30, 31, 32]) + struct.pack("<d", 1.5),
+        u32(22) + bytes([4, 17, 18, 19, 2]) + palette + bytes([0]) + struct.pack("<dBB", 2.0, 0, 0),
+    ]
+    fixture["pigmentSets"] = encode(pigment_sets).hex()
     fixture["referenceSingleton"] = reference_program(False).hex()
     hierarchy = reference_program(True)
     if hierarchy != (ROOT / "crates/labcolors-core/tests/fixtures/reference-hierarchy.lcpw").read_bytes():

@@ -987,6 +987,21 @@ fun verifyReferenceBackdropSeparationWire(fixture: String) {
 }
 
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    val pigments = listOf(rgb(128, 255, 1), rgb(1, 128, 255), rgb(128, 1, 255))
+    val exact = ProgramWireBuilderV3()
+        .computedTarget(21u, ProgramWireDomainV3.Palette(pigments), rgb(30, 31, 32), 1.5)
+        .colorTarget(22u, rgb(17, 18, 19), ProgramWireColorOptionsV3(palette = pigments))
+    val encoded = fixtures.getValue("pigmentSets").wireBytes()
+    bytesEqual(encoded, exact.finish())
+    for (bad in listOf(emptyList(), listOf(rgb(1, 2)), listOf(pigments[0], pigments[0].copyOf()))) {
+        check(runCatching { exact.computedTarget(23u, ProgramWireDomainV3.Palette(bad), rgb(0, 0, 0), 2.0) }
+            .exceptionOrNull() is ProgramWireException.InvalidDeclaration)
+        bytesEqual(encoded, exact.finish())
+    }
+    check(runCatching { exact.colorTarget(23u, rgb(1, 2, 3),
+        ProgramWireColorOptionsV3(domain = ProgramWireColorDomainV3.NEUTRAL, palette = pigments)) }
+        .exceptionOrNull() is ProgramWireException.InvalidDeclaration)
+    bytesEqual(encoded, exact.finish())
     verifyReferenceBackdropSeparationWire(fixtures.getValue("referenceBackdropSeparation"))
     verifyDerivedCharacterWire(fixtures)
     verifyStableReferenceRelations()

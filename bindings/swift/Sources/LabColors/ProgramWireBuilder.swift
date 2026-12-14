@@ -273,9 +273,10 @@ public final class ProgramWireBuilderV2: ProgramWireBuilderV1 {
 public enum ProgramWireDomainV3 {
     case box(lower: [UInt8], upper: [UInt8])
     case gray(lower: UInt8, upper: UInt8)
+    case palette([[UInt8]])
 }
 
-public enum ProgramWireColorDomainV3: Equatable { case srgb, neutral }
+public enum ProgramWireColorDomainV3: Equatable { case srgb, neutral, palette([[UInt8]]) }
 
 /// Отсутствующая граница сохраняет пакетную политику Core; adapter её не вычисляет.
 public struct ProgramWireColorIdentityV3 {
@@ -423,7 +424,11 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
                 b.u8(character.at == nil ? 0 : 1)
                 if let at = character.at { try b.rgb(at) }
             }
-            b.u8(options.domain == .neutral ? 1 : 0)
+            switch options.domain {
+            case .srgb: b.u8(0)
+            case .neutral: b.u8(1)
+            case .palette(let colors): b.u8(2); try writePalette(colors, to: &b)
+            }
             let identity = options.identity
             let flags: UInt8 = (identity?.maxHueDeviation == nil ? 0 : 1)
                 | (identity?.chroma == nil ? 0 : 2) | (identity?.lightness == nil ? 0 : 4)
@@ -568,6 +573,17 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
         return self
     }
 
+    private func writePalette(_ colors: [[UInt8]], to b: inout WireBytes) throws {
+        let count = try boundedCount(colors.count)
+        guard colors.allSatisfy({ $0.count == 3 }) else { throw ProgramWireError.invalidDeclaration("RGB requires three channels") }
+        let members = colors.sorted { $0.lexicographicallyPrecedes($1) }
+        b.u32(count)
+        for (index, rgb) in members.enumerated() {
+            guard index == 0 || members[index - 1] != rgb else { throw ProgramWireError.invalidDeclaration("duplicate palette member") }
+            try b.rgb(rgb)
+        }
+    }
+
     @discardableResult public func computedTarget(_ id: UInt32, domain: ProgramWireDomainV3, anchor: [UInt8], maxDelta: Double) throws -> Self {
         guard maxDelta.isFinite, maxDelta >= 0, (maxDelta * maxDelta).isFinite else {
             throw ProgramWireError.invalidDeclaration("maxDelta must be nonnegative with a finite square")
@@ -583,6 +599,7 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             case let .gray(lower, upper):
                 guard lower <= upper else { throw ProgramWireError.invalidDeclaration("gray bounds must be increasing") }
                 b.u8(2); b.u8(lower); b.u8(upper)
+            case .palette(let colors): b.u8(3); try writePalette(colors, to: &b)
             }
             try b.rgb(anchor); b.f64(maxDelta == 0 ? 0 : maxDelta)
         }
