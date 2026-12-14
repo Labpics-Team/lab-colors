@@ -284,6 +284,18 @@ async function verifySimpleTheme(api, host) {
         ui.resolve().values.fill.css !== original.values.fill.css) return false;
     for (const [name, value] of Object.entries(first.current.css))
       if (getComputedStyle(a).getPropertyValue(name).trim() !== value) return false;
+    const gradient = {kind:"affine-srgb8",from:"#eeeeee",to:"#ffffff"};
+    const modeled = await first.update({surfaces:{canvas:gradient}});
+    if (modeled.ok || modeled.frame.state !== "modeled" || first.current.frame.state !== "ready") return false;
+    const preview = await ui.preview(c, {surfaces:{canvas:gradient}});
+    const shown = await preview.settled;
+    if (!shown.ok || shown.frame.state !== "modeled" || shown.frame.coverage.rendering !== "unknown" ||
+        !getComputedStyle(c).getPropertyValue("--canvas").includes("linear-gradient")) return false;
+    const conflict = await preview.update({surfaces:{canvas:{...gradient,from:"#000000"}}});
+    if (conflict.ok || !conflict.frame.diagnostics.some(d => d.fieldWitness?.input === "canvas") ||
+        preview.current !== shown) return false;
+    if ((await preview.update({surfaces:{canvas:"#ffffff"}})).frame.state !== "ready") return false;
+    preview.dispose();
     const restored = await first.update({palette:{accent:"#007aff"}});
     const defaults = ui.resolve({surfaces:{card:"#dddddd"},materials:{tint:.25}});
     if (!restored.ok || (await first.settled).values.fill.css !== defaults.values.fill.css) return false;

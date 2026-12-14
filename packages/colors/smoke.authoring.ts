@@ -284,6 +284,12 @@ async function simpleColors(element: HTMLElement) {
   // @ts-expect-error misspelled paint
   ui.resolve({palette: {brnad: "#eeeeee"}});
   const scope = await ui.attach(element, undefined, {signal: new AbortController().signal});
+  const preview = await ui.preview(element, {surfaces:{canvas:{kind:"affine-srgb8",from:"#eeeeee",to:"#ffffff"}}});
+  if (preview.current.frame.state === "modeled") {
+    const rendering: "unknown" = preview.current.frame.coverage.rendering;
+    void rendering;
+  }
+  preview.dispose();
   const pending = scope.update({materials: {tint: 0.4}});
   const updated: typeof result = await pending;
   const settled: typeof scope.current = await scope.settled;

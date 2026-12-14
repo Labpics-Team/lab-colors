@@ -2,13 +2,38 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { compileColorProgram } from "../pkg/labcolors.js";
 import { ProgramWireBuilderV3 } from "../program-wire/abi-v3.js";
-import { createColors, colorFamily, compileProgramWire, evaluateWcag22 } from "../index.js";
+import { createColors, colorFamily, compileProgramWire, evaluateWcag22, pixelGrid } from "../index.js";
 import { oklab } from "./helpers/oklab.mjs";
 import { WCAG22_SC143_TEXT_DEFAULT_V1 } from "../program-wire/abi-v3.js";
 
 const hex = rgb => "#" + Buffer.from(rgb).toString("hex");
 const composite = (paint, backdrop) => paint.rgb.map((v,i)=>Math.round(backdrop[i]+paint.opacity*(v-backdrop[i])));
 const readable = (ink, bg) => assert.equal(evaluateWcag22(hex(composite(ink,bg)), hex(bg), "sc-1.4.3-text-default").decision,"pass");
+
+test("one named declaration checks complete gradients and observed surface pixels", async () => {
+  const ui = await createColors({surfaces:{paper:"#ffffff"}, palette:{ink:{color:"#000000",fixed:true}},
+    tokens:{label:{on:"paper",color:"ink",as:"text"}}});
+  try {
+    const field = {kind:"linear-srgb8", stops:[{at:0,color:"#eeeeee"},{at:.45,color:"#ffffff"},{at:1,color:"#dddddd"}]};
+    const modeled = ui.resolve({surfaces:{paper:field}});
+    assert.equal(modeled.ok, false);
+    assert.equal(modeled.frame.state, "modeled");
+    assert.equal(modeled.frame.coverage.model, "complete");
+    assert.equal(modeled.frame.coverage.rendering, "unknown");
+    assert.equal(modeled.frame.field.domain, "whole-field");
+    const grid = pixelGrid({width:2,height:1});
+    const paper = grid.surface(Uint8Array.of(255,255,255,255, 239,238,237,255));
+    const observed = ui.resolve({surfaces:{paper}});
+    assert.equal(observed.ok, true);
+    assert.equal(observed.frame.scope, "observed-pixels");
+    assert.equal(observed.frame.context.paper, paper);
+    assert.deepEqual(Object.keys(observed.css), ["--label"]);
+    const patched = paper.patch({x:1,y:0,width:1,height:1}, Uint8Array.of(0,0,0,255));
+    const failure = ui.resolve({surfaces:{paper:patched}});
+    assert.equal(failure.ok, false);
+    assert.ok(failure.frame.diagnostics.some(d => d.pixelWitness?.x === 1));
+  } finally { ui.dispose(); }
+});
 
 // Real Lab UI light-mode accent anchors (labui 0f3ec59, packages/colors/labui.config.json).
 function definition() {

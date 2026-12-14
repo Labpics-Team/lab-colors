@@ -234,7 +234,7 @@ export async function createColors(definition) {
   const program = await graph.compile(outputs);
   const {colorProgramSource} = await import("./authoring-program.js");
   const {attachThemeScope} = await import("./theme-scope.js");
-  const {cssContextValue, parseColorContext, resolveColorContext} = await import("./authoring-frame.js");
+  const {contextValue, parseColorContext, resolveColorContext} = await import("./authoring-frame.js");
 
   const defaults = Object.freeze(Object.fromEntries(program.inputs.map(name =>
     [name, Object.hasOwn(reference, name) ? reference[name] : materialDefaults[name]])));
@@ -250,8 +250,8 @@ export async function createColors(definition) {
     const context = {...previous};
     for (const [name, value] of entries(patch.surfaces ?? {}, "update.surfaces")) {
       if (!surfaces.has(name)) authoringError("update.surfaces." + name, "unknown surface", "color_invalid_context");
-      const rgb = authoredRgb(value, "update.surfaces." + name);
-      if (Object.hasOwn(defaults, name)) context[name] = rgb;
+      const surface = contextValue(value, "update.surfaces." + name);
+      if (Object.hasOwn(defaults, name)) context[name] = surface;
     }
     for (const [name, value] of entries(patch.materials ?? {}, "update.materials")) {
       if (!Object.hasOwn(materialDefaults, name)) authoringError("update.materials." + name, "unknown or non-observed material", "color_invalid_context");
@@ -267,10 +267,10 @@ export async function createColors(definition) {
     return { context: Object.freeze(context), anchors };
   }
 
-  function outcome(frame) {
-    if (frame.state !== "ready") return Object.freeze({ok: false, frame});
+  function outcome(frame, context, preview = false) {
+    if (frame.state !== "ready" && !(preview && frame.state === "modeled")) return Object.freeze({ok: false, frame});
     const css = Object.freeze(Object.fromEntries([
-      ...Object.entries(frame.context).map(([name, value]) => ["--" + name, cssContextValue(value)]),
+      ...context.colors.filter(input => input.css !== undefined).map(({name, css}) => ["--" + name, css]),
       ...Object.entries(frame.values).map(([name, value]) => ["--" + name, value.css]),
     ]));
     return Object.freeze({ok: true, css, values: frame.values, frame});
@@ -296,16 +296,17 @@ export async function createColors(definition) {
     try {
       edited = prepareAnchorRuntime(runtime, source.graph, {anchors}, "colors.resolve");
       const parsed = parseColorContext(source.graph, context, undefined, "colors.resolve");
-      return outcome(resolveColorContext(edited ?? runtime, source.graph, parsed, 1n));
+      return outcome(resolveColorContext(edited ?? runtime, source.graph, parsed, 1n), parsed);
     } finally { edited?.free(); runtime.free(); }
   }
 
-  function attach(element, changes, options) {
+  function attach(element, changes, options, preview = false) {
     return operation(() => attachThemeScope({element, options, graph: colorProgramSource(program).graph,
-      scopes, initial: proposal(defaults, changes), proposal, outcome, operation}));
+      scopes, initial: proposal(defaults, changes), proposal, outcome, operation, preview}));
   }
   return Object.freeze({
-    resolve, attach,
+    resolve, attach: (element, changes, options) => attach(element, changes, options),
+    preview: (element, changes, options) => attach(element, changes, options, true),
     preferCleaner(changes, observation) {
       return operation(() => {
         const {context, anchors} = proposal(defaults, changes);

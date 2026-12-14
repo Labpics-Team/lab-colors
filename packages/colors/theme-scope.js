@@ -14,6 +14,7 @@ function freezeReport(value) {
 function readFrame(report, graph, context) {
   freezeReport(report);
   return copyColorFrame({...report,
+    fieldAssessment: () => report.field, fieldAssessments: () => report.fields,
     cleanlinessAssessment: () => report.cleanliness, referenceSelections: () => report.reference,
     selectionComponents: () => report.selection, copyOutputTable: () => report.table,
     diagnostics: () => report.diagnostics}, graph, context);
@@ -25,7 +26,7 @@ function deferred() {
   return {promise, resolve, reject};
 }
 
-export async function attachThemeScope({element, options, graph, scopes, initial, proposal, outcome, operation}) {
+export async function attachThemeScope({element, options, graph, scopes, initial, proposal, outcome, operation, preview}) {
   let signal;
   if (options && typeof options === "object" && !Array.isArray(options) && Object.hasOwn(options, "signal")) {
     ({signal, ...options} = options);
@@ -37,7 +38,7 @@ export async function attachThemeScope({element, options, graph, scopes, initial
   const abortReason = () => signal.reason === undefined ? new DOMException("Color attachment aborted", "AbortError") : signal.reason;
   if (signal?.aborted) throw abortReason();
   if (typeof Worker !== "function") authoringError("attach", "a module Worker is required", "color_unsupported_context");
-  const sink = createCssScope(element, options, "attach");
+  const sink = createCssScope(element, options, preview ? "preview" : "attach");
   let current, accepted = initial, settled, pending, worker, revision = 0n;
   let closed = false, busy = false;
 
@@ -62,7 +63,7 @@ export async function attachThemeScope({element, options, graph, scopes, initial
     try {
       if (error) throw new ColorAuthoringError(error.code ?? "color_worker_error", "scope", error.message);
       const frame = readFrame(report, graph, task.context);
-      const result = outcome(frame);
+      const result = outcome(frame, task.context, preview);
       if (result.ok) {
         operation(() => sink.install(sink.prepare(task.context, frame)));
         current = result;
@@ -100,7 +101,8 @@ export async function attachThemeScope({element, options, graph, scopes, initial
       worker.onmessageerror = () => {
         if (pending === task) abandon(new ColorAuthoringError("color_worker_error", "scope", "could not read worker response"));
       };
-      worker.postMessage({...initialize, revision, targets, colors, rgb: context.rgb, opacities: context.opacities});
+      worker.postMessage({...initialize, revision, targets, colors, rgb: context.rgb, opacities: context.opacities,
+        fields: context.fields, preview});
     } catch (error) { abandon(error); }
     return task.first.promise;
   }
