@@ -231,7 +231,7 @@ mod anchor_update_tests {
             .anchor_targets
             .iter()
             .find(|(role, _)| *role == 0)
-            .unwrap()
+            .expect("the first series has an editable anchor")
             .1;
         let bytes = encoded.composition.bytes;
         for goal in [
@@ -241,8 +241,9 @@ mod anchor_update_tests {
             let fresh = compile_color_program_owned(bytes.clone())?.instantiate(1)?;
             let mut edited = fresh
                 .with_anchors(&[(target, Srgb8::new([189, 54, 128]))])?
-                .unwrap();
-            let background = ProgramObservationV1::from_rgb8(&[1], &[13, 17, 23], 1).unwrap();
+                .expect("the new pigment differs from the original blue");
+            let background = ProgramObservationV1::from_rgb8(&[1], &[13, 17, 23], 1)
+                .expect("the single background input has one RGB triplet");
             let snapshot = edited
                 .prepare_observed_view_with_goal(1, background, &[], goal)?
                 .commit();
@@ -266,7 +267,7 @@ mod anchor_update_tests {
                     false,
                     Default::default(),
                 )
-                .unwrap();
+                .expect("each series has a valid default identity domain");
                 assert!(identity.contains(paint));
                 for j in 0..i {
                     let distance = |a: Srgb8, b: Srgb8| squared_distance(lab(a), lab(b)).sqrt();
