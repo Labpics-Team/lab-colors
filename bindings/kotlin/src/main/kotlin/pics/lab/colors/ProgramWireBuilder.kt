@@ -14,6 +14,7 @@ enum class ProgramSurround(internal val tag: Int) { AVERAGE(1), DIM(2), DARK(3) 
 sealed class ProgramWireDomainV3 {
     data class Box(val lower: ByteArray, val upper: ByteArray) : ProgramWireDomainV3()
     data class Gray(val lower: UByte, val upper: UByte) : ProgramWireDomainV3()
+    data class Palette(val colors: List<ByteArray>) : ProgramWireDomainV3()
 }
 
 enum class ProgramWireColorDomainV3(internal val tag: Int) { SRGB(0), NEUTRAL(1) }
@@ -40,7 +41,31 @@ data class ProgramWireColorOptionsV3(
     val tone: ProgramWireToneV3? = null,
     val referenceAppearance: UInt? = null,
     val character: ProgramWireColorCharacterV3? = null,
+    /** An unordered exact sRGB source domain. */
+    val palette: List<ByteArray>? = null,
 ) {
+    @Deprecated("Binary compatibility before exact palettes", level = DeprecationLevel.HIDDEN)
+    constructor(
+        domain: ProgramWireColorDomainV3 = ProgramWireColorDomainV3.SRGB,
+        identity: ProgramWireColorIdentityV3? = null,
+        maxChange: Double? = null,
+        appearance: UInt? = null,
+        tone: ProgramWireToneV3? = null,
+        referenceAppearance: UInt? = null,
+        character: ProgramWireColorCharacterV3? = null,
+    ) : this(domain, identity, maxChange, appearance, tone, referenceAppearance, character, null)
+
+    @Deprecated("Binary compatibility before exact palettes", level = DeprecationLevel.HIDDEN)
+    fun copy(
+        domain: ProgramWireColorDomainV3 = this.domain,
+        identity: ProgramWireColorIdentityV3? = this.identity,
+        maxChange: Double? = this.maxChange,
+        appearance: UInt? = this.appearance,
+        tone: ProgramWireToneV3? = this.tone,
+        referenceAppearance: UInt? = this.referenceAppearance,
+        character: ProgramWireColorCharacterV3? = this.character,
+    ) = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette)
+
     // Скомпилированные потребители вызывают эти JVM-сигнатуры вместе с default-mask bridges.
     @Deprecated("Binary compatibility before derived character", level = DeprecationLevel.HIDDEN)
     constructor(
@@ -60,7 +85,7 @@ data class ProgramWireColorOptionsV3(
         appearance: UInt? = this.appearance,
         tone: ProgramWireToneV3? = this.tone,
         referenceAppearance: UInt? = this.referenceAppearance,
-    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character)
+    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette)
     @Deprecated("Binary compatibility with v0.3", level = DeprecationLevel.HIDDEN)
     constructor(
         domain: ProgramWireColorDomainV3 = ProgramWireColorDomainV3.SRGB,
@@ -77,7 +102,7 @@ data class ProgramWireColorOptionsV3(
         maxChange: Double? = this.maxChange,
         appearance: UInt? = this.appearance,
         tone: ProgramWireToneV3? = this.tone,
-    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character)
+    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette)
 }
 
 data class ProgramWireReferenceInputV3(val port: UInt, val rgb: ByteArray)
@@ -330,7 +355,15 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             out.u8(if (character.at == null) 0 else 1)
             character.at?.let(out::rgb)
         }
-        out.u8(options.domain.tag)
+        if (options.palette == null) {
+            out.u8(options.domain.tag)
+        } else {
+            if (options.domain != ProgramWireColorDomainV3.SRGB) {
+                throw ProgramWireException.InvalidDeclaration("a target requires a single source domain")
+            }
+            out.u8(2)
+            writePalette(out, options.palette)
+        }
         out.u8((if (hue != null) 1 else 0) or (if (chroma != null) 2 else 0) or (if (lightness != null) 4 else 0))
         if (hue != null) out.f64(bounded(hue, 180.0, "identity maxHueDeviation"))
         if (chroma != null) writeRange(out, chroma, "identity chroma")
@@ -418,6 +451,21 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         if (darker == lighter) throw ProgramWireException.InvalidDeclaration("ordered occurrences must be distinct")
         it.u32(id); it.u8(16); it.u32(darker); it.u32(lighter); it.u8(if (allowTies) 1 else 0)
     }
+    private fun writePalette(out: WireBytes, colors: List<ByteArray>) {
+        val size = count(colors.size)
+        val members = IntArray(size.toInt()) { index ->
+            val rgb = colors[index]
+            if (rgb.size != 3) throw ProgramWireException.InvalidDeclaration("RGB requires three channels")
+            rgb.fold(0) { value, channel -> (value shl 8) or (channel.toInt() and 255) }
+        }
+        members.sort()
+        out.u32(size)
+        for ((index, rgb) in members.withIndex()) {
+            if (index > 0 && rgb == members[index - 1]) throw ProgramWireException.InvalidDeclaration("duplicate palette member")
+            out.u8(rgb ushr 16); out.u8(rgb ushr 8); out.u8(rgb)
+        }
+    }
+
     internal fun computedTargetV3(id: UInt, domain: ProgramWireDomainV3, anchor: ByteArray, maxDelta: Double) = v3Entry(1) {
         it.u32(id); it.u8(3)
         when (domain) {
@@ -434,6 +482,7 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
                 if (domain.lower > domain.upper) throw ProgramWireException.InvalidDeclaration("computed gray lower bound must not exceed upper bound")
                 it.u8(2); it.u8(domain.lower.toInt()); it.u8(domain.upper.toInt())
             }
+            is ProgramWireDomainV3.Palette -> { it.u8(3); writePalette(it, domain.colors) }
         }
         if (!maxDelta.isFinite() || maxDelta < 0 || !(maxDelta * maxDelta).isFinite()) {
             throw ProgramWireException.InvalidDeclaration("computed maxDelta must be nonnegative with a finite square")

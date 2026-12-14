@@ -13,15 +13,51 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ComputedIdentityV1(pub(super) [u8; 32]);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AssignmentDomainV1 {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SourceDomainV1<P> {
     Cube { lower: [u8; 3], upper: [u8; 3] },
     Gray { lower: u8, upper: u8 },
+    Palette(P),
 }
 
-impl AssignmentDomainV1 {
+pub(crate) type AssignmentDomainV1<'a> = SourceDomainV1<&'a [Srgb8]>;
+
+impl<P: AsRef<[Srgb8]>> SourceDomainV1<P> {
+    fn as_view(&self) -> AssignmentDomainV1<'_> {
+        match self {
+            Self::Cube { lower, upper } => AssignmentDomainV1::Cube {
+                lower: *lower,
+                upper: *upper,
+            },
+            Self::Gray { lower, upper } => AssignmentDomainV1::Gray {
+                lower: *lower,
+                upper: *upper,
+            },
+            Self::Palette(colors) => AssignmentDomainV1::Palette(colors.as_ref()),
+        }
+    }
+}
+
+impl<P: Into<Arc<[Srgb8]>>> SourceDomainV1<P> {
+    fn into_owned(self) -> SourceDomainV1<Arc<[Srgb8]>> {
+        match self {
+            Self::Cube { lower, upper } => SourceDomainV1::Cube { lower, upper },
+            Self::Gray { lower, upper } => SourceDomainV1::Gray { lower, upper },
+            Self::Palette(colors) => SourceDomainV1::Palette(colors.into()),
+        }
+    }
+}
+
+impl AssignmentDomainV1<'_> {
     fn bounds(self) -> ([u8; 3], [u8; 3]) {
         match self {
+            Self::Palette(colors) => colors.iter().fold(([255; 3], [0; 3]), |(lo, hi), rgb| {
+                let value = rgb.bytes();
+                (
+                    std::array::from_fn(|i| lo[i].min(value[i])),
+                    std::array::from_fn(|i| hi[i].max(value[i])),
+                )
+            }),
             Self::Cube { lower, upper } => (lower, upper),
             Self::Gray { lower, upper } => ([lower; 3], [upper; 3]),
         }
@@ -44,6 +80,10 @@ impl AssignmentDomainV1 {
 
     fn split(self) -> (Self, Self) {
         match self {
+            Self::Palette(colors) => {
+                let (left, right) = colors.split_at(colors.len().div_ceil(2));
+                (Self::Palette(left), Self::Palette(right))
+            }
             Self::Gray { lower, upper } => {
                 let middle = lower + (upper - lower) / 2;
                 (
@@ -91,6 +131,7 @@ impl AssignmentDomainV1 {
                 .trailing_zeros() as usize
         };
         match self {
+            Self::Palette(colors) => colors.len().next_power_of_two().trailing_zeros() as usize,
             Self::Cube { lower, upper } => (0..3).map(|i| axis_depth(lower[i], upper[i])).sum(),
             Self::Gray { lower, upper } => axis_depth(lower, upper),
         }
@@ -98,6 +139,7 @@ impl AssignmentDomainV1 {
 
     fn cardinality(self) -> Option<u64> {
         match self {
+            Self::Palette(colors) => Some(colors.len() as u64),
             Self::Cube { lower, upper } => (0..3).try_fold(1_u64, |count, i| {
                 count.checked_mul(u64::from(upper[i].checked_sub(lower[i])?) + 1)
             }),
@@ -107,6 +149,7 @@ impl AssignmentDomainV1 {
 
     fn value(self, ordinal: u64) -> Srgb8 {
         match self {
+            Self::Palette(colors) => colors[ordinal as usize],
             Self::Gray { lower, .. } => Srgb8::new([lower + ordinal as u8; 3]),
             Self::Cube { lower, upper } => {
                 let blue = u64::from(upper[2]) - u64::from(lower[2]) + 1;
@@ -123,6 +166,7 @@ impl AssignmentDomainV1 {
     fn contains(self, rgb: Srgb8) -> bool {
         let [r, g, b] = rgb.bytes();
         match self {
+            Self::Palette(colors) => colors.binary_search(&rgb).is_ok(),
             Self::Gray { lower, upper } => r == g && g == b && lower <= r && r <= upper,
             Self::Cube { lower, upper } => rgb
                 .bytes()
@@ -133,6 +177,10 @@ impl AssignmentDomainV1 {
     }
 
     fn gray_intersection(self) -> Option<Self> {
+        if let Self::Palette(_) = self {
+            // Preserve its members. The identity condition will check each physical source.
+            return Some(self);
+        }
         let (lower, upper) = self.bounds();
         let lower = lower[0].max(lower[1]).max(lower[2]);
         let upper = upper[0].min(upper[1]).min(upper[2]);
@@ -144,6 +192,7 @@ impl AssignmentDomainV1 {
             Self::Cube { lower, upper } => [
                 0, lower[0], lower[1], lower[2], upper[0], upper[1], upper[2],
             ],
+            Self::Palette(_) => [2, 0, 0, 0, 0, 0, 0],
             Self::Gray { lower, upper } => [1, lower, lower, lower, upper, upper, upper],
         }
     }
@@ -175,7 +224,7 @@ impl ColorAppearanceV1 {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ComputedTargetV1 {
-    domain: AssignmentDomainV1,
+    domain: SourceDomainV1<Arc<[Srgb8]>>,
     anchor: Srgb8,
     max_delta_bits: u64,
     preference: u64,
@@ -244,7 +293,7 @@ impl ComputedTargetV1 {
             })
             .transpose()?;
         Ok(Self {
-            domain: self.domain,
+            domain: self.domain.clone(),
             anchor: self.anchor,
             max_delta_bits: self.max_delta_bits,
             preference: self.preference,
@@ -255,9 +304,13 @@ impl ComputedTargetV1 {
         })
     }
 
-    pub(crate) fn declared(domain: AssignmentDomainV1, anchor: Srgb8, max_delta: f64) -> Self {
+    pub(crate) fn declared<P: Into<Arc<[Srgb8]>>>(
+        domain: SourceDomainV1<P>,
+        anchor: Srgb8,
+        max_delta: f64,
+    ) -> Self {
         Self {
-            domain,
+            domain: domain.into_owned(),
             anchor,
             max_delta_bits: if max_delta == 0.0 {
                 0
@@ -270,6 +323,14 @@ impl ComputedTargetV1 {
             prefer_hue_chroma: false,
             derived_character: None,
         }
+    }
+
+    fn source_domain(&self) -> AssignmentDomainV1<'_> {
+        self.domain.as_view()
+    }
+
+    pub(crate) fn ordered_identity_bytes(&self) -> Result<Vec<u8>, ProgramCompileError> {
+        self.identity_bytes_for(identity::CanonicalPreferenceV1::Ordered(self.preference))
     }
 
     pub(crate) fn color(anchor: Srgb8, max_delta: f64, intent: ColorUseIntentV1) -> Self {
@@ -287,6 +348,13 @@ impl ComputedTargetV1 {
         let mut value = Self::declared(domain, anchor, max_delta);
         value.intent = Some(intent);
         value
+    }
+
+    pub(crate) fn with_palette_domain(mut self, colors: Option<Vec<Srgb8>>) -> Self {
+        if let Some(colors) = colors {
+            self.domain = SourceDomainV1::Palette(colors.into());
+        }
+        self
     }
 
     pub(crate) fn with_appearance(mut self, appearance: Option<ColorAppearanceV1>) -> Self {
@@ -334,7 +402,7 @@ impl ComputedTargetV1 {
             .ok_or(ProgramCompileError::InternalInvariant)?;
         let curve = intent.tone.as_ref().and_then(ToneIntentV1::curve);
         let stops = curve.map_or(0, |tone| tone.stops().len());
-        let size = 27_usize
+        let size = (27 + self.palette_identity_len())
             .checked_add(46 + 1 + 4)
             .and_then(|n| stops.checked_mul(16).and_then(|s| n.checked_add(s)))
             .ok_or(ProgramCompileError::ResourceExhausted)?;
@@ -385,7 +453,7 @@ impl ComputedTargetV1 {
     // Фабрика недоступна старым wire/SDK и private-fixture ABI.
     #[cfg(test)]
     fn new(
-        domain: AssignmentDomainV1,
+        domain: AssignmentDomainV1<'_>,
         anchor: Srgb8,
         max_delta: f64,
         preference: u64,
@@ -396,20 +464,9 @@ impl ComputedTargetV1 {
         if !max_delta.is_finite() || max_delta < 0.0 || !(max_delta * max_delta).is_finite() {
             return Err(ComputedAdmissionErrorV1::InvalidTolerance);
         }
-        Ok(Self {
-            domain,
-            anchor,
-            max_delta_bits: if max_delta == 0.0 {
-                0
-            } else {
-                max_delta.to_bits()
-            },
-            preference,
-            intent: None,
-            reference_appearance: false,
-            prefer_hue_chroma: false,
-            derived_character: None,
-        })
+        let mut target = Self::declared(domain, anchor, max_delta);
+        target.preference = preference;
+        Ok(target)
     }
 
     pub(super) const fn anchor(&self) -> Srgb8 {
@@ -418,7 +475,7 @@ impl ComputedTargetV1 {
 
     pub(super) fn identity_bytes(&self) -> [u8; 26] {
         let mut bytes = [0; 26];
-        bytes[..7].copy_from_slice(&self.domain.identity_bytes());
+        bytes[..7].copy_from_slice(&self.source_domain().identity_bytes());
         bytes[7..10].copy_from_slice(&self.anchor.bytes());
         bytes[10..18].copy_from_slice(&self.max_delta_bits.to_le_bytes());
         bytes[18..].copy_from_slice(&self.preference.to_le_bytes());
@@ -431,10 +488,26 @@ impl ComputedTargetV1 {
     ) -> Result<Vec<u8>, ProgramCompileError> {
         let mut bytes = Vec::new();
         bytes
-            .try_reserve_exact(27)
+            .try_reserve_exact(32_usize.max(27 + self.palette_identity_len()))
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
         self.append_identity_bytes_for(&mut bytes, preference);
+        if matches!(self.domain, SourceDomainV1::Palette(_)) {
+            // A graph vertex has a fixed key; every admissible physical color
+            // contributes even when two sets have identical channel bounds.
+            let mut digest = crate::sha256::Hasher::new();
+            digest.update(b"labcolors.computed-pigment-set.v1\0");
+            digest.update(&bytes);
+            bytes.clear();
+            bytes.extend_from_slice(digest.finalize().as_bytes());
+        }
         Ok(bytes)
+    }
+
+    fn palette_identity_len(&self) -> usize {
+        match &self.domain {
+            SourceDomainV1::Palette(rgb) => 4 + 3 * rgb.len(),
+            _ => 0,
+        }
     }
 
     fn append_identity_bytes_for(
@@ -460,6 +533,12 @@ impl ComputedTargetV1 {
                 value[18..].copy_from_slice(&rank.to_le_bytes());
                 bytes.extend_from_slice(&value);
                 bytes.push(2);
+            }
+        }
+        if let SourceDomainV1::Palette(palette) = &self.domain {
+            bytes.extend_from_slice(&(palette.len() as u32).to_le_bytes());
+            for color in palette.iter() {
+                bytes.extend_from_slice(&color.bytes());
             }
         }
     }
@@ -748,7 +827,7 @@ impl CompiledComputedTargetV1 {
         }
     }
 
-    fn search_domain(&self) -> AssignmentDomainV1 {
+    fn search_domain(&self) -> AssignmentDomainV1<'_> {
         if (self.opaque || self.declaration.reference_appearance)
             && self
                 .effective_intent()
@@ -757,11 +836,11 @@ impl CompiledComputedTargetV1 {
             // Source identity remains neutral through a transparent use.
             // Explicit visible identity narrows the source only if opaque.
             self.declaration
-                .domain
+                .source_domain()
                 .gray_intersection()
-                .unwrap_or(self.declaration.domain)
+                .unwrap_or_else(|| self.declaration.source_domain())
         } else {
-            self.declaration.domain
+            self.declaration.source_domain()
         }
     }
 }
@@ -806,6 +885,32 @@ impl ComputedSelectionV1 {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn raster_adjustable_sources(
+        &self,
+    ) -> std::collections::BTreeMap<PaintInputId, u32> {
+        self.targets
+            .iter()
+            .filter(|target| {
+                let domain = target.declaration.source_domain();
+                !matches!(domain, SourceDomainV1::Palette(_))
+                    && domain.cardinality().is_some_and(|count| count > 1)
+            })
+            .map(|target| (target_paint_input_id(target.id), target.id.value()))
+            .collect()
+    }
+
+    pub(super) fn raster_pigments(&self) -> Vec<(u32, Arc<[Srgb8]>)> {
+        self.targets
+            .iter()
+            .filter_map(|target| match &target.declaration.domain {
+                SourceDomainV1::Palette(colors) if colors.len() > 1 => {
+                    Some((target.id.value(), Arc::clone(colors)))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     pub(super) fn raster_opacities(&self) -> crate::program_wire::RasterOpacityDomains {
@@ -1403,7 +1508,7 @@ pub(super) fn compile_selection(
             continue;
         };
         declaration
-            .domain
+            .source_domain()
             .cardinality()
             .ok_or(invalid(ComputedAdmissionErrorV1::InvalidDomain))?;
         let delta = f64::from_bits(declaration.max_delta_bits);
@@ -1588,20 +1693,20 @@ struct SearchResultV1 {
 }
 
 #[derive(Clone, Copy)]
-struct RegionNodeV1 {
+struct RegionNodeV1<'a> {
     depth: usize,
-    domain: AssignmentDomainV1,
+    domain: AssignmentDomainV1<'a>,
     lower_score: f64,
     ordinal: Option<u64>,
 }
 
-fn region_node(
+fn region_node<'a>(
     depth: usize,
-    domain: AssignmentDomainV1,
+    domain: AssignmentDomainV1<'a>,
     budget: u64,
     preference: [f64; 3],
     evidence: &mut SearchEvidenceV1,
-) -> Option<RegionNodeV1> {
+) -> Option<RegionNodeV1<'a>> {
     if evidence.visited >= budget {
         return None;
     }
@@ -1966,7 +2071,7 @@ impl RegionPruningV1<'_> {
                         let (lo, hi) = if i == node.depth {
                             node.domain
                         } else {
-                            target.declaration.domain
+                            target.declaration.source_domain()
                         }
                         .bounds();
                         Srgb8::new(if high { hi } else { lo })
@@ -2071,7 +2176,7 @@ where
         if targets
             .iter()
             .zip(&values)
-            .all(|(target, &value)| target.declaration.domain.contains(value))
+            .all(|(target, &value)| target.declaration.source_domain().contains(value))
         {
             evidence.examined += 1;
             apply_targets::<Evaluation>(targets, runtime, &values)?;
@@ -2129,7 +2234,7 @@ where
     let stack_limit = targets
         .iter()
         .try_fold(1_usize, |capacity, target| {
-            capacity.checked_add(target.declaration.domain.split_depth() + 1)
+            capacity.checked_add(target.declaration.source_domain().split_depth() + 1)
         })
         .ok_or(ProgramSessionEvaluationError::ResourceExhausted)?;
     stack
@@ -2138,7 +2243,7 @@ where
     let mut has_best = false;
     let Some(root) = region_node(
         0,
-        targets[0].declaration.domain,
+        targets[0].declaration.source_domain(),
         budget,
         targets[0].anchor_lab,
         &mut evidence,
@@ -2244,7 +2349,7 @@ where
         if depth + 1 < count {
             let Some(next) = region_node(
                 depth + 1,
-                targets[depth + 1].declaration.domain,
+                targets[depth + 1].declaration.source_domain(),
                 budget,
                 targets[depth + 1].anchor_lab,
                 &mut evidence,

@@ -889,6 +889,7 @@ mod tests {
             .collect::<Vec<_>>();
         let compiled = compile_program_at_sites(
             bytes,
+            None,
             &ordinary.owner.shared_emission_relations(None)?,
             &sites,
         )?;

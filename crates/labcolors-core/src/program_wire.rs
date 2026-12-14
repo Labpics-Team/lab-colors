@@ -11,8 +11,8 @@
 use crate::Srgb8;
 pub use crate::appearance::raster_paints::ProgramRasterPaints;
 pub use crate::cleanliness::material_selection::{
-    CleanlinessPresentation, MaterialFieldPreference, ORDINAL_SWATCH_MODEL, SwatchDecision,
-    SwatchRaster, SwatchSelection, prefer_cleaner,
+    CleanlinessPresentation, MaterialFieldPreference, ORDINAL_SWATCH_MODEL, RasterPigmentTrials,
+    SwatchDecision, SwatchRaster, SwatchSelection, prefer_cleaner,
 };
 pub use crate::constraints::{
     ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
@@ -30,8 +30,8 @@ pub use crate::program_diagnostics::{
 pub use authoring::{
     AuthoredColorCharacter, AuthoredColorGraph, AuthoredColorIdentity, AuthoredColorNode,
     AuthoredColorOptions, AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole,
-    AuthoredOpacityChoice, AuthoredRoleLimits, AuthoredToneCurve, ColorRolePreference,
-    ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
+    AuthoredOpacityChoice, AuthoredPigmentPalette, AuthoredRoleLimits, AuthoredToneCurve,
+    ColorRolePreference, ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
 };
 pub use material_document::compile_color_program_with_byte_material;
 pub use raster_proposals::{ProgramRasterDefinition, ProgramRasterProposals};
@@ -2115,10 +2115,14 @@ pub(crate) struct ProgramPlacementV1 {
 /// retain their shared target. The ordinary owner has already validated the graph.
 fn compile_program_at_sites(
     bytes: &[u8],
+    trial: Option<&raster_proposals::RasterTrial>,
     shared_emissions: &[(u32, u32, u32)],
     placements: &[(u32, u32)],
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
     let mut draft = decode_program_wire(bytes).map_err(runtime_wire_error)?;
+    if let Some(trial) = trial {
+        trial.apply(&mut draft);
+    }
     let mut placement = draft.place(placements, shared_emissions)?;
     let inputs = &placement.inputs;
     let mut compiled = compile_draft(draft)?;
@@ -2248,12 +2252,11 @@ impl CompiledProgramV1 {
             material_field: self.material_field,
             scene_head: Default::default(),
             scenes: self.scene_bytes.map(|bytes| {
-                Box::new(scene_session::ScenePrograms {
-                    anchor_offsets: Default::default(),
-                    bytes: std::sync::Arc::new(bytes),
+                Box::new(scene_session::ScenePrograms::new(
+                    std::sync::Arc::new(bytes),
                     stream_id,
-                    sessions: Default::default(),
-                })
+                    None,
+                ))
             }),
             placement: self.placement,
             owner: self.owner,
@@ -2407,15 +2410,56 @@ impl ProgramSessionV1 {
         for (offset, rgb) in writes {
             bytes[offset..offset + 3].copy_from_slice(&rgb.bytes());
         }
-        let mut compiled = compile_document(&bytes, |draft| {
+        let mut compiled = compile_document(&bytes, |mut draft| {
+            if let Some(trial) = &template.trial {
+                trial.apply(&mut draft);
+            }
             compiled_owner(draft.compile_after_anchor_change(&self.owner, &self.session))
         })?;
         compiled.scene_bytes = Some(bytes);
         let mut next = compiled.instantiate(template.stream_id)?;
         if let Some(definition) = next.scenes.as_mut() {
             definition.anchor_offsets = std::sync::Arc::clone(&template.anchor_offsets);
+            definition.trial = template.trial.clone();
         }
         Ok(Some(next))
+    }
+
+    /// Authored applications of adjustable source pigments outside exact palettes.
+    #[must_use]
+    pub fn raster_visible_occurrences(&self) -> Vec<u32> {
+        self.owner
+            .raster_adjustable_uses()
+            .map(|(_, id)| id)
+            .collect()
+    }
+
+    /// Nominate physical sources from an authored ready frame under the current declaration.
+    /// The reader returns (authored, current) straight pigments of the same occurrence.
+    /// Shared targets appear once. Exact palettes already enumerate every allowed member.
+    pub fn raster_reference_pigments(
+        &self,
+        mut read: impl FnMut(u32) -> Option<(Srgb8, Srgb8)>,
+    ) -> Vec<(u32, Srgb8)> {
+        use std::collections::{BTreeMap, btree_map::Entry};
+        let mut targets = BTreeMap::new();
+        for (target, occurrence) in self.owner.raster_adjustable_uses() {
+            if let Entry::Vacant(entry) = targets.entry(target) {
+                if let Some((authored, current)) = read(occurrence) {
+                    entry.insert((authored != current).then_some(authored));
+                }
+            }
+        }
+        targets
+            .into_iter()
+            .filter_map(|(target, rgb)| Some((target, rgb?)))
+            .collect()
+    }
+
+    /// Unordered source alternatives explicitly admitted by the accepted declaration.
+    #[must_use]
+    pub fn raster_pigments(&self) -> Vec<(u32, std::sync::Arc<[Srgb8]>)> {
+        self.owner.raster_pigments()
     }
 
     /// The original physical alternatives for renderer-observed bitmap trials.

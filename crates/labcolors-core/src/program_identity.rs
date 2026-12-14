@@ -1319,7 +1319,7 @@ where
                         Some(preference) => {
                             color.push_bytes(&target.identity_bytes_for(preference)?)?;
                         }
-                        None => color.push_bytes(&target.identity_bytes())?,
+                        None => color.push_bytes(&target.ordered_identity_bytes()?)?,
                     }
                 }
                 color

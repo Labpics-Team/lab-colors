@@ -5,7 +5,10 @@ use labcolors_core::program_wire::{CompositionFrame, MaterialOpacityTrial, Raste
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
-fn ports(trial: MaterialOpacityTrial<'_>, observed: &[(u32, f64)]) -> Result<JsValue, JsValue> {
+pub(super) fn ports(
+    trial: MaterialOpacityTrial<'_>,
+    observed: &[(u32, f64)],
+) -> Result<JsValue, JsValue> {
     let bound = trial
         .bind_observed(observed.to_vec())
         .map_err(|e| super::to_program_js_error(e, ProgramOperation::OpacityTrial))?;
@@ -19,6 +22,14 @@ fn ports(trial: MaterialOpacityTrial<'_>, observed: &[(u32, f64)]) -> Result<JsV
 fn pack(rgb: Srgb8) -> u32 {
     let [r, g, b] = rgb.bytes();
     u32::from_be_bytes([0, r, g, b])
+}
+
+pub(super) fn pigment_pins(paints: &[(u32, Srgb8)]) -> Uint32Array {
+    let values: Vec<_> = paints
+        .iter()
+        .flat_map(|&(slot, rgb)| [slot, pack(rgb)])
+        .collect();
+    Uint32Array::from(values.as_slice())
 }
 
 #[wasm_bindgen]
@@ -113,11 +124,7 @@ impl ProgramRuntime {
             |id| current.get(&id).copied(),
             op,
             |trial, paints| -> Result<_, JsValue> {
-                let values: Vec<_> = paints
-                    .iter()
-                    .flat_map(|&(slot, rgb)| [slot, pack(rgb)])
-                    .collect();
-                let pins = js_sys::Uint32Array::from(values.as_slice());
+                let pins = pigment_pins(paints);
                 let status =
                     prepare.call2(&JsValue::UNDEFINED, &ports(trial, &observed)?, &pins)?;
                 match status.as_string().as_deref() {

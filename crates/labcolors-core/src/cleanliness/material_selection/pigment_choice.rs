@@ -1,0 +1,423 @@
+//! Compare complete renders when the declaration admits unordered source pigments.
+use super::*;
+use std::sync::Arc;
+
+/// Sources of physically testable changes in an admitted graph. Each proposed
+/// combination still goes through its original constraints and full renderer.
+#[derive(Default)]
+pub struct RasterPigmentTrials<'a> {
+    /// Unordered exact source sets supplied by the declaration.
+    pub palettes: &'a [(u32, Arc<[Srgb8]>)],
+    /// Applications of adjustable sources that may reproduce a measured swatch.
+    pub visible_occurrences: &'a [u32],
+    /// Sources that differ between two ready renders of the same program. Used
+    /// only when the author asks to approach that registered reference.
+    pub reference_pigments: &'a [(u32, Srgb8)],
+}
+
+/// The common preference of all improving renders so far. For registered fidelity
+/// it takes one byte per channel, independent of the number of candidates.
+enum ObservedBest<'a> {
+    Ordinal(Vec<&'static Swatch>),
+    Toward { goal: &'a [u8], nearest: Vec<u8> },
+}
+
+impl<'a> ObservedBest<'a> {
+    fn new(baseline: &Baseline<'a>) -> Self {
+        match baseline {
+            Baseline::Swatch(_) => Self::Ordinal(Vec::new()),
+            Baseline::Field(reference) => Self::Toward {
+                goal: reference.rgba(),
+                nearest: Vec::new(),
+            },
+        }
+    }
+
+    // Does the old representative still meet all comparisons? Does the newcomer?
+    fn include<F>(
+        &mut self,
+        previous: Option<&SwatchSelection<F>>,
+        trial: &SwatchRaster,
+        selected_rgb: Option<Srgb8>,
+    ) -> (bool, bool) {
+        match self {
+            Self::Ordinal(seen) => {
+                let current = selected_rgb
+                    .and_then(Swatch::from_rgb)
+                    .expect("improvement over a measured swatch");
+                let at_least = |a: &Swatch, b: &Swatch| a.rgb == b.rgb || a.dominates(b);
+                let old_wins = previous
+                    .and_then(|selection| selection.selected_rgb)
+                    .and_then(Swatch::from_rgb)
+                    .is_some_and(|old| at_least(old, current));
+                let new_wins = seen.iter().all(|old| at_least(current, old));
+                if !seen.iter().any(|old| old.rgb == current.rgb) {
+                    seen.push(current);
+                }
+                (old_wins, new_wins)
+            }
+            Self::Toward { goal, nearest } => {
+                if nearest.is_empty() {
+                    nearest.extend_from_slice(&trial.rgba);
+                    return (false, true);
+                }
+                let (mut old_wins, mut new_wins) = (previous.is_some(), true);
+                for ((best, &candidate), &target) in nearest.iter_mut().zip(&trial.rgba).zip(*goal)
+                {
+                    match candidate.abs_diff(target).cmp(&best.abs_diff(target)) {
+                        Ordering::Less => {
+                            *best = candidate;
+                            old_wins = false;
+                        }
+                        Ordering::Greater => new_wins = false,
+                        Ordering::Equal => {}
+                    }
+                }
+                (old_wins, new_wins)
+            }
+        }
+    }
+}
+
+impl SwatchRaster {
+    /// Check the original program and renderer at each candidate. For a measured
+    /// isolated swatch the registered model also proposes visible colours at
+    /// adjustable applications. Pigment array order is never a preference. A choice
+    /// must match the best observed field and the best ranks on every port among
+    /// strict improvements. Otherwise retain the ordinary frame and its own image.
+    pub fn select_composition<'a, F: PartialEq, E>(
+        self,
+        preference: impl Into<MaterialFieldPreference<'a>>,
+        ordinary: F,
+        opacities: RasterOpacityDomains,
+        trials: RasterPigmentTrials<'_>,
+        mut prepare: impl FnMut(
+            MaterialOpacityTrial<'_>,
+            &[(u32, Srgb8)],
+            Option<(u32, Srgb8)>,
+        ) -> Result<RasterPreparation<F>, E>,
+        mut draw: impl FnMut(&F, &Self) -> Result<Option<Self>, E>,
+    ) -> Result<SwatchSelection<F>, E> {
+        let preference = preference.into();
+        let pigments = trials.palettes;
+        let occurrences = trials.visible_occurrences;
+        let original = match preference {
+            MaterialFieldPreference::TowardReference(_) => trials.reference_pigments,
+            _ => &[],
+        };
+        let nominees: Vec<_> = match preference {
+            MaterialFieldPreference::Presentation(presentation) if !occurrences.is_empty() => {
+                self.strict_swatch_candidates(presentation).collect()
+            }
+            _ => Vec::new(),
+        };
+        if pigments.is_empty() && nominees.is_empty() && original.is_empty() {
+            return self.select_material(
+                preference,
+                ordinary,
+                opacities,
+                |t| prepare(t, &[], None),
+                draw,
+            );
+        }
+        let baseline = preference.baseline(&self);
+        let rgb = baseline.as_ref().ok().and_then(Baseline::rgb);
+        let mut retained = SwatchSelection {
+            decision: baseline
+                .as_ref()
+                .err()
+                .copied()
+                .unwrap_or(SwatchDecision::NoAlternative),
+            frame: ordinary,
+            image: self,
+            ordinary_rgb: rgb,
+            selected_rgb: rgb,
+        };
+        let Ok(baseline) = baseline else {
+            return Ok(retained);
+        };
+        let counts: Vec<_> = opacities
+            .inputs()
+            .iter()
+            .map(RasterOpacityDomains::count)
+            .chain(pigments.iter().map(|(_, colors)| colors.len()))
+            .chain(original.iter().map(|_| 2))
+            .collect();
+        // The ordinary direction also covers finite pigments and material-only
+        // changes. With neither, its one frame has already been drawn.
+        let ordinary_direction = usize::from(!counts.is_empty());
+        let directions =
+            ordinary_direction.saturating_add(occurrences.len().saturating_mul(nominees.len()));
+        let total = counts
+            .iter()
+            .fold(directions, |n, &count| n.saturating_mul(count));
+        if total > MAX_RASTER_OPACITY_TRIALS {
+            retained.decision = SwatchDecision::ProposalLimit;
+            return Ok(retained);
+        }
+        let mut ranks = vec![0; counts.len()];
+        let port_count = opacities.inputs().len();
+        let mut lowest = vec![usize::MAX; port_count];
+        let mut pins = Vec::with_capacity(pigments.len());
+        let mut observed = ObservedBest::new(&baseline);
+        let mut winner: Option<SwatchSelection<F>> = None;
+        let mut unique = true;
+        let mut improved = false;
+        for ordinal in 0..total {
+            let mut tuple = ordinal;
+            for (rank, &count) in ranks.iter_mut().zip(&counts) {
+                *rank = tuple % count;
+                tuple /= count;
+            }
+            let (ports, sources) = ranks.split_at(port_count);
+            let (sources, restore) = sources.split_at(pigments.len());
+            pins.clear();
+            pins.extend(
+                pigments
+                    .iter()
+                    .zip(sources)
+                    .map(|((id, colors), &i)| (*id, colors[i])),
+            );
+            pins.extend(
+                original
+                    .iter()
+                    .zip(restore)
+                    .filter_map(|(&source, &rank)| (rank == 1).then_some(source)),
+            );
+            if pins.is_empty() && ports.is_empty() && !original.is_empty() {
+                continue;
+            }
+            let visible = tuple.checked_sub(ordinary_direction).map(|index| {
+                (
+                    occurrences[index / nominees.len()],
+                    nominees[index % nominees.len()],
+                )
+            });
+            let frame = match prepare(opacities.trial(ports), &pins, visible)? {
+                RasterPreparation::Ready(frame) => frame,
+                RasterPreparation::NotReady => continue,
+                RasterPreparation::SearchLimit => {
+                    retained.decision = SwatchDecision::SearchLimit;
+                    return Ok(retained);
+                }
+                RasterPreparation::ProposalLimit => {
+                    retained.decision = SwatchDecision::ProposalLimit;
+                    return Ok(retained);
+                }
+            };
+            if frame == retained.frame {
+                continue;
+            }
+            let Some(image) = draw(&frame, &retained.image)? else {
+                retained
+                    .decision
+                    .observe_without_improvement(SwatchDecision::OutsideModel);
+                continue;
+            };
+            let (decision, selected_rgb) = baseline.compare(&retained.image, &image);
+            if !matches!(
+                decision,
+                SwatchDecision::Improved | SwatchDecision::TowardReference
+            ) {
+                retained.decision.observe_without_improvement(decision);
+                continue;
+            }
+            improved = true;
+            let (mut keep, mut replace) = observed.include(winner.as_ref(), &image, selected_rgb);
+            for (best, &offered) in lowest.iter_mut().zip(ports) {
+                keep &= *best <= offered;
+                replace &= offered <= *best;
+                *best = offered.min(*best);
+            }
+            if !keep {
+                winner = replace.then_some(SwatchSelection {
+                    decision,
+                    frame,
+                    image,
+                    ordinary_rgb: rgb,
+                    selected_rgb,
+                });
+                unique = true;
+            } else if replace && winner.as_ref().is_some_and(|w| w.frame != frame) {
+                unique = false;
+            }
+        }
+        if improved {
+            retained.decision = SwatchDecision::AmbiguousComposition;
+        }
+        Ok(winner.filter(|_| unique).unwrap_or(retained))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::OpacityInputId;
+    use crate::program_session::{OpacityAlternativesV1, OpacityInput};
+
+    fn image(rgb: [u8; 3]) -> SwatchRaster {
+        let [r, g, b] = rgb;
+        SwatchRaster::new(1, 1, vec![r, g, b, 255]).expect("complete readback")
+    }
+
+    #[test]
+    fn measured_visible_proposals_are_selected_by_the_actual_whole_render()
+    -> Result<(), &'static str> {
+        let brown = [185, 122, 87];
+        let blue = [0, 163, 232];
+        let yellow = [254, 242, 0];
+        for output in [blue, yellow, [0, 0, 0]] {
+            let mut visits = Vec::new();
+            let selection = image(brown).select_composition(
+                CleanlinessPresentation::IsolatedSwatch,
+                brown,
+                Default::default(),
+                RasterPigmentTrials {
+                    visible_occurrences: &[41, 42],
+                    ..Default::default()
+                },
+                |_, pins, visible| {
+                    assert!(pins.is_empty());
+                    let (use_id, nominal) = visible.ok_or("missing visible proposal")?;
+                    visits.push((use_id, nominal.bytes()));
+                    Ok(if nominal.bytes() == blue {
+                        // Both applications lead to the same physical paint.
+                        RasterPreparation::Ready(blue)
+                    } else {
+                        RasterPreparation::NotReady
+                    })
+                },
+                |_, _| Ok::<_, &'static str>(Some(image(output))),
+            )?;
+            assert_eq!(visits.len(), 6);
+            if output == blue || output == yellow {
+                assert_eq!(selection.frame, blue);
+                assert_eq!(selection.selected_rgb, Some(Srgb8::new(output)));
+                assert_eq!(selection.decision, SwatchDecision::Improved);
+            } else {
+                assert_eq!(selection.frame, brown);
+                assert_ne!(selection.decision, SwatchDecision::Improved);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_second_unordered_pigment_cannot_win_by_wire_position() -> Result<(), &'static str> {
+        let brown = [185, 122, 87];
+        let blue = [0, 163, 232];
+        let yellow = [254, 242, 0];
+        for colors in [
+            vec![blue, brown],
+            vec![brown, yellow, blue],
+            vec![blue, yellow, brown],
+        ] {
+            let ambiguous = colors.len() == 3;
+            let palette = [(17, colors.into_iter().map(Srgb8::new).collect())];
+            let selected = image(brown).select_composition::<_, &'static str>(
+                CleanlinessPresentation::IsolatedSwatch,
+                brown,
+                Default::default(),
+                RasterPigmentTrials {
+                    palettes: &palette,
+                    ..Default::default()
+                },
+                |_ports, pins, _| Ok(RasterPreparation::Ready(pins[0].1.bytes())),
+                |&frame, _| Ok(Some(image(frame))),
+            )?;
+            assert_eq!(selected.frame, if ambiguous { brown } else { blue });
+            assert_eq!(
+                selected.decision,
+                if ambiguous {
+                    SwatchDecision::AmbiguousComposition
+                } else {
+                    SwatchDecision::Improved
+                }
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_choice_agrees_with_the_full_order_of_renders_and_materials()
+    -> Result<(), &'static str> {
+        // Two pigments × two ranked opacities. Every trial can leave the ordinary
+        // field intact or improve a different subset of independently drawn channels.
+        // The independent oracle compares every pair, including equal-looking paints.
+        let ordinary = (9usize, 0usize);
+        let original = [0; 3];
+        let reference = image([7, 5, 0])
+            .into_reference()
+            .ok_or("opaque reference")?;
+        let colors = [Srgb8::new([1; 3]), Srgb8::new([2; 3])];
+        let palette = [(3, Arc::from(colors))];
+        for table in 0..256 {
+            let visible = |index: usize| {
+                let choice = (table >> (2 * index)) & 3;
+                [
+                    if choice & 1 != 0 { 7 } else { 0 },
+                    if choice & 2 != 0 { 5 } else { 0 },
+                    0,
+                ]
+            };
+            let better: Vec<_> = (0..4).filter(|&i| visible(i) != original).collect();
+            let best: Vec<_> = better
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    better.iter().all(|&j| {
+                        i % 2 <= j % 2 && visible(i).iter().zip(visible(j)).all(|(a, b)| *a >= b)
+                    })
+                })
+                .collect();
+            let material = OpacityInput::selected(
+                OpacityInputId::new(5),
+                0.,
+                OpacityAlternativesV1::Unorm8 {
+                    from: 0,
+                    through: 1,
+                },
+            );
+            let selected = image(original).select_composition::<_, &'static str>(
+                MaterialFieldPreference::TowardReference(&reference),
+                ordinary,
+                RasterOpacityDomains::new(vec![material]),
+                RasterPigmentTrials {
+                    palettes: &palette,
+                    ..Default::default()
+                },
+                |trial, pins, _| {
+                    let (_, alpha) = trial.ports().next().ok_or("missing material")?;
+                    let pigment = colors
+                        .iter()
+                        .position(|&c| c == pins[0].1)
+                        .ok_or("missing source")?;
+                    Ok(RasterPreparation::Ready((
+                        pigment,
+                        usize::from(alpha != 0.),
+                    )))
+                },
+                |&(pigment, rank), _| Ok(Some(image(visible(2 * pigment + rank)))),
+            )?;
+            match best.as_slice() {
+                &[i] => {
+                    assert_eq!(selected.decision, SwatchDecision::TowardReference);
+                    assert_eq!(selected.frame, (i / 2, i % 2));
+                    assert_eq!(selected.image.rgba, image(visible(i)).rgba);
+                }
+                _ => {
+                    assert_eq!(selected.frame, ordinary);
+                    assert_eq!(
+                        selected.decision,
+                        if better.is_empty() {
+                            SwatchDecision::Identical
+                        } else {
+                            SwatchDecision::AmbiguousComposition
+                        }
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}

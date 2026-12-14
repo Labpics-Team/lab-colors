@@ -29,6 +29,68 @@ export async function verifyRasterRestoration(api) {
         choice.frame.values.film.opacity !== 1 || !choice.image.data.every(v => v === 255))
       throw Error("the selected swatch did not preserve its registered placement or physical frame");
   } finally { rendererFrame.remove(); swatchProgram.dispose(); }
+  const paints = api.colors({reference:{paper:"#ffffff"}});
+  const source = paints.role("source", "#b97a57", {domain:{palette:["#ffffff","#b97a57"]}});
+  const ink = source.on(paints.surface("paper"));
+  const pigmentProgram = await paints.compile({ink});
+  try {
+    const field = grid.scene({paper:[0,0,0]}, [[ink,grid.rectangle(grid.region)]]);
+    const ctx = new OffscreenCanvas(3,1).getContext("2d", {alpha:false,willReadFrequently:true});
+    const draw = input => {
+      ctx.fillStyle = input.paint(ink).css;
+      ctx.fillRect(0,0,3,1);
+      return ctx.getImageData(0,0,3,1);
+    };
+    const picked = pigmentProgram.preferCleaner(field, {presentation:"isolated-swatch", draw});
+    if (picked.decision !== "improved" || picked.frame.scope !== "observed-pixel-areas" ||
+        picked.rendering.paint(ink).opacity !== 1 || !picked.image.data.every(v => v === 255))
+      throw Error("an exact source pigment must keep its coverage, material and complete rendered image");
+    const replay = pigmentProgram.preferCleaner(field, {reference:"authored", draw});
+    if (replay.decision !== "at-reference" || replay.rendering.paint(ink).rgb.join() !== "185,122,87")
+      throw Error("a swatch choice must not replace the author's reference pigment");
+  } finally { pigmentProgram.dispose(); }
+  // Two distinct occurrences share one pigment. Both visible pins may lead to
+  // the same complete physical assignment and the same independently drawn field.
+  for (const [maxChange, decision] of [[0.30, "improved"], [0.36, "ambiguous-composition"]]) {
+    const system = api.colors(), first = system.surface("canvas"), second = system.surface("preview");
+    const ink = system.role("ink", "#b97a57", {identity:{maxHueDeviation:180, chroma:[0,1]}, maxChange}).on(first);
+    const preview = system.reapply(ink, second);
+    const program = await system.compile({ink, previewInk: preview});
+    try {
+      const ctx = new OffscreenCanvas(2, 1).getContext("2d", {alpha:false, willReadFrequently:true});
+      const draw = input => {
+        for (const [x, handle] of [ink, preview].entries()) {
+          ctx.fillStyle = input.paint(handle).css;
+          ctx.fillRect(x, 0, 1, 1);
+        }
+        return ctx.getImageData(0, 0, 2, 1);
+      };
+      const selected = program.preferCleaner({canvas:"#008080", preview:"#008080"},
+        {presentation:"isolated-swatch", draw});
+      const expected = maxChange === 0.30 ? [0,163,232,255] : [185,122,87,255];
+      if (selected.decision !== decision || !selected.image.data.every((value,i) => value === expected[i % 4]))
+        throw Error("shared pigment selection " + JSON.stringify([maxChange, selected.decision, [...selected.image.data]]));
+    } finally { program.dispose(); }
+  }
+  // Both ordinary paints have already moved from their authored anchor to pass
+  // the text constraint. The proposed source comes from the reference frame.
+  const captionSystem = api.colors({reference:{paper:"#d4dbe4"}});
+  const caption = captionSystem.role("caption", "#969696")
+    .on(captionSystem.surface("paper"), {contrast:"wcag22-text"});
+  const captionProgram = await captionSystem.compile({caption});
+  try {
+    const ctx = new OffscreenCanvas(2, 1).getContext("2d", {alpha:false, willReadFrequently:true});
+    const selected = captionProgram.preferCleaner({paper:"#d7dfe6"}, {reference:"authored", draw: input => {
+      ctx.fillStyle = "rgb(" + input.context.paper.join(" ") + ")";
+      ctx.fillRect(0, 0, 2, 1);
+      ctx.fillStyle = input.paint(caption).css;
+      ctx.fillRect(0, 0, 1, 1);
+      return ctx.getImageData(0, 0, 2, 1);
+    }});
+    if (selected.decision !== "toward-reference" || selected.rendering.paint(caption).rgb.join() !== "96,96,96" ||
+        selected.image.data.join() !== "96,96,96,255,215,223,230,255")
+      throw Error("the authored physical source must be retried against the current substrate");
+  } finally { captionProgram.dispose(); }
   async function verifyCapturedMaterial() {
     const base = [132, 132, 132], surfaces = {base};
     const c = api.colors({reference: surfaces});

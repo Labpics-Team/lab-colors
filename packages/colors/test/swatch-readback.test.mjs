@@ -85,3 +85,75 @@ test("swatch readback can reject a trial by one pixel and recovers after memory 
   {encoding:"utf8", timeout:15000});
   assert.equal(run.status, 0, run.stderr || String(run.error));
 });
+
+
+test("wire composition readback carries intrinsic pigment pins independently of scalar material ranks", async () => {
+  const {readFileSync} = await import("node:fs");
+  const {default:init, colors, compileProgramWire} = await import("../index.js");
+  await init({module_or_path:readFileSync(new URL("../pkg/labcolors_bg.wasm",import.meta.url))});
+  const ordinary = {}, alternative = {};
+  const pigments = colors();
+  const source = pigments.role("source", "#b97a57", {domain:{palette:["#ffffff", "#b97a57"]}});
+  const ink = source.on(pigments.surface("sheet"));
+  const palette = compileProgramWire(pigments.encode({ink}).bytes, 1);
+  try {
+    const seen = new Set();
+    const prepare = (ports, pins) => {
+      assert.equal(ports.length, 0);
+      assert.equal(pins.length, 2);
+      seen.add(pins[1]);
+      return pins[1] === 0xffffff ? alternative : ordinary;
+    };
+    const render = input => [1,1,new Uint8ClampedArray(input === ordinary ? [185,122,87,255] : [255,255,255,255])];
+    const reference = palette.captureRasterReference(...render(alternative));
+    try {
+      for (const [pick, expected] of [
+        [() => palette.preferCleanerComposition("isolated-swatch", ordinary, undefined, prepare, render), "improved"],
+        [() => palette.preferReferenceComposition(reference, ordinary, undefined, prepare, render), "toward-reference"],
+      ]) {
+        seen.clear();
+        const selected = pick();
+        assert.equal(selected[0], alternative);
+        assert.equal(selected[1], expected);
+        assert.deepEqual(seen, new Set([0xb97a57, 0xffffff]));
+        assert.deepEqual([...selected[6]], [255,255,255,255]);
+      }
+    } finally { reference.free(); }
+  } finally { palette.free(); }
+});
+
+test("authored source paints survive WASM memory growth during renderer readback", async () => {
+  const {readFileSync} = await import("node:fs");
+  const {default:init, compileProgramWire} = await import("../index.js");
+  const {default:wasm} = await import("../pkg/labcolors.js");
+  const {ProgramWireBuilderV3} = await import("../program-wire/abi-v3.js");
+  await init({module_or_path:readFileSync(new URL("../pkg/labcolors_bg.wasm",import.meta.url))});
+  const {memory} = await wasm();
+  const wire = new ProgramWireBuilderV3().colorTarget(12,[96,96,96],{appearance:62})
+    .surfaceInputPort(31).solidPaint(42,12).inputSurface(51,31).pointOccurrence(62,42,51)
+    .output(92,42).compose([12]).finish();
+  const program = compileProgramWire(wire,1);
+  const ordinary = {}, authored = {};
+  const image = frame => [1,1,new Uint8ClampedArray(frame === authored ? [96,96,96,255] : [98,98,98,255])];
+  const reference = program.captureRasterReference(...image(authored));
+  try {
+    // Use a new page outside the allocator's live data for the renderer-owned views.
+    const offset = memory.grow(1) * 65_536;
+    const registration = new Uint32Array(memory.buffer,offset,2);
+    const original = new Float64Array(memory.buffer,offset+8,2);
+    const current = new Float64Array(memory.buffer,offset+24,2);
+    registration.set([62,0]);
+    original.set([0x606060,1]);
+    current.set([0x626262,1]);
+    const selected = program.preferReferenceComposition(reference,ordinary,undefined,(_ports,pins) => {
+      assert.deepEqual([...pins],[12,0x606060]);
+      return authored;
+    }, frame => {
+      if (frame === ordinary) memory.grow(1);
+      return image(frame);
+    },[registration,original,current]);
+    assert.equal(registration.byteLength,0);
+    assert.equal(selected[0],authored);
+    assert.equal(selected[1],"toward-reference");
+  } finally { reference.free(); program.free(); }
+});

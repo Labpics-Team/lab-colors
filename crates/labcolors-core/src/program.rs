@@ -2180,6 +2180,14 @@ impl OwnerV1 {
         self.compiled.raster_paints(verified.inner)
     }
 
+    pub(crate) fn raster_adjustable_uses(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.compiled.raster_adjustable_uses()
+    }
+
+    pub(crate) fn raster_pigments(&self) -> Vec<(u32, std::sync::Arc<[crate::Srgb8]>)> {
+        self.compiled.raster_pigments()
+    }
+
     pub(crate) fn raster_opacities(&self) -> crate::program_wire::RasterOpacityDomains {
         self.compiled.raster_opacities()
     }

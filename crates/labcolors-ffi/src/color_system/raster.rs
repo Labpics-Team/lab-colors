@@ -30,6 +30,7 @@ impl ColorCompositionContext {
 pub struct ColorMaterialRendering {
     pub(super) frame: Arc<ColorFrame>,
     environment: Arc<ColorCompositionContext>,
+    scene: Option<Arc<ColorPixelScene>>,
     pub(super) paints: Option<core::ProgramRasterPaints>,
     operation: &'static str,
 }
@@ -76,6 +77,14 @@ impl ColorMaterialRenderInput {
 
     pub fn gradient(&self, name: String) -> Option<ColorGradient> {
         self.render.environment.gradients.get(&name).cloned()
+    }
+
+    /// Read the original registered substrate, including its latest rectangle edits.
+    pub fn pixel_surface(&self, name: String) -> Option<Arc<ColorPixelPlane>> {
+        pixels::PixelContext::Scene(self.render.scene.as_deref()?)
+            .planes()
+            .get(&name)
+            .cloned()
     }
 
     pub fn opacity(&self, handle: Arc<ColorOpacity>) -> Result<f64> {
@@ -134,14 +143,34 @@ impl ColorProgram {
         trial_ports: Option<&[(u32, f64)]>,
         operation: &'static str,
     ) -> Result<Arc<ColorMaterialRendering>> {
+        self.render_field_frame(session, environment, None, trial_ports, operation)
+    }
+
+    pub(super) fn render_field_frame(
+        &self,
+        session: &mut (core::ProgramSessionV1, u64),
+        environment: &Arc<ColorCompositionContext>,
+        scene: Option<&Arc<ColorPixelScene>>,
+        trial_ports: Option<&[(u32, f64)]>,
+        operation: &'static str,
+    ) -> Result<Arc<ColorMaterialRendering>> {
+        let anchors = HashMap::new();
+        let observation = match scene {
+            Some(scene) => ColorObservation::Pixels(
+                ColorResolutionPriority::Quality,
+                pixels::PixelContext::Scene(scene),
+                None,
+            ),
+            None => ColorObservation::Gradients(
+                ColorResolutionPriority::Quality,
+                environment.gradients.clone(),
+                &anchors,
+            ),
+        };
         self.with_session_proposal(
             session,
             &environment.surfaces,
-            ColorObservation::Gradients(
-                ColorResolutionPriority::Quality,
-                environment.gradients.clone(),
-                &HashMap::new(),
-            ),
+            observation,
             Some(&environment.opacities),
             trial_ports,
             operation,
@@ -154,6 +183,7 @@ impl ColorProgram {
                         Arc::new(ColorMaterialRendering {
                             frame: self.frame(snapshot, missing),
                             environment: environment.clone(),
+                            scene: scene.cloned(),
                             paints,
                             operation,
                         }),

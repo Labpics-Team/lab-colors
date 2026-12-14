@@ -847,7 +847,7 @@ fn private_program_consumer_repairs_full_color_nested_tuple() -> Result<(), Stri
         "emitted ink must pass on both composed surfaces"
     );
     assert!(
-        matches!(owner.owner_generation.target_selection, CompiledTargetSelectionV1::Computed(ref selection) if selection.targets.iter().all(|target| target.declaration.domain == AssignmentDomainV1::Cube { lower: [0;3], upper: [255;3] }))
+        matches!(owner.owner_generation.target_selection, CompiledTargetSelectionV1::Computed(ref selection) if selection.targets.iter().all(|target| target.declaration.domain == SourceDomainV1::Cube { lower: [0;3], upper: [255;3] }))
     );
     assert!(!result.rgb8_search_exhausted());
     assert!(result.visited() <= 128);
@@ -1100,7 +1100,7 @@ fn independent_full_rgb_components_do_not_starve_first_text_repair() -> Result<(
                     .targets
                     .iter()
                     .all(|target| target.declaration.domain
-                        == AssignmentDomainV1::Cube {
+                        == SourceDomainV1::Cube {
                             lower: [0; 3],
                             upper: [255; 3]
                         })

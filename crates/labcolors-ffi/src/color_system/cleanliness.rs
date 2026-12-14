@@ -56,7 +56,7 @@ impl ColorProgram {
         presentation: ColorFieldPresentation,
         renderer: Box<dyn ColorFieldRenderer>,
     ) -> Result<ColorCleanlinessChoice> {
-        self.choose_rendered_field(current, presentation, renderer, None)
+        self.choose_rendered_field(current, None, presentation, renderer, None)
     }
 
     /// Use the program's ready reference in the same registration, without a swatch model.
@@ -71,6 +71,48 @@ impl ColorProgram {
             .ok_or_else(|| LabColorsError::new("color_invalid_definition", OP))?;
         self.choose_rendered_field(
             current,
+            None,
+            ColorFieldPresentation::Scene,
+            renderer,
+            Some(original),
+        )
+    }
+
+    /// Choose paints using all registered samples of this physical scene.
+    pub fn prefer_cleaner_scene(
+        &self,
+        scene: Arc<ColorPixelScene>,
+        opacities: HashMap<String, f64>,
+        presentation: ColorFieldPresentation,
+        renderer: Box<dyn ColorFieldRenderer>,
+    ) -> Result<ColorCleanlinessChoice> {
+        let current = ColorCompositionContext {
+            surfaces: scene.surfaces.clone(),
+            opacities,
+            ..Default::default()
+        };
+        self.choose_rendered_field(current, Some(&scene), presentation, renderer, None)
+    }
+
+    /// Compare the registered physical scene to this program's authored field.
+    pub fn prefer_authored_pixel_field(
+        &self,
+        scene: Arc<ColorPixelScene>,
+        opacities: HashMap<String, f64>,
+        renderer: Box<dyn ColorFieldRenderer>,
+    ) -> Result<ColorCleanlinessChoice> {
+        let original = self
+            .raster
+            .as_ref()
+            .ok_or_else(|| LabColorsError::new("color_invalid_definition", OP))?;
+        let current = ColorCompositionContext {
+            surfaces: scene.surfaces.clone(),
+            opacities,
+            ..Default::default()
+        };
+        self.choose_rendered_field(
+            current,
+            Some(&scene),
             ColorFieldPresentation::Scene,
             renderer,
             Some(original),
@@ -82,6 +124,7 @@ impl ColorProgram {
     fn choose_rendered_field(
         &self,
         current: ColorCompositionContext,
+        scene: Option<&Arc<ColorPixelScene>>,
         presentation: ColorFieldPresentation,
         renderer: Box<dyn ColorFieldRenderer>,
         source: Option<&Arc<ColorCompositionContext>>,
@@ -92,7 +135,7 @@ impl ColorProgram {
         let error = |e| runtime_error(e, OP);
         let current = Arc::new(current);
         let mut session = enter(&self.session, OP, "color_busy")?;
-        let ordinary = self.render_frame(&mut session, &current, None, OP)?;
+        let ordinary = self.render_field_frame(&mut session, &current, scene, None, OP)?;
         let model = presentation_model(presentation);
         if ordinary.paints.is_none() {
             return Ok(ColorCleanlinessChoice {
@@ -106,11 +149,24 @@ impl ColorProgram {
             });
         }
         let domains = session.0.raster_opacities();
+        let pigments = session.0.raster_pigments();
+        let occurrences = session.0.raster_visible_occurrences();
         let definition = session.0.raster_definition().map_err(error)?;
         let original = source
             .filter(|_| ordinary.frame.state() == "ready")
             .map(|context| self.render_frame(&mut session, context, None, OP))
             .transpose()?;
+        let reference_pigments = original
+            .as_ref()
+            .filter(|input| input.frame.state() == "ready")
+            .map_or_else(Vec::new, |authored| {
+                session.0.raster_reference_pigments(|id| {
+                    Some((
+                        authored.paints.as_ref()?.paint(id, 0)?.0,
+                        ordinary.paints.as_ref()?.paint(id, 0)?.0,
+                    ))
+                })
+            });
         let revision = session.1;
         drop(session);
 
@@ -138,21 +194,35 @@ impl ColorProgram {
             core::MaterialFieldPreference::TowardReference,
         );
         let mut runtime = None;
-        let selection = core::prefer_cleaner(
+        let selection = draw(&ordinary)?.select_composition(
             preference,
             ordinary,
             domains,
-            |trial| {
-                if runtime.is_none() {
-                    let Some(program) = definition.composition_trial(&[]).map_err(error)? else {
+            core::RasterPigmentTrials {
+                palettes: &pigments,
+                visible_occurrences: &occurrences,
+                reference_pigments: &reference_pigments,
+            },
+            |trial, pins, visible| {
+                if runtime
+                    .as_ref()
+                    .is_none_or(|(previous_pins, previous_visible, _)| {
+                        previous_pins != pins || *previous_visible != visible
+                    })
+                {
+                    let Some(program) = definition
+                        .composition_trial_with_visible(pins, visible)
+                        .map_err(error)?
+                    else {
                         return Ok(RasterPreparation::ProposalLimit);
                     };
-                    runtime = Some((program, revision));
+                    runtime = Some((pins.to_vec(), visible, (program, revision)));
                 }
                 let ports = trial.bind_observed(observed.clone()).map_err(error)?;
-                let next = self.render_frame(
-                    runtime.as_mut().expect("initialized above"),
+                let next = self.render_field_frame(
+                    &mut runtime.as_mut().expect("initialized above").2,
                     &current,
+                    scene,
                     Some(&ports),
                     OP,
                 )?;
@@ -167,7 +237,7 @@ impl ColorProgram {
                     },
                 )
             },
-            draw,
+            |input, _| draw(input).map(Some),
         )?;
         Ok(ColorCleanlinessChoice {
             decision: selection.decision.as_str().into(),

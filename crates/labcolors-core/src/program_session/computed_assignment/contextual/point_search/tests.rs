@@ -909,7 +909,7 @@ fn shared_paint_preserves_a_feasible_neutral_and_allows_compensation() -> Result
         let TargetIntentV1::Computed(target) = &mut p.targets[0].intent else {
             unreachable!()
         };
-        target.domain = domain;
+        target.domain = domain.into_owned();
         target.max_delta_bits = 2.0f64.to_bits();
         target.intent = Some(ColorUseIntentV1 {
             identity: ColorIdentityDomainV1::new(target.anchor, false, Default::default())
@@ -1003,7 +1003,7 @@ fn affordable_leaf_count_does_not_prove_the_byte_tree_complete() -> Result<(), S
             unreachable!()
         };
         let anchor = value.anchor.bytes()[0];
-        value.domain = AssignmentDomainV1::Gray {
+        value.domain = SourceDomainV1::Gray {
             lower: anchor,
             upper: anchor + 2,
         };

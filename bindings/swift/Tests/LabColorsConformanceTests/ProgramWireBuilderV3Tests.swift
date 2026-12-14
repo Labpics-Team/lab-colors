@@ -6,6 +6,7 @@ struct AuthoringV3Fixture: Decodable {
     let schemaVersion: Int
     let computedBox: String
     let computedGray: String
+    let pigmentSets: String
     let contextual: String
     let sampledBackdropTone: String
     let sampledInputTone: String
@@ -111,6 +112,15 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
 
     func testIndependentV3VectorsCoverEveryFieldAndEmptyAssignment() throws {
         let expected = try fixtureV3()
+        let pigments: [[UInt8]] = [[128, 255, 1], [1, 128, 255], [128, 1, 255]]
+        let exact = try ProgramWireBuilderV3().computedTarget(21, domain: .palette(pigments), anchor: [30, 31, 32], maxDelta: 1.5)
+            .colorTarget(22, anchor: [17, 18, 19], options: ProgramWireColorOptionsV3(domain: .palette(pigments)))
+        let encoded = try bytes(expected.pigmentSets)
+        XCTAssertEqual(try exact.finish(), encoded)
+        for bad in [[], [[1, 2]], [pigments[0], pigments[0]]] {
+            XCTAssertThrowsError(try exact.computedTarget(23, domain: .palette(bad), anchor: [0, 0, 0], maxDelta: 2))
+            XCTAssertEqual(try exact.finish(), encoded)
+        }
         XCTAssertEqual(try graph(ProgramWireBuilderV3().computedTarget(21,
             domain: .box(lower: [0, 0, 0], upper: [15, 15, 15]), anchor: [8, 9, 10], maxDelta: 2))
             .assignment([21]).finish(), try bytes(expected.computedBox))

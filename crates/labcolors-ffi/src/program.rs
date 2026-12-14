@@ -461,6 +461,15 @@ impl ProgramRuntime {
         &self,
         pigments: HashMap<u32, crate::ProgramRgb8>,
     ) -> Result<Option<Arc<ProgramRuntime>>, LabColorsError> {
+        self.composition_trial_with_visible(pigments, None)
+    }
+
+    /// Pin source pigments and optionally one occurrence's nominal visible color together.
+    pub fn composition_trial_with_visible(
+        &self,
+        pigments: HashMap<u32, crate::ProgramRgb8>,
+        visible: Option<crate::ProgramVisibleColor>,
+    ) -> Result<Option<Arc<ProgramRuntime>>, LabColorsError> {
         let op = "compositionTrial";
         let definition = enter(&self.inner, op, "program_busy")?
             .raster_definition()
@@ -470,7 +479,10 @@ impl ProgramRuntime {
             .map(|(target, rgb)| (target, rgb.into()))
             .collect::<Vec<_>>();
         definition
-            .composition_trial(&pins)
+            .composition_trial_with_visible(
+                &pins,
+                visible.map(|pin| (pin.occurrence, pin.rgb.into())),
+            )
             .map(|trial| {
                 trial.map(|inner| {
                     Arc::new(Self {
@@ -565,7 +577,7 @@ impl ProgramRuntime {
             core::CleanlinessPresentation::from(presentation).into(),
             ordinary,
             observed,
-            prepare,
+            FieldPreparer::Material(prepare),
             draw,
             "preferCleanerMaterial",
         )
@@ -584,11 +596,59 @@ impl ProgramRuntime {
             core::MaterialFieldPreference::TowardReference(&reference.bitmap),
             ordinary,
             observed,
-            prepare,
+            FieldPreparer::Material(prepare),
             draw,
             "preferReferenceMaterial",
         )
     }
+
+    /// Select over the declared source pigments and scalar material ranks.
+    pub fn prefer_cleaner_composition(
+        &self,
+        presentation: crate::ColorFieldPresentation,
+        ordinary: u32,
+        observed: HashMap<u32, f64>,
+        prepare: Box<dyn crate::ProgramFieldCompositionPreparer>,
+        draw: Box<dyn crate::ProgramFieldRenderer>,
+    ) -> Result<crate::ProgramFieldChoice, LabColorsError> {
+        self.choose_rendered_field(
+            core::CleanlinessPresentation::from(presentation).into(),
+            ordinary,
+            observed,
+            FieldPreparer::Composition(prepare, HashMap::new()),
+            draw,
+            "preferCleanerComposition",
+        )
+    }
+
+    /// Compare the complete render with the retained reference under the same registration.
+    #[uniffi::method(default(reference_paints = None))]
+    pub fn prefer_reference_composition(
+        &self,
+        reference: Arc<crate::RasterReference>,
+        ordinary: u32,
+        observed: HashMap<u32, f64>,
+        prepare: Box<dyn crate::ProgramFieldCompositionPreparer>,
+        draw: Box<dyn crate::ProgramFieldRenderer>,
+        reference_paints: Option<HashMap<u32, crate::ProgramReferencePaint>>,
+    ) -> Result<crate::ProgramFieldChoice, LabColorsError> {
+        self.choose_rendered_field(
+            core::MaterialFieldPreference::TowardReference(&reference.bitmap),
+            ordinary,
+            observed,
+            FieldPreparer::Composition(prepare, reference_paints.unwrap_or_default()),
+            draw,
+            "preferReferenceComposition",
+        )
+    }
+}
+
+enum FieldPreparer {
+    Material(Box<dyn crate::ProgramFieldPreparer>),
+    Composition(
+        Box<dyn crate::ProgramFieldCompositionPreparer>,
+        HashMap<u32, crate::ProgramReferencePaint>,
+    ),
 }
 
 impl ProgramRuntime {
@@ -597,24 +657,65 @@ impl ProgramRuntime {
         preference: core::MaterialFieldPreference<'_>,
         ordinary: u32,
         observed: HashMap<u32, f64>,
-        prepare: Box<dyn crate::ProgramFieldPreparer>,
+        prepare: FieldPreparer,
         draw: Box<dyn crate::ProgramFieldRenderer>,
         op: &'static str,
     ) -> Result<crate::ProgramFieldChoice, LabColorsError> {
-        let domains = enter(&self.inner, op, "program_busy")?.raster_opacities();
+        let (domains, pigments, occurrences, reference_pigments) = {
+            let session = enter(&self.inner, op, "program_busy")?;
+            let (pigments, occurrences, reference_pigments) = match &prepare {
+                FieldPreparer::Material(_) => (Vec::new(), Vec::new(), Vec::new()),
+                FieldPreparer::Composition(_, reference) => (
+                    session.raster_pigments(),
+                    session.raster_visible_occurrences(),
+                    if reference.is_empty() {
+                        Vec::new()
+                    } else {
+                        session.raster_reference_pigments(|id| {
+                            reference
+                                .get(&id)
+                                .map(|p| (p.authored.into(), p.current.into()))
+                        })
+                    },
+                ),
+            };
+            (
+                session.raster_opacities(),
+                pigments,
+                occurrences,
+                reference_pigments,
+            )
+        };
         let observed = ordered_opacities(observed, op)?;
         let selected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            core::prefer_cleaner(
+            draw.draw(ordinary)?.into_field(op)?.select_composition(
                 preference,
                 ordinary,
                 domains,
-                |trial| {
+                core::RasterPigmentTrials {
+                    palettes: &pigments,
+                    visible_occurrences: &occurrences,
+                    reference_pigments: &reference_pigments,
+                },
+                |trial, pins, visible| {
                     let ports = trial
                         .bind_observed(observed.clone())
                         .map_err(|e| runtime_error(e, op))?;
-                    Ok(prepare.prepare(ports.into_iter().collect())?.into())
+                    let ports = ports.into_iter().collect();
+                    let prepared = match &prepare {
+                        FieldPreparer::Material(host) => host.prepare(ports)?,
+                        FieldPreparer::Composition(host, _) => host.prepare(
+                            ports,
+                            pins.iter().map(|&(slot, rgb)| (slot, rgb.into())).collect(),
+                            visible.map(|(occurrence, rgb)| crate::ProgramVisibleColor {
+                                occurrence,
+                                rgb: rgb.into(),
+                            }),
+                        )?,
+                    };
+                    Ok(prepared.into())
                 },
-                |key| draw.draw(*key)?.into_field(op),
+                |key, _| draw.draw(*key)?.into_field(op).map(Some),
             )
         }))
         .map_err(|_| LabColorsError::new("program_host_protocol", op))??;

@@ -10,6 +10,43 @@ use crate::observation::{
 use crate::session::{SessionState, SessionUpdateError};
 
 #[test]
+fn raw_computed_identity_binds_each_admitted_pigment_in_one_vertex()
+-> Result<(), ProgramCompileError> {
+    let anchor = Srgb8::new([11, 22, 33]);
+    let palette = |colors: Vec<Srgb8>| {
+        ComputedTargetV1::declared(SourceDomainV1::Palette(colors), anchor, 0.3)
+    };
+    let pigments: Vec<_> = (0..=255).map(|v| Srgb8::new([v, v, v])).collect();
+    let full = palette(pigments.clone());
+    let mut without_middle = pigments;
+    without_middle.remove(100);
+    let reduced = palette(without_middle);
+    for preference in [
+        identity::CanonicalPreferenceV1::JointPoint,
+        identity::CanonicalPreferenceV1::Ordered(11),
+    ] {
+        let key = full.identity_bytes_for(preference)?;
+        assert_eq!(key.len(), 32);
+        assert_ne!(key, reduced.identity_bytes_for(preference)?);
+    }
+    // Non-palette graphs keep their original fixed preference preimages.
+    for domain in [
+        AssignmentDomainV1::Gray {
+            lower: 2,
+            upper: 99,
+        },
+        AssignmentDomainV1::Cube {
+            lower: [2; 3],
+            upper: [99; 3],
+        },
+    ] {
+        let target = ComputedTargetV1::declared(domain, anchor, 0.3);
+        assert_eq!(target.ordered_identity_bytes()?, target.identity_bytes());
+    }
+    Ok(())
+}
+
+#[test]
 fn cached_character_sources_match_pointwise_encoding_across_polarities() -> Result<(), ()> {
     for anchor in [[31, 45, 92], [13, 61, 56]] {
         let character = SourceCharacterV1 {
@@ -846,7 +883,10 @@ fn compiled_preferences_keep_target_payloads_under_declaration_permutations() {
             .zip([(20, 160, 256), (10, 150, 61)])
         {
             assert_eq!(actual.declaration.anchor, Srgb8::new([anchor; 3]));
-            assert_eq!(actual.declaration.domain.cardinality(), Some(count));
+            assert_eq!(
+                actual.declaration.source_domain().cardinality(),
+                Some(count)
+            );
             assert_eq!(actual.anchor_lab, lab(Srgb8::new([anchor; 3])));
             assert_eq!(
                 Some(actual.binding),
@@ -956,7 +996,7 @@ fn compiled_preferences_preserve_payloads_across_long_cycles() {
                         );
                         assert_eq!(actual.anchor_lab, lab(declaration.anchor));
                         assert_eq!(
-                            actual.declaration.domain.cardinality(),
+                            actual.declaration.source_domain().cardinality(),
                             Some([2, 3, 4, 5][index])
                         );
                         assert_eq!(
@@ -996,7 +1036,7 @@ fn compiled_preferences_keep_declaration_errors_before_order_validation() {
                 reference_appearance: false,
                 prefer_hue_chroma: false,
                 derived_character: None,
-                domain,
+                domain: domain.into_owned(),
                 anchor: Srgb8::new([160; 3]),
                 max_delta_bits,
                 preference: 1,

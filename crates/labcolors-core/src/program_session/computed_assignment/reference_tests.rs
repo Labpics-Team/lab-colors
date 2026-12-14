@@ -457,7 +457,7 @@ fn reference_peers_preserve_choice_when_a_redundant_material_joins() {
                         unreachable!()
                     };
                     value.reference_appearance = false;
-                    value.domain = AssignmentDomainV1::Gray { lower: 0, upper: 5 };
+                    value.domain = SourceDomainV1::Gray { lower: 0, upper: 5 };
                     p.targets.push(extra);
                     p.paints.push(Paint::Solid {
                         id: PaintId::new(43),
@@ -593,7 +593,7 @@ fn explicit_point_tone_priority_survives_a_redundant_reference_constraint() {
             let TargetIntentV1::Computed(value) = &mut extra.intent else {
                 unreachable!()
             };
-            value.domain = AssignmentDomainV1::Gray { lower: 0, upper: 5 };
+            value.domain = SourceDomainV1::Gray { lower: 0, upper: 5 };
             p.targets.push(extra);
             p.paints.push(Paint::Solid {
                 id: PaintId::new(43),
@@ -759,7 +759,7 @@ fn reference_peers_tone_selects_the_nearest_feasible_surface_across_polarities()
             let TargetIntentV1::Computed(value) = &mut target.intent else {
                 unreachable!()
             };
-            value.domain = AssignmentDomainV1::Gray {
+            value.domain = SourceDomainV1::Gray {
                 lower: 0,
                 upper: 255,
             };
@@ -848,7 +848,7 @@ fn independent_chromatic_reference_minima_keep_the_coupled_solution() {
                         unreachable!()
                     };
                     target.anchor = anchor;
-                    target.domain = domain;
+                    target.domain = domain.into_owned();
                     target.intent.as_mut().expect("use").identity = ColorIdentityDomainV1::new(
                         anchor,
                         false,
@@ -1102,7 +1102,7 @@ fn reference_peers_nested_materials_match_exhaustive_tuple_profiles() {
                         tone: None,
                     },
                 );
-                value.domain = domains[target];
+                value.domain = domains[target].into_owned();
                 value.reference_appearance = true;
                 p.targets[target].intent = TargetIntentV1::Computed(value);
                 p.opacities.push(OpacityInput::new(
@@ -2201,7 +2201,7 @@ fn reference_variable_backdrop_matches_complete_tuple_enumeration() {
         let TargetIntentV1::Computed(value) = &mut target.intent else {
             unreachable!()
         };
-        value.domain = AssignmentDomainV1::Gray { lower, upper };
+        value.domain = SourceDomainV1::Gray { lower, upper };
     }
     p.opacities
         .push(OpacityInput::new(OpacityInputId::new(50), 0.5));

@@ -71,6 +71,31 @@ pub trait ProgramFieldPreparer: Send + Sync {
     ) -> Result<MaterialRasterPreparation, crate::LabColorsError>;
 }
 
+/// The physical occurrence and the nominal visible RGB required of a proposal.
+#[derive(Clone, Copy, uniffi::Record)]
+pub struct ProgramVisibleColor {
+    pub occurrence: u32,
+    pub rgb: crate::ProgramRgb8,
+}
+
+/// Straight source pigment of one occurrence, recorded in both ready frames.
+#[derive(Clone, Copy, uniffi::Record)]
+pub struct ProgramReferencePaint {
+    pub authored: crate::ProgramRgb8,
+    pub current: crate::ProgramRgb8,
+}
+
+#[uniffi::export(callback_interface)]
+pub trait ProgramFieldCompositionPreparer: Send + Sync {
+    /// Prepare the original graph at every supplied opacity and target pigment together.
+    fn prepare(
+        &self,
+        opacities: HashMap<u32, f64>,
+        pigments: HashMap<u32, crate::ProgramRgb8>,
+        visible: Option<ProgramVisibleColor>,
+    ) -> Result<MaterialRasterPreparation, crate::LabColorsError>;
+}
+
 #[uniffi::export(callback_interface)]
 pub trait ProgramFieldRenderer: Send + Sync {
     /// Draw the complete prepared field registered by this key.

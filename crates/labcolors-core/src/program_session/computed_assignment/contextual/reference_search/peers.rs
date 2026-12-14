@@ -617,11 +617,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         Ok((measured, precision, order))
     }
 
-    pub(super) fn lower_profile(
+    pub(super) fn lower_profile<'d>(
         &mut self,
         context: &ContextV1<'_>,
         points: &[[RegionPointV1; 2]],
-        domain_at: impl Fn(usize) -> AssignmentDomainV1,
+        domain_at: impl Fn(usize) -> AssignmentDomainV1<'d>,
     ) -> Result<bool, EvaluationError<E>> {
         let count = context.targets.len();
         let refinement = context.case_refinement.borrow();
@@ -761,7 +761,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             let key = (
                 target.effective_anchor(),
                 target.reference_backdrop,
-                domain.identity_bytes(),
+                domain,
                 support,
                 target.character.as_ref().map(|_| target.character_source()),
             );

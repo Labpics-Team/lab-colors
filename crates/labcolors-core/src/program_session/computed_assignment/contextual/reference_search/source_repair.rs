@@ -63,6 +63,10 @@ fn tone_position(source: Srgb8, domain: AssignmentDomainV1) -> u8 {
         AssignmentDomainV1::Gray { .. } => {
             color_at_lightness(Srgb8::new([0; 3]), lightness).bytes()[0]
         }
+        AssignmentDomainV1::Palette(colors) => {
+            let index = colors.binary_search(&source).unwrap_or_else(|next| next);
+            (index.min(colors.len() - 1) * 255 / (colors.len() - 1).max(1)) as u8
+        }
         AssignmentDomainV1::Cube { .. } => (255.0 * lightness).round() as u8,
     }
 }
@@ -70,6 +74,7 @@ fn tone_position(source: Srgb8, domain: AssignmentDomainV1) -> u8 {
 fn tone_source(anchor: Srgb8, domain: AssignmentDomainV1, step: u8) -> Srgb8 {
     match domain {
         AssignmentDomainV1::Gray { .. } => Srgb8::new([step; 3]),
+        AssignmentDomainV1::Palette(colors) => colors[usize::from(step) * (colors.len() - 1) / 255],
         AssignmentDomainV1::Cube { .. } => color_at_lightness(anchor, f64::from(step) / 255.0),
     }
 }
@@ -85,6 +90,14 @@ fn source_on_tonal_ray(
 ) -> Option<Srgb8> {
     if accept(origin)? {
         return Some(origin);
+    }
+    if let AssignmentDomainV1::Palette(colors) = domain {
+        for &source in colors {
+            if source != origin && accept(source)? {
+                return Some(source);
+            }
+        }
+        return None;
     }
     let pivot = tone_position(origin, domain);
     for distance in 0..=u8::MAX {
@@ -104,11 +117,11 @@ fn source_on_tonal_ray(
     None
 }
 
-enum Repair {
+enum Repair<'a> {
     Projected(bool),
     Missing,
     PinRejected,
-    Unsupported(MovableBackdrops),
+    Unsupported(MovableBackdrops<'a>),
 }
 
 pub(super) enum RepairStart {
@@ -408,7 +421,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         work: &mut u64,
         authored_origin: bool,
         mut changed: impl FnMut(usize),
-    ) -> Result<Repair, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    ) -> Result<Repair<'a>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let targets = self.context.targets;
         let rows = &self.context.local_cases.order;
         let slots = batch
@@ -592,7 +605,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         reserve: u64,
         work: &mut u64,
         authored_origin: bool,
-    ) -> Result<Repair, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    ) -> Result<Repair<'a>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let mut changed = false;
         let mut incomplete = false;
         let mut unsupported = MovableBackdrops::default();

@@ -31,13 +31,23 @@ impl AuthoredRoleLimits {
 
     /// Проверяет совместимость заданных границ с опорой и областью роли.
     pub fn validate(&self, anchor: Srgb8, neutral: bool) -> Result<(), ProgramRuntimeErrorV1> {
+        self.validate_for_domain(anchor, neutral, false)
+    }
+
+    /// Applies explicit identity limits and the max-distance contract for a known source domain.
+    pub fn validate_for_domain(
+        &self,
+        anchor: Srgb8,
+        neutral: bool,
+        explicit_palette: bool,
+    ) -> Result<(), ProgramRuntimeErrorV1> {
         if self
             .max_change
             .is_some_and(|d| !(0.0..=Self::MAX_CHANGE).contains(&d))
         {
             return Err(ProgramRuntimeErrorV1::Compile);
         }
-        ColorIdentityDomainV1::new(anchor, neutral, self.identity)
+        ColorIdentityDomainV1::from_source_domain(anchor, neutral, self.identity, explicit_palette)
             .map(|_| ())
             .map_err(|_| ProgramRuntimeErrorV1::Compile)
     }
@@ -220,6 +230,32 @@ impl AuthoredColorCharacter {
     }
 }
 
+/// Непустое множество разрешённых физических пигментов. Порядок автора не задаёт предпочтение.
+#[derive(Debug, Clone)]
+pub struct AuthoredPigmentPalette(Vec<Srgb8>);
+
+impl AuthoredPigmentPalette {
+    /// Принимает уникальные sRGB8 в пределах размера секции переносимого графа.
+    pub fn new(mut colors: Vec<Srgb8>) -> Result<Self, ProgramRuntimeErrorV1> {
+        let limit = crate::program::wire::MAX_SECTION_ENTRIES_V1;
+        if colors.is_empty() || colors.len() > limit as usize {
+            return Err(ProgramRuntimeErrorV1::Compile);
+        }
+        colors.sort_unstable();
+        if colors.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(ProgramRuntimeErrorV1::Compile);
+        }
+        Ok(Self(colors))
+    }
+
+    pub(crate) fn as_slice(&self) -> &[Srgb8] {
+        &self.0
+    }
+    pub(crate) fn into_colors(self) -> Vec<Srgb8> {
+        self.0
+    }
+}
+
 /// Параметры выбора краски, привязанные к ролям и применениям графа.
 #[derive(Debug, Default)]
 #[non_exhaustive]
@@ -230,6 +266,8 @@ pub struct AuthoredColorOptions {
     pub characters: HashMap<usize, AuthoredColorCharacter>,
     /// Явные границы выбора по индексам адаптивных ролей.
     pub role_limits: HashMap<usize, AuthoredRoleLimits>,
+    /// Допустимые физические RGB8 исходной краски роли.
+    pub role_palettes: HashMap<usize, AuthoredPigmentPalette>,
     /// Индексы адаптивных применений, сохраняющих свой видимый цвет исходной композиции.
     pub reference_tones: HashSet<usize>,
     /// Индекс повторного нанесения и индекс предыдущего применения той же роли.

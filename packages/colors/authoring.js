@@ -170,8 +170,15 @@ function roleOptions(value = {}) {
   allowedKeys(value, ["domain", "identity", "maxChange", "prefer"], path);
   const prefer = read(value, "prefer", path);
   if (prefer !== undefined && prefer !== "hue-and-chroma") authoringError(`${path}.prefer`, "expected hue-and-chroma");
-  const domain = read(value, "domain", path) ?? "srgb";
-  if (domain !== "srgb" && domain !== "neutral") authoringError(`${path}.domain`, "expected srgb or neutral");
+  let domain = read(value, "domain", path) ?? "srgb";
+  if (domain !== "srgb" && domain !== "neutral") {
+    const at = `${path}.domain`;
+    allowedKeys(domain, ["palette"], at);
+    const palette = array(read(domain, "palette", at), at + ".palette", 1, MAX_SECTION_ENTRIES_V1)
+      .map((color, index) => authoredRgb(color, `${at}.palette[${index}]`));
+    if (new Set(palette.map((color) => color.join(","))).size !== palette.length) authoringError(at, "palette members must be distinct");
+    domain = Object.freeze({ palette: Object.freeze(palette) });
+  }
   const identity = read(value, "identity", path);
   let copiedIdentity;
   if (identity !== undefined) {

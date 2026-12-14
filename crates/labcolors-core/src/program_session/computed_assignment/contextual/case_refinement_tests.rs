@@ -62,7 +62,7 @@ fn color(id: u32, occurrence: u32, anchor: u8, lower: u8, upper: u8, reference: 
             tone: None,
         },
     );
-    target.domain = AssignmentDomainV1::Gray { lower, upper };
+    target.domain = SourceDomainV1::Gray { lower, upper };
     target.preference = u64::from(id);
     target.reference_appearance = reference;
     Target::new(TargetId::new(id), TargetIntentV1::Computed(target))

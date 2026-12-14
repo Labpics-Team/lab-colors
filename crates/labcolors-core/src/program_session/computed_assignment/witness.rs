@@ -262,7 +262,7 @@ pub(super) fn capture<E: ProgramConstraintEvaluatorSetV1>(
             target_id: target.id.value(),
             source: value,
         });
-        if !target.declaration.domain.contains(value) {
+        if !target.declaration.source_domain().contains(value) {
             violations
                 .push(
                     ProgramCaseOriginV1::Fixed,

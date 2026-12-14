@@ -30,20 +30,20 @@ impl BackdropPins<'_> {
 }
 
 #[derive(Clone, Copy)]
-struct Parent {
+struct Parent<'a> {
     local: usize,
-    domain: AssignmentDomainV1,
+    domain: AssignmentDomainV1<'a>,
     anchor: Srgb8,
     influence: f64,
 }
 
 #[derive(Clone, Default)]
-pub(super) struct MovableBackdrops {
-    parents: Vec<Parent>,
+pub(super) struct MovableBackdrops<'a> {
+    parents: Vec<Parent<'a>>,
     dependents: Vec<usize>,
 }
 
-impl MovableBackdrops {
+impl<'a> MovableBackdrops<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn observe(
         &mut self,
@@ -51,7 +51,7 @@ impl MovableBackdrops {
         dependent: Option<usize>,
         view: &AppearanceEvaluationView<'_, '_>,
         sources: &[(PaintInputId, usize)],
-        context: &ContextV1<'_>,
+        context: &ContextV1<'a>,
         work: &mut u64,
     ) -> Result<bool, ()> {
         let mut transmission = 1.0;

@@ -146,10 +146,12 @@ impl ProgramRuntime {
     ) -> Result<js_sys::Array, JsValue> {
         self.choose_rendered_field(
             presentation(field)?.into(),
+            false,
             ordinary,
             observed,
             prepare,
             draw,
+            None,
         )
     }
 
@@ -164,44 +166,228 @@ impl ProgramRuntime {
     ) -> Result<js_sys::Array, JsValue> {
         self.choose_rendered_field(
             MaterialFieldPreference::TowardReference(&reference.bitmap),
+            false,
             ordinary,
             observed,
             prepare,
             draw,
+            None,
         )
     }
-}
 
-impl ProgramRuntime {
-    fn choose_rendered_field(
+    /// The prepare callback receives material ports, source pigment pins and the optional
+    /// exact visible pin. Stable opaque handles identify identical physical assignments.
+    /// A fresh handle may instead define its full ordered Float64Array of paints and
+    /// material inputs at Symbol.for("@labpics/colors.physical-paint-rows.v1").
+    #[wasm_bindgen(js_name = preferCleanerComposition)]
+    pub fn prefer_cleaner_composition(
         &self,
-        preference: MaterialFieldPreference<'_>,
+        field: &str,
         ordinary: JsValue,
         observed: Option<Vec<f64>>,
         prepare: &js_sys::Function,
         draw: &js_sys::Function,
     ) -> Result<js_sys::Array, JsValue> {
+        self.choose_rendered_field(
+            presentation(field)?.into(),
+            true,
+            ordinary,
+            observed,
+            prepare,
+            draw,
+            None,
+        )
+    }
+
+    #[wasm_bindgen(js_name = preferReferenceComposition)]
+    pub fn prefer_reference_composition(
+        &self,
+        reference: &RasterReference,
+        ordinary: JsValue,
+        observed: Option<Vec<f64>>,
+        prepare: &js_sys::Function,
+        draw: &js_sys::Function,
+        reference_paints: Option<js_sys::Array>,
+    ) -> Result<js_sys::Array, JsValue> {
+        self.choose_rendered_field(
+            MaterialFieldPreference::TowardReference(&reference.bitmap),
+            true,
+            ordinary,
+            observed,
+            prepare,
+            draw,
+            reference_paints,
+        )
+    }
+}
+
+/// Read the same physical registration used to project both ready frames.
+fn reference_paint_rows(
+    rows: &js_sys::Array,
+) -> Result<std::collections::HashMap<u32, (labcolors_core::Srgb8, labcolors_core::Srgb8)>, JsValue>
+{
+    let invalid = || JsValue::from_str("expected matching registered source paint rows");
+    if rows.length() != 3 {
+        return Err(invalid());
+    }
+    let registration = rows
+        .get(0)
+        .dyn_into::<js_sys::Uint32Array>()
+        .map_err(|_| invalid())?;
+    let authored = rows
+        .get(1)
+        .dyn_into::<js_sys::Float64Array>()
+        .map_err(|_| invalid())?;
+    let ordinary = rows
+        .get(2)
+        .dyn_into::<js_sys::Float64Array>()
+        .map_err(|_| invalid())?;
+    if registration.length() % 2 != 0
+        || authored.length() != ordinary.length()
+        || authored.length() < registration.length()
+    {
+        return Err(invalid());
+    }
+    let rgb = |packed: f64| {
+        if packed.fract() != 0. || !(0.0..=16777215.0).contains(&packed) {
+            return Err(invalid());
+        }
+        let [_, r, g, b] = (packed as u32).to_be_bytes();
+        Ok(labcolors_core::Srgb8::new([r, g, b]))
+    };
+    let mut values = std::collections::HashMap::new();
+    values
+        .try_reserve((registration.length() / 2) as usize)
+        .map_err(|_| {
+            super::to_program_js_error(
+                ProgramRuntimeErrorV1::ResourceExhausted,
+                super::ProgramOperation::OpacityTrial,
+            )
+        })?;
+    for i in (0..registration.length()).step_by(2) {
+        if registration.get_index(i + 1) == 0 {
+            values.insert(
+                registration.get_index(i),
+                (rgb(authored.get_index(i))?, rgb(ordinary.get_index(i))?),
+            );
+        }
+    }
+    Ok(values)
+}
+
+/// Opaque callback handles use identity. A renderer that supplies its complete
+/// ordered physical paints may encounter the same frame through different pins.
+struct RenderedFrame {
+    token: JsValue,
+    rows: Option<Vec<f64>>,
+}
+
+impl PartialEq for RenderedFrame {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.rows, &other.rows) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self.token == other.token,
+            _ => false,
+        }
+    }
+}
+
+impl RenderedFrame {
+    fn read(token: JsValue, marker: Option<&js_sys::Symbol>) -> Result<Self, JsValue> {
+        let mut rows = None;
+        if let Some(key) = marker.filter(|_| token.is_object() && !token.is_null()) {
+            let descriptor = js_sys::Reflect::get(&token, key)?;
+            if !descriptor.is_undefined() {
+                let values = descriptor
+                    .dyn_into::<js_sys::Float64Array>()
+                    .map_err(|_| JsValue::from_str("expected physical paint rows"))?;
+                // Renderer-provided rows may alias this instance's growing memory.
+                let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
+                let owned = if js_sys::Object::is(&values.buffer(), &memory.buffer()) {
+                    values.slice(0, values.length())
+                } else {
+                    values
+                };
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(owned.length() as usize)
+                    .map_err(|_| {
+                        super::to_program_js_error(
+                            ProgramRuntimeErrorV1::ResourceExhausted,
+                            super::ProgramOperation::OpacityTrial,
+                        )
+                    })?;
+                copy.resize(owned.length() as usize, 0.);
+                owned.copy_to(&mut copy);
+                rows = Some(copy);
+            }
+        }
+        Ok(Self { token, rows })
+    }
+}
+
+impl ProgramRuntime {
+    #[allow(clippy::too_many_arguments)]
+    fn choose_rendered_field(
+        &self,
+        preference: MaterialFieldPreference<'_>,
+        composition: bool,
+        ordinary: JsValue,
+        observed: Option<Vec<f64>>,
+        prepare: &js_sys::Function,
+        draw: &js_sys::Function,
+        reference_paints: Option<js_sys::Array>,
+    ) -> Result<js_sys::Array, JsValue> {
         let operation = super::ProgramOperation::OpacityTrial;
         let observed = super::material_inputs(observed, operation)?;
-        let image = FieldReadback::draw(draw, &ordinary)?.complete()?;
-        let selected = image.select_material(
+        let marker =
+            composition.then(|| js_sys::Symbol::for_("@labpics/colors.physical-paint-rows.v1"));
+        let ordinary = RenderedFrame::read(ordinary, marker.as_ref())?;
+        let image = FieldReadback::draw(draw, &ordinary.token)?.complete()?;
+        let (pigments, occurrences) = if composition {
+            (
+                self.inner.raster_pigments(),
+                self.inner.raster_visible_occurrences(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let reference_pigments = match reference_paints {
+            None => Vec::new(),
+            Some(rows) => {
+                let paints = reference_paint_rows(&rows)?;
+                self.inner
+                    .raster_reference_pigments(|id| paints.get(&id).copied())
+            }
+        };
+        let selected = image.select_composition(
             preference,
             ordinary,
             self.inner.raster_opacities(),
-            |trial| {
-                let ports = trial
-                    .bind_observed(observed.clone())
-                    .map_err(|e| super::to_program_js_error(e, operation))?;
-                let encoded: Vec<_> = ports
-                    .into_iter()
-                    .flat_map(|(p, v)| [f64::from(p), v])
-                    .collect();
-                let reply = prepare.call1(
-                    &JsValue::UNDEFINED,
-                    &js_sys::Float64Array::from(encoded.as_slice()),
-                )?;
+            labcolors_core::program_wire::RasterPigmentTrials {
+                palettes: &pigments,
+                visible_occurrences: &occurrences,
+                reference_pigments: &reference_pigments,
+            },
+            |trial, pins, visible| {
+                let ports = super::composition_input::ports(trial, &observed)?;
+                let reply = if composition {
+                    let visible = visible.as_ref().map_or(JsValue::UNDEFINED, |pin| {
+                        super::composition_input::pigment_pins(std::slice::from_ref(pin)).into()
+                    });
+                    prepare.call3(
+                        &JsValue::UNDEFINED,
+                        &ports,
+                        &super::composition_input::pigment_pins(pins),
+                        &visible,
+                    )?
+                } else {
+                    prepare.call1(&JsValue::UNDEFINED, &ports)?
+                };
                 if reply.is_object() && !reply.is_null() {
-                    return Ok(RasterPreparation::Ready(reply));
+                    return Ok(RasterPreparation::Ready(RenderedFrame::read(
+                        reply,
+                        marker.as_ref(),
+                    )?));
                 }
                 Ok(match reply.as_string().as_deref() {
                     Some("not-ready") => RasterPreparation::NotReady,
@@ -211,7 +397,7 @@ impl ProgramRuntime {
                 })
             },
             |frame, ordinary_image| {
-                FieldReadback::draw(draw, frame)?.trial(ordinary_image, preference)
+                FieldReadback::draw(draw, &frame.token)?.trial(ordinary_image, preference)
             },
         )?;
         let result = js_sys::Array::new();
@@ -220,7 +406,7 @@ impl ProgramRuntime {
                 js_sys::Uint8Array::from(v.bytes().as_slice()).into()
             })
         };
-        result.push(&selected.frame);
+        result.push(&selected.frame.token);
         result.push(&JsValue::from_str(selected.decision.as_str()));
         result.push(&rgb(selected.ordinary_rgb));
         result.push(&rgb(selected.selected_rgb));
@@ -239,8 +425,28 @@ impl ProgramRuntime {
     /// target id and its packed RGB24 pigment; all material ports retain their ids.
     #[wasm_bindgen(js_name = compositionTrial)]
     pub fn composition_trial(&self, pigments: &[u32]) -> Result<Option<ProgramRuntime>, JsValue> {
+        self.composition_trial_with_visible(pigments, None)
+    }
+
+    /// Additionally fix one nominal visible RGB on a declared occurrence.
+    #[wasm_bindgen(js_name = compositionTrialWithVisible)]
+    pub fn composition_trial_with_visible(
+        &self,
+        pigments: &[u32],
+        visible: Option<Vec<u32>>,
+    ) -> Result<Option<ProgramRuntime>, JsValue> {
         use labcolors_core::program_wire::ProgramRuntimeErrorV1 as Error;
         let error = |e| super::to_program_js_error(e, super::ProgramOperation::OpacityTrial);
+        let pin = |pair: &[u32]| -> Result<_, JsValue> {
+            let [subject, packed] = pair else {
+                return Err(error(Error::Update));
+            };
+            let [0, r, g, b] = packed.to_be_bytes() else {
+                return Err(error(Error::Update));
+            };
+            Ok((*subject, labcolors_core::Srgb8::new([r, g, b])))
+        };
+        let visible = visible.as_deref().map(pin).transpose()?;
         let pairs = pigments.chunks_exact(2);
         if !pairs.remainder().is_empty() {
             return Err(error(Error::Update));
@@ -249,14 +455,11 @@ impl ProgramRuntime {
         pins.try_reserve_exact(pairs.len())
             .map_err(|_| error(Error::ResourceExhausted))?;
         for pair in pairs {
-            let [0, r, g, b] = pair[1].to_be_bytes() else {
-                return Err(error(Error::Update));
-            };
-            pins.push((pair[0], labcolors_core::Srgb8::new([r, g, b])));
+            pins.push(pin(pair)?);
         }
         self.inner
             .raster_definition()
-            .and_then(|definition| definition.composition_trial(&pins))
+            .and_then(|definition| definition.composition_trial_with_visible(&pins, visible))
             .map(|trial| trial.map(|inner| Self { inner }))
             .map_err(error)
     }

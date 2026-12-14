@@ -1072,3 +1072,42 @@ fn same_roles_as_javascript_keep_separate_paints_nested_tones_and_frame_history(
     assert_eq!(first.paint(body)?, Some(light));
     Ok(())
 }
+#[test]
+fn authored_pigment_palette_is_an_exact_set_in_joint_composition() -> TestResult {
+    let context = |value| HashMap::from([("sheet".into(), gray(value))]);
+    let c = colors(Some(context(255)));
+    let options = ColorRoleOptions::default();
+    for invalid in [vec![], vec![gray(20); 2]] {
+        assert!(
+            c.clone()
+                .role_from_palette("ink".into(), gray(119), invalid, options)
+                .is_err()
+        );
+    }
+    let sheet = c.clone().surface("sheet".into())?;
+    let ink = c
+        .clone()
+        .role_from_palette("ink".into(), gray(119), vec![gray(244), gray(17)], options)?
+        .on(
+            sheet.clone(),
+            1.0,
+            Some(Wcag22Criterion::Sc143TextDefault),
+            None,
+        )?;
+    let other = c.clone().role("other".into(), gray(119), true)?.on(
+        sheet,
+        1.0,
+        Some(Wcag22Criterion::Sc143TextDefault),
+        None,
+    )?;
+    let graph = c.compile(vec![ink.clone(), other])?;
+    for (ground, expected) in [(255, 17), (0, 244)] {
+        let frame = graph.resolve(context(ground))?;
+        assert_eq!(frame.state(), "ready");
+        assert_eq!(
+            frame.paint(ink.clone())?.ok_or("missing ink")?.rgb,
+            gray(expected)
+        );
+    }
+    Ok(())
+}

@@ -6,6 +6,7 @@ use super::{
     PROGRAM_WIRE_VERSION_V3, ProgramWireBuilderV1, RELATION_REFERENCE_FLAG_V3, push_f64_bits,
     push_u32,
 };
+use crate::Srgb8;
 use crate::program_session::computed_assignment::ColorAppearanceV1;
 use crate::program_session::{OpacityAlternativesV1, ReferenceSeparationFactorsV1};
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
@@ -25,6 +26,7 @@ enum ApplicationTone<'a> {
 }
 
 struct ApplicationAppearance<'a> {
+    palette: Option<&'a [Srgb8]>,
     occurrence: u32,
     kind: ColorAppearanceV1,
     tone: ApplicationTone<'a>,
@@ -168,13 +170,26 @@ impl AuthoredColorGraph {
     ) -> Result<EncodedColorGraph, Error> {
         let shared_paints = options.map(|options| &options.shared_paints);
         if let Some(options) = options {
+            for &index in options.role_palettes.keys() {
+                if !self
+                    .roles
+                    .get(index)
+                    .is_some_and(|r| !r.fixed && !r.neutral)
+                {
+                    return Err(Error::Compile);
+                }
+            }
             for (&index, limits) in &options.role_limits {
                 let role = self
                     .roles
                     .get(index)
                     .filter(|r| !r.fixed)
                     .ok_or(Error::Compile)?;
-                limits.validate(role.anchor, role.neutral)?;
+                limits.validate_for_domain(
+                    role.anchor,
+                    role.neutral,
+                    options.role_palettes.contains_key(&index),
+                )?;
             }
             for node in options.characters.keys() {
                 if !matches!(self.nodes.get(*node), Some(AuthoredColorNode::Use { .. }))
@@ -312,6 +327,9 @@ impl AuthoredColorGraph {
                                     .copied()
                                     .unwrap_or_default(),
                                 ApplicationAppearance {
+                                    palette: options
+                                        .and_then(|o| o.role_palettes.get(role))
+                                        .map(|palette| palette.as_slice()),
                                     occurrence,
                                     kind: ColorAppearanceV1::new(
                                         reference,
@@ -620,7 +638,15 @@ impl ProgramWireBuilderV1 {
                 out.extend_from_slice(&at.bytes());
             }
         }
-        out.push(u8::from(role.neutral));
+        if let Some(colors) = appearance.palette {
+            out.push(2);
+            push_u32(out, colors.len() as u32);
+            for color in colors {
+                out.extend_from_slice(&color.bytes());
+            }
+        } else {
+            out.push(u8::from(role.neutral));
+        }
         let identity = limits.identity;
         out.push(
             u8::from(identity.hue_deviation.is_some())

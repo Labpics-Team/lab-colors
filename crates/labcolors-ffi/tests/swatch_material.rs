@@ -442,3 +442,222 @@ fn native_wire_selects_the_actual_prepared_input_and_complete_image() -> Result<
     assert_eq!((toward.ordinary_rgb, toward.selected_rgb), (None, None));
     Ok(())
 }
+
+#[test]
+fn native_registered_swatch_selects_declared_paint_without_changing_coverage()
+-> Result<(), LabColorsError> {
+    let c = colors(Some(HashMap::from([("paper".into(), WHITE)])));
+    let pigment =
+        c.clone()
+            .role_from_palette("ink".into(), BROWN, vec![WHITE, BROWN], Default::default())?;
+    let ink = pigment.on(c.clone().surface("paper".into())?, 1., None, None)?;
+    let program = c.compile(vec![ink.clone()])?;
+    let grid = ColorPixelGrid::new(-1, 4, 3, 1)?;
+    let substrate = grid.rgba8([0, 0, 0, 255].repeat(3))?;
+    let scene = grid.scene(
+        HashMap::from([("paper".into(), substrate)]),
+        vec![ink.clone().at(grid.rectangle(-1, 4, 3, 1)?)],
+        None,
+    )?;
+    struct PigmentField {
+        ink: Arc<ColorUse>,
+        allow_authored_surface: bool,
+    }
+    impl ColorFieldRenderer for PigmentField {
+        fn draw(
+            &self,
+            input: Arc<ColorMaterialRenderInput>,
+        ) -> Result<MaterialRasterImage, LabColorsError> {
+            let paint = input.paint(self.ink.clone())?;
+            assert_eq!(paint.opacity, 1.);
+            let mut rgba = if let Some(substrate) = input.pixel_surface("paper".into()) {
+                let bytes = substrate.copy_rgba8()?;
+                assert_eq!(bytes, [0, 0, 0, 255].repeat(3));
+                bytes
+            } else {
+                assert!(
+                    self.allow_authored_surface,
+                    "missing registered pixel plane"
+                );
+                let rgb = input.surface("paper".into()).expect("authored substrate");
+                assert_eq!(rgb, WHITE);
+                [rgb.red, rgb.green, rgb.blue, 255].repeat(3)
+            };
+            for pixel in rgba.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[paint.rgb.red, paint.rgb.green, paint.rgb.blue, 255]);
+            }
+            Ok(MaterialRasterImage {
+                width: 3,
+                height: 1,
+                rgba,
+            })
+        }
+    }
+    let observed = program.prefer_cleaner_scene(
+        scene.clone(),
+        HashMap::new(),
+        IsolatedSwatch,
+        Box::new(PigmentField {
+            ink: ink.clone(),
+            allow_authored_surface: false,
+        }),
+    )?;
+    assert_eq!(observed.decision, "improved");
+    assert_eq!(observed.ordinary_rgb, Some(BROWN));
+    assert_eq!(
+        observed
+            .frame
+            .paint(ink.clone())?
+            .expect("physical selection")
+            .rgb,
+        WHITE
+    );
+    assert_eq!(observed.image.expect("complete readback").rgba, [255; 12]);
+    let replay = program.prefer_authored_pixel_field(
+        scene.clone(),
+        HashMap::new(),
+        Box::new(PigmentField {
+            ink: ink.clone(),
+            allow_authored_surface: true,
+        }),
+    )?;
+    assert_eq!(replay.decision, "at-reference");
+    assert_eq!(replay.frame.paint(ink)?.expect("ordinary paint").rgb, BROWN);
+    Ok(())
+}
+
+#[test]
+fn two_visible_pins_can_resolve_to_one_physical_pigment_or_incomparable_fields()
+-> Result<(), LabColorsError> {
+    struct DrawPair([Arc<ColorUse>; 2]);
+    impl ColorFieldRenderer for DrawPair {
+        fn draw(
+            &self,
+            input: Arc<ColorMaterialRenderInput>,
+        ) -> Result<MaterialRasterImage, LabColorsError> {
+            let mut rgba = Vec::new();
+            for application in &self.0 {
+                let paint = input.paint(application.clone())?;
+                assert_eq!(paint.opacity, 1.);
+                rgba.extend_from_slice(&[paint.rgb.red, paint.rgb.green, paint.rgb.blue, 255]);
+            }
+            Ok(MaterialRasterImage {
+                width: 2,
+                height: 1,
+                rgba,
+            })
+        }
+    }
+    let teal = ProgramRgb8 {
+        red: 0,
+        green: 128,
+        blue: 128,
+    };
+    let blue = ProgramRgb8 {
+        red: 0,
+        green: 163,
+        blue: 232,
+    };
+    for (max_change, decision, expected) in [
+        (0.30, "improved", blue),
+        (0.36, "ambiguous-composition", BROWN),
+    ] {
+        let c = colors(None);
+        let canvas = c.clone().surface("canvas".into())?;
+        let preview = c.clone().surface("preview".into())?;
+        let ink = c
+            .clone()
+            .role_with_options(
+                "ink".into(),
+                BROWN,
+                ColorRoleOptions {
+                    max_change: Some(max_change),
+                    max_hue_deviation: Some(180.),
+                    chroma: Some(ColorRange {
+                        minimum: 0.,
+                        maximum: 1.,
+                    }),
+                    ..Default::default()
+                },
+            )?
+            .on(canvas, 1., None, None)?;
+        let repeated = reapply_color(c.clone(), ink.clone(), preview, None, None)?;
+        let selected = c
+            .compile(vec![ink.clone(), repeated.clone()])?
+            .prefer_cleaner(
+                ColorCompositionContext {
+                    surfaces: HashMap::from([("canvas".into(), teal), ("preview".into(), teal)]),
+                    ..Default::default()
+                },
+                IsolatedSwatch,
+                Box::new(DrawPair([ink, repeated])),
+            )?;
+        assert_eq!(selected.decision, decision);
+        assert_eq!(selected.selected_rgb, Some(expected));
+        assert_eq!(
+            selected.image.expect("whole field").rgba,
+            [expected.red, expected.green, expected.blue, 255].repeat(2)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn authored_field_retries_the_verified_source_instead_of_the_declared_anchor()
+-> Result<(), LabColorsError> {
+    struct DrawCaption(Arc<ColorUse>);
+    impl ColorFieldRenderer for DrawCaption {
+        fn draw(
+            &self,
+            input: Arc<ColorMaterialRenderInput>,
+        ) -> Result<MaterialRasterImage, LabColorsError> {
+            let paint = input.paint(self.0.clone())?;
+            let paper = input.surface("paper".into()).expect("backdrop");
+            Ok(MaterialRasterImage {
+                width: 2,
+                height: 1,
+                rgba: vec![
+                    paint.rgb.red,
+                    paint.rgb.green,
+                    paint.rgb.blue,
+                    255,
+                    paper.red,
+                    paper.green,
+                    paper.blue,
+                    255,
+                ],
+            })
+        }
+    }
+    let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
+    let paper = rgb(212, 219, 228);
+    let changed = rgb(215, 223, 230);
+    let c = colors(Some(HashMap::from([("paper".into(), paper)])));
+    let ink = c
+        .clone()
+        .role("caption".into(), rgb(150, 150, 150), false)?
+        .on(
+            c.clone().surface("paper".into())?,
+            1.,
+            Some(Wcag22Criterion::Sc143TextDefault),
+            None,
+        )?;
+    let program = c.compile(vec![ink.clone()])?;
+    let ordinary = program.resolve(context(changed).surfaces)?;
+    assert_eq!(
+        ordinary.paint(ink.clone())?.expect("ready").rgb,
+        rgb(98, 98, 98)
+    );
+    let selected =
+        program.prefer_authored_field(context(changed), Box::new(DrawCaption(ink.clone())))?;
+    assert_eq!(selected.decision, "toward-reference");
+    assert_eq!(
+        selected.frame.paint(ink)?.expect("selected").rgb,
+        rgb(96, 96, 96)
+    );
+    assert_eq!(
+        selected.image.expect("complete field").rgba,
+        [96, 96, 96, 255, 215, 223, 230, 255]
+    );
+    Ok(())
+}

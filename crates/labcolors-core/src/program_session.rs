@@ -2714,6 +2714,29 @@ where
         Ok(())
     }
 
+    pub(crate) fn raster_adjustable_uses(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let owner = &self.owner_generation;
+        let sources = match &owner.target_selection {
+            CompiledTargetSelectionV1::Computed(selection) => selection.raster_adjustable_sources(),
+            _ => Default::default(),
+        };
+        owner
+            .presentation_occurrence_contexts
+            .iter()
+            .filter_map(move |context| {
+                let id = context.occurrence;
+                let input = owner.graph.occurrence_source_input(id)?;
+                sources.get(&input).map(|&target| (target, id.value()))
+            })
+    }
+
+    pub(crate) fn raster_pigments(&self) -> Vec<(u32, std::sync::Arc<[crate::Srgb8]>)> {
+        match &self.owner_generation.target_selection {
+            CompiledTargetSelectionV1::Computed(selection) => selection.raster_pigments(),
+            _ => Vec::new(),
+        }
+    }
+
     pub(crate) fn raster_opacities(&self) -> crate::program_wire::RasterOpacityDomains {
         match &self.owner_generation.target_selection {
             CompiledTargetSelectionV1::Computed(selection) => selection.raster_opacities(),

@@ -119,7 +119,7 @@ struct ContextV1<'a> {
     targets: ComputedTargetsV1<'a>,
     constraint_indices: Option<&'a [usize]>,
     physical: Option<&'a CompiledAppearanceConeV1>,
-    domains: Vec<AssignmentDomainV1>,
+    domains: Vec<AssignmentDomainV1<'a>>,
     preferred: Vec<[f64; 3]>,
     preferred_rgb: Vec<Srgb8>,
     local_cases: LocalCasesV1,
@@ -1299,12 +1299,12 @@ struct BoundsV1 {
 
 // The physical bound evaluator accepts the complete product of current source
 // domains. Ordered search represents its fixed prefix as singleton domains.
-fn prefix_domain(
-    context: &ContextV1<'_>,
-    node: RegionNodeV1,
+fn prefix_domain<'a>(
+    context: &ContextV1<'a>,
+    node: RegionNodeV1<'a>,
     values: &[Srgb8],
     index: usize,
-) -> AssignmentDomainV1 {
+) -> AssignmentDomainV1<'a> {
     if index < node.depth {
         let point = values[index].bytes();
         AssignmentDomainV1::Cube {
@@ -1333,13 +1333,13 @@ impl BoundsV1 {
         })
     }
 
-    fn may_pass_domains<E: ProgramConstraintEvaluatorSetV1>(
+    fn may_pass_domains<'a, E: ProgramConstraintEvaluatorSetV1>(
         &mut self,
         context: &ContextV1,
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
-        domain_at: impl Fn(usize) -> AssignmentDomainV1,
+        domain_at: impl Fn(usize) -> AssignmentDomainV1<'a>,
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let count = context.targets.len();
         self.scores.fill(0.0);
