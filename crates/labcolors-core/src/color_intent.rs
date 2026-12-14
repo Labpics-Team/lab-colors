@@ -173,24 +173,40 @@ fn neutral_extent(lightness: [f64; 2]) -> Option<[u8; 2]> {
 }
 
 impl ColorIdentityDomainV1 {
+    #[cfg(test)]
     pub(crate) fn new(
         source: Srgb8,
         force_neutral: bool,
         options: IdentityOptionsV1,
     ) -> Result<Self, ColorIntentErrorV1> {
-        let hue_deviation = options
-            .hue_deviation
-            .unwrap_or(DEFAULT_HUE_DEVIATION_DEGREES);
+        Self::from_source_domain(source, force_neutral, options, false)
+    }
+
+    /// An explicit pigment set supplies its own family. Only authored identity limits narrow it.
+    pub(crate) fn from_source_domain(
+        source: Srgb8,
+        force_neutral: bool,
+        options: IdentityOptionsV1,
+        explicit_palette: bool,
+    ) -> Result<Self, ColorIntentErrorV1> {
+        let hue_deviation = options.hue_deviation.unwrap_or(if explicit_palette {
+            180.0
+        } else {
+            DEFAULT_HUE_DEVIATION_DEGREES
+        });
         if !hue_deviation.is_finite() {
             return Err(ColorIntentErrorV1::NonFinite);
         }
         if !(0.0..=180.0).contains(&hue_deviation) {
             return Err(ColorIntentErrorV1::InvalidHueDeviation);
         }
-        let neutral = force_neutral || source.is_achromatic();
+        let neutral = force_neutral
+            || (source.is_achromatic() && (!explicit_palette || hue_deviation < 180.0));
         let lab = if neutral { [0.0; 3] } else { oklab(source) };
         let chroma = checked_range(
-            options.chroma.unwrap_or(if neutral {
+            options.chroma.unwrap_or(if explicit_palette {
+                [0.0, 1.0]
+            } else if neutral {
                 [0.0, 0.0]
             } else {
                 [chroma(lab) * DEFAULT_MINIMUM_CHROMA_FRACTION, chroma(lab)]

@@ -350,6 +350,13 @@ impl ComputedTargetV1 {
         value
     }
 
+    pub(crate) fn with_palette_domain(mut self, colors: Option<Vec<Srgb8>>) -> Self {
+        if let Some(colors) = colors {
+            self.domain = SourceDomainV1::Palette(colors.into());
+        }
+        self
+    }
+
     pub(crate) fn with_appearance(mut self, appearance: Option<ColorAppearanceV1>) -> Self {
         if let Some(kind) = appearance {
             self.reference_appearance = matches!(
@@ -395,7 +402,7 @@ impl ComputedTargetV1 {
             .ok_or(ProgramCompileError::InternalInvariant)?;
         let curve = intent.tone.as_ref().and_then(ToneIntentV1::curve);
         let stops = curve.map_or(0, |tone| tone.stops().len());
-        let size = 27_usize
+        let size = (27 + self.palette_identity_len())
             .checked_add(46 + 1 + 4)
             .and_then(|n| stops.checked_mul(16).and_then(|s| n.checked_add(s)))
             .ok_or(ProgramCompileError::ResourceExhausted)?;
@@ -481,15 +488,26 @@ impl ComputedTargetV1 {
     ) -> Result<Vec<u8>, ProgramCompileError> {
         let mut bytes = Vec::new();
         bytes
-            .try_reserve_exact(
-                27 + match &self.domain {
-                    SourceDomainV1::Palette(rgb) => 4 + 3 * rgb.len(),
-                    _ => 0,
-                },
-            )
+            .try_reserve_exact(32_usize.max(27 + self.palette_identity_len()))
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
         self.append_identity_bytes_for(&mut bytes, preference);
+        if matches!(self.domain, SourceDomainV1::Palette(_)) {
+            // A graph vertex has a fixed key; every admissible physical color
+            // contributes even when two sets have identical channel bounds.
+            let mut digest = crate::sha256::Hasher::new();
+            digest.update(b"labcolors.computed-pigment-set.v1\0");
+            digest.update(&bytes);
+            bytes.clear();
+            bytes.extend_from_slice(digest.finalize().as_bytes());
+        }
         Ok(bytes)
+    }
+
+    fn palette_identity_len(&self) -> usize {
+        match &self.domain {
+            SourceDomainV1::Palette(rgb) => 4 + 3 * rgb.len(),
+            _ => 0,
+        }
     }
 
     fn append_identity_bytes_for(

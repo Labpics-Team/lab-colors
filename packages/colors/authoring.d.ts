@@ -193,7 +193,7 @@ export interface ColorIdentity {
 export interface ColorRoleOptions {
   /** После обязательных условий и явной tone предпочитает оттенок и chroma исходной краски. */
   readonly prefer?: "hue-and-chroma";
-  readonly domain?: "srgb" | "neutral";
+  readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]}>;
   readonly identity?: ColorIdentity;
   /** Максимальное расстояние Oklab final visible до исходного visible при reference, иначе до anchor, в [0, 2]. */
   readonly maxChange?: number;

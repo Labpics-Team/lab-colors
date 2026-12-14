@@ -272,6 +272,7 @@ impl ColorSystem {
         name: String,
         anchor: ProgramRgb8,
         kind: RoleKind,
+        palette: Option<core::AuthoredPigmentPalette>,
     ) -> Result<Arc<ColorRole>> {
         let op = match kind {
             RoleKind::Fixed => "fixed",
@@ -284,7 +285,7 @@ impl ColorSystem {
                 let limits = options.limits();
                 if let Some(limits) = limits {
                     limits
-                        .validate(source, options.neutral)
+                        .validate_for_domain(source, options.neutral, palette.is_some())
                         .map_err(|_| LabColorsError::new("color_invalid_definition", op))?;
                 }
                 (options.neutral, options.prefer, limits)
@@ -295,6 +296,9 @@ impl ColorSystem {
             return Err(LabColorsError::new("color_invalid_definition", op));
         }
         let role = draft.graph.roles.len();
+        if let Some(palette) = palette {
+            draft.options.role_palettes.insert(role, palette);
+        }
         if let Some(limits) = limits {
             draft.options.role_limits.insert(role, limits);
         }
@@ -366,10 +370,28 @@ impl ColorSystem {
         anchor: ProgramRgb8,
         options: ColorRoleOptions,
     ) -> Result<Arc<ColorRole>> {
-        self.declare_role(name, anchor, RoleKind::Adaptive(options))
+        self.declare_role(name, anchor, RoleKind::Adaptive(options), None)
     }
+    /// Limits the adaptive source to exact, authored RGB8 pigments.
+    pub fn role_from_palette(
+        self: Arc<Self>,
+        name: String,
+        anchor: ProgramRgb8,
+        colors: Vec<ProgramRgb8>,
+        options: ColorRoleOptions,
+    ) -> Result<Arc<ColorRole>> {
+        let invalid = || LabColorsError::new("color_invalid_definition", "role_from_palette");
+        if options.neutral {
+            return Err(invalid());
+        }
+        let palette =
+            core::AuthoredPigmentPalette::new(colors.into_iter().map(Srgb8::from).collect())
+                .map_err(|_| invalid())?;
+        self.declare_role(name, anchor, RoleKind::Adaptive(options), Some(palette))
+    }
+
     pub fn fixed(self: Arc<Self>, name: String, anchor: ProgramRgb8) -> Result<Arc<ColorRole>> {
-        self.declare_role(name, anchor, RoleKind::Fixed)
+        self.declare_role(name, anchor, RoleKind::Fixed, None)
     }
 
     pub fn separate(

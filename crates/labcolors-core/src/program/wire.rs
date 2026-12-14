@@ -165,6 +165,20 @@ impl<'a> WireReader<'a> {
         Ok(Srgb8::new(self.read_bytes::<3>()?))
     }
 
+    fn read_palette(&mut self, site: usize) -> Result<Vec<Srgb8>, ProgramWireErrorV1> {
+        let count = self.read_count()?;
+        if count == 0 {
+            return Err(self.declaration_error(site));
+        }
+        let mut colors = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            colors.push(self.read_rgb()?);
+        }
+        crate::program_wire::AuthoredPigmentPalette::new(colors)
+            .map(|palette| palette.into_colors())
+            .map_err(|_| self.declaration_error(site))
+    }
+
     fn read_tone_coordinate(&mut self, swatch: bool) -> Result<f64, ProgramWireErrorV1> {
         if !swatch {
             return self.read_f64_bits();
@@ -386,21 +400,7 @@ fn decode_body(
                         lower: reader.read_u8()?,
                         upper: reader.read_u8()?,
                     },
-                    3 => {
-                        let count = reader.read_count()?;
-                        if count == 0 {
-                            return Err(reader.declaration_error(entry_offset));
-                        }
-                        let mut colors = Vec::with_capacity(count as usize);
-                        for _ in 0..count {
-                            colors.push(reader.read_rgb()?);
-                        }
-                        colors.sort_unstable();
-                        if colors.windows(2).any(|pair| pair[0] == pair[1]) {
-                            return Err(reader.declaration_error(entry_offset));
-                        }
-                        SourceDomainV1::Palette(colors)
-                    }
+                    3 => SourceDomainV1::Palette(reader.read_palette(entry_offset)?),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
                 let anchor = reader.read_rgb()?;
@@ -434,9 +434,10 @@ fn decode_body(
                     None
                 };
                 let anchor = character.map_or(pigment, DerivedCharacterV1::anchor);
-                let neutral = match reader.read_u8()? {
-                    0 => false,
-                    1 => true,
+                let (neutral, palette) = match reader.read_u8()? {
+                    0 => (false, None),
+                    1 => (true, None),
+                    2 => (false, Some(reader.read_palette(entry_offset)?)),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
                 let mask = reader.read_u8()?;
@@ -458,7 +459,7 @@ fn decode_body(
                 } else {
                     None
                 };
-                let identity = ColorIdentityDomainV1::new(
+                let identity = ColorIdentityDomainV1::from_source_domain(
                     character.map_or(anchor, DerivedCharacterV1::character_anchor),
                     neutral,
                     IdentityOptionsV1 {
@@ -466,6 +467,7 @@ fn decode_body(
                         chroma,
                         lightness,
                     },
+                    palette.is_some(),
                 )
                 .map_err(|_| reader.declaration_error(entry_offset))?;
                 let identity = if character.is_some() {
@@ -568,6 +570,7 @@ fn decode_body(
                             tone,
                         },
                     )
+                    .with_palette_domain(palette)
                     .with_appearance(kind)
                     .with_derived_character(character),
                 );

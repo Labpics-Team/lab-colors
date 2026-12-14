@@ -30,8 +30,8 @@ pub use crate::program_diagnostics::{
 pub use authoring::{
     AuthoredColorCharacter, AuthoredColorGraph, AuthoredColorIdentity, AuthoredColorNode,
     AuthoredColorOptions, AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole,
-    AuthoredOpacityChoice, AuthoredRoleLimits, AuthoredToneCurve, ColorRolePreference,
-    ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
+    AuthoredOpacityChoice, AuthoredPigmentPalette, AuthoredRoleLimits, AuthoredToneCurve,
+    ColorRolePreference, ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
 };
 pub use material_document::compile_color_program_with_byte_material;
 pub use raster_proposals::{ProgramRasterDefinition, ProgramRasterProposals};

@@ -412,3 +412,34 @@ test("an extreme tone sample does not erase the authored chromatic reference",as
     }finally{ui.dispose();}
   }
 });
+test("one physical ink may select only its declared pigments jointly across surfaces", async () => {
+  await init();
+  const declaration = palette => ({
+    surfaces: { sheet: "#ffffff", card: "#eeeeee" },
+    palette: {
+      ink: { color: "#777777", input: true, domain: { palette } },
+      graphic: "#336699",
+    },
+    tokens: {
+      ink: { color: "ink", on: "sheet", as: "text" },
+      heading: { paint: "ink", on: "card", as: "text" },
+      mark: { color: "graphic", on: "sheet", as: "graphic" },
+    },
+  });
+  const ink = "#101012", paper = "#f6f8fa";
+  const ui = await createColors(declaration([ink, paper]));
+  const reversed = await createColors(declaration([paper, ink]));
+  try {
+    assert.deepEqual(ui.encode().bytes, reversed.encode().bytes);
+    for (const [surface, selected] of [["#ffffff", ink], ["#000000", paper]]) {
+      const view = ui.resolve({ surfaces: { sheet: surface, card: surface }, palette: { ink: "#aa8833" } });
+      assert.equal(view.ok, true);
+      assert.equal(hex(view.values.ink.rgb), selected);
+      assert.equal(hex(view.values.heading.rgb), selected);
+    }
+    assert.equal(ui.resolve({ surfaces: { sheet: "#000000", card: "#ffffff" } }).ok, false);
+  } finally { ui.dispose(); reversed.dispose(); }
+  for (const palette of [[], [ink, ink], ["anchor-name"]]) {
+    await assert.rejects(() => createColors(declaration(palette)));
+  }
+});

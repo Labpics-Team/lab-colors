@@ -11,7 +11,7 @@ export type PaletteColor = AuthoredColor | Readonly<{
   input?: boolean;
   identity?: ColorIdentity;
   maxChange?: number;
-  domain?: "srgb" | "neutral";
+  domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]}>;
 }> | Readonly<{color: AuthoredColor; fixed: true; input?: boolean}>;
 
 export type ColorUsage = "surface" | "text" | "large-text" | "enhanced-text" | "enhanced-large-text"
