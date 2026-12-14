@@ -374,7 +374,7 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
                     scenarios,
                     work,
                     arena,
-                    Some(limit),
+                    source_repair::RepairStart::Conditioned { limit },
                 )
             } else {
                 search.assess_tuple(runtime, epoch, scenarios, sources, arena)

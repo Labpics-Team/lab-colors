@@ -78,6 +78,10 @@ impl MovableBackdrops {
                 continue;
             }
             let domain = context.domains[local];
+            let (lower, upper) = domain.bounds();
+            if lower == upper {
+                continue;
+            }
             pushed(
                 &mut self.parents,
                 Parent {

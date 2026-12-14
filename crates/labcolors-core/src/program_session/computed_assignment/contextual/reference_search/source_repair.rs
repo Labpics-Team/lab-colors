@@ -107,7 +107,18 @@ fn source_on_tonal_ray(
 enum Repair {
     Projected(bool),
     Missing,
+    PinRejected,
     Unsupported(MovableBackdrops),
+}
+
+pub(super) enum RepairStart<'a> {
+    Assessed {
+        values: &'a [Srgb8],
+        failures: usize,
+    },
+    Conditioned {
+        limit: u64,
+    },
 }
 
 /// A pigment probe cannot consume work retained for changing its support.
@@ -159,6 +170,32 @@ struct SourceEffect {
 impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     ReferenceRuntimeV1<'a, 'p, 'program, 'scratch, E>
 {
+    fn use_admitted(
+        &self,
+        source: Srgb8,
+        (sample, condition): (PaintOnBackdrop<'_>, Condition<E::Invocation>),
+        evaluator: &E,
+    ) -> Option<bool> {
+        let (point, emission) = sample.project(source);
+        match condition {
+            Condition::Intent(i) => {
+                let target = &self.context.targets[i];
+                let visible = Srgb8::new(point.visible());
+                (target.admits_displacement(lab(visible))
+                    && target.effective_intent().is_none_or(|intent| {
+                        intent
+                            .identity
+                            .contains(target.identity_point(source, visible))
+                    }))
+                .then_some(true)
+            }
+            Condition::Visible(rule) | Condition::RelativeSeparation(rule, _) => Some(
+                evaluator.allows_source_hint(ProgramPointTargetV1::new(point, emission), rule)
+                    != Some(false),
+            ),
+        }
+    }
+
     fn source_violations(
         &self,
         local: usize,
@@ -170,30 +207,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             return None;
         }
         let mut failures = 0;
-        for &(sample, condition) in uses {
-            let (point, emission) = sample.project(source);
-            match condition {
-                Condition::Intent(i) => {
-                    let target = &self.context.targets[i];
-                    let visible = Srgb8::new(point.visible());
-                    if !target.admits_displacement(lab(visible))
-                        || target.effective_intent().is_some_and(|intent| {
-                            !intent
-                                .identity
-                                .contains(target.identity_point(source, visible))
-                        })
-                    {
-                        return None;
-                    }
-                }
-                Condition::Visible(rule) | Condition::RelativeSeparation(rule, _) => {
-                    failures += usize::from(
-                        evaluator
-                            .allows_source_hint(ProgramPointTargetV1::new(point, emission), rule)
-                            == Some(false),
-                    );
-                }
-            }
+        for &usage in uses {
+            failures += usize::from(!self.use_admitted(source, usage, evaluator)?);
         }
         Some(failures)
     }
@@ -205,7 +220,10 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         uses: &Uses<'_, E::Invocation>,
         evaluator: &E,
     ) -> bool {
-        self.source_violations(local, source, uses, evaluator) == Some(0)
+        self.context.domains[local].contains(source)
+            && uses
+                .iter()
+                .all(|&usage| self.use_admitted(source, usage, evaluator) == Some(true))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -218,7 +236,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         scenarios: NonEmptyScenarioSetV1<'_>,
         work: &mut u64,
         arena: &mut ProgramEvaluationArenaV1<E>,
-        conditioned_limit: Option<u64>,
+        start: RepairStart<'_>,
     ) -> Result<Option<usize>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let Some(indices) = self.context.constraint_indices else {
             return Ok(None);
@@ -235,7 +253,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         sources
             .try_reserve_exact(targets.len())
             .map_err(|_| allocation(()))?;
-        let writable = if conditioned_limit.is_some() {
+        let writable = if matches!(start, RepairStart::Conditioned { .. }) {
             let mut writable = buffer(targets.len(), false).map_err(allocation)?;
             for &(_, local) in order {
                 writable[local] = true;
@@ -310,7 +328,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 authored_origin,
             )
         };
-        if let Some(limit) = conditioned_limit {
+        if let RepairStart::Conditioned { limit } = start {
             if self.evidence.visited >= limit {
                 return Ok(None);
             }
@@ -320,7 +338,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             let mut guided = cloned(values).map_err(allocation)?;
             let mut result = match project(self, &mut guided, pin, false, runtime, work)? {
                 Repair::Missing => return Ok(None),
-                Repair::Unsupported(_) => Some(usize::MAX),
+                Repair::Unsupported(_) | Repair::PinRejected => Some(usize::MAX),
                 Repair::Projected(_) => {
                     self.assess_tuple(runtime, epoch, scenarios, &mut guided, arena)?
                 }
@@ -329,7 +347,10 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             // physically authored occurrences as the origin for attached
             // pigments, so a valid chromatic ink needn't be rediscovered
             // from an achromatic endpoint after a support moves.
-            if guided != values
+            let authored_differs = order
+                .iter()
+                .any(|&(_, local)| guided[local] != targets[local].declaration.anchor);
+            if authored_differs
                 && self.evidence.visited < limit
                 && matches!(
                     project(self, values, pin, true, runtime, work)?,
@@ -346,24 +367,33 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 self.assess_tuple(runtime, epoch, scenarios, values, arena)?;
             }
             Repair::Unsupported(supports) => {
-                let Some(failures) = self.assess_tuple(runtime, epoch, scenarios, values, arena)?
-                else {
-                    return Ok(None);
+                let failures = match start {
+                    RepairStart::Assessed {
+                        values: prior,
+                        failures,
+                    } if prior == values => failures,
+                    _ => {
+                        let Some(failures) =
+                            self.assess_tuple(runtime, epoch, scenarios, values, arena)?
+                        else {
+                            return Ok(None);
+                        };
+                        failures
+                    }
                 };
                 supports.search(values, failures, work, |values, pin, work| {
                     if self.evidence.visited >= self.budget {
                         return Ok(None);
                     }
-                    if matches!(
-                        project(self, values, Some(pin), false, runtime, work)?,
-                        Repair::Missing
-                    ) {
-                        return Ok(None);
+                    match project(self, values, Some(pin), false, runtime, work)? {
+                        Repair::Missing => return Ok(None),
+                        Repair::PinRejected => return Ok(Some(usize::MAX)),
+                        _ => {}
                     }
                     self.assess_tuple(runtime, epoch, scenarios, values, arena)
                 })?;
             }
-            Repair::Projected(false) | Repair::Missing => {}
+            Repair::Projected(false) | Repair::Missing | Repair::PinRejected => {}
         }
         Ok(None)
     }
@@ -426,7 +456,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                         .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
                     let guided = pin.and_then(|p| p.source(local)).unwrap_or_else(|| {
                         if authored_origin {
-                            values[local]
+                            targets[local].declaration.anchor
                         } else {
                             self.guided_source(local, case, Srgb8::new(backdrop), alpha)
                         }
@@ -481,6 +511,13 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 Some(count == Some(0))
             };
             let held = if supports.movable() { reserve } else { 0 };
+            if let Some(fixed) = pin.and_then(|p| p.source(local)) {
+                match probe(fixed, work) {
+                    Some(true) => continue,
+                    Some(false) => return Ok(Repair::PinRejected),
+                    None => return Ok(Repair::Missing),
+                }
+            }
             let source = spend_above(work, held, |available| {
                 // Use one physical edge in stable case order. Every proposal
                 // is still checked at every use on the current support.
@@ -583,7 +620,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 |_| {},
             )? {
                 Repair::Projected(updated) => changed |= updated,
-                Repair::Missing => return Ok(Repair::Missing),
+                stopped @ (Repair::Missing | Repair::PinRejected) => return Ok(stopped),
                 Repair::Unsupported(s) => {
                     incomplete = true;
                     unsupported.include(s).map_err(allocation)?;
@@ -621,7 +658,10 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     runtime,
                     epoch,
                     scenarios,
-                    pin.is_none().then_some(&mut supports),
+                    pin,
+                    &mut supports,
+                    reserve,
+                    unsupported.movable(),
                     work,
                 )? {
                     hierarchy_changed |= repaired;
@@ -679,7 +719,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                         authored_origin,
                         |local| effects[local].changed = true,
                     )? {
-                        Repair::Missing => return Ok(Repair::Missing),
+                        stopped @ (Repair::Missing | Repair::PinRejected) => return Ok(stopped),
                         Repair::Projected(_) => {}
                         Repair::Unsupported(s) => {
                             incomplete = true;

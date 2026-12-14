@@ -1143,9 +1143,21 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
         }
         let failures = self.assess_tuple(runtime, epoch, scenarios, proposal, arena)?;
-        if failures.is_some_and(|count| count != 0) {
+        if let Some(count) = failures.filter(|&n| n != 0) {
+            let assessed =
+                cloned(proposal).map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
             self.repair_sources(
-                proposal, order, runtime, epoch, scenarios, work, arena, None,
+                proposal,
+                order,
+                runtime,
+                epoch,
+                scenarios,
+                work,
+                arena,
+                source_repair::RepairStart::Assessed {
+                    values: &assessed,
+                    failures: count,
+                },
             )?;
         }
         Ok(())
