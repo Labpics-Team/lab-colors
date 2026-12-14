@@ -104,7 +104,7 @@ fn native_wire_observes_materials_in_point_field_and_pixel_revisions() -> TestRe
     );
     let edited = runtime
         .with_palette(HashMap::from([("ink".into(), rgb(77))]))?
-        .unwrap();
+        .ok_or("changing the shared ink should produce a new runtime")?;
     let repainted =
         edited.update_observed_with_opacities(1, vec![1], vec![255; 3], 1, materials(0.2, 0.8))?;
     assert_eq!(repainted.output_rgb(0)?, [77; 3]);
