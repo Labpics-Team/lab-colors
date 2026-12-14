@@ -80,6 +80,30 @@ test("source repair uses the actual material and every visible repeat before acc
   } finally { program.dispose(); }
 });
 
+test("the first frame finds two distinguishable fills that support the same text paint", async () => {
+  const c = colors({reference: {panel: "#fffcf7"}});
+  const panel = c.surface("panel"), brand = c.role("brand", "#3a5bc7", {prefer: "hue-and-chroma"});
+  const solid = brand.on(panel, {contrast: "wcag22-ui"});
+  const hover = brand.on(panel, {contrast: "wcag22-ui", character: {strength: 1, at: "#555555"}});
+  const ink = brand.on(solid, {contrast: "wcag22-text", character: {strength: 0.09, at: "#ffffff"}});
+  const hoverInk = c.reapply(ink, hover, {contrast: "wcag22-text"});
+  c.separate(solid, hover);
+  const program = await c.compile({solid, hover, ink, hoverInk});
+  try {
+    const backdrop = "#232638";
+    const frame = program.resolve({panel: backdrop}, firstFrame);
+    assert.equal(frame.state, "ready");
+    const {solid, hover, ink, hoverInk} = frame.values;
+    assert.deepEqual(ink.rgb, hoverInk.rgb);
+    assert.notDeepEqual(solid.rgb, hover.rgb);
+    const hex = paint => "#" + Buffer.from(paint.rgb).toString("hex");
+    for (const fill of [solid, hover]) {
+      assert.equal(evaluateWcag22(hex(fill), backdrop, "sc-1.4.11-ui-component-or-state").decision, "pass");
+      assert.equal(evaluateWcag22(hex(ink), hex(fill), "sc-1.4.3-text-default").decision, "pass");
+    }
+  } finally { program.dispose(); }
+});
+
 test("a connected set of visible pairs gets a verified starting frame before refinement", async () => {
   const hex = ["6929c4", "1192e8", "005d5d", "9f1853", "fa4d56", "570408", "198038",
     "002d9c", "ee538b", "b28600", "009d9a", "012749", "8a3800", "a56eff"];
