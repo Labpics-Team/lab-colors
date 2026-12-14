@@ -21,7 +21,7 @@ self.onmessage = ({data}) => {
     }
     if (!equal(data.targets, previousTargets) || !equal(data.colors, previousColors)) {
       if (runtime && runtime !== base) runtime.free();
-      runtime = data.targets.length ? base.withAnchors(data.targets, data.colors) : base;
+      runtime = data.targets.length ? (base.withAnchors(data.targets, data.colors) ?? base) : base;
       previousTargets = data.targets;
       previousColors = data.colors;
     }

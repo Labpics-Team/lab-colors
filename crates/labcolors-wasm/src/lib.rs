@@ -22,8 +22,8 @@ use crate::error::BindingError;
 
 /// Let a browser worker instantiate the already compiled module with its own memory.
 #[wasm_bindgen(js_name = compiledColorModule)]
-pub fn compiled_color_module() -> JsValue {
-    wasm_bindgen::module()
+pub fn compiled_color_module() -> js_sys::WebAssembly::Module {
+    wasm_bindgen::module().unchecked_into()
 }
 
 #[wasm_bindgen(typescript_custom_section)]
