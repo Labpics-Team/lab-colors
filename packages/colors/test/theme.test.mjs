@@ -275,7 +275,9 @@ test("character derives from the current authored pigment, not stale generated h
     "copy-*":{paint:"label-*",on:"fill-*"},
     "neutral-*":{on:"fill-*",as:"text",character:{strength:0,at:"#101012"}},
   },{hierarchy:[["label-*","icon-*"]]});
-  const ui=await createColors({surfaces:{canvas:"#ffffff"},palette:{},tokens:{},families:[family]});
+  const ui=await createColors({surfaces:{canvas:"#ffffff"},palette:{
+    unused:{color:"#122130",input:true}, constant:"#333333",
+  },tokens:{},families:[family]});
   try {
     const first=ui.resolve();
     assert.equal(first.ok,true);
@@ -295,14 +297,25 @@ test("character derives from the current authored pigment, not stale generated h
       assert.deepEqual(ui.resolve().css,first.css);
     }
     const wire=ui.encode();
-    const runtime=compileProgramWire(wire.bytes,1);
-    let snap;
+    const groups=JSON.parse(JSON.stringify(wire.anchors));
+    assert.deepEqual(Object.keys(groups).sort(),["brand","unused"]);
+    assert.deepEqual(groups.unused,[]);
+    assert.equal(groups.brand.length,4);
+    const runtime=compileColorProgram(wire.bytes,1);
+    let snap, edited;
     try{
       snap=runtime.updateObserved(1n,Uint32Array.of(1),Uint8Array.of(255,255,255),1);
       assert.equal(snap.state,"ready");
       const bySlot=new Map(Array.from({length:snap.outputCount()},(_,i)=>[snap.outputSlot(i),Array.from(snap.outputRgb(i))]));
       for(const {name,slot} of wire.outputs) assert.deepEqual(bySlot.get(slot),first.values[name].rgb);
-    }finally{snap?.free();runtime.free();}
+      snap.free();snap=undefined;
+      const brand=[52,199,89], expected=ui.resolve({palette:{brand}}).values;
+      edited=runtime.withAnchors(Uint32Array.from(groups.brand),Uint8Array.from(groups.brand.flatMap(()=>brand)));
+      snap=edited.updateObserved(1n,Uint32Array.of(1),Uint8Array.of(255,255,255),1);
+      assert.equal(snap.state,"ready");
+      const changed=new Map(Array.from({length:snap.outputCount()},(_,i)=>[snap.outputSlot(i),Array.from(snap.outputRgb(i))]));
+      for(const {name,slot} of wire.outputs) assert.deepEqual(changed.get(slot),expected[name].rgb);
+    }finally{snap?.free();edited?.free();runtime.free();}
   }finally{ui.dispose();}
 });
 

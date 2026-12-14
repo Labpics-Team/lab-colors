@@ -154,6 +154,7 @@ fn observation<'a>(
 #[derive(uniffi::Object)]
 pub struct ProgramRuntime {
     inner: Mutex<core::ProgramSessionV1>,
+    palette: Option<Arc<HashMap<String, Vec<u32>>>>,
 }
 
 /// Принимает подготовленный снимок после атомарного изменения принадлежащего
@@ -330,6 +331,43 @@ pub fn compile_color_program(
     )
 }
 
+/// Open a role-editable declaration with the name table produced by the same encoder.
+#[uniffi::export]
+pub fn compile_color_system(
+    bytes: Vec<u8>,
+    stream_id: u32,
+    anchors: HashMap<String, Vec<u32>>,
+) -> Result<Arc<ProgramRuntime>, LabColorsError> {
+    let op = "compileColorSystem";
+    let session = core::compile_color_program_owned(bytes)
+        .and_then(|program| program.instantiate(stream_id))
+        .map_err(|e| runtime_error(e, op))?;
+    if !anchors.is_empty() {
+        session
+            .validate_anchor_groups(anchors.values().map(Vec::as_slice))
+            .map_err(|e| runtime_error(e, op))?;
+    }
+    Ok(Arc::new(ProgramRuntime {
+        inner: Mutex::new(session),
+        palette: Some(Arc::new(anchors)),
+    }))
+}
+
+pub(crate) fn palette_edits(
+    targets: &HashMap<String, Vec<u32>>,
+    changes: &HashMap<String, crate::ProgramRgb8>,
+    op: &str,
+) -> Result<Vec<(u32, labcolors_core::Srgb8)>, LabColorsError> {
+    let mut edits = Vec::new();
+    for (name, &rgb) in changes {
+        let group = targets
+            .get(name)
+            .ok_or_else(|| LabColorsError::new("color_invalid_context", op))?;
+        edits.extend(group.iter().map(|&target| (target, rgb.into())));
+    }
+    Ok(edits)
+}
+
 /// Opens V3 with an already expanded material coordinate and the corresponding field-table budget.
 #[uniffi::export]
 pub fn compile_expanded_material_program(
@@ -353,11 +391,34 @@ fn instantiate_runtime(
         .map_err(|e| runtime_error(e, operation))?;
     Ok(Arc::new(ProgramRuntime {
         inner: Mutex::new(session),
+        palette: None,
     }))
 }
 
 #[uniffi::export]
 impl ProgramRuntime {
+    /// Fork on a named palette edit. A no-op returns None and leaves the original runtime usable.
+    pub fn with_palette(
+        &self,
+        changes: HashMap<String, crate::ProgramRgb8>,
+    ) -> Result<Option<Arc<ProgramRuntime>>, LabColorsError> {
+        let op = "withPalette";
+        let groups = self
+            .palette
+            .as_ref()
+            .ok_or_else(|| LabColorsError::new("color_invalid_context", op))?;
+        let edits = palette_edits(groups, &changes, op)?;
+        let next = enter(&self.inner, op, "program_busy")?
+            .with_anchors(&edits)
+            .map_err(|e| runtime_error(e, op))?;
+        Ok(next.map(|session| {
+            Arc::new(Self {
+                inner: Mutex::new(session),
+                palette: self.palette.clone(),
+            })
+        }))
+    }
+
     /// Fork the complete authored document when a target's RGB actually changes.
     pub fn with_anchors(
         &self,
@@ -371,6 +432,7 @@ impl ProgramRuntime {
         Ok(next.map(|session| {
             Arc::new(Self {
                 inner: Mutex::new(session),
+                palette: self.palette.clone(),
             })
         }))
     }
@@ -394,6 +456,7 @@ impl ProgramRuntime {
                 trial.map(|inner| {
                     Arc::new(Self {
                         inner: Mutex::new(inner),
+                        palette: None,
                     })
                 })
             })

@@ -10,7 +10,15 @@ node scene.mjs /absolute/path/scene.json  # новый файл
 
 `theme.resolve()` даёт статические токены (`staticPaints`, `staticCss`), а `theme.encode()` — программу и карту имён. WASM исполняет программу и сохраняет в файл её байты (base64), карту, зарегистрированные наблюдения и ожидаемые результаты. Не копируйте значения из `expected` в интерфейс: это проверка совпадения, а не вход для выбора цвета.
 
-Передайте **тот же файл**, не пересобирая программу:
+`anchors` связывает имя каждого изменяемого пигмента со всеми его целями
+в этих байтах. У `createColors` сюда входят опоры с `input: true`, у
+`colors().encode(...)` — все достижимые роли. При старом экспорте без
+карты передайте пустую. В Kotlin вызов
+`runtime.withPalette(mapOf("tint" to ProgramRgb8(240u, 101u, 67u)))`
+даёт отдельную программу с обновлённой панелью и производным знаком;
+Swift принимает тот же словарь через `withPalette(changes:)`.
+Если значения уже совпадают, метод возвращает `null`/`nil`.
+Неизвестное имя отклоняется. Передайте тот же файл в выбранный SDK.
 
 - **Swift:** [`main.swift`](main.swift) — точка входа исполняемого проекта с зависимостью `LabColors`. Для [SwiftPM-пакета](../../bindings/swift/DISTRIBUTION.md) запустите `swift run PortableScene /absolute/path/scene.json`, где `PortableScene` — имя executable target. На Linux можно использовать отдельно собранный SDK (модуль `LabColors.swiftmodule`, `libLabColors.so`, `liblabcolors.so` и каталог `labcolorsFFI`):
   ```sh

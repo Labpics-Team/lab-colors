@@ -20,6 +20,15 @@ struct Scene: Decodable {
     }
     let bytes: Data, region: Region, solids: [UInt8], planeSlots: [UInt32]
     let opacities: [Port], outputs: [Output], staticPaints: Paints, frames: [Frame]
+    let anchors: [String: [UInt32]]?, palette: [String: [UInt8]]?, rebranded: Paints?
+
+    func paints(_ snapshot: ProgramSnapshot) throws -> Paints {
+        let table = try snapshot.copyOutputTable()
+        let bySlot = Dictionary(uniqueKeysWithValues: stride(from: 0, to: table.count, by: 5).map { i in
+            (UInt32(table[i]), Array(table[i+1...i+4]))
+        })
+        return Dictionary(uniqueKeysWithValues: outputs.map { ($0.name, bySlot[$0.slot]!) })
+    }
 }
 
 // ProgramUpdateHost is synchronous. The app installs one immutable value,
@@ -33,10 +42,9 @@ final class Host: ProgramUpdateHost, @unchecked Sendable {
 struct Installed: Equatable { let revision: UInt64, rgba: Data, paints: Paints }
 
 func replay(_ scene: Scene) throws {
-    let runtime = try compileProgramWire(bytes: scene.bytes, streamId: 1)
+    let runtime = try compileColorSystem(bytes: scene.bytes, streamId: 1, anchors: scene.anchors ?? [:])
     let r = scene.region
     let region = ColorObservedPixelRegion(origin: .init(x: r.x, y: r.y), width: r.width, height: r.height)
-    let names = Dictionary(uniqueKeysWithValues: scene.outputs.map { ($0.slot, $0.name) })
     var installed: Installed?, revision: UInt64 = 1
     for frame in scene.frames {
         let before = installed, rgba = Data(frame.rgba)
@@ -52,11 +60,7 @@ func replay(_ scene: Scene) throws {
                     precondition(snapshot.observedPixelWitness(violation: 0) == frame.witness!.address)
                     return false
                 }
-                let table = try snapshot.copyOutputTable()
-                precondition(table.count == names.count * 5)
-                let paints = Dictionary(uniqueKeysWithValues: stride(from: 0, to: table.count, by: 5).map { i in
-                    (names[UInt32(table[i])]!, Array(table[i+1...i+4]))
-                })
+                let paints = try scene.paints(snapshot)
                 precondition(paints == frame.expected)
                 if frame.action == "initial" { precondition(paints == scene.staticPaints) }
                 if frame.action == "veto" { return false }
@@ -71,6 +75,15 @@ func replay(_ scene: Scene) throws {
             precondition(installed == before)
         }
         print("Swift \(frame.action): installed revision \(installed!.revision), \(installed!.paints)")
+    }
+    if let palette = scene.palette {
+        let changes = palette.mapValues { ProgramRgb8(red: $0[0], green: $0[1], blue: $0[2]) }
+        guard let edited = try runtime.withPalette(changes: changes) else { preconditionFailure("Expected a new palette") }
+        let materials = Dictionary(uniqueKeysWithValues: scene.opacities.map { ($0.port, scene.frames[0].materials[$0.name]!) })
+        let frame = try edited.updateObservedWithOpacities(revision: 1, scenarioIds: [1],
+            surfaces: Data(scene.solids), surfaceCount: UInt32(scene.solids.count / 3), opacities: materials)
+        let paints = try scene.paints(frame)
+        precondition(frame.state() == "ready" && paints == scene.rebranded)
     }
 }
 

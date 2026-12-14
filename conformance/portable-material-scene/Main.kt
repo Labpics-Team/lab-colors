@@ -15,15 +15,21 @@ private data class Frame(val action: String, val rgba: List<Int>, val materials:
                          val expected: Paints?, val witness: Pixel?)
 private data class Scene(val bytes: String, val region: Region, val solids: List<Int>, val planeSlots: List<Int>,
                          val opacities: List<Port>, val outputs: List<Output>, val staticPaints: Paints,
-                         val frames: List<Frame>)
+                         val frames: List<Frame>, val anchors: Map<String, List<Int>>?,
+                         val palette: Map<String, List<Int>>?, val rebranded: Paints?)
 private data class Installed(val revision: ULong, val rgba: ByteArray, val paints: Paints)
 private fun List<Int>.bytes() = ByteArray(size) { get(it).toByte() }
+
+private fun Scene.paints(snapshot: ProgramSnapshot): Paints {
+    val bySlot = snapshot.copyOutputTable().chunked(5).associate { row -> row[0].toInt() to row.drop(1) }
+    return outputs.associate { it.name to bySlot.getValue(it.slot) }
+}
 
 fun main(args: Array<String>) {
     val scene = File(args.single()).bufferedReader().use { Gson().fromJson(it, Scene::class.java) }
     val region = scene.region.run { ColorObservedPixelRegion(ColorDevicePixel(x, y), width.toUInt(), height.toUInt()) }
-    val names = scene.outputs.associate { it.slot to it.name }
-    compileProgramWire(Base64.getDecoder().decode(scene.bytes), 1u).use { runtime ->
+    val anchors = scene.anchors.orEmpty().mapValues { (_, ids) -> ids.map(Int::toUInt) }
+    compileColorSystem(Base64.getDecoder().decode(scene.bytes), 1u, anchors).use { runtime ->
         var installed: Installed? = null
         var revision = 1uL
         for (frame in scene.frames) {
@@ -41,9 +47,7 @@ fun main(args: Array<String>) {
                             check(it.observedPixelWitness(0u) == frame.witness!!.run { ColorDevicePixel(x, y) })
                             return false
                         }
-                        val table = it.copyOutputTable()
-                        check(table.size == names.size * 5)
-                        val paints = table.chunked(5).associate { row -> names.getValue(row[0].toInt()) to row.drop(1) }
+                        val paints = scene.paints(it)
                         check(paints == frame.expected)
                         if (frame.action == "initial") check(paints == scene.staticPaints)
                         if (frame.action == "veto") return false
@@ -60,6 +64,18 @@ fun main(args: Array<String>) {
                 check(current === before)
             }
             println("Kotlin ${frame.action}: installed revision ${current.revision}, ${current.paints}")
+        }
+        scene.palette?.let { palette ->
+            val changes = palette.mapValues { (_, rgb) -> ProgramRgb8(rgb[0].toUByte(), rgb[1].toUByte(), rgb[2].toUByte()) }
+            checkNotNull(runtime.withPalette(changes)).use { edited ->
+                val materials = scene.opacities.associate { it.port.toUInt() to scene.frames.first().materials.getValue(it.name) }
+                edited.updateObservedWithOpacities(1uL, listOf(1u), scene.solids.bytes(), (scene.solids.size / 3).toUInt(), materials).use { frame ->
+                    check(frame.state() == "ready")
+                    val paints = scene.paints(frame)
+                    check(paints == scene.rebranded)
+                    println("Kotlin rebrand: ${changes.keys} updated, ${paints.size} paints match the authored declaration")
+                }
+            }
         }
     }
 }

@@ -922,15 +922,8 @@ impl ColorProgram {
         };
         let mut replacement = None;
         if let Some(anchors) = anchors.filter(|anchors| !anchors.is_empty()) {
-            let mut changes = Vec::new();
-            for (name, &rgb) in anchors {
-                let targets = self
-                    .applications
-                    .anchor_targets
-                    .get(name)
-                    .ok_or_else(invalid)?;
-                changes.extend(targets.iter().map(|&target| (target, rgb.into())));
-            }
+            let changes =
+                crate::program::palette_edits(&self.applications.anchor_targets, anchors, op)?;
             replacement = current
                 .with_anchors(&changes)
                 .map_err(|e| runtime_error(e, op))?;

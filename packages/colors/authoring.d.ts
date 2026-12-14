@@ -615,6 +615,8 @@ export interface EncodedColorSystem<Name extends string = string> {
   /** Portable witness map from a Core hard-constraint id to its physical byte state. */
   readonly materialConstraintBytes?: readonly (readonly [constraintId: number, byte: number])[];
   readonly inputs: readonly Readonly<{ name: string; port: number }>[];
+  /** Editable palette names and every target driven by each pigment. An unused input has no targets. */
+  readonly anchors: Readonly<Record<string, readonly number[]>>;
   readonly opacities?: readonly Readonly<{ name: string; port: number }>[];
   readonly outputs: readonly Readonly<{ name: Name; slot: number }>[];
 }

@@ -313,7 +313,13 @@ export async function createColors(definition) {
         return colorProgramSource(program).chooseCleaner(context, observation, new Map(Object.entries(anchors)));
       });
     },
-    encode() { ensureLive(); return graph.encode(outputs); },
+    encode() {
+      ensureLive();
+      const encoded = graph.encode(outputs);
+      const anchors = Object.fromEntries(Array.from(paletteInputs, name =>
+        [name, Object.hasOwn(encoded.anchors, name) ? encoded.anchors[name] : Object.freeze([])]));
+      return Object.freeze({...encoded, anchors: Object.freeze(anchors)});
+    },
     dispose() {
       if (disposed) return;
       if (operations) authoringError("colors", "color system is updating", "color_busy");

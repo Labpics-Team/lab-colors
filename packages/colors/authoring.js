@@ -83,7 +83,7 @@ export function prepareAnchorRuntime(runtime, graph, options, operation) {
   return changed;
 }
 
-export function colorAnchorEdits(graph, changes, path) {
+function roleTargets(graph) {
   let byRole = roleTargetIndex.get(graph);
   if (byRole === undefined) {
     byRole = new Map();
@@ -93,6 +93,11 @@ export function colorAnchorEdits(graph, changes, path) {
     }
     roleTargetIndex.set(graph, byRole);
   }
+  return byRole;
+}
+
+export function colorAnchorEdits(graph, changes, path) {
+  const byRole = roleTargets(graph);
   const targets = [], colors = [], edits = [];
   for (const name of keys(changes, path)) {
     const slots = byRole.get(name), at = path + "." + name;
@@ -485,6 +490,8 @@ export function createAuthoringGraph(options, stableReference) {
             return byte === undefined ? [] : [Object.freeze([id, byte])];
           }))} : {}),
         inputs: Object.freeze(graph.inputs.map(({ name, port }) => Object.freeze({ name, port }))),
+        anchors: Object.freeze(Object.fromEntries(Array.from(roleTargets(graph),
+          ([name, targets]) => [name, Object.freeze([...targets])]))),
         ...(graph.materials.length ? { opacities: Object.freeze(graph.materials.map(({ name, port }) => Object.freeze({ name, port }))) } : {}),
         outputs: Object.freeze(graph.outputs.map(({ name, slot }) => Object.freeze({ name, slot }))),
       });
