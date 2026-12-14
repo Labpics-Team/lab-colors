@@ -90,7 +90,8 @@ class NativeResultTest(unittest.TestCase):
         for event in ("pull_request", "merge_group"):
             expected = gate.graph(REPO, event)
             good = needs(expected)
-            self.assertEqual(good["formal"]["result"], "skipped" if event == "pull_request" else "success")
+            for name in ("formal", "native"):
+                self.assertEqual(good[name]["result"], "skipped" if event == "pull_request" else "success")
             self.assertEqual(good["ci"]["result"], "success")
             variants = [(event, good, True), ("workflow_dispatch", good, False),
                         ("merge_group" if event == "pull_request" else "pull_request", good, False)]
@@ -371,14 +372,25 @@ class NativeWorkflowGraphTest(unittest.TestCase):
             gate.graph(self.root, "pull_request")
 
     def test_deferred_premerge_qualification_remains_full_for_publication(self):
-        p = self.root / ".github/workflows/ci.yml"
-        source = p.read_text(encoding="utf-8")
-        call = "  formal:\n    name: Formal qualification\n    uses: ./.github/workflows/formal-worker.yml\n\n"
-        self.assertIn(call, source)
-        for after in ("", call.replace("    uses:", "    if: false\n    uses:"),
-                      call.replace("    uses:", "    continue-on-error: true\n    uses:")):
-            p.write_text(source.replace(call, after), encoding="utf-8")
-            with self.subTest(after=after), self.assertRaises(gate.WorkflowError):
+        for caller, name in (("ci.yml", "formal"), ("native-conformance.yml", "worker")):
+            path = self.root / ".github/workflows" / caller
+            workflow = gate.load_workflow(self.root, path.relative_to(self.root).as_posix())
+            original = workflow["jobs"].pop(name)
+            for replacement in (None, original | {"if": "false"}, original | {"continue-on-error": "true"}):
+                if replacement is not None:
+                    workflow["jobs"][name] = replacement
+                path.write_text(gate.yaml.safe_dump(workflow), encoding="utf-8")
+                with self.subTest(caller=caller, replacement=replacement), self.assertRaises(gate.WorkflowError):
+                    gate.graph(self.root)
+            shutil.copyfile(REPO / ".github/workflows" / caller, path)
+
+    def test_native_packages_are_available_before_merge_and_built_for_every_main_push(self):
+        path = ".github/workflows/native-conformance.yml"
+        workflow = gate.load_workflow(self.root, path)
+        for trigger in ({"push": {}}, {"workflow_dispatch": {}},
+                        {"workflow_dispatch": {}, "push": {"paths": ["bindings/**"]}}):
+            (self.root / path).write_text(gate.yaml.safe_dump(workflow | {"on": trigger}), encoding="utf-8")
+            with self.subTest(trigger=trigger), self.assertRaises(gate.WorkflowError):
                 gate.graph(self.root)
 
     def test_publication_selects_every_main_branch_push(self):
