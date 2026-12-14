@@ -48,7 +48,8 @@ type FamilyName<Pattern extends string, Member extends string> =
   Pattern extends `${infer Prefix}*${infer Suffix}` ? `${Prefix}${Member}${Suffix}` : never;
 
 type PaletteMap = Readonly<Record<string, PaletteColor>>;
-type PaletteInputs<P extends PaletteMap> = { [K in keyof P]: P[K] extends { readonly input: true } ? K : never }[keyof P] & string;
+type InputFlag<Color> = Color extends { readonly color: AuthoredColor } ? Color[Extract<"input", keyof Color>] : never;
+type PaletteInputs<P extends PaletteMap> = { [K in keyof P]: true extends InputFlag<P[K]> ? K : never }[keyof P] & string;
 type MaterialMap = Readonly<Record<string, number | ColorOpacityDomain>>;
 type ObservedMaterials<M extends MaterialMap> = { [K in keyof M]: M[K] extends number ? K : never }[keyof M] & string;
 

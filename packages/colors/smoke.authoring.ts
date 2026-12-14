@@ -242,7 +242,7 @@ async function empiricallyRatedField() {
 }
 void empiricallyRatedField;
 
-import { createColors, colorFamily } from "@labpics/colors";
+import { createColors, colorFamily, type PaletteColor } from "@labpics/colors";
 
 async function simpleColors(element: HTMLElement) {
   const ui = await createColors({
@@ -298,6 +298,22 @@ async function simpleColors(element: HTMLElement) {
   await createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#000000"},tokens:{label:{color:"ink",on:"canvas", as:"surface"},copy:{paint:"lable",on:"canvas"}}});
 }
 void simpleColors;
+
+async function annotatedPalette(input: Record<"accent", PaletteColor>) {
+  const brand: PaletteColor = {color:"#007aff", input:true};
+  const ui = await createColors({
+    surfaces: {canvas:"#ffffff"},
+    palette: {...input, brand, ink:{color:"#000000"}, muted:{color:"#555555", input:false}},
+    tokens: {button:{color:"brand",on:"canvas",as:"surface"}, dot:{color:"accent",on:"canvas",as:"graphic"}},
+  });
+  ui.resolve({palette:{brand:"#8855dd", accent:"#8855dd"}});
+  // @ts-expect-error the literal has no input flag
+  ui.resolve({palette:{ink:"#333333"}});
+  // @ts-expect-error input was explicitly disabled
+  ui.resolve({palette:{muted:"#333333"}});
+  ui.dispose();
+}
+void annotatedPalette;
 
 async function familyColors() {
   const ui = await createColors({
