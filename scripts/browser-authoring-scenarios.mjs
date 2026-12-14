@@ -4,7 +4,7 @@ import { verifyObservedPixels } from "./browser-observed-pixels.mjs";
 const NONCE = "Y29sb3JzLWF1dGhvcmluZy1wcm9vZg==";
 const CHECKS = {
   ownership: ["independent-modules", "independent-roots", "independent-dispose",
-    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme", "theme-refinement", "theme-field-rollback"],
+    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme", "theme-refinement", "theme-field-rollback", "theme-pixel-areas"],
   csp: ["csp-refusal"],
   nonce: ["nonce-acceptance", "field-preview", "positioned-preview", "preview-solid-update", "raster-reference", "observed-pixels"],
 };
@@ -26,13 +26,13 @@ export function authoringBrowserCases(browserCleanup) {
     scenario(origin) {
       return `const done=arguments[arguments.length-1];
         const browserCleanup=${browserCleanup.toString()};
-        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()},${verifyThemeRefinement.toString()},${verifyThemeFieldRollback.toString()})
+        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()},${verifyThemeRefinement.toString()},${verifyThemeFieldRollback.toString()},${verifyThemePixelAreas.toString()})
           .then(proof=>done({proof}),error=>done({proof:browserCleanup(error,[])}));`;
     },
   }));
 }
 
-async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme, verifyRefinement, verifyFieldRollback) {
+async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme, verifyRefinement, verifyFieldRollback, verifyPixelAreas) {
   const resources = [];
   const evidence = { acquired: [], released: [], readback: {} };
   const result = { mode, checks: [] };
@@ -116,6 +116,7 @@ async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRast
       check("simple-theme", await verifyTheme(api, host));
       check("theme-refinement", await verifyRefinement(api, host));
       check("theme-field-rollback", await verifyFieldRollback(api, host));
+      check("theme-pixel-areas", await verifyPixelAreas(api, host));
     } else if (mode === "csp") {
       let rejection;
       try { attach(program, first, "authoring-unexpected-view"); } catch (error) { rejection = error; }
@@ -354,5 +355,84 @@ async function verifyThemeFieldRollback(api, host) {
     const replay = await scope.update({});
     return replay.ok && replay.values.ink.css === accepted.values.ink.css &&
       getComputedStyle(element).getPropertyValue("--ink").trim() === accepted.values.ink.css;
+  } finally { ui.dispose(); element.remove(); }
+}
+
+async function verifyThemePixelAreas(api, host) {
+  const grid = api.pixelGrid({x:-1, y:9, width:5, height:1});
+  const canvas = document.createElement("canvas");
+  canvas.width = 5;
+  canvas.height = 1;
+  const draw = canvas.getContext("2d", {willReadFrequently:true});
+  draw.fillStyle = "white";
+  draw.fillRect(0, 0, 5, 1);
+  draw.fillStyle = "black";
+  for (const x of [1, 4]) draw.fillRect(x, 0, 1, 1);
+  const captured = grid.surface(draw.getImageData(0, 0, 5, 1));
+  const glyph = grid.mask(Uint8Array.of(64,0,0,0,0));
+  const first = grid.rectangle({x:0, y:9, width:2, height:1});
+  const second = grid.points(Int32Array.of(2,9,3,9));
+  const [left, right] = grid.correspond([first, second]);
+  const ui = await api.createColors({
+    surfaces: {paper:"#ffffff", other:"#000000"},
+    palette: {black:{color:"#000000", fixed:true}},
+    tokens: {
+      label:{color:"black", on:"paper", as:"text"},
+      sheet:{color:"black", on:"paper", as:"decorative", opacity:0},
+      mark:{color:"black", on:"other", as:"decorative", opacity:0},
+    },
+    distinct: [["sheet", "mark"]],
+  });
+  const element = document.createElement("section");
+  element.style.setProperty("--paper", "url(texture.png)");
+  element.append(canvas);
+  host.append(element);
+  try {
+    const initial = {surfaces:{paper:captured, other:captured}, placements:{label:glyph, sheet:left, mark:right}};
+    const measured = ui.resolve(initial);
+    if (!measured.ok) throw new Error("The captured scene must be admissible before attachment");
+    const scope = await ui.attach(element, initial);
+    const accepted = await scope.settled;
+    if (accepted.frame.scope !== "observed-pixel-areas" || accepted.frame.context.paper !== captured || accepted.frame.rendering !== "unknown" ||
+        Object.hasOwn(accepted.css, "--paper") || getComputedStyle(element).getPropertyValue("--paper").trim() !== "url(texture.png)") {
+      throw new Error("The measured texture or its CSS was replaced");
+    }
+    const useFor = area => accepted.frame.placements.find(p => p.area === area)?.use;
+    const sheet = useFor(left), mark = useFor(right);
+    const withoutMark = await scope.update({placements:{label:glyph, sheet:left}});
+    const restored = await scope.update({placements:{label:glyph, sheet:left, mark:right}});
+    if (withoutMark.ok || !restored.ok || !restored.frame.placements.some(p => p.use === mark && p.area === right)) {
+      throw new Error("Removing and restoring one member broke its correspondence to the retained member");
+    }
+    const selected = await scope.settled;
+    const whole = await scope.update({placements:{}});
+    const unplaced = whole.frame.diagnostics?.find(d => d.requirement === "contrast")?.pixelWitness;
+    if (whole.ok || whole.frame.scope !== "observed-pixels" || ![0,3].includes(unplaced?.x) || unplaced.y !== 9) {
+      throw new Error("Clearing the label mask did not check the whole captured surface");
+    }
+    const independent = await scope.update({placements:{label:glyph, sheet:first, mark:second}});
+    const pair = independent.frame.diagnostics?.find(d => d.requirement === "visible-pair-separation")?.pixelWitnesses;
+    if (independent.ok || pair?.length !== 2 || pair[0].use !== sheet || pair[1].use !== mark ||
+        ![0,1].includes(pair[0].x) || ![2,3].includes(pair[1].x) || pair.some(w => w.y !== 9)) {
+      throw new Error("Independent paint areas lost their two distinct device positions");
+    }
+    const patch = captured.patch({x:-1, y:9, width:1, height:1}, Uint8Array.of(0,0,0,255));
+    const refused = await scope.update({surfaces:{paper:patch}});
+    const witness = refused.frame.diagnostics?.find(d => d.requirement === "contrast")?.pixelWitness;
+    if (refused.ok || witness?.x !== -1 || witness.y !== 9 || scope.current !== selected ||
+        await scope.settled !== selected || getComputedStyle(element).getPropertyValue("--label").trim() !== selected.css["--label"]) {
+      throw new Error("A declined texture update changed the accepted label or lost its device position");
+    }
+    const obsolete = scope.update({surfaces:{paper:patch}}).then(() => false, e => e.name === "AbortError");
+    const replay = await scope.update({});
+    if (!await obsolete || !replay.ok || replay.frame.context.paper !== captured || !replay.frame.placements.some(p => p.area === glyph)) {
+      throw new Error("A superseded texture or glyph placement changed the accepted scene");
+    }
+    const shifted = grid.mask(Uint8Array.of(0,0,255,0,0));
+    const moved = await scope.update({surfaces:{paper:patch}, placements:{label:shifted, sheet:left, mark:right}});
+    if (!moved.ok || moved.frame.context.paper !== patch || !moved.frame.placements.some(p => p.area === shifted)) {
+      throw new Error("The updated texture and glyph were not accepted together");
+    }
+    return true;
   } finally { ui.dispose(); element.remove(); }
 }
