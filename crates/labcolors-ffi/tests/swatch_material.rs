@@ -475,7 +475,10 @@ fn native_registered_swatch_selects_declared_paint_without_changing_coverage()
                 assert_eq!(bytes, [0, 0, 0, 255].repeat(3));
                 bytes
             } else {
-                assert!(self.allow_authored_surface, "missing registered pixel plane");
+                assert!(
+                    self.allow_authored_surface,
+                    "missing registered pixel plane"
+                );
                 let rgb = input.surface("paper".into()).expect("authored substrate");
                 assert_eq!(rgb, WHITE);
                 [rgb.red, rgb.green, rgb.blue, 255].repeat(3)

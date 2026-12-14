@@ -187,6 +187,14 @@ fn exact_source_box<'a>(
     domain: AssignmentDomainV1<'a>,
     sources: &[Srgb8],
 ) -> Option<AssignmentDomainV1<'a>> {
+    if let AssignmentDomainV1::Palette(colors) = domain {
+        // Palette subdivision splits the ordered slice. Keep exact members at
+        // both ends so that each nonempty child still has an exact witness.
+        let mut indices = (0..colors.len()).filter(|&i| sources.binary_search(&colors[i]).is_ok());
+        let first = indices.next()?;
+        let last = indices.next_back().unwrap_or(first);
+        return Some(AssignmentDomainV1::Palette(&colors[first..=last]));
+    }
     let (lo, hi) = domain.bounds();
     let first = sources.partition_point(|value| value.bytes()[0] < lo[0]);
     let end = sources.partition_point(|value| value.bytes()[0] <= hi[0]);
@@ -205,7 +213,7 @@ fn exact_source_box<'a>(
         }
     }
     found.then(|| match domain {
-        AssignmentDomainV1::Palette(_) => domain,
+        AssignmentDomainV1::Palette(_) => unreachable!("palette sliced above"),
         AssignmentDomainV1::Gray { .. } => AssignmentDomainV1::Gray {
             lower: lower[0],
             upper: upper[0],
@@ -255,7 +263,12 @@ fn exact_source_boxes_partition_sparse_and_gray_domains_without_phantom_points()
         }
     }
     sources.sort_unstable();
+    // Nonmembers surround the exact colors and can separate them inside the slice.
+    let palette: Vec<_> = (1..=5)
+        .flat_map(|r| (0..=31).map(move |b| Srgb8::new([r, 4, b])))
+        .collect();
     for domain in [
+        AssignmentDomainV1::Palette(&palette),
         AssignmentDomainV1::Cube {
             lower: [2, 3, 4],
             upper: [12, 13, 14],

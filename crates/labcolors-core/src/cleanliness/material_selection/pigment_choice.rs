@@ -34,15 +34,21 @@ impl<'a> ObservedBest<'a> {
     }
 
     // Does the old representative still meet all comparisons? Does the newcomer?
-    fn include(&mut self, previous: Option<&SwatchRaster>, trial: &SwatchRaster) -> (bool, bool) {
+    fn include<F>(
+        &mut self,
+        previous: Option<&SwatchSelection<F>>,
+        trial: &SwatchRaster,
+        selected_rgb: Option<Srgb8>,
+    ) -> (bool, bool) {
         match self {
             Self::Ordinal(seen) => {
-                let current = trial
-                    .measured_swatch()
+                let current = selected_rgb
+                    .and_then(Swatch::from_rgb)
                     .expect("improvement over a measured swatch");
                 let at_least = |a: &Swatch, b: &Swatch| a.rgb == b.rgb || a.dominates(b);
                 let old_wins = previous
-                    .and_then(SwatchRaster::measured_swatch)
+                    .and_then(|selection| selection.selected_rgb)
+                    .and_then(Swatch::from_rgb)
                     .is_some_and(|old| at_least(old, current));
                 let new_wins = seen.iter().all(|old| at_least(current, old));
                 if !seen.iter().any(|old| old.rgb == current.rgb) {
@@ -217,8 +223,7 @@ impl SwatchRaster {
                 continue;
             }
             improved = true;
-            let (mut keep, mut replace) =
-                observed.include(winner.as_ref().map(|w| &w.image), &image);
+            let (mut keep, mut replace) = observed.include(winner.as_ref(), &image, selected_rgb);
             for (best, &offered) in lowest.iter_mut().zip(ports) {
                 keep &= *best <= offered;
                 replace &= offered <= *best;
