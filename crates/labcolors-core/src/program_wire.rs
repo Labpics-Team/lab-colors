@@ -27,6 +27,7 @@ pub use crate::program_diagnostics::{
     ProgramAttemptTargetV1, ProgramAttemptWitnessV1, ProgramDiagnosticSubjectV1,
     ProgramDiagnosticV1, ProgramDiagnosticsV1, ProgramFieldCaseV1,
 };
+pub(crate) use authoring::AuthoredCharacterKind;
 pub use authoring::{
     AuthoredColorCharacter, AuthoredColorGraph, AuthoredColorIdentity, AuthoredColorNode,
     AuthoredColorOptions, AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole,

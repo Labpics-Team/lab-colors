@@ -410,7 +410,7 @@ fn decode_body(
                     ComputedTargetV1::declared(domain, anchor, tolerance),
                 );
             }
-            tag @ (4 | 5) if version == PROGRAM_WIRE_VERSION_V3 => {
+            tag @ (4..=6) if version == PROGRAM_WIRE_VERSION_V3 => {
                 use crate::color_intent::{
                     ColorIdentityDomainV1, DerivedCharacterV1, IdentityOptionsV1, ToneCurveV1,
                     ToneIntentV1,
@@ -419,20 +419,28 @@ fn decode_body(
                     layout.targets.insert(id, reader.offset);
                 }
                 let pigment = reader.read_rgb()?;
-                let character = if tag == 5 {
-                    let strength = reader.read_f64_bits()?;
-                    let tone = match reader.read_u8()? {
-                        0 => None,
-                        1 => Some(reader.read_rgb()?),
-                        _ => return Err(reader.declaration_error(entry_offset)),
-                    };
-                    let recipe = DerivedCharacterV1::new(pigment, strength, tone)
-                        .map_err(|_| reader.declaration_error(entry_offset))?;
+                let character = match tag {
+                    5 => {
+                        let strength = reader.read_f64_bits()?;
+                        let tone = match reader.read_u8()? {
+                            0 => None,
+                            1 => Some(reader.read_rgb()?),
+                            _ => return Err(reader.declaration_error(entry_offset)),
+                        };
+                        Some(DerivedCharacterV1::new(pigment, strength, tone))
+                    }
+                    6 => Some(DerivedCharacterV1::from_sample(
+                        pigment,
+                        reader.read_rgb()?,
+                        reader.read_rgb()?,
+                    )),
+                    _ => None,
+                }
+                .transpose()
+                .map_err(|_| reader.declaration_error(entry_offset))?;
+                if let Some(recipe) = character {
                     derived_characters.insert(id, recipe);
-                    Some(recipe)
-                } else {
-                    None
-                };
+                }
                 let anchor = character.map_or(pigment, DerivedCharacterV1::anchor);
                 let (neutral, palette) = match reader.read_u8()? {
                     0 => (false, None),
@@ -470,7 +478,7 @@ fn decode_body(
                     palette.is_some(),
                 )
                 .map_err(|_| reader.declaration_error(entry_offset))?;
-                let identity = if character.is_some() {
+                let identity = if character.is_some_and(|recipe| !recipe.sampled()) {
                     identity.derived()
                 } else {
                     identity

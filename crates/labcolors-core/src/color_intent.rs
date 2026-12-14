@@ -19,8 +19,19 @@ pub(crate) mod reference_transport;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DerivedCharacterV1 {
     pigment: Srgb8,
-    strength_bits: u64,
-    tone: Option<Srgb8>,
+    source: CharacterSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CharacterSource {
+    Fraction {
+        strength_bits: u64,
+        tone: Option<Srgb8>,
+    },
+    Sample {
+        reference: Srgb8,
+        sample: Srgb8,
+    },
 }
 
 impl DerivedCharacterV1 {
@@ -32,14 +43,31 @@ impl DerivedCharacterV1 {
         if !(0.0..=1.0).contains(&strength) {
             return Err(ColorIntentErrorV1::InvalidRange);
         }
+        let strength_bits = if strength == 0.0 {
+            0
+        } else {
+            strength.to_bits()
+        };
         Ok(Self {
             pigment,
-            strength_bits: if strength == 0.0 {
-                0
-            } else {
-                strength.to_bits()
+            source: CharacterSource::Fraction {
+                strength_bits,
+                tone,
             },
-            tone,
+        })
+    }
+
+    pub(crate) fn from_sample(
+        pigment: Srgb8,
+        reference: Srgb8,
+        sample: Srgb8,
+    ) -> Result<Self, ColorIntentErrorV1> {
+        if reference.is_achromatic() && !sample.is_achromatic() {
+            return Err(ColorIntentErrorV1::NeutralChroma);
+        }
+        Ok(Self {
+            pigment,
+            source: CharacterSource::Sample { reference, sample },
         })
     }
 
@@ -48,35 +76,75 @@ impl DerivedCharacterV1 {
     }
 
     pub(crate) fn anchor(self) -> Srgb8 {
-        if self.tone.is_none()
-            && (self.strength_bits == 1.0_f64.to_bits() || self.pigment.is_achromatic())
-        {
-            return self.pigment;
+        match self.source {
+            CharacterSource::Sample { reference, sample } => {
+                if self.pigment == reference {
+                    sample
+                } else if sample == reference {
+                    self.pigment
+                } else {
+                    LcsCoordinates::transferred_sample(reference, self.pigment, sample)
+                        .project_srgb8()
+                }
+            }
+            CharacterSource::Fraction {
+                strength_bits,
+                tone,
+            } => {
+                if tone.is_none()
+                    && (strength_bits == 1.0_f64.to_bits() || self.pigment.is_achromatic())
+                {
+                    return self.pigment;
+                }
+                let pigment = LcsCoordinates::from_srgb8(self.pigment, &ViewingConditions::srgb());
+                tone.map_or(pigment, |sample| pigment.with_srgb8_tone(sample))
+                    .attenuate(f64::from_bits(strength_bits))
+                    .project_srgb8()
+            }
         }
-        // Authorship has one nominal point-viewing context. `at` provides a
-        // stimulus in that context, not a theme or an adapting luminance.
-        let pigment = LcsCoordinates::from_srgb8(self.pigment, &ViewingConditions::srgb());
-        let toned = self
-            .tone
-            .map_or(pigment, |tone| pigment.with_srgb8_tone(tone));
-        toned
-            .attenuate(f64::from_bits(self.strength_bits))
-            .project_srgb8()
     }
 
-    /// The chromatic preference is independent of the reference sample's
-    /// lightness. White/black reference samples cannot erase a pigment.
+    /// An independent tone preserves the source chroma. A sampled paint supplies both coordinates.
     pub(crate) fn character_anchor(self) -> Srgb8 {
-        Self { tone: None, ..self }.anchor()
+        match self.source {
+            CharacterSource::Fraction {
+                strength_bits,
+                tone: Some(_),
+            } => Self {
+                source: CharacterSource::Fraction {
+                    strength_bits,
+                    tone: None,
+                },
+                ..self
+            }
+            .anchor(),
+            _ => self.anchor(),
+        }
+    }
+
+    pub(crate) fn sampled(self) -> bool {
+        matches!(self.source, CharacterSource::Sample { .. })
     }
 
     pub(crate) fn identity_bytes(self) -> [u8; 15] {
         let mut bytes = [0; 15];
         bytes[..3].copy_from_slice(&self.pigment.bytes());
-        bytes[3..11].copy_from_slice(&self.strength_bits.to_le_bytes());
-        if let Some(tone) = self.tone {
-            bytes[11] = 1;
-            bytes[12..].copy_from_slice(&tone.bytes());
+        match self.source {
+            CharacterSource::Fraction {
+                strength_bits,
+                tone,
+            } => {
+                bytes[3..11].copy_from_slice(&strength_bits.to_le_bytes());
+                if let Some(tone) = tone {
+                    bytes[11] = 1;
+                    bytes[12..].copy_from_slice(&tone.bytes());
+                }
+            }
+            CharacterSource::Sample { reference, sample } => {
+                bytes[3..6].copy_from_slice(&reference.bytes());
+                bytes[11] = 2;
+                bytes[12..].copy_from_slice(&sample.bytes());
+            }
         }
         bytes
     }
@@ -621,6 +689,68 @@ mod tests {
             assert_eq!(retone.anchor(), extreme);
             assert_eq!(retone.character_anchor(), at_pigment);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn sampled_character_transports_tone_and_the_chromatic_ratio() -> Result<(), String> {
+        let original = Srgb8::new([0, 144, 255]);
+        let next = Srgb8::new([74, 130, 20]);
+        let edited = |a, b, s| {
+            DerivedCharacterV1::from_sample(b, a, s)
+                .map_err(|error| format!("relative sample: {error:?}"))
+        };
+        let vc = ViewingConditions::srgb();
+        let lcs = |rgb| LcsCoordinates::from_srgb8(rgb, &vc);
+        let a = lcs(original);
+        let b = lcs(next);
+        let neutral = Srgb8::new([121; 3]);
+        assert!(edited(neutral, next, original).is_err());
+        assert_eq!(edited(neutral, next, neutral)?.anchor(), next);
+        assert!(
+            edited(neutral, next, Srgb8::new([60; 3]))?
+                .anchor()
+                .is_achromatic()
+        );
+        let to = |sample| LcsCoordinates::transferred_sample(original, next, sample);
+        for code in [
+            [4, 45, 94],
+            [42, 130, 250],
+            [197, 228, 255],
+            [95; 3],
+            [0; 3],
+            [255; 3],
+        ] {
+            let sample = Srgb8::new(code);
+            assert_eq!(edited(original, original, sample)?.anchor(), sample);
+            assert_eq!(edited(original, next, original)?.anchor(), next);
+            assert!(edited(original, neutral, sample)?.anchor().is_achromatic());
+            let before = lcs(sample);
+            let after = to(sample);
+            // Independent polar representation checks rotation and dilation before gamut projection.
+            let close = |x: f64, y: f64| (x - y).abs() < 1.0e-9;
+            assert!(close(
+                after.chroma() * a.chroma(),
+                before.chroma() * b.chroma()
+            ));
+            if let (Some(h0), Some(h1), Some(ha), Some(hb)) =
+                (before.hue(), after.hue(), a.hue(), b.hue())
+            {
+                let angle = (h1 - hb - h0 + ha).to_radians();
+                assert!(close(angle.cos(), 1.0) && close(angle.sin(), 0.0));
+            }
+            let endpoint = if before.jp() < a.jp() { 0.0 } else { 100.0 };
+            assert!(close(
+                (before.jp() - endpoint) * (b.jp() - endpoint),
+                (after.jp() - endpoint) * (a.jp() - endpoint)
+            ));
+            let recipe = edited(original, next, sample)?;
+            assert_eq!(recipe.character_anchor(), recipe.anchor());
+            assert_eq!(recipe.with_pigment(original).anchor(), sample);
+        }
+        let a = edited(original, next, neutral)?;
+        let b = edited(Srgb8::new([0, 143, 255]), next, neutral)?;
+        assert_ne!(a.identity_bytes(), b.identity_bytes());
         Ok(())
     }
 

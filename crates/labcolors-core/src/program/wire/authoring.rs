@@ -11,10 +11,10 @@ use crate::program_session::computed_assignment::ColorAppearanceV1;
 use crate::program_session::{OpacityAlternativesV1, ReferenceSeparationFactorsV1};
 use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
-    AuthoredColorCharacter, AuthoredColorGraph, AuthoredColorNode, AuthoredColorOptions,
-    AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole, AuthoredRoleLimits,
-    AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate, EncodedColorComposition,
-    EncodedColorGraph,
+    AuthoredCharacterKind, AuthoredColorCharacter, AuthoredColorGraph, AuthoredColorNode,
+    AuthoredColorOptions, AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole,
+    AuthoredRoleLimits, AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate,
+    EncodedColorComposition, EncodedColorGraph,
 };
 use crate::wcag22::Wcag22CriterionV1;
 use std::collections::HashMap;
@@ -629,14 +629,33 @@ impl ProgramWireBuilderV1 {
     ) -> Result<(), Error> {
         let out = &mut self.targets;
         push_u32(out, target);
-        out.push(if appearance.character.is_some() { 5 } else { 4 });
+        let kind = appearance.character.map(|character| character.0);
+        out.push(match kind {
+            None => 4,
+            Some(AuthoredCharacterKind::Fraction { .. }) => 5,
+            Some(AuthoredCharacterKind::Sample { .. }) => 6,
+        });
         out.extend_from_slice(&role.anchor.bytes());
-        if let Some(character) = appearance.character {
-            push_f64_bits(out, character.strength);
-            out.push(u8::from(character.at.is_some()));
-            if let Some(at) = character.at {
-                out.extend_from_slice(&at.bytes());
+        match kind {
+            Some(AuthoredCharacterKind::Fraction { strength, at }) => {
+                push_f64_bits(out, strength);
+                out.push(u8::from(at.is_some()));
+                if let Some(at) = at {
+                    out.extend_from_slice(&at.bytes());
+                }
             }
+            Some(AuthoredCharacterKind::Sample { sample, from }) => {
+                let reference = from.unwrap_or(role.anchor);
+                crate::color_intent::DerivedCharacterV1::from_sample(
+                    role.anchor,
+                    reference,
+                    sample,
+                )
+                .map_err(|_| Error::Compile)?;
+                out.extend_from_slice(&reference.bytes());
+                out.extend_from_slice(&sample.bytes());
+            }
+            None => {}
         }
         if let Some(colors) = appearance.palette {
             out.push(2);
