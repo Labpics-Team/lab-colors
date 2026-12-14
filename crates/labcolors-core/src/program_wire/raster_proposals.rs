@@ -84,20 +84,9 @@ impl ProgramRasterDefinition {
         visible: &[(u32, Srgb8)],
         observe_opacities: bool,
     ) -> Result<Option<ProgramSessionV1>, Error> {
-        let count = pigments
-            .len()
-            .checked_add(visible.len())
-            .ok_or(Error::ResourceExhausted)?;
-        let Some(first) = constraint_start(space, count) else {
-            return Ok(None);
-        };
         let inherited = self.trial.as_deref();
         let previous = inherited.map_or(&[][..], |trial| trial.pins.as_slice());
-        let mut pins = Vec::new();
-        pins.try_reserve_exact(previous.len() + count)
-            .map_err(|_| Error::ResourceExhausted)?;
-        pins.extend_from_slice(previous);
-        for (i, pin) in pigments
+        let additions = pigments
             .iter()
             .map(|&(id, rgb)| RasterPin::Intrinsic(TargetIdV1::new(id), rgb))
             .chain(
@@ -105,10 +94,23 @@ impl ProgramRasterDefinition {
                     .iter()
                     .map(|&(id, rgb)| RasterPin::Visible(OccurrenceIdV1::new(id), rgb)),
             )
-            .enumerate()
-        {
+            .filter(|pin| {
+                previous
+                    .binary_search_by_key(pin, |&(_, existing)| existing)
+                    .is_err()
+            });
+        let count = additions.clone().count();
+        let Some(first) = constraint_start(space, count) else {
+            return Ok(None);
+        };
+        let mut pins = Vec::new();
+        pins.try_reserve_exact(previous.len() + count)
+            .map_err(|_| Error::ResourceExhausted)?;
+        pins.extend_from_slice(previous);
+        for (i, pin) in additions.enumerate() {
             pins.push((ConstraintIdV1::new(first + i as u32), pin));
         }
+        pins.sort_unstable_by_key(|&(_, pin)| pin);
         let trial = Arc::new(RasterTrial {
             observe_opacities: observe_opacities
                 || inherited.is_some_and(|other| other.observe_opacities),
@@ -207,7 +209,7 @@ fn constraint_start((first, capacity): (Option<u32>, usize), count: usize) -> Op
         .then_some(first)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum RasterPin {
     Intrinsic(TargetIdV1, Srgb8),
     Visible(OccurrenceIdV1, Srgb8),
@@ -328,10 +330,27 @@ mod tests {
             .with_anchors(&[(target, black)])?
             .ok_or(Error::Update)?;
         check(&mut edited, 1, &left, 0.5, ProgramSnapshotStateV1::Ready)?;
-        let mut derived = edited
-            .raster_definition()?
-            .composition_trial(&[])?
+        let retained = edited.raster_definition()?;
+        let mut derived = retained
+            .open_trial(
+                (None, 0),
+                &[(target, source)],
+                &[(occurrence, visible)],
+                true,
+            )?
             .ok_or(Error::Compile)?;
+        for (source, visible) in [(black, visible), (source, black)] {
+            assert!(
+                retained
+                    .open_trial(
+                        (None, 0),
+                        &[(target, source)],
+                        &[(occurrence, visible)],
+                        true
+                    )?
+                    .is_none()
+            );
+        }
         check(
             &mut derived,
             1,
