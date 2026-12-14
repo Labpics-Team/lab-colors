@@ -123,7 +123,7 @@ export interface ColorThemeScope<Surface extends string, Palette extends string,
   /** Completion of the accepted frame's automatic quality pass. */
   readonly settled: Promise<ColorThemeReady<Surface, Token, State>>;
   /** Resolves with the first admissible frame or a diagnosed refusal. Superseded requests reject with AbortError. */
-  update(changes?: ColorThemeChanges<Surface, Palette, Material>): Promise<ColorThemeResult<Surface, Token, State>>;
+  update(changes?: ObservedChanges<Surface, Palette, Material, Token>): Promise<ColorThemeResult<Surface, Token, State>>;
   dispose(): void;
 }
 export interface ColorTheme<Surface extends string, Palette extends string, Token extends string, Material extends string> {
@@ -132,10 +132,10 @@ export interface ColorTheme<Surface extends string, Palette extends string, Toke
   /** Preview feasible materials in this palette and context. Never changes an attached scope. */
   preferCleaner(changes: ObservedChanges<Surface, Palette, Material, Token>, observation: ColorFieldObservation<Token>): ColorCleanlinessChoice<Token>;
   /** Abort the pending attachment with signal. The returned scope has its own dispose(). */
-  attach(element: HTMLElement, changes?: ColorThemeChanges<Surface, Palette, Material>, options?: ColorAttachOptions & {readonly signal?: AbortSignal}):
+  attach(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Token>, options?: ColorAttachOptions & {readonly signal?: AbortSignal}):
     Promise<ColorThemeScope<Surface, Palette, Token, Material>>;
   /** Also displays a complete nominal gradient model. The frame retains its rendering coverage. */
-  preview(element: HTMLElement, changes?: ColorThemeChanges<Surface, Palette, Material>, options?: ColorAttachOptions & {readonly signal?: AbortSignal}):
+  preview(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Token>, options?: ColorAttachOptions & {readonly signal?: AbortSignal}):
     Promise<ColorThemeScope<Surface, Palette, Token, Material, DisplayableState>>;
   encode(): EncodedColorSystem<Token>;
   /** Releases all attached scopes and the compiled program. */

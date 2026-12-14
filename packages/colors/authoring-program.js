@@ -79,7 +79,7 @@ export async function compileColorSystem(entries, options) {
       let nextRuntime;
       try {
         const priority = resolutionPriority(options, "program.resolve", true);
-        const context = parseColorContext(graph, values, priority, "program.resolve");
+        const context = parseColorContext(graph, values);
         headless ??= source.createRuntime();
         nextRuntime = prepareAnchorRuntime(headless, graph, options, "program.resolve");
         const frame = resolveColorContext(nextRuntime ?? headless, graph, context, ++revision, priority);

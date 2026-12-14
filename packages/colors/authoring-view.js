@@ -56,7 +56,7 @@ function createView(source, runtime, sink, active) {
       let nextRuntime;
       try {
         const priority = resolutionPriority(options, "view.set", true);
-        const context = parseColorContext(state.graph, values, priority, "view.set");
+        const context = parseColorContext(state.graph, values);
         nextRuntime = prepareAnchorRuntime(state.runtime, state.graph, options, "view.set");
         const outcome = update(state, context, priority, undefined, nextRuntime);
         if (nextRuntime !== undefined && outcome.state === "committed") {
@@ -88,7 +88,7 @@ function createView(source, runtime, sink, active) {
       try {
         const nextSource = colorProgramSource(program);
         const priority = resolutionPriority(options, "view.replace");
-        const context = parseColorContext(nextSource.graph, values, priority, "view.replace");
+        const context = parseColorContext(nextSource.graph, values);
         nextRuntime = nextSource.createRuntime();
         next = createView(nextSource, nextRuntime, state.sink, false);
         const outcome = update(next.state, context, priority, next.view);

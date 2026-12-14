@@ -62,7 +62,6 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   void outputName;
   program.resolve({ canvas: "#e6ddd0" }, { priority: "first-frame" });
   program.resolve({ canvas: { kind: "affine-srgb8", from: "#000000", to: "#ffffff" } }, { priority: "first-frame" });
-  // @ts-expect-error renderer pixel grids use the normal quality search.
   program.resolve({canvas: pixelGrid({x: 0, width: 1, height: 1}).surface(new Uint8Array(4))}, {priority: "first-frame"});
   const frame = program.resolve({ canvas: "#e6ddd0" });
   if (frame.state === "ready") {
@@ -288,6 +287,9 @@ async function simpleColors(element: HTMLElement) {
   // @ts-expect-error misspelled paint
   ui.resolve({palette: {brnad: "#eeeeee"}});
   const scope = await ui.attach(element, undefined, {signal: new AbortController().signal});
+  await scope.update({placements:{text:glyphs}});
+  // @ts-expect-error placement must name a declared token
+  await scope.update({placements:{unknown:glyphs}});
   const preview = await ui.preview(element, {surfaces:{canvas:{kind:"affine-srgb8",from:"#eeeeee",to:"#ffffff"}}});
   if (preview.current.frame.state === "modeled") {
     const rendering: "unknown" = preview.current.frame.coverage.rendering;

@@ -99,12 +99,22 @@ const view = await ui.preview(element, {surfaces: {
 ```
 
 `view.current.frame.coverage.rendering` у модельного кадра равно `"unknown"`.
-Чтобы проверить фактический фон, передайте снимок через `pixelGrid(...).surface(image)`
-в `ui.resolve({surfaces: {canvas: pixels}})`. Готовый кадр содержит краски
-поверх этого снимка. Исходную поверхность продолжает рисовать приложение.
-Если текст занимает часть снимка, передайте его маску из той же сетки:
-`ui.resolve({surfaces: {canvas: pixels}, placements: {label: grid.mask(glyphAlpha)}})`.
-Core проверит надпись на занятых ею пикселях. Без размещения он проверяет всю подложку.
+Если приложение уже рисует фон, передайте его снимок и маску надписи в общей
+сетке физических пикселей. Область устанавливает только рассчитанные краски.
+
+```js
+const grid = pixelGrid({width: image.width, height: image.height});
+const canvas = grid.surface(image);
+const view = await ui.attach(element, {
+  surfaces: {canvas}, placements: {label: grid.mask(glyphAlpha)},
+});
+await view.update({surfaces: {canvas: canvas.patch(changedRect, changedPixels)}});
+```
+
+Core проверяет цвет надписи на подложках под всеми ненулевыми пикселями маски.
+При обновлении снимка прежнее размещение сохраняется. Передайте новый набор
+`placements` при перемещении надписи или `placements: {}` для всей поверхности.
+Те же входы в `ui.resolve` дают синхронный расчёт без подключения к DOM.
 
 Если компонент добавляет CSS-переход к `color` или `background-color`, браузер
 сам смешивает краски между кадрами. При смене темы отключите такие переходы

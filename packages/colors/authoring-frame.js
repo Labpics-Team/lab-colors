@@ -63,7 +63,7 @@ export function rebindColorContext(graph, context) {
   return {...context, opacities, scene};
 }
 
-export function parseColorContext(graph, values, priority, operation) {
+export function parseColorContext(graph, values) {
   if (values === null || typeof values !== "object") authoringError("context", "expected an input map", "color_invalid_context");
   const placed = pixelScene(values);
   let keys;
@@ -131,9 +131,6 @@ export function parseColorContext(graph, values, priority, operation) {
   }
   if ((scene || pixels.length) && fields.length) {
     authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
-  }
-  if (priority === "first-frame" && !unknown.length && (scene || pixels.length)) {
-    authoringError(operation + ".options.priority", "first-frame requires a point or declared gradient context", "color_unsupported_context");
   }
   return { rgb, opacities, materialValues: materialValues && Object.freeze(Object.fromEntries(materialValues)),
     colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
@@ -365,7 +362,7 @@ const scenario = new Uint32Array([1]);
 
 export function updateColorSnapshot(runtime, graph, context, revision, accept, priority) {
   if (context.unknown.length > 0) return runtime.updateUnknown(revision, 1);
-  if (context.scene || context.pixels.length) return updateObservedPixels(runtime, revision, context, accept);
+  if (context.scene || context.pixels.length) return updateObservedPixels(runtime, revision, context, accept, priority);
   if (context.fields.length) return updateColorField(runtime, revision, context, accept, priority);
   return accept === undefined ? runtime.updateObserved(revision, scenario, context.rgb, graph.inputs.length, context.opacities, priority)
     : runtime.updateObservedWith(revision, scenario, context.rgb, graph.inputs.length, accept, context.opacities, priority);
@@ -402,6 +399,31 @@ export function copyColorFrame(snapshot, graph, context) {
       ...(graph.materialField ? {materialField: graph.materialField} : {}), ...declaredContext(context), ...fieldScope(field, "violated"), ...pixelScope });
   }
   authoringError("resolution.state", "Core returned an unknown lifecycle state", "color_core_contract");
+}
+
+const pixelEndpoints = new WeakMap();
+
+// Wire ids are unique across constraints and targets. Keep only the authored
+// endpoints a violation can refer to, also when it crosses a Worker boundary.
+export function pixelDiagnosticEndpoints(graph) {
+  let endpoints = pixelEndpoints.get(graph);
+  if (!endpoints) {
+    endpoints = new Map();
+    const id = node => graph.occurrenceByUse.get(node.handle);
+    for (const [key, node] of graph.targets) endpoints.set(key, [id(node)]);
+    for (const [key, constraint] of graph.constraints) {
+      endpoints.set(key, (constraint.nodes ?? [constraint.node]).map(id));
+    }
+    pixelEndpoints.set(graph, endpoints);
+  }
+  return endpoints;
+}
+
+export function violationOccurrences(violation, endpoints) {
+  if (violation.kind === "tonal-hierarchy") return [violation.strongerOccurrenceId, violation.weakerOccurrenceId];
+  const ids = endpoints.get(violation.constraintId ?? violation.targetId);
+  if (!ids) authoringError("resolution.diagnostics", "Core witness refers to an undeclared requirement", "color_core_contract");
+  return ids;
 }
 
 function copyDiagnostics(snapshot, graph, field, pixelRegion, scene, reason) {
@@ -448,13 +470,10 @@ function copyDiagnostics(snapshot, graph, field, pixelRegion, scene, reason) {
     const materialByte = violation.materialByte ?? constraint?.materialByte;
     if (materialByte !== undefined) coordinates.materialWitness = Object.freeze({coordinate: graph.materialField.coordinate, byte: materialByte});
     if (scene && violation.caseIndex !== undefined) {
-      let nodes;
-      if (violation.kind === "tonal-hierarchy") nodes = [graph.occurrences.get(violation.strongerOccurrenceId), graph.occurrences.get(violation.weakerOccurrenceId)];
-      else nodes = constraint?.nodes ?? [constraint?.node ?? graph.targets.get(violation.targetId)];
-      const witnesses = nodes.map(node => {
-        const occurrence = graph.occurrenceByUse.get(node?.handle);
+      const witnesses = violationOccurrences(violation, pixelDiagnosticEndpoints(graph)).map(occurrence => {
+        const node = graph.occurrences.get(occurrence);
         const pixel = snapshot.placedPixelWitness(index, occurrence);
-        if (!pixel) authoringError("resolution.diagnostics", "Core omitted the device position of a placed use", "color_core_contract");
+        if (!node || !pixel) authoringError("resolution.diagnostics", "Core omitted the device position of a placed use", "color_core_contract");
         return Object.freeze({use: node.handle, x: pixel.x, y: pixel.y});
       });
       coordinates = witnesses.length === 1

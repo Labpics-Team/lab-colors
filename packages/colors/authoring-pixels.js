@@ -1,4 +1,4 @@
-import { authoringError, observationInputs } from "./authoring.js";
+import { authoringError, ColorAuthoringError, observationInputs } from "./authoring.js";
 import * as wasm from "./pkg/labcolors.js";
 import { borrowForAcceptance, programIngressError, withRuntimeOperation } from "./program-transaction.js";
 
@@ -11,10 +11,10 @@ export function retainPixelScene(values, descriptor) {
   return values;
 }
 
-function retainArea(grid, create) {
+function retainArea(grid, recipe, create) {
   const area = Object.freeze({});
   let owned;
-  areas.set(area, {grid, load() {
+  areas.set(area, {grid, recipe, load() {
     if (create) {
       owned = create();
       create = undefined;
@@ -122,34 +122,101 @@ export function pixelGrid(options) {
     }
     return rect;
   }
-  function materialize(state) {
-    const pending = [];
-    let current = state;
-    while (current && !current.plane) {
-      pending.push(current);
-      current = current.parent;
-    }
-    for (let i = pending.length - 1; i >= 0; i--) {
-      const item = pending[i];
-      if (item.parent) {
-        const {x, y, width, height} = item.rect;
-        item.plane = item.parent.plane.patchRgba8(x, y, width, height, item.rgba);
-      } else {
-        item.plane = storage().rgba8(item.rgba);
+  // One immutable capture plus the current replacements. Successive edits share
+  // untouched pages without keeping their parents or an unbounded undo history.
+  const pageBytes = 4096;
+  function patchedPages(base, pages, rect, rgba) {
+    const changed = new Map(pages);
+    const rowBytes = rect.width * 4;
+    for (let row = 0; row < rect.height; row++) {
+      let at = ((rect.y - y + row) * width + rect.x - x) * 4;
+      let src = row * rowBytes;
+      const end = at + rowBytes;
+      while (at < end) {
+        const index = Math.floor(at / pageBytes);
+        const start = index * pageBytes, n = Math.min(end - at, start + pageBytes - at);
+        let page = changed.get(index);
+        if (page === pages?.get(index)) {
+          page = (page ?? base.subarray(start, start + pageBytes)).slice();
+          changed.set(index, page);
+        }
+        page.set(rgba.subarray(src, src + n), at - start);
+        at += n;
+        src += n;
       }
-      item.parent = item.rgba = undefined;
     }
-    return state.plane;
+    return changed;
   }
-  function surface(state) {
+  function requireOpaque(bytes, path) {
+    for (let i = 3; i < bytes.length; i += 4) {
+      if (bytes[i] !== 255) invalid(path, "expected an opaque sRGB RGBA8 plane");
+    }
+  }
+  function baseBytes(base) {
+    return base.rgba ?? base.plane.copyRgba8();
+  }
+  function surface(base, pages, delta, plane, key = {}) {
+    const full = () => {
+      if (plane) return plane.copyRgba8();
+      const bytes = baseBytes(base);
+      if (!pages) return bytes;
+      // A newly built full frame must pass the same root admission as a delta.
+      if (base.rgba && !base.checked) {
+        requireOpaque(bytes, "pixelGrid.surface");
+        base.checked = true;
+      }
+      const result = base.rgba ? bytes.slice() : bytes;
+      for (const [index, page] of pages) result.set(page, index * pageBytes);
+      return result;
+    };
     const result = Object.freeze({kind: "observed-pixels", region,
       patch(options, source) {
         const rect = subregion(options, "pixelSurface.patch");
-        return surface({parent: state, rect, rgba: captureSurface(source, rect, "pixelSurface.patch")});
+        const rgba = captureSurface(source, rect, "pixelSurface.patch");
+        const update = {parent: key, rect, rgba};
+        if (!plane && base.plane) {
+          // An independent headless use may have released the captured bytes.
+          // Replay only the changed pages over the existing native base.
+          plane = base.plane;
+          for (const [index, page] of pages ?? []) {
+            let at = index * pageBytes / 4;
+            for (let src = 0; src < page.length;) {
+              const left = at % width;
+              const n = Math.min(width - left, (page.length - src) / 4);
+              plane = plane.patchRgba8(x + left, y + Math.floor(at / width), n, 1, page.subarray(src, src + n * 4));
+              src += n * 4;
+              at += n;
+            }
+          }
+          pages = undefined;
+        }
+        if (plane) {
+          try {
+            const next = plane.patchRgba8(rect.x, rect.y, rect.width, rect.height, rgba);
+            return surface(base, undefined, update, next);
+          } catch (error) { throw pixelUpdateError(error); }
+        }
+        // A later patch must not mask a previously transparent patch.
+        requireOpaque(rgba, "pixelSurface.patch");
+        return surface(base, patchedPages(baseBytes(base), pages, rect, rgba), update);
       },
     });
-    observations.set(result, {region, storage, bind(inputs, slot) {
-      inputs.bind(slot, state.plane ?? materialize(state));
+    observations.set(result, {region, storage, plane: key, base: base.key, packet(known, intern) {
+      if (delta) {
+        const parent = known.get(delta.parent) ?? (delta.parent === base.key
+          ? intern(base.key, () => ({rgba: baseBytes(base)})) : undefined);
+        if (parent !== undefined) return {parent, rect: delta.rect, rgba: delta.rgba};
+      }
+      return {rgba: full()};
+    }, bind(inputs, slot) {
+      plane ??= storage().rgba8(full());
+      // A later Worker can recover this capture from the same native plane.
+      if (key === base.key) {
+        base.plane = plane;
+        base.rgba = undefined;
+      }
+      pages = undefined;
+      inputs.bind(slot, plane);
     }});
     return result;
   }
@@ -157,7 +224,7 @@ export function pixelGrid(options) {
     region,
     rectangle(bounds) {
       const rect = subregion(bounds, "pixelGrid.rectangle");
-      return retainArea(grid, () => storage().rectangle(rect.x, rect.y, rect.width, rect.height));
+      return retainArea(grid, {rect}, () => storage().rectangle(rect.x, rect.y, rect.width, rect.height));
     },
     points(coordinates) {
       if (Reflect.apply(tagOf, coordinates, []) !== "Int32Array") invalid("pixelGrid.points", "expected packed signed x, y coordinates");
@@ -170,17 +237,17 @@ export function pixelGrid(options) {
       for (let i = 0; i < xy.length; i += 2) {
         if (xy[i] < x || xy[i] >= x + width || xy[i + 1] < y || xy[i + 1] >= y + height) invalid("pixelGrid.points", "point exceeds the registered grid");
       }
-      return retainArea(grid, () => storage().points(xy));
+      return retainArea(grid, {xy}, () => storage().points(xy));
     },
     correspond(members) {
       let list;
       try { list = Array.from(members, member => areas.get(member)); }
       catch { invalid("pixelGrid.correspond", "expected an iterable of areas"); }
       if (list.length < 2 || list.some(area => area?.grid !== grid)) invalid("pixelGrid.correspond", "expected at least two areas of this grid");
-      let axis;
-      return Object.freeze(list.map(area => retainArea(grid, () => {
-        axis ??= list[0].load().correspondence();
-        return area.load().onAxis(axis);
+      const axis = {basis: list[0]};
+      return Object.freeze(list.map(area => retainArea(grid, {source: area, axis}, () => {
+        axis.owned ??= axis.basis.load().correspondence();
+        return area.load().onAxis(axis.owned);
       })));
     },
     mask(source) {
@@ -198,7 +265,7 @@ export function pixelGrid(options) {
         for (let i = 0; i < bytes.length; i++) bytes[i] = rgba[i * 4 + 3];
       }
       if (!bytes.some(Boolean)) invalid("pixelGrid.mask", "expected at least one covered device pixel");
-      return retainArea(grid, () => storage().mask(bytes));
+      return retainArea(grid, {mask: bytes}, () => storage().mask(bytes));
     },
     scene(inputs, placements) {
       if (!inputs || typeof inputs !== "object") invalid("pixelGrid.scene", "expected surface inputs");
@@ -210,7 +277,10 @@ export function pixelGrid(options) {
       } catch { invalid("pixelGrid.scene", "surface inputs could not be read"); }
       return retainPixelScene(values, scene);
     },
-    surface(source) { return surface({rgba: captureSurface(source, region, "pixelGrid.surface")}); },
+    surface(source) {
+      const key = {};
+      return surface({rgba: captureSurface(source, region, "pixelGrid.surface"), key}, undefined, undefined, undefined, key);
+    },
   });
 }
 
@@ -218,7 +288,99 @@ export function pixelObservation(value) {
   return observations.get(value);
 }
 
-export function updateObservedPixels(runtime, revision, context, accept) {
+// Each Worker keeps only the current frame's immutable registrations. Repeated
+// updates refer to them by id, while a new Worker starts with a complete frame.
+export function pixelSender() {
+  let previous = new Map(), serial = 0;
+  return context => {
+    const descriptor = context.scene ?? context.pixels[0];
+    const current = new Map(), records = [];
+    function intern(key, value) {
+      if (current.has(key)) return current.get(key);
+      const id = previous.get(key) ?? ++serial;
+      current.set(key, id);
+      if (!previous.has(key)) records.push({id, ...value()});
+      return id;
+    }
+    function footprint(area) {
+      if (current.has(area)) return current.get(area);
+      const r = area.recipe;
+      if (!r.axis) return intern(area, () => r);
+      const source = footprint(r.source), basis = footprint(r.axis.basis);
+      const axis = intern(r.axis, () => ({basis}));
+      return intern(area, () => ({source, axis}));
+    }
+    let packet;
+    if (descriptor) {
+      const grid = intern(descriptor.region, () => ({region: descriptor.region}));
+      const planes = context.pixels.map(pixel => {
+        // Sibling patches can share one capture across successive Worker frames.
+        if (previous.has(pixel.base)) current.set(pixel.base, previous.get(pixel.base));
+        return [pixel.inputIndex, intern(pixel.plane, () => pixel.packet(previous, intern))];
+      });
+      const places = (context.scene?.placements ?? []).map(({occurrence, data}) => [occurrence, footprint(data)]);
+      packet = {grid, planes, places, records, retain: Array.from(current.values())};
+    }
+    previous = current;
+    return packet;
+  };
+}
+
+// RegisteredPixelInputs is the same Core ingress used by synchronous resolve.
+// Numeric ids exist only within this scope and one uninterrupted Worker lifetime.
+export function pixelReceiver() {
+  const owned = new Map();
+  return (packet, rgb) => {
+    let inputs;
+    try {
+      if (!packet) return;
+      let grid = owned.get(packet.grid);
+      for (const record of packet.records) {
+        let value;
+        if (record.region) {
+          const {x, y, width, height} = record.region;
+          grid = value = new wasm.ColorPixelGrid(x, y, width, height);
+        } else if (record.parent !== undefined) {
+          const {x, y, width, height} = record.rect;
+          value = owned.get(record.parent).patchRgba8(x, y, width, height, record.rgba);
+        } else if (record.rgba) value = grid.rgba8(record.rgba);
+        else if (record.rect) {
+          const {x, y, width, height} = record.rect;
+          value = grid.rectangle(x, y, width, height);
+        } else if (record.xy) value = grid.points(record.xy);
+        else if (record.mask) value = grid.mask(record.mask);
+        else if (record.basis !== undefined) value = owned.get(record.basis).correspondence();
+        else value = owned.get(record.source).onAxis(owned.get(record.axis));
+        owned.set(record.id, value);
+      }
+      inputs = grid.observation(rgb);
+      for (const [slot, id] of packet.planes) inputs.bind(slot, owned.get(id));
+      for (const [occurrence, id] of packet.places) inputs.place(occurrence, owned.get(id));
+      return inputs;
+    } catch (error) {
+      inputs?.free();
+      throw pixelUpdateError(error);
+    } finally {
+      const retain = new Set(packet?.retain);
+      for (const [id, value] of owned) if (!retain.has(id)) {
+        owned.delete(id);
+        value.free();
+      }
+    }
+  };
+}
+
+export function pixelUpdateError(error) {
+  if (error?.code === "program_field_correlation_required") {
+    return new ColorAuthoringError("color_unsupported_context", "context", "corresponding areas require the same grid and number of positions");
+  }
+  if (error?.code === "program_update" && (error.operation === "updateObservedPixels" || error.operation === "updateObservedPixelsWith")) {
+    return new ColorAuthoringError("color_invalid_context", "context", "expected opaque registered sRGB RGBA8 planes");
+  }
+  return error;
+}
+
+export function updateObservedPixels(runtime, revision, context, accept, priority) {
   const {pixels, rgb} = context;
   let inputs;
   try {
@@ -227,15 +389,9 @@ export function updateObservedPixels(runtime, revision, context, accept) {
     for (const pixel of pixels) pixel.bind(inputs, pixel.inputIndex);
     const operation = accept === undefined ? "updateObservedPixels" : "updateObservedPixelsWith";
     return withRuntimeOperation(runtime, operation, () =>
-      inputs.update(runtime, revision, accept === undefined ? undefined : borrowForAcceptance(accept), context.opacities));
+      inputs.update(runtime, revision, accept === undefined ? undefined : borrowForAcceptance(accept), context.opacities, priority));
   } catch (error) {
-    if (error?.code === "program_field_correlation_required") {
-      authoringError("context", "corresponding areas require the same grid and number of positions", "color_unsupported_context");
-    }
-    if (error?.code === "program_update" && (error.operation === "updateObservedPixels" || error.operation === "updateObservedPixelsWith")) {
-      invalid("context", "expected opaque registered sRGB RGBA8 planes");
-    }
-    throw error;
+    throw pixelUpdateError(error);
   } finally { inputs?.free(); }
 }
 
