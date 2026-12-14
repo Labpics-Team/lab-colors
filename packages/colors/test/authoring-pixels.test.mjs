@@ -3,7 +3,8 @@ import {spawnSync} from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import init, { colors, pixelGrid } from "../index.js";
-import {pixelObservation, pixelSender} from "../authoring-pixels.js";
+import {pixelObservation, pixelReceiver, pixelSender} from "../authoring-pixels.js";
+import {ColorPixelPlane, RegisteredPixelInputs} from "../pkg/labcolors.js";
 
 await init({module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url))});
 const rgba = grays => Uint8ClampedArray.from(grays.flatMap(v => [v, v, v, 255]));
@@ -138,6 +139,46 @@ test("a rectangle captures its own bytes and preserves the prior surface and wit
     assert.throws(() => b.patch({...rect, x: -4}, source), {code: "color_invalid_context"});
     assert.throws(() => b.patch({width: 1, height: 1}, source), {code: "color_invalid_context"});
   } finally { program.dispose(); }
+});
+
+test("received pixel planes preserve their bytes across sibling edits, empty frames and restarts", t => {
+  const grid = pixelGrid({width: 3, height: 1});
+  const root = grid.surface(rgba([21, 42, 63]));
+  const replace = (plane, x, gray) => plane.patch({x, y: 0, width: 1, height: 1}, rgba([gray]));
+  const first = replace(root, 1, 99), child = replace(first, 2, 77), sibling = replace(root, 0, 55);
+  const bind = t.mock.method(RegisteredPixelInputs.prototype, "bind");
+  const free = t.mock.method(ColorPixelPlane.prototype, "free");
+  const rgb = new Uint8Array(3);
+  function scope() {
+    const send = pixelSender(), receive = pixelReceiver();
+    return {
+      frame(plane, expected) {
+        const message = send({pixels: [{inputIndex: 0, ...pixelObservation(plane)}]});
+        const inputs = receive(structuredClone(message), rgb);
+        try {
+          const bound = bind.mock.calls.at(-1).arguments[1];
+          assert.deepEqual(bound.copyRgba8(), new Uint8Array(rgba(expected)));
+          return bound;
+        } finally { inputs.free(); }
+      },
+      clear() { assert.equal(receive(send({pixels: []}), rgb), undefined); },
+    };
+  }
+  const live = scope(), restarted = scope();
+  try {
+    const original = live.frame(root, [21, 42, 63]);
+    const old = live.frame(first, [21, 99, 63]);
+    live.frame(child, [21, 99, 77]);
+    const branch = live.frame(sibling, [55, 42, 63]);
+    assert.ok(free.mock.calls.some(call => call.this === old));
+    restarted.frame(child, [21, 99, 77]);
+    live.clear();
+    for (const discarded of [original, branch]) {
+      assert.ok(free.mock.calls.some(call => call.this === discarded));
+    }
+    live.frame(replace(child, 0, 88), [88, 99, 77]);
+    restarted.frame(replace(child, 2, 66), [21, 99, 66]);
+  } finally { live.clear(); restarted.clear(); }
 });
 
 test("forked pixel captures send local edits to live scopes and restore complete pixels in a new one", () => {
