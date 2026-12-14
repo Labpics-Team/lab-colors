@@ -2714,6 +2714,13 @@ where
         Ok(())
     }
 
+    pub(crate) fn raster_pigments(&self) -> Vec<(u32, std::sync::Arc<[crate::Srgb8]>)> {
+        match &self.owner_generation.target_selection {
+            CompiledTargetSelectionV1::Computed(selection) => selection.raster_pigments(),
+            _ => Vec::new(),
+        }
+    }
+
     pub(crate) fn raster_opacities(&self) -> crate::program_wire::RasterOpacityDomains {
         match &self.owner_generation.target_selection {
             CompiledTargetSelectionV1::Computed(selection) => selection.raster_opacities(),

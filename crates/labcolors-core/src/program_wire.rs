@@ -2418,6 +2418,12 @@ impl ProgramSessionV1 {
         Ok(Some(next))
     }
 
+    /// Unordered source alternatives explicitly admitted by the accepted declaration.
+    #[must_use]
+    pub fn raster_pigments(&self) -> Vec<(u32, std::sync::Arc<[Srgb8]>)> {
+        self.owner.raster_pigments()
+    }
+
     /// The original physical alternatives for renderer-observed bitmap trials.
     #[must_use]
     pub fn raster_opacities(&self) -> RasterOpacityDomains {

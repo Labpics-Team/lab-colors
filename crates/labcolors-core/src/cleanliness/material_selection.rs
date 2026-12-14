@@ -8,6 +8,9 @@ use super::raster_reference::{
 use crate::Srgb8;
 use std::cmp::Ordering;
 
+mod pigment_choice;
+mod swatch_proposals;
+
 /// Identifies the measured quantity, stimulus set and interpretation of the published bounds.
 pub const ORDINAL_SWATCH_MODEL: &str = "skilters-2023-ordinal-srgb8-v1";
 
@@ -270,6 +273,8 @@ pub enum SwatchDecision {
     NoAlternative,
     /// Improving assignments make competing concessions on different ports.
     AmbiguousMaterial,
+    /// Several improving physical assignments lack a unique common preference.
+    AmbiguousComposition,
     /// A material assignment could not be resolved inside the V3 search budget.
     SearchLimit,
     /// The physical proposal budget or declaration bound was reached.
@@ -289,8 +294,20 @@ impl SwatchDecision {
             Self::OutsideModel => "outside-model",
             Self::NoAlternative => "no-alternative",
             Self::AmbiguousMaterial => "ambiguous-material",
+            Self::AmbiguousComposition => "ambiguous-composition",
             Self::SearchLimit => "search-limit",
             Self::ProposalLimit => "proposal-limit",
+        }
+    }
+
+    fn observe_without_improvement(&mut self, trial: Self) {
+        use SwatchDecision::*;
+        if trial == OutsideModel
+            || (trial == Incomparable && *self != OutsideModel)
+            || (trial == OrdinaryPreferred && matches!(*self, NoAlternative | Identical))
+            || *self == NoAlternative
+        {
+            *self = trial;
         }
     }
 }
@@ -422,13 +439,8 @@ impl SwatchRaster {
                     return Ok(selection);
                 }
                 improved = Some((ranks.clone(), selection));
-            } else if decision == OutsideModel
-                || (decision == Incomparable && retained.decision != OutsideModel)
-                || (decision == OrdinaryPreferred
-                    && matches!(retained.decision, NoAlternative | Identical))
-                || retained.decision == NoAlternative
-            {
-                retained.decision = decision;
+            } else {
+                retained.decision.observe_without_improvement(decision);
             }
         }
         if total > limit {

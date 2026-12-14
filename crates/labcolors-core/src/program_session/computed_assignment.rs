@@ -869,6 +869,18 @@ impl ComputedSelectionV1 {
         Ok(())
     }
 
+    pub(super) fn raster_pigments(&self) -> Vec<(u32, Arc<[Srgb8]>)> {
+        self.targets
+            .iter()
+            .filter_map(|target| match &target.declaration.domain {
+                SourceDomainV1::Palette(colors) if colors.len() > 1 => {
+                    Some((target.id.value(), Arc::clone(colors)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(super) fn raster_opacities(&self) -> crate::program_wire::RasterOpacityDomains {
         crate::program_wire::RasterOpacityDomains::new(
             self.material_components
