@@ -1,0 +1,116 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "pics.lab",
+    "module": "colors-desktop",
+    "version": "0.32.0-34538389eb4359e9496e2a1ee8d4d488c7fcfffd",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "8.13"
+    }
+  },
+  "variants": [
+    {
+      "name": "apiElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "net.java.dev.jna",
+          "module": "jna",
+          "version": {
+            "requires": "5.19.1"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.2.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "colors-desktop-0.32.0-34538389eb4359e9496e2a1ee8d4d488c7fcfffd.jar",
+          "url": "colors-desktop-0.32.0-34538389eb4359e9496e2a1ee8d4d488c7fcfffd.jar",
+          "size": 8879642,
+          "sha512": "4ffc7f2f33f12aafad202e487fd3e26464af0e31c7dcfcfdff519221469febb768fa87b6a7e3af4dc62c5681b0832eec332b06807c427c72a12442b1e0519365",
+          "sha256": "94dd4113c0ee80a769187ab7b6866df2a5af849c8b0950813ae5bfaf94c308ed",
+          "sha1": "4f5823d0a51687bf4c5f2d9af19d0161d0f499e0",
+          "md5": "76d522c0618e7f26bb834d25758206e9"
+        }
+      ]
+    },
+    {
+      "name": "runtimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "net.java.dev.jna",
+          "module": "jna",
+          "version": {
+            "requires": "5.19.1"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.2.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "colors-desktop-0.32.0-34538389eb4359e9496e2a1ee8d4d488c7fcfffd.jar",
+          "url": "colors-desktop-0.32.0-34538389eb4359e9496e2a1ee8d4d488c7fcfffd.jar",
+          "size": 8879642,
+          "sha512": "4ffc7f2f33f12aafad202e487fd3e26464af0e31c7dcfcfdff519221469febb768fa87b6a7e3af4dc62c5681b0832eec332b06807c427c72a12442b1e0519365",
+          "sha256": "94dd4113c0ee80a769187ab7b6866df2a5af849c8b0950813ae5bfaf94c308ed",
+          "sha1": "4f5823d0a51687bf4c5f2d9af19d0161d0f499e0",
+          "md5": "76d522c0618e7f26bb834d25758206e9"
+        }
+      ]
+    },
+    {
+      "name": "sourcesElements",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "colors-desktop-0.32.0-34538389eb4359e9496e2a1ee8d4d488c7fcfffd-sources.jar",
+          "url": "colors-desktop-0.32.0-34538389eb4359e9496e2a1ee8d4d488c7fcfffd-sources.jar",
+          "size": 7541464,
+          "sha512": "d9199b2036503682c6b63b6fc973617d29f1f17d71f5a78f33df0d298b223c9ca297865d6afcadb66bc30ab57828bbb65f110cbb4b8015fe19e8b7c5fdd8dec2",
+          "sha256": "57c6b4978a7b13cd2646a795ad31fe2c575c6e4e81011e4b852d6951e8853995",
+          "sha1": "8b8206aec14ef840e3f93578adf753861b53cfc3",
+          "md5": "106acd6988e13bacb9d91ac51975d175"
+        }
+      ]
+    }
+  ]
+}
