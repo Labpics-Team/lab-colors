@@ -150,11 +150,23 @@ impl ColorProgram {
         }
         let domains = session.0.raster_opacities();
         let pigments = session.0.raster_pigments();
+        let occurrences = session.0.raster_visible_occurrences();
         let definition = session.0.raster_definition().map_err(error)?;
         let original = source
             .filter(|_| ordinary.frame.state() == "ready")
             .map(|context| self.render_frame(&mut session, context, None, OP))
             .transpose()?;
+        let reference_pigments = original
+            .as_ref()
+            .filter(|input| input.frame.state() == "ready")
+            .map_or_else(Vec::new, |authored| {
+                session.0.raster_reference_pigments(|id| {
+                    Some((
+                        authored.paints.as_ref()?.paint(id, 0)?.0,
+                        ordinary.paints.as_ref()?.paint(id, 0)?.0,
+                    ))
+                })
+            });
         let revision = session.1;
         drop(session);
 
@@ -186,20 +198,29 @@ impl ColorProgram {
             preference,
             ordinary,
             domains,
-            &pigments,
-            |trial, pins| {
+            core::RasterPigmentTrials {
+                palettes: &pigments,
+                visible_occurrences: &occurrences,
+                reference_pigments: &reference_pigments,
+            },
+            |trial, pins, visible| {
                 if runtime
                     .as_ref()
-                    .is_none_or(|(previous, _)| previous != pins)
+                    .is_none_or(|(previous_pins, previous_visible, _)| {
+                        previous_pins != pins || *previous_visible != visible
+                    })
                 {
-                    let Some(program) = definition.composition_trial(pins).map_err(error)? else {
+                    let Some(program) = definition
+                        .composition_trial_with_visible(pins, visible)
+                        .map_err(error)?
+                    else {
                         return Ok(RasterPreparation::ProposalLimit);
                     };
-                    runtime = Some((pins.to_vec(), (program, revision)));
+                    runtime = Some((pins.to_vec(), visible, (program, revision)));
                 }
                 let ports = trial.bind_observed(observed.clone()).map_err(error)?;
                 let next = self.render_field_frame(
-                    &mut runtime.as_mut().expect("initialized above").1,
+                    &mut runtime.as_mut().expect("initialized above").2,
                     &current,
                     scene,
                     Some(&ports),

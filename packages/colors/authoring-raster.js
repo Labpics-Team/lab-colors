@@ -270,6 +270,8 @@ function rasterFrame(runtime, graph, registration, context, revision, commit, en
   } finally { snapshot?.free(); }
 }
 
+const physicalPaintRows = Symbol.for("@labpics/colors.physical-paint-rows.v1");
+
 export function preferCleaner(values, observation, graph, runtime, authoredReference) {
   const {presentation = "scene", draw, reference} = observation ?? {};
   if (typeof draw !== "function" || typeof presentation !== "string") {
@@ -294,20 +296,23 @@ export function preferCleaner(values, observation, graph, runtime, authoredRefer
     return Object.freeze({state:"unavailable", decision:"unavailable", model, frame:ordinary.frame,
       ordinaryRgb:null, selectedRgb:null, image:null, rendering:null});
   }
+  ordinary[physicalPaintRows] = ordinary.rows;
   let session;
-  const prepare = (ports, pins) => {
-    if (!session || pins.length !== session.pins.length || !pins.every((v, i) => v === session.pins[i])) {
-      const trial = runtime.compositionTrial(pins);
+  const prepare = (ports, pins, visible) => {
+    if (!session || pins.length !== session.pins.length || !pins.every((v, i) => v === session.pins[i]) ||
+        visible?.[0] !== session.visible?.[0] || visible?.[1] !== session.visible?.[1]) {
+      const trial = runtime.compositionTrialWithVisible(pins, visible);
       if (!trial) return "proposal-limit";
       session?.runtime.free();
-      session = {pins, runtime: trial};
+      session = {pins, visible, runtime: trial};
     }
     const trial = rasterFrame(session.runtime, graph, registration,
       {...current, opacities:ports}, 1n, false, ordinary.rendering, true);
     if (!trial.rendering) return trial.failure ?? "not-ready";
     if (originalContext && trial.frame.state !== "ready") return "not-ready";
     // Every physical paint the draw callback can read is present in these rows.
-    return trial.rows.every((v,i) => v === ordinary.rows[i]) ? ordinary : trial;
+    trial[physicalPaintRows] = trial.rows;
+    return trial;
   };
   const render = choice => {
     const {context, opacities} = choice.rendering;
@@ -315,14 +320,17 @@ export function preferCleaner(values, observation, graph, runtime, authoredRefer
     const image = readBitmap(draw(choice.input));
     return [image.width, image.height, image.data];
   };
-  let referenceField;
+  let referenceField, referencePaints;
   try {
     if (originalContext && ordinary.frame.state === "ready") {
       const original = rasterFrame(runtime, graph, registration, originalContext, 2n, false);
-      if (original.frame.state === "ready") referenceField = runtime.captureRasterReference(...render(original));
+      if (original.frame.state === "ready") {
+        referenceField = runtime.captureRasterReference(...render(original));
+        referencePaints = [registration.rows, original.rows, ordinary.rows];
+      }
     }
     const [selected,decision,original,chosen,width,height,data] = referenceField
-      ? runtime.preferReferenceComposition(referenceField, ordinary, current.opacities, prepare, render)
+      ? runtime.preferReferenceComposition(referenceField, ordinary, current.opacities, prepare, render, referencePaints)
       : runtime.preferCleanerComposition(presentation, ordinary, current.opacities, prepare, render);
     const rgb = value => value === null ? null : Object.freeze(Array.from(value));
     return Object.freeze({state:"ready", model, decision, frame:selected.frame, rendering:selected.input,
