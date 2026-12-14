@@ -295,8 +295,7 @@ impl ColorIdentityDomainV1 {
         in_gamut(bounded) && srgb8_from_linear(bounded) == rgb
     }
 
-    /// Interior samples of this authored LCh domain, before quantization. A sample
-    /// outside sRGB has no physical representative along that direction.
+    /// Sample the representable part of the authored LCh interval on this ray.
     pub(crate) fn sample_source(&self, tone: f64, chroma: f64, angle: f64) -> Option<Srgb8> {
         let source_l = oklab(self.source)[0].clamp(self.lightness[0], self.lightness[1]);
         let end = if tone < 0.0 {
@@ -305,9 +304,18 @@ impl ColorIdentityDomainV1 {
             self.lightness[1]
         };
         let l = source_l + (end - source_l) * tone.abs();
-        let c = self.chroma[0] + (self.chroma[1] - self.chroma[0]) * chroma;
-        let h = (self.hue + self.hue_deviation * angle).to_radians();
-        let (sin, cos) = h.sin_cos();
+        let hue = self.hue + self.hue_deviation * angle;
+        let (sin, cos) = hue.to_radians().sin_cos();
+        let [low, high] = self.chroma;
+        let high = if in_gamut(oklab_to_srgb_linear([l, high * cos, high * sin])) {
+            high
+        } else {
+            high.min(crate::scale::max_chroma(l, hue))
+        };
+        if high < low {
+            return None;
+        }
+        let c = low + (high - low) * chroma;
         let linear = oklab_to_srgb_linear([l, c * cos, c * sin]);
         in_gamut(linear).then(|| srgb8_from_linear(linear))
     }

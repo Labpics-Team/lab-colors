@@ -179,7 +179,7 @@ mod anchor_update_tests {
     }
 
     #[test]
-    fn cold_rebrand_jointly_preserves_declared_identity_and_reference_distances()
+    fn background_and_rebrand_preserve_joint_identity_and_reference_distances()
     -> Result<(), ProgramRuntimeErrorV1> {
         let originals = [
             [0, 110, 219],
@@ -242,39 +242,51 @@ mod anchor_update_tests {
             let mut edited = fresh
                 .with_anchors(&[(target, Srgb8::new([189, 54, 128]))])?
                 .expect("the new pigment differs from the original blue");
-            let background = ProgramObservationV1::from_rgb8(&[1], &[13, 17, 23], 1)
-                .expect("the single background input has one RGB triplet");
-            let snapshot = edited
-                .prepare_observed_view_with_goal(1, background, &[], goal)?
-                .commit();
-            assert_eq!(
-                snapshot.state(),
-                ProgramSnapshotStateV1::Ready,
-                "{goal:?} {:?} {:?}",
-                snapshot.reason(),
-                snapshot.diagnostics()
-            );
-            let paints: Vec<_> = snapshot
-                .outputs()
-                .iter()
-                .map(|paint| paint.source())
-                .collect();
-            assert_eq!(paints.len(), originals.len());
-            for (i, &paint) in paints.iter().enumerate() {
-                let anchor = if i == 0 { [189, 54, 128] } else { originals[i] };
-                let identity = crate::color_intent::ColorIdentityDomainV1::new(
-                    Srgb8::new(anchor),
-                    false,
-                    Default::default(),
-                )
-                .expect("each series has a valid default identity domain");
-                assert!(identity.contains(paint));
-                for j in 0..i {
-                    let distance = |a: Srgb8, b: Srgb8| squared_distance(lab(a), lab(b)).sqrt();
-                    assert!(
-                        distance(paint, paints[j])
-                            >= distance(Srgb8::new(originals[i]), Srgb8::new(originals[j]))
-                    );
+            let mut dimmed = compile_color_program_owned(bytes.clone())?.instantiate(1)?;
+            for (revision, physical, changed) in [
+                (1, [13, 17, 23], true),
+                (1, [38, 44, 54], false),
+                (2, [38, 44, 54], true),
+            ] {
+                let session = if changed { &mut edited } else { &mut dimmed };
+                let background = ProgramObservationV1::from_rgb8(&[1], &physical, 1)
+                    .expect("the single background input has one RGB triplet");
+                let snapshot = session
+                    .prepare_observed_view_with_goal(revision, background, &[], goal)?
+                    .commit();
+                assert_eq!(
+                    snapshot.state(),
+                    ProgramSnapshotStateV1::Ready,
+                    "{goal:?} {physical:?} {changed} {:?} {:?}",
+                    snapshot.reason(),
+                    snapshot.diagnostics()
+                );
+                let paints: Vec<_> = snapshot
+                    .outputs()
+                    .iter()
+                    .map(|paint| paint.source())
+                    .collect();
+                assert_eq!(paints.len(), originals.len());
+                for (i, &paint) in paints.iter().enumerate() {
+                    let anchor = if changed && i == 0 {
+                        [189, 54, 128]
+                    } else {
+                        originals[i]
+                    };
+                    let identity = crate::color_intent::ColorIdentityDomainV1::new(
+                        Srgb8::new(anchor),
+                        false,
+                        Default::default(),
+                    )
+                    .expect("each series has a valid default identity domain");
+                    assert!(identity.contains(paint));
+                    for j in 0..i {
+                        let distance = |a: Srgb8, b: Srgb8| squared_distance(lab(a), lab(b)).sqrt();
+                        assert!(
+                            distance(paint, paints[j])
+                                >= distance(Srgb8::new(originals[i]), Srgb8::new(originals[j]))
+                        );
+                    }
                 }
             }
         }
