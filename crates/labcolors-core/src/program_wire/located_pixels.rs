@@ -680,13 +680,14 @@ impl ProgramSessionV1 {
         coverage: Arc<LocatedPixels>,
         verified: Option<crate::observation::RevisionBoundObservationV1>,
         opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
     ) -> Result<PreparedProgramUpdateV1<'_>, Error> {
         let cases = Cases {
             verified,
             coverage: coverage.clone(),
             inputs,
         };
-        let mut update = self.prepare_material_source(revision, &cases, opacities)?;
+        let mut update = self.prepare_material_source_for(revision, &cases, opacities, goal)?;
         update.snapshot.located_pixels = Some(coverage);
         Ok(update)
     }

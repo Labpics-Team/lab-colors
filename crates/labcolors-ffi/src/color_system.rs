@@ -22,7 +22,8 @@ pub use opacity::*;
 pub use pixels::{
     ColorDevicePixel, ColorObservedPixelRegion, ColorPixelArea, ColorPixelAxis, ColorPixelGrid,
     ColorPixelPlacement, ColorPixelPlane, ColorPixelScene, ColorPixelViolation,
-    ColorPlacedViolation, ColorUsePixel,
+    ColorPlacedViolation, ColorUsePixel, resolve_pixel_scene_with_host_and_priority,
+    resolve_pixel_scene_with_priority,
 };
 pub use raster::*;
 use role::RoleKind;
@@ -828,7 +829,11 @@ enum ColorObservation<'a> {
         HashMap<String, ColorGradient>,
         &'a HashMap<String, ProgramRgb8>,
     ),
-    Pixels(pixels::PixelContext<'a>),
+    Pixels(
+        ColorResolutionPriority,
+        pixels::PixelContext<'a>,
+        Option<&'a HashMap<String, ProgramRgb8>>,
+    ),
 }
 
 #[uniffi::export(default(opacities = None))]
@@ -909,7 +914,6 @@ impl ColorProgram {
             .ok_or_else(|| LabColorsError::new("program_resource_exhausted", op))?;
         let invalid = || LabColorsError::new("color_invalid_context", op);
         let mut missing = Vec::new();
-        let quality = ColorResolutionPriority::Quality;
         let (pixels, priority, anchors, mut gradients) = match observation {
             ColorObservation::Points(priority) => (None, priority, None, None),
             ColorObservation::AnchoredPoints(priority, anchors) => {
@@ -918,7 +922,9 @@ impl ColorProgram {
             ColorObservation::Gradients(priority, gradients, anchors) => {
                 (None, priority, Some(anchors), Some(gradients))
             }
-            ColorObservation::Pixels(pixels) => (Some(pixels), quality, None, None),
+            ColorObservation::Pixels(priority, pixels, anchors) => {
+                (Some(pixels), priority, anchors, None)
+            }
         };
         let mut replacement = None;
         if let Some(anchors) = anchors.filter(|anchors| !anchors.is_empty()) {
@@ -1022,11 +1028,22 @@ impl ColorProgram {
             (if !missing.is_empty() {
                 runtime.prepare_unknown(revision, 1)
             } else if let (Some(grid), Some(placements)) = (grid, placed.as_deref()) {
-                runtime.prepare_placed_pixels_with_opacities(
-                    revision, grid, &sampled, placements, fractions,
+                runtime.prepare_placed_pixels_with_goal(
+                    revision,
+                    grid,
+                    &sampled,
+                    placements,
+                    fractions,
+                    priority.into(),
                 )
             } else if let Some(grid) = grid {
-                runtime.prepare_observed_pixels_with_opacities(revision, grid, &sampled, fractions)
+                runtime.prepare_observed_pixels_with_goal(
+                    revision,
+                    grid,
+                    &sampled,
+                    fractions,
+                    priority.into(),
+                )
             } else {
                 let context = core::ProgramObservationV1::from_rgb8(&[1], &rgb, inputs.len())
                     .map_err(|_| invalid())?;

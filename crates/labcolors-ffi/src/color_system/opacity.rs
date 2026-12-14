@@ -227,7 +227,11 @@ pub fn resolve_pixel_opacities(
 ) -> Result<Arc<ColorFrame>> {
     program.resolve_context(
         &surfaces.unwrap_or_default(),
-        ColorObservation::Pixels(pixels::PixelContext::Whole(&planes)),
+        ColorObservation::Pixels(
+            crate::ColorResolutionPriority::Quality,
+            pixels::PixelContext::Whole(&planes),
+            None,
+        ),
         Some(&opacities),
         "resolvePixels",
     )
@@ -243,7 +247,11 @@ pub fn resolve_pixel_opacities_with(
 ) -> Result<ColorUpdate> {
     program.resolve_context_with(
         &surfaces.unwrap_or_default(),
-        ColorObservation::Pixels(pixels::PixelContext::Whole(&planes)),
+        ColorObservation::Pixels(
+            crate::ColorResolutionPriority::Quality,
+            pixels::PixelContext::Whole(&planes),
+            None,
+        ),
         Some(&opacities),
         host,
         "resolvePixelsWith",
@@ -258,7 +266,11 @@ pub fn resolve_scene_opacities(
 ) -> Result<Arc<ColorFrame>> {
     program.resolve_context(
         &scene.surfaces,
-        ColorObservation::Pixels(pixels::PixelContext::Scene(&scene)),
+        ColorObservation::Pixels(
+            crate::ColorResolutionPriority::Quality,
+            pixels::PixelContext::Scene(&scene),
+            None,
+        ),
         Some(&opacities),
         "resolveScene",
     )
@@ -273,7 +285,11 @@ pub fn resolve_scene_opacities_with(
 ) -> Result<ColorUpdate> {
     program.resolve_context_with(
         &scene.surfaces,
-        ColorObservation::Pixels(pixels::PixelContext::Scene(&scene)),
+        ColorObservation::Pixels(
+            crate::ColorResolutionPriority::Quality,
+            pixels::PixelContext::Scene(&scene),
+            None,
+        ),
         Some(&opacities),
         host,
         "resolveSceneWith",

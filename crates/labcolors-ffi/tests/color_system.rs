@@ -500,6 +500,77 @@ fn changing_only_opacity_rechecks_covered_pixels_and_keeps_the_installed_frame()
 }
 
 #[test]
+fn verified_pixel_first_frame_can_refine_at_the_same_occupied_sites() -> TestResult {
+    let c = colors(Some(HashMap::from([(
+        "ground".into(),
+        ProgramRgb8 {
+            red: 212,
+            green: 219,
+            blue: 228,
+        },
+    )])));
+    let ink = c
+        .clone()
+        .role_with_options(
+            "ink".into(),
+            ProgramRgb8 {
+                red: 0,
+                green: 110,
+                blue: 219,
+            },
+            ColorRoleOptions {
+                prefer: Some(ColorRolePreference::HueAndChroma),
+                ..Default::default()
+            },
+        )?
+        .on(
+            c.clone().surface("ground".into())?,
+            1.0,
+            Some(Wcag22Criterion::Sc143TextDefault),
+            None,
+        )?;
+    let program = c.compile(vec![ink.clone()])?;
+    let grid = ColorPixelGrid::new(0, 0, 2, 1)?;
+    let plane = grid.rgba8(vec![205, 215, 224, 255, 23, 31, 40, 255])?;
+    let scene = |mask| {
+        grid.scene(
+            HashMap::from([("ground".into(), plane.clone())]),
+            vec![ColorPixelPlacement {
+                application: ink.clone(),
+                area: grid.mask(mask)?,
+            }],
+            None,
+        )
+    };
+    let left = scene(vec![255, 0])?;
+    let update = |scene, priority| {
+        resolve_pixel_scene_with_priority(program.clone(), scene, HashMap::new(), None, priority)
+    };
+    let early = update(left.clone(), ColorResolutionPriority::FirstFrame)?;
+    let quality = update(left.clone(), ColorResolutionPriority::Quality)?;
+    assert_eq!(early.state(), "ready");
+    assert_eq!(quality.state(), "ready");
+    assert_ne!(early.paint(ink.clone())?, quality.paint(ink.clone())?);
+    let repeated = update(left, ColorResolutionPriority::FirstFrame)?;
+    assert_eq!(repeated.paint(ink.clone())?, quality.paint(ink.clone())?);
+    let both = scene(vec![255, 255])?;
+    let limited = update(both.clone(), ColorResolutionPriority::FirstFrame)?;
+    assert_eq!(limited.state(), "incomplete");
+    let conflict = update(both, ColorResolutionPriority::Quality)?;
+    assert_eq!(conflict.state(), "unsatisfied");
+    assert!(
+        conflict
+            .placed_pixel_violations(Some(ink.clone()))?
+            .iter()
+            .flat_map(|violation| &violation.pixels)
+            .any(|site| site.application.same_as(ink.clone())
+                && site.pixel.y == 0
+                && site.pixel.x < 2)
+    );
+    Ok(())
+}
+
+#[test]
 fn registered_pixel_proposals_keep_location_and_reject_unrelated_pixels() -> TestResult {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let rgba = |values: &[u8]| values.iter().flat_map(|&v| [v, v, v, 255]).collect();

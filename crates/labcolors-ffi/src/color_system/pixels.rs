@@ -360,7 +360,11 @@ impl ColorProgram {
     ) -> Result<Arc<ColorFrame>> {
         self.resolve_context(
             &surfaces.unwrap_or_default(),
-            ColorObservation::Pixels(PixelContext::Whole(&planes)),
+            ColorObservation::Pixels(
+                crate::ColorResolutionPriority::Quality,
+                PixelContext::Whole(&planes),
+                None,
+            ),
             None,
             "resolvePixels",
         )
@@ -375,7 +379,11 @@ impl ColorProgram {
     ) -> Result<ColorUpdate> {
         self.resolve_context_with(
             &surfaces.unwrap_or_default(),
-            ColorObservation::Pixels(PixelContext::Whole(&planes)),
+            ColorObservation::Pixels(
+                crate::ColorResolutionPriority::Quality,
+                PixelContext::Whole(&planes),
+                None,
+            ),
             None,
             host,
             "resolvePixelsWith",
@@ -385,7 +393,11 @@ impl ColorProgram {
     pub fn resolve_scene(&self, scene: Arc<ColorPixelScene>) -> Result<Arc<ColorFrame>> {
         self.resolve_context(
             &scene.surfaces,
-            ColorObservation::Pixels(PixelContext::Scene(&scene)),
+            ColorObservation::Pixels(
+                crate::ColorResolutionPriority::Quality,
+                PixelContext::Scene(&scene),
+                None,
+            ),
             None,
             "resolveScene",
         )
@@ -398,10 +410,49 @@ impl ColorProgram {
     ) -> Result<ColorUpdate> {
         self.resolve_context_with(
             &scene.surfaces,
-            ColorObservation::Pixels(PixelContext::Scene(&scene)),
+            ColorObservation::Pixels(
+                crate::ColorResolutionPriority::Quality,
+                PixelContext::Scene(&scene),
+                None,
+            ),
             None,
             host,
             "resolveSceneWith",
         )
     }
+}
+
+/// Resolve one registered frame, including any named pigment or material changes.
+#[uniffi::export]
+pub fn resolve_pixel_scene_with_priority(
+    program: Arc<ColorProgram>,
+    scene: Arc<ColorPixelScene>,
+    anchors: HashMap<String, ProgramRgb8>,
+    opacities: Option<HashMap<String, f64>>,
+    priority: crate::ColorResolutionPriority,
+) -> Result<Arc<ColorFrame>> {
+    program.resolve_context(
+        &scene.surfaces,
+        ColorObservation::Pixels(priority, PixelContext::Scene(&scene), Some(&anchors)),
+        opacities.as_ref(),
+        "resolveScene",
+    )
+}
+
+#[uniffi::export]
+pub fn resolve_pixel_scene_with_host_and_priority(
+    program: Arc<ColorProgram>,
+    scene: Arc<ColorPixelScene>,
+    anchors: HashMap<String, ProgramRgb8>,
+    opacities: Option<HashMap<String, f64>>,
+    priority: crate::ColorResolutionPriority,
+    host: Box<dyn ColorUpdateHost>,
+) -> Result<ColorUpdate> {
+    program.resolve_context_with(
+        &scene.surfaces,
+        ColorObservation::Pixels(priority, PixelContext::Scene(&scene), Some(&anchors)),
+        opacities.as_ref(),
+        host,
+        "resolveSceneWith",
+    )
 }
