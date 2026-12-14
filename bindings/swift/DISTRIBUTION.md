@@ -128,6 +128,11 @@ let frame = try program.resolveScene(scene: scene)
 участника свои координаты. Для управляемого обновления используйте
 `resolveSceneWith(scene:host:)`.
 
+Сцена `grid.scene(planes: planes, placements: [])` охватывает всю
+зарегистрированную сетку. С масками и без них вызовите
+`program.resolveScene(scene: scene, priority: .firstFrame)` для раннего кадра
+и передайте ту же сцену с `.quality` для уточнения.
+
 ## Работать с явной wire-программой
 
 ```swift

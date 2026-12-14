@@ -567,6 +567,21 @@ fn verified_pixel_first_frame_can_refine_at_the_same_occupied_sites() -> TestRes
                 && site.pixel.y == 0
                 && site.pixel.x < 2)
     );
+    let whole = grid.scene(HashMap::from([("ground".into(), plane)]), vec![], None)?;
+    let limited = update(whole.clone(), ColorResolutionPriority::FirstFrame)?;
+    assert_eq!(limited.state(), "incomplete");
+    let conflict = update(whole, ColorResolutionPriority::Quality)?;
+    assert_eq!(conflict.state(), "unsatisfied");
+    assert!(conflict.located_pixel_region().is_none());
+    assert_eq!(conflict.observed_pixel_region().unwrap().width, 2);
+    assert!(
+        conflict
+            .pixel_violations(Some(ink))?
+            .iter()
+            .any(|violation| violation
+                .pixel
+                .is_some_and(|site| site.y == 0 && (0..2).contains(&site.x)))
+    );
     Ok(())
 }
 

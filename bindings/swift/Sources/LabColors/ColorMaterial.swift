@@ -144,4 +144,14 @@ public extension ColorProgram {
                           host: ColorUpdateHost) throws -> ColorUpdate {
         try resolveSceneOpacitiesWith(program: self, scene: scene, opacities: opacities, host: host)
     }
+
+    func resolveScene(scene: ColorPixelScene, anchors: [String: ProgramRgb8] = [:],
+                      opacities: [String: Double]? = nil, priority: ColorResolutionPriority) throws -> ColorFrame {
+        try resolvePixelSceneWithPriority(program: self, scene: scene, anchors: anchors, opacities: opacities, priority: priority)
+    }
+
+    func resolveSceneWith(scene: ColorPixelScene, anchors: [String: ProgramRgb8] = [:], opacities: [String: Double]? = nil,
+                          priority: ColorResolutionPriority, host: ColorUpdateHost) throws -> ColorUpdate {
+        try resolvePixelSceneWithHostAndPriority(program: self, scene: scene, anchors: anchors, opacities: opacities, priority: priority, host: host)
+    }
 }

@@ -940,7 +940,7 @@ impl ColorProgram {
             .map(|context| context.grid().ok_or_else(invalid))
             .transpose()?;
         let placed = pixels
-            .and_then(|context| context.scene())
+            .and_then(|context| context.placed_scene())
             .map(|scene| scene.occurrences(&self.applications, op))
             .transpose()?;
         let inputs = &self.applications.inputs;

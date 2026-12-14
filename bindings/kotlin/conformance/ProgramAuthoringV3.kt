@@ -837,7 +837,7 @@ private fun verifyPlacedPixelViews() {
     val same = grid.rectangle(5, -2, 2u, 1u).onAxis(axis)
     val bad = grid.scene(planes, listOf(first, right.at(same)))
     c.compile(listOf(left, right)).use { program ->
-        program.resolveScene(good).use { accepted ->
+        program.resolveScene(good, priority = ColorResolutionPriority.FIRST_FRAME).use { accepted ->
             check(accepted.state() == "ready")
             val rejected = program.resolveSceneWith(bad, object : ColorUpdateHost {
                 override fun accept(frame: ColorFrame): Boolean = error("an unsatisfied frame reached the host")
@@ -855,6 +855,16 @@ private fun verifyPlacedPixelViews() {
             check(accepted.locatedPixelRegion()?.origin == ColorDevicePixel(3, -2))
             check(accepted.paint(left) != null)
             program.resolveScene(good).use { next -> next.snapshot().use { check(it.revision() == 2uL) } }
+            grid.scene(planes, emptyList()).use { whole ->
+                val result = program.resolveSceneWith(whole, priority = ColorResolutionPriority.QUALITY,
+                    host = object : ColorUpdateHost {
+                        override fun accept(frame: ColorFrame): Boolean = error("identical samples reached the host")
+                    })
+                result.frame.use { frame ->
+                    check(!result.accepted && frame.state() == "unsatisfied")
+                    check(frame.observedPixelRegion()?.origin == ColorDevicePixel(3, -2))
+                }
+            }
         }
     }
 }

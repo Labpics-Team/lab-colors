@@ -110,3 +110,12 @@ fun ColorProgram.resolveScene(scene: ColorPixelScene, opacities: Map<String, Dou
 fun ColorProgram.resolveSceneWith(scene: ColorPixelScene, opacities: Map<String, Double>,
                                  host: ColorUpdateHost): ColorUpdate =
     resolveSceneOpacitiesWith(this, scene, opacities, host)
+
+fun ColorProgram.resolveScene(scene: ColorPixelScene, anchors: Map<String, ProgramRgb8> = emptyMap(),
+                              opacities: Map<String, Double>? = null, priority: ColorResolutionPriority): ColorFrame =
+    resolvePixelSceneWithPriority(this, scene, anchors, opacities, priority)
+
+fun ColorProgram.resolveSceneWith(scene: ColorPixelScene, anchors: Map<String, ProgramRgb8> = emptyMap(),
+                                  opacities: Map<String, Double>? = null, priority: ColorResolutionPriority,
+                                  host: ColorUpdateHost): ColorUpdate =
+    resolvePixelSceneWithHostAndPriority(this, scene, anchors, opacities, priority, host)

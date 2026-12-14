@@ -137,7 +137,7 @@ impl ColorPixelGrid {
         surfaces: Option<HashMap<String, ProgramRgb8>>,
     ) -> Result<Arc<ColorPixelScene>> {
         let mut seen = HashSet::new();
-        if placements.is_empty()
+        if placements.is_empty() && planes.is_empty()
             || placements.iter().any(|p| {
                 !std::ptr::eq(p.area.area.grid(), self.grid.as_ref())
                     || !seen.insert((Arc::as_ptr(&p.application.identity), p.application.node))
@@ -342,10 +342,10 @@ impl<'a> PixelContext<'a> {
             Self::Scene(s) => &s.planes,
         }
     }
-    pub(super) fn scene(self) -> Option<&'a ColorPixelScene> {
+    pub(super) fn placed_scene(self) -> Option<&'a ColorPixelScene> {
         match self {
-            Self::Whole(_) => None,
-            Self::Scene(s) => Some(s),
+            Self::Scene(s) if !s.placements.is_empty() => Some(s),
+            _ => None,
         }
     }
 }
