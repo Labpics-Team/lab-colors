@@ -48,6 +48,7 @@ fn visit_box(lower: [u8; 3], upper: [u8; 3], mut visit: impl FnMut([u8; 3])) {
 
 fn values(domain: AssignmentDomainV1) -> Vec<[u8; 3]> {
     match domain {
+        AssignmentDomainV1::Palette(colors) => colors.iter().map(|c| c.bytes()).collect(),
         AssignmentDomainV1::Gray { lower, upper } => (lower..=upper).map(|v| [v; 3]).collect(),
         AssignmentDomainV1::Cube { lower, upper } => {
             let mut result = Vec::new();

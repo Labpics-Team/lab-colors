@@ -131,7 +131,7 @@ fn color_target(index: usize) -> Result<Target, String> {
     );
     // A test-sized domain checks complete search against enumeration. The
     // production color constructor deliberately leaves full RGB freedom.
-    declaration.domain = AssignmentDomainV1::Cube {
+    declaration.domain = SourceDomainV1::Cube {
         lower: LOWER[index],
         upper: UPPER[index],
     };
@@ -292,7 +292,7 @@ fn contextual_search_preserves_a_raw_computed_domain_when_its_anchor_is_outside(
     let TargetIntentV1::Computed(child) = &mut declaration.targets[1].intent else {
         panic!()
     };
-    child.domain = AssignmentDomainV1::Cube {
+    child.domain = SourceDomainV1::Cube {
         lower: ANCHORS[1],
         upper: ANCHORS[1],
     };

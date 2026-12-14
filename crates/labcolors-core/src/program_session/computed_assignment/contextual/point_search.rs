@@ -10,11 +10,11 @@ use crate::certified_numeric::{CertifiedScalarV1, sort_descending_profile};
 
 #[derive(Clone, Copy)]
 pub(super) struct PointRegionV1<'a> {
-    node: RegionNodeV1,
+    node: RegionNodeV1<'a>,
     order: Option<&'a [usize]>,
 }
 
-impl PointRegionV1<'_> {
+impl<'a> PointRegionV1<'a> {
     fn position(self, local: usize) -> Ordering {
         self.order.map_or_else(
             || local.cmp(&self.node.depth),
@@ -30,8 +30,8 @@ impl PointRegionV1<'_> {
         self,
         local: usize,
         values: &[Srgb8],
-        whole: AssignmentDomainV1,
-    ) -> AssignmentDomainV1 {
+        whole: AssignmentDomainV1<'a>,
+    ) -> AssignmentDomainV1<'a> {
         match self.position(local) {
             Ordering::Less => {
                 let point = values[local].bytes();

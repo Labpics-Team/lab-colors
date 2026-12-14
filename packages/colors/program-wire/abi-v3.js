@@ -210,7 +210,15 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
       payload.u8(lower);
       payload.u8(upper);
     } else {
-      invalid("computed domain kind must be box or gray");
+      if (kind !== "palette") invalid("computed domain kind must be box, gray, or palette");
+      const colors = inputProperty(domain, "colors", "computed palette");
+      const length = inputArrayLength(colors, "computed palette");
+      if (length === 0 || length > MAX_SECTION_ENTRIES_V1) invalid("computed palette requires a bounded nonempty set of colors");
+      const members = indexedValues(colors, length, "computed palette").map((color) => rgb24(color, "computed palette color"));
+      if (new Set(members).size !== members.length) invalid("computed palette colors must be distinct");
+      payload.u8(3);
+      payload.u32(members.length);
+      for (const member of members) payload.rgb24(member);
     }
     const checkedAnchor = rgb24(anchor, "computed anchor");
     const delta = f64Value(maxDelta, "computed maxDelta");

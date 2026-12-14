@@ -1635,6 +1635,7 @@ fn realize_component<E: ProgramConstraintEvaluatorSetV1>(
         let lower = std::array::from_fn(|i| lo[i].max(bytes[i].saturating_sub(1)));
         let upper = std::array::from_fn(|i| hi[i].min(bytes[i].saturating_add(1)));
         let local = match domain {
+            AssignmentDomainV1::Palette(_) => *domain,
             AssignmentDomainV1::Gray { .. } => AssignmentDomainV1::Gray {
                 lower: lower[0],
                 upper: upper[0],

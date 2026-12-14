@@ -334,7 +334,7 @@ fn equal_visible_candidates_preserve_source_even_away_from_the_preferred_color()
     let TargetIntentV1::Computed(declaration) = &mut target.intent else {
         unreachable!()
     };
-    declaration.domain = AssignmentDomainV1::Cube {
+    declaration.domain = SourceDomainV1::Cube {
         lower: [0, 102, 243],
         upper: source,
     };

@@ -56,7 +56,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
         pin: Option<BackdropPins<'_>>,
-        supports: &mut MovableBackdrops,
+        supports: &mut MovableBackdrops<'a>,
         reserve: u64,
         other_supports: bool,
         work: &mut u64,

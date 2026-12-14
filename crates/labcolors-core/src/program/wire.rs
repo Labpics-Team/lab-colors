@@ -376,16 +376,31 @@ fn decode_body(
                 draft.push_finite_target(TargetIdV1::new(id), domain);
             }
             3 if version == PROGRAM_WIRE_VERSION_V3 => {
-                use crate::program_session::computed_assignment::AssignmentDomainV1;
+                use crate::program_session::computed_assignment::SourceDomainV1;
                 let domain = match reader.read_u8()? {
-                    1 => AssignmentDomainV1::Cube {
+                    1 => SourceDomainV1::Cube {
                         lower: reader.read_bytes::<3>()?,
                         upper: reader.read_bytes::<3>()?,
                     },
-                    2 => AssignmentDomainV1::Gray {
+                    2 => SourceDomainV1::Gray {
                         lower: reader.read_u8()?,
                         upper: reader.read_u8()?,
                     },
+                    3 => {
+                        let count = reader.read_count()?;
+                        if count == 0 {
+                            return Err(reader.declaration_error(entry_offset));
+                        }
+                        let mut colors = Vec::with_capacity(count as usize);
+                        for _ in 0..count {
+                            colors.push(reader.read_rgb()?);
+                        }
+                        colors.sort_unstable();
+                        if colors.windows(2).any(|pair| pair[0] == pair[1]) {
+                            return Err(reader.declaration_error(entry_offset));
+                        }
+                        SourceDomainV1::Palette(colors)
+                    }
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
                 let anchor = reader.read_rgb()?;

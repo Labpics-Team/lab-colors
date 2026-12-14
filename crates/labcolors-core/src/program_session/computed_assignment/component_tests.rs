@@ -370,7 +370,7 @@ mod independent_fields {
         let TargetIntentV1::Computed(color) = &mut first.intent else {
             unreachable!();
         };
-        color.domain = AssignmentDomainV1::Gray { lower: 0, upper: 0 };
+        color.domain = SourceDomainV1::Gray { lower: 0, upper: 0 };
         color.max_delta_bits = 0.01_f64.to_bits();
         declaration.targets[0] = first;
         declaration

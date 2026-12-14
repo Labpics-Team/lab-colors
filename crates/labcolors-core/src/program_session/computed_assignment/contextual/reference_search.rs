@@ -51,14 +51,14 @@ impl TargetKeyV1 {
 }
 
 #[derive(Clone, Copy)]
-struct WorkRegionV1 {
-    node: RegionNodeV1,
+struct WorkRegionV1<'a> {
+    node: RegionNodeV1<'a>,
     capacity_upper: f64,
 }
 
-struct TraversalV1 {
+struct TraversalV1<'a> {
     values: Vec<Srgb8>,
-    stack: Vec<WorkRegionV1>,
+    stack: Vec<WorkRegionV1<'a>>,
 }
 
 struct CapacityV1 {
@@ -150,7 +150,7 @@ struct ReferenceRuntimeV1<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvalua
     scratch_capacities: Vec<Option<usize>>,
     scratch_keys: Vec<TargetKeyV1>,
     math_cache: HashMap<(usize, Srgb8, i8), [f64; 3]>,
-    jobs: Vec<Option<TraversalV1>>,
+    jobs: Vec<Option<TraversalV1<'a>>>,
     best: Option<usize>,
     point_closed: bool,
 }
@@ -183,7 +183,10 @@ fn source_tone_step(tones: &mut Vec<Srgb8>, anchor: Srgb8, step: u8) -> Result<S
 /// nonconstant axis partitions the represented sources; both children retain
 /// their own extrema. A singleton contains an actual source, not a relaxed
 /// point. Grey domains retain their original diagonal restriction.
-fn exact_source_box(domain: AssignmentDomainV1, sources: &[Srgb8]) -> Option<AssignmentDomainV1> {
+fn exact_source_box<'a>(
+    domain: AssignmentDomainV1<'a>,
+    sources: &[Srgb8],
+) -> Option<AssignmentDomainV1<'a>> {
     let (lo, hi) = domain.bounds();
     let first = sources.partition_point(|value| value.bytes()[0] < lo[0]);
     let end = sources.partition_point(|value| value.bytes()[0] <= hi[0]);
@@ -202,6 +205,7 @@ fn exact_source_box(domain: AssignmentDomainV1, sources: &[Srgb8]) -> Option<Ass
         }
     }
     found.then(|| match domain {
+        AssignmentDomainV1::Palette(_) => domain,
         AssignmentDomainV1::Gray { .. } => AssignmentDomainV1::Gray {
             lower: lower[0],
             upper: upper[0],
@@ -318,8 +322,8 @@ fn tonal_proposals(anchor: Srgb8, domain: AssignmentDomainV1) -> impl Iterator<I
     })
 }
 
-fn polish_plan(
-    targets: impl IntoIterator<Item = (usize, Srgb8, AssignmentDomainV1)>,
+fn polish_plan<'a>(
+    targets: impl IntoIterator<Item = (usize, Srgb8, AssignmentDomainV1<'a>)>,
     maximum: usize,
 ) -> Result<Vec<(usize, Srgb8)>, ()> {
     let mut proposals = Vec::new();
@@ -1229,7 +1233,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         Ok(Some(failures))
     }
 
-    fn traversal(&mut self, start: usize, initial: &[Srgb8]) -> Result<Option<TraversalV1>, ()> {
+    fn traversal(
+        &mut self,
+        start: usize,
+        initial: &[Srgb8],
+    ) -> Result<Option<TraversalV1<'a>>, ()> {
         let mut stack = Vec::new();
         let limit = self.context.domains[start..]
             .iter()
@@ -1533,10 +1541,10 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         work: &mut u64,
     ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
-        struct Split {
+        struct Split<'a> {
             target: usize,
-            parent: AssignmentDomainV1,
-            sibling: Option<AssignmentDomainV1>,
+            parent: AssignmentDomainV1<'a>,
+            sibling: Option<AssignmentDomainV1<'a>>,
         }
         let mut domains = cloned(&self.context.domains).map_err(allocation)?;
         let count = domains.len();

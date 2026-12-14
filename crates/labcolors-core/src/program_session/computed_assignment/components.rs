@@ -578,7 +578,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         let repeat = opacity(occurrence)?;
         if let (Some(ExposureOpacityV1::Fixed(p)), ExposureOpacityV1::Fixed(r)) = (primary, repeat)
         {
-            if reveals_pigment(target.declaration.domain, Some(p), r) {
+            if reveals_pigment(target.declaration.source_domain(), Some(p), r) {
                 target.shared_paint = SharedPaintExposureV1::Always;
             }
         } else if primary.is_none() && matches!(repeat, ExposureOpacityV1::Fixed(_)) {
@@ -1836,7 +1836,11 @@ fn paint_exposed<E: ProgramConstraintEvaluatorSetV1>(
                 .ok_or(ProgramSessionEvaluationError::InternalInvariant)
         };
         let primary = comparison.independent_primary.map(read).transpose()?;
-        if reveals_pigment(target.declaration.domain, primary, read(comparison.repeat)?) {
+        if reveals_pigment(
+            target.declaration.source_domain(),
+            primary,
+            read(comparison.repeat)?,
+        ) {
             return Ok(true);
         }
     }

@@ -846,7 +846,10 @@ fn compiled_preferences_keep_target_payloads_under_declaration_permutations() {
             .zip([(20, 160, 256), (10, 150, 61)])
         {
             assert_eq!(actual.declaration.anchor, Srgb8::new([anchor; 3]));
-            assert_eq!(actual.declaration.domain.cardinality(), Some(count));
+            assert_eq!(
+                actual.declaration.source_domain().cardinality(),
+                Some(count)
+            );
             assert_eq!(actual.anchor_lab, lab(Srgb8::new([anchor; 3])));
             assert_eq!(
                 Some(actual.binding),
@@ -956,7 +959,7 @@ fn compiled_preferences_preserve_payloads_across_long_cycles() {
                         );
                         assert_eq!(actual.anchor_lab, lab(declaration.anchor));
                         assert_eq!(
-                            actual.declaration.domain.cardinality(),
+                            actual.declaration.source_domain().cardinality(),
                             Some([2, 3, 4, 5][index])
                         );
                         assert_eq!(
@@ -996,7 +999,7 @@ fn compiled_preferences_keep_declaration_errors_before_order_validation() {
                 reference_appearance: false,
                 prefer_hue_chroma: false,
                 derived_character: None,
-                domain,
+                domain: domain.into_owned(),
                 anchor: Srgb8::new([160; 3]),
                 max_delta_bits,
                 preference: 1,

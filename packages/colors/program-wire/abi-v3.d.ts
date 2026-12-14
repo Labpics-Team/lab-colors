@@ -8,7 +8,8 @@ export { ProgramWireError, PROGRAM_WIRE_INVALID_DECLARATION, PROGRAM_WIRE_TOO_MA
 /** Включённые границы множества encoded sRGB8; gray содержит только [g, g, g]. */
 export type ProgramWireDomainV3 =
   | Readonly<{ kind: "box"; lower: ProgramWireRgbV1; upper: ProgramWireRgbV1 }>
-  | Readonly<{ kind: "gray"; lower: number; upper: number }>;
+  | Readonly<{ kind: "gray"; lower: number; upper: number }>
+  | Readonly<{ kind: "palette"; colors: readonly ProgramWireRgbV1[] }>;
 
 export interface ProgramWireColorOptionsV3 {
   readonly character?: Readonly<{strength: number; at?: ProgramWireRgbV1}>;

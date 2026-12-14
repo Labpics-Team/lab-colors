@@ -205,7 +205,7 @@ fn tone_preserves_the_full_authored_preference_before_gamut_mapping() -> Result<
     let TargetIntentV1::Computed(value) = &mut target.intent else {
         return Err("computed fixture".into());
     };
-    value.domain = AssignmentDomainV1::Cube {
+    value.domain = SourceDomainV1::Cube {
         lower: more_chromatic.bytes(),
         upper: seed.bytes(),
     };
@@ -238,7 +238,7 @@ fn neutral_opaque_search_intersects_the_authored_domain() -> Result<(), String> 
         let TargetIntentV1::Computed(value) = &mut target.intent else {
             return Err("computed fixture".into());
         };
-        value.domain = AssignmentDomainV1::Cube {
+        value.domain = SourceDomainV1::Cube {
             lower: source,
             upper: source,
         };
