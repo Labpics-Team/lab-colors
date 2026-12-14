@@ -2909,10 +2909,15 @@ impl<'a> SnapshotEvidenceV1<'a> {
     pub(crate) const fn revision(self) -> u64 {
         self.revision
     }
-    pub(crate) fn verified_observation(
+    /// Reusing an observation backing also reuses the evaluation arena of its proof.
+    /// Refinement must materialize a separate backing until that proof is replaced.
+    pub(crate) fn verified_pixel_observation(
         self,
+        owner: &OwnerV1,
+        goal: crate::program_wire::ProgramResolutionGoalV1,
     ) -> Option<crate::observation::RevisionBoundObservationV1> {
         self.current_verified
+            .filter(|verified| owner.compiled.can_reuse_pixel_proof(verified.inner, goal))
             .map(|verified| verified.observation().inner.clone())
     }
     pub(crate) const fn current_verified(self) -> Option<VerifiedOutputV1<'a>> {

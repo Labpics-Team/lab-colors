@@ -3,6 +3,8 @@ import {spawnSync} from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import init, { colors, pixelGrid } from "../index.js";
+import {pixelObservation, pixelReceiver, pixelSender} from "../authoring-pixels.js";
+import {ColorPixelPlane, RegisteredPixelInputs} from "../pkg/labcolors.js";
 
 await init({module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url))});
 const rgba = grays => Uint8ClampedArray.from(grays.flatMap(v => [v, v, v, 255]));
@@ -137,6 +139,85 @@ test("a rectangle captures its own bytes and preserves the prior surface and wit
     assert.throws(() => b.patch({...rect, x: -4}, source), {code: "color_invalid_context"});
     assert.throws(() => b.patch({width: 1, height: 1}, source), {code: "color_invalid_context"});
   } finally { program.dispose(); }
+});
+
+test("received pixel planes preserve their bytes across sibling edits, empty frames and restarts", t => {
+  const grid = pixelGrid({width: 3, height: 1});
+  const root = grid.surface(rgba([21, 42, 63]));
+  const replace = (plane, x, gray) => plane.patch({x, y: 0, width: 1, height: 1}, rgba([gray]));
+  const first = replace(root, 1, 99), child = replace(first, 2, 77), sibling = replace(root, 0, 55);
+  const bind = t.mock.method(RegisteredPixelInputs.prototype, "bind");
+  const free = t.mock.method(ColorPixelPlane.prototype, "free");
+  const rgb = new Uint8Array(3);
+  function scope() {
+    const send = pixelSender(), receive = pixelReceiver();
+    return {
+      frame(plane, expected) {
+        const message = send({pixels: [{inputIndex: 0, ...pixelObservation(plane)}]});
+        const inputs = receive(structuredClone(message), rgb);
+        try {
+          const bound = bind.mock.calls.at(-1).arguments[1];
+          assert.deepEqual(bound.copyRgba8(), new Uint8Array(rgba(expected)));
+          return bound;
+        } finally { inputs.free(); }
+      },
+      clear() { assert.equal(receive(send({pixels: []}), rgb), undefined); },
+    };
+  }
+  const live = scope(), restarted = scope();
+  try {
+    const original = live.frame(root, [21, 42, 63]);
+    const old = live.frame(first, [21, 99, 63]);
+    live.frame(child, [21, 99, 77]);
+    const branch = live.frame(sibling, [55, 42, 63]);
+    assert.ok(free.mock.calls.some(call => call.this === old));
+    restarted.frame(child, [21, 99, 77]);
+    live.clear();
+    for (const discarded of [original, branch]) {
+      assert.ok(free.mock.calls.some(call => call.this === discarded));
+    }
+    live.frame(replace(child, 0, 88), [88, 99, 77]);
+    restarted.frame(replace(child, 2, 66), [21, 99, 66]);
+  } finally { live.clear(); restarted.clear(); }
+});
+
+test("forked pixel captures send local edits to live scopes and restore complete pixels in a new one", () => {
+  const width = 1031, grid = pixelGrid({x: -3, y: 17, width, height: 3});
+  const bytes = new Uint8Array(width * 3 * 4).fill(255);
+  const root = grid.surface(bytes);
+  const send = pixelSender();
+  const packet = (sender, value) => sender({pixels: [{inputIndex: 0, ...pixelObservation(value)}]});
+  const sizes = message => message.records.flatMap(row => row.rgba ? [row.rgba.length] : []);
+  assert.deepEqual(sizes(packet(send, root)), [bytes.length]);
+
+  const rect = {x: 1019, y: 17, width: 6, height: 2};
+  const ink = new Uint8Array(rect.width * rect.height * 4).fill(255);
+  for (let i = 0; i < ink.length; i += 4) ink[i] = i;
+  const first = root.patch(rect, ink);
+  assert.deepEqual(sizes(packet(send, first)), [ink.length]);
+  const pixel = {x: 5, y: 19, width: 1, height: 1}, blue = Uint8Array.of(0, 0, 255, 255);
+  const second = first.patch(pixel, blue);
+  assert.deepEqual(sizes(packet(send, second)), [4]);
+  assert.deepEqual(sizes(packet(send, root.patch(pixel, blue))), [4]);
+  const cold = packet(pixelSender(), second);
+  assert.deepEqual(sizes(cold), [bytes.length]);
+  const expected = bytes.slice();
+  for (let i = 0; i < 2; i++) {
+    expected.set(ink.subarray(i * 24, (i + 1) * 24), (i * width + 1022) * 4);
+  }
+  expected.set(blue, (2 * width + 8) * 4);
+  assert.deepEqual(cold.records.find(row => row.rgba).rgba, expected);
+
+  // A separate headless scope may move the original capture into Core.
+  pixelObservation(root).bind({bind() {}}, 0);
+  const green = Uint8Array.of(0, 255, 0, 255);
+  const afterHeadless = second.patch(pixel, green);
+  expected.set(green, (2 * width + 8) * 4);
+  assert.deepEqual(packet(pixelSender(), afterHeadless).records.find(row => row.rgba).rgba, expected);
+  assert.deepEqual(packet(pixelSender(), root).records.find(row => row.rgba).rgba, bytes);
+  const badRoot = grid.surface(bytes.fill(0));
+  assert.throws(() => pixelObservation(badRoot.patch(rect, ink).patch(pixel, blue)).bind({bind() {}}, 0),
+    {code: "color_invalid_context"});
 });
 
 test("mismatched registrations, transparency and invalid input cannot become a fresh frame", async () => {

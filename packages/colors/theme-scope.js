@@ -1,6 +1,7 @@
 import { authoringError, ColorAuthoringError, colorAnchorEdits } from "./authoring.js";
 import { createCssScope } from "./authoring-css.js";
-import { copyColorFrame, parseColorContext } from "./authoring-frame.js";
+import { copyColorFrame, parseColorContext, pixelDiagnosticEndpoints } from "./authoring-frame.js";
+import { pixelSender } from "./authoring-pixels.js";
 import { compiledColorModule } from "./pkg/labcolors.js";
 
 // Structured clone preserves data, but removes the freeze on Core reports.
@@ -17,7 +18,9 @@ function readFrame(report, graph, context) {
     fieldAssessment: () => report.field, fieldAssessments: () => report.fields,
     cleanlinessAssessment: () => report.cleanliness, referenceSelections: () => report.reference,
     selectionComponents: () => report.selection, copyOutputTable: () => report.table,
-    diagnostics: () => report.diagnostics}, graph, context);
+    diagnostics: () => report.diagnostics, locatedPixelRegion: () => report.pixelRegion,
+    observedPixelRegion: () => report.pixelRegion, observedPixelWitness: i => report.witnesses?.[i],
+    placedPixelWitness: (i, occurrence) => report.witnesses?.[i]?.[occurrence]}, graph, context);
 }
 
 function deferred() {
@@ -39,12 +42,14 @@ export async function attachThemeScope({element, options, graph, scopes, initial
   if (signal?.aborted) throw abortReason();
   if (typeof Worker !== "function") authoringError("attach", "a module Worker is required", "color_unsupported_context");
   const sink = createCssScope(element, options, preview ? "preview" : "attach");
-  let current, accepted = initial, settled, pending, worker, revision = 0n;
+  let current, accepted = initial, settled, pending, worker, sendPixels, sentEndpoints, revision = 0n;
   let closed = false, busy = false;
 
   function stopWorker() {
     worker?.terminate();
     worker = undefined;
+    sendPixels = undefined;
+    sentEndpoints = false;
   }
 
   function abandon(error) {
@@ -80,7 +85,7 @@ export async function attachThemeScope({element, options, graph, scopes, initial
   }
 
   function apply(next) {
-    const context = parseColorContext(graph, next.context, "first-frame", "scope.update");
+    const context = parseColorContext(graph, next.context);
     const {targets, colors} = colorAnchorEdits(graph, next.anchors, "scope.update.palette");
     abandon(new DOMException("Superseded by a newer color update", "AbortError"));
     const task = {next, context, first: deferred(), quality: deferred()};
@@ -92,6 +97,7 @@ export async function attachThemeScope({element, options, graph, scopes, initial
       let initialize;
       if (!worker) {
         worker = new Worker(new URL("./theme-worker.js", import.meta.url), {type: "module"});
+        sendPixels = pixelSender();
         initialize = {wire: graph.wire, module: compiledColorModule()};
       }
       worker.onmessage = ({data}) => receive(task, data);
@@ -101,8 +107,10 @@ export async function attachThemeScope({element, options, graph, scopes, initial
       worker.onmessageerror = () => {
         if (pending === task) abandon(new ColorAuthoringError("color_worker_error", "scope", "could not read worker response"));
       };
-      worker.postMessage({...initialize, revision, targets, colors, rgb: context.rgb, opacities: context.opacities,
-        fields: context.fields, preview});
+      const endpoints = context.scene && !sentEndpoints ? pixelDiagnosticEndpoints(graph) : undefined;
+      if (endpoints) sentEndpoints = true;
+      worker.postMessage({...initialize, endpoints, revision, targets, colors, rgb: context.rgb, opacities: context.opacities,
+        fields: context.fields, pixels: sendPixels(context), preview});
     } catch (error) { abandon(error); }
     return task.first.promise;
   }

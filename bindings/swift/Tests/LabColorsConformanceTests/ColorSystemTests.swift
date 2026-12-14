@@ -503,7 +503,7 @@ final class ColorSystemTests: XCTestCase {
         let first = try left.at(area: a.onAxis(axis: axis))
         let reversed = try grid.points(points: [ColorDevicePixel(x: 6,y: -2), ColorDevicePixel(x: 5,y: -2)])
         let good = try grid.scene(planes: ["paper": capture], placements: [first, right.at(area: reversed.onAxis(axis: axis))])
-        let accepted = try program.resolveScene(scene: good)
+        let accepted = try program.resolveScene(scene: good, priority: .firstFrame)
         XCTAssertEqual(accepted.state(), "ready")
         let same = try grid.rectangle(x: 5, y: -2, width: 2, height: 1).onAxis(axis: axis)
         let bad = try grid.scene(planes: ["paper": capture], placements: [first, right.at(area: same)])
@@ -521,6 +521,11 @@ final class ColorSystemTests: XCTestCase {
         XCTAssertEqual(accepted.locatedPixelRegion()?.origin, ColorDevicePixel(x: 3, y: -2))
         XCTAssertNotNil(try accepted.paint(application: left))
         XCTAssertEqual(try program.resolveScene(scene: good).snapshot().revision(), 2)
+        let whole = try grid.scene(planes: ["paper": capture], placements: [])
+        let result = try program.resolveSceneWith(scene: whole, priority: .quality, host: UnexpectedColorInstall())
+        XCTAssertFalse(result.accepted)
+        XCTAssertEqual(result.frame.state(), "unsatisfied")
+        XCTAssertEqual(result.frame.observedPixelRegion()?.origin, ColorDevicePixel(x: 3, y: -2))
     }
 
     func testRegisteredPixelsSelectOnTheSameDeviceSample() throws {
@@ -537,6 +542,8 @@ final class ColorSystemTests: XCTestCase {
         let old = try program.resolvePixels(planes: ["left": a, "right": b])
         XCTAssertEqual(old.state(), "ready")
         let changed = try b.patchRgba8(x: -3, y: 8, width: 1, height: 1, bytes: rgba([0]))
+        XCTAssertEqual(try changed.copyRgba8(), rgba([255, 0, 0, 0]))
+        XCTAssertEqual(try b.copyRgba8(), rgba([255, 0, 0, 255]))
         let issue = try program.resolvePixelsWith(planes: ["left": a, "right": changed], host: UnexpectedColorInstall())
         XCTAssertFalse(issue.accepted)
         let found = try XCTUnwrap(issue.frame.pixelViolations(application: right).first)

@@ -1,7 +1,7 @@
 //! Одновременно измеренные непрозрачные подложки на одной сетке устройства.
 use super::{
-    PreparedProgramUpdateV1, ProgramDiagnosticV1, ProgramRuntimeErrorV1, ProgramSessionV1,
-    ProgramSnapshotV1,
+    PreparedProgramUpdateV1, ProgramDiagnosticV1, ProgramResolutionGoalV1, ProgramRuntimeErrorV1,
+    ProgramSessionV1, ProgramSnapshotV1,
 };
 use crate::Srgb8;
 use crate::observation::pixels::{PixelCapture, PixelCases};
@@ -94,6 +94,22 @@ impl ProgramPixelBindingsV1 {
         revision: u64,
         opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'s>, ProgramRuntimeErrorV1> {
+        self.prepare_with_goal(
+            session,
+            revision,
+            opacities,
+            ProgramResolutionGoalV1::Quality,
+        )
+    }
+
+    /// Apply one search priority to the physical frame, whether placed or full-grid.
+    pub fn prepare_with_goal<'s>(
+        &self,
+        session: &'s mut ProgramSessionV1,
+        revision: u64,
+        opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'s>, ProgramRuntimeErrorV1> {
         let mut inputs = Vec::new();
         inputs
             .try_reserve_exact(self.values.len())
@@ -103,11 +119,12 @@ impl ProgramPixelBindingsV1 {
             BoundPixelInput::Plane(plane) => plane.input(),
         }));
         if self.areas.is_empty() {
-            session.prepare_observed_pixels_with_opacities(revision, &self.grid, &inputs, opacities)
+            session
+                .prepare_observed_pixels_with_goal(revision, &self.grid, &inputs, opacities, goal)
         } else {
             let areas: Vec<_> = self.areas.iter().map(|(id, area)| (*id, area)).collect();
-            session.prepare_placed_pixels_with_opacities(
-                revision, &self.grid, &inputs, &areas, opacities,
+            session.prepare_placed_pixels_with_goal(
+                revision, &self.grid, &inputs, &areas, opacities, goal,
             )
         }
     }
@@ -234,7 +251,14 @@ impl ProgramSessionV1 {
         if planes.next().is_some() {
             return Err(invalid);
         }
-        self.prepare_pixels(revision, grid, &inputs, false, opacities)
+        self.prepare_pixels(
+            revision,
+            grid,
+            &inputs,
+            false,
+            opacities,
+            ProgramResolutionGoalV1::Quality,
+        )
     }
 
     /// Все плоскости опрашиваются в одном пикселе. Одинаковые кортежи
@@ -256,7 +280,24 @@ impl ProgramSessionV1 {
         inputs: &[ProgramPixelInputV1<'_>],
         opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
-        self.prepare_pixels(revision, grid, inputs, true, opacities)
+        self.prepare_observed_pixels_with_goal(
+            revision,
+            grid,
+            inputs,
+            opacities,
+            ProgramResolutionGoalV1::Quality,
+        )
+    }
+
+    pub fn prepare_observed_pixels_with_goal(
+        &mut self,
+        revision: u64,
+        grid: &ProgramPixelGridV1,
+        inputs: &[ProgramPixelInputV1<'_>],
+        opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_pixels(revision, grid, inputs, true, opacities, goal)
     }
 
     fn prepare_pixels(
@@ -266,6 +307,7 @@ impl ProgramSessionV1 {
         inputs: &[ProgramPixelInputV1<'_>],
         registered: bool,
         opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         if inputs.len() != self.owner.surface_input_port_count() {
             return Err(ProgramRuntimeErrorV1::Update);
@@ -275,14 +317,17 @@ impl ProgramSessionV1 {
             .observation()
             .and_then(|observed| observed.pixel_capture());
         let capture = PixelCapture::resolve(grid, inputs, registered, previous)?;
-        let verified = if self.owner.snapshot_version() == 2
-            && previous.is_some_and(|old| crate::shared::Shared::ptr_eq(old, &capture))
-        {
-            current.verified_observation()
+        let verified = if previous.is_some_and(|old| crate::shared::Shared::ptr_eq(old, &capture)) {
+            current.verified_pixel_observation(&self.owner, goal)
         } else {
             None
         };
-        self.prepare_material_source(revision, &PixelCases { capture, verified }, opacities)
+        self.prepare_material_source_for(
+            revision,
+            &PixelCases { capture, verified },
+            opacities,
+            goal,
+        )
     }
 }
 

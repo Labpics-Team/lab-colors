@@ -245,6 +245,24 @@ impl RegisteredPixelInputs {
         opacities: HashMap<u32, f64>,
         accept: Option<Box<dyn ProgramUpdateHost>>,
     ) -> Result<Option<Arc<ProgramSnapshot>>, LabColorsError> {
+        self.update_with_priority(
+            runtime,
+            revision,
+            opacities,
+            crate::ColorResolutionPriority::Quality,
+            accept,
+        )
+    }
+
+    #[uniffi::method(default(accept = None))]
+    pub fn update_with_priority(
+        &self,
+        runtime: Arc<ProgramRuntime>,
+        revision: u64,
+        opacities: HashMap<u32, f64>,
+        priority: crate::ColorResolutionPriority,
+        accept: Option<Box<dyn ProgramUpdateHost>>,
+    ) -> Result<Option<Arc<ProgramSnapshot>>, LabColorsError> {
         let operation = if accept.is_some() {
             "updateObservedPixelsWith"
         } else {
@@ -252,10 +270,11 @@ impl RegisteredPixelInputs {
         };
         let mut runtime = enter(&runtime.inner, operation, "program_busy")?;
         let prepared = enter(&self.bindings, operation, "program_busy")?
-            .prepare_with_opacities(
+            .prepare_with_goal(
                 &mut runtime,
                 revision,
                 &ordered_opacities(opacities, operation)?,
+                priority.into(),
             )
             .map_err(|error| runtime_error(error, operation))?;
         if let Some(host) = accept {

@@ -1,7 +1,7 @@
 // The ordinary design-system entry point. This is declaration lowering and
 // ownership, not a second color engine. All selection uses the existing graph.
 import { authoredRgb, authoringError, ColorAuthoringError, createAuthoringGraph, prepareAnchorRuntime } from "./authoring.js";
-import { registerPlacements, retainPixelScene } from "./authoring-pixels.js";
+import { pixelScene, registerPlacements, retainPixelScene } from "./authoring-pixels.js";
 
 const usages = new Map([
   ["decorative", undefined], ["surface", undefined], ["text", "wcag22-text"], ["large-text", "wcag22-large-text"],
@@ -246,8 +246,8 @@ export async function createColors(definition) {
     if (disposed) authoringError("colors", "color system is disposed", "color_disposed");
   }
 
-  function proposal(previous, changes = {}, observed = false) {
-    const patch = properties(changes, "update", observed ? ["surfaces", "palette", "materials", "placements"] : ["surfaces", "palette", "materials"]);
+  function proposal(previous, changes = {}) {
+    const patch = properties(changes, "update", ["surfaces", "palette", "materials", "placements"]);
     const context = {...previous};
     for (const [name, value] of entries(patch.surfaces ?? {}, "update.surfaces")) {
       if (!surfaces.has(name)) authoringError("update.surfaces." + name, "unknown surface", "color_invalid_context");
@@ -265,13 +265,13 @@ export async function createColors(definition) {
       const rgb = authoredRgb(value, "update.palette." + name);
       if (activeRoles.has(name)) anchors[name] = rgb;
     }
-    let scene;
+    let scene = pixelScene(previous);
     if (patch.placements !== undefined) {
       const placements = entries(patch.placements, "update.placements").map(([name, area]) => {
         if (!tokens.has(name)) authoringError("update.placements." + name, "unknown token", "color_invalid_context");
         return [tokens.get(name).use, area];
       });
-      if (placements.length) scene = registerPlacements(placements);
+      scene = placements.length ? registerPlacements(placements) : undefined;
     }
     return { context: retainPixelScene(Object.freeze(context), scene), anchors };
   }
@@ -298,13 +298,13 @@ export async function createColors(definition) {
     return operation(() => resolveFresh(changes));
   }
   function resolveFresh(changes) {
-    const {context, anchors} = proposal(defaults, changes, true);
+    const {context, anchors} = proposal(defaults, changes);
     const source = colorProgramSource(program);
     const runtime = source.createRuntime();
     let edited;
     try {
       edited = prepareAnchorRuntime(runtime, source.graph, {anchors}, "colors.resolve");
-      const parsed = parseColorContext(source.graph, context, undefined, "colors.resolve");
+      const parsed = parseColorContext(source.graph, context);
       return outcome(resolveColorContext(edited ?? runtime, source.graph, parsed, 1n), parsed);
     } finally { edited?.free(); runtime.free(); }
   }
@@ -318,7 +318,7 @@ export async function createColors(definition) {
     preview: (element, changes, options) => attach(element, changes, options, true),
     preferCleaner(changes, observation) {
       return operation(() => {
-        const {context, anchors} = proposal(defaults, changes, true);
+        const {context, anchors} = proposal(defaults, changes);
         return colorProgramSource(program).chooseCleaner(context, observation, new Map(Object.entries(anchors)));
       });
     },

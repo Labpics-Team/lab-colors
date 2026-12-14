@@ -2611,20 +2611,6 @@ impl ProgramSessionV1 {
         }
     }
 
-    fn prepare_material_source(
-        &mut self,
-        revision: u64,
-        source: &dyn SchemaOrderedScenarioSourceV1,
-        opacities: &[(u32, f64)],
-    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
-        self.prepare_material_source_for(
-            revision,
-            source,
-            opacities,
-            ProgramResolutionGoalV1::Quality,
-        )
-    }
-
     fn prepare_material_source_for(
         &mut self,
         revision: u64,

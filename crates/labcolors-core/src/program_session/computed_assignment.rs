@@ -767,6 +767,28 @@ impl CompiledComputedTargetV1 {
 }
 
 impl ComputedSelectionV1 {
+    fn profile_for(&self, goal: ProgramResolutionGoalV1) -> [u8; 32] {
+        match goal {
+            ProgramResolutionGoalV1::Quality => self.execution_profile,
+            ProgramResolutionGoalV1::FirstFrame => {
+                let mut hash = crate::sha256::Hasher::new();
+                hash.update(b"labcolors.composition.initial-proposals.v1");
+                hash.update(&self.execution_profile);
+                *hash.finalize().as_bytes()
+            }
+        }
+    }
+
+    fn can_reuse_profile(
+        &self,
+        accepted: [u8; 32],
+        requested: [u8; 32],
+        goal: ProgramResolutionGoalV1,
+    ) -> bool {
+        accepted == requested
+            || goal == ProgramResolutionGoalV1::FirstFrame && accepted == self.execution_profile
+    }
+
     pub(super) fn bind_minimum_materials(
         &self,
         bindings: &mut AdmittedAppearanceBindings,
@@ -2436,6 +2458,16 @@ impl<Evaluation: ProgramConstraintEvaluatorSetV1> ComputedVerifiedV1<Evaluation>
 }
 
 impl CompiledCoreProgramV1 {
+    pub(crate) fn can_reuse_pixel_proof(
+        &self,
+        state: &ProgramVerifiedOutcomeV1<CoreProgramEvaluatorsV1>,
+        goal: ProgramResolutionGoalV1,
+    ) -> bool {
+        matches!((&self.owner_generation.target_selection, state),
+            (CompiledTargetSelectionV1::Computed(selection), ProgramVerifiedOutcomeV1::Computed(verified))
+                if selection.can_reuse_profile(verified.execution_profile, selection.profile_for(goal), goal))
+    }
+
     pub(crate) fn raster_paints(
         &self,
         state: &ProgramVerifiedOutcomeV1<CoreProgramEvaluatorsV1>,
@@ -2498,21 +2530,9 @@ where
     else {
         return Err(ProgramSessionEvaluationError::InternalInvariant);
     };
-    // First-frame results may be valid at the same inputs before the normal search
-    // has run. The quality profile can serve either request at the same inputs.
-    let profile = match plan.goal {
-        ProgramResolutionGoalV1::Quality => selection.execution_profile,
-        ProgramResolutionGoalV1::FirstFrame => {
-            let mut hash = crate::sha256::Hasher::new();
-            hash.update(b"labcolors.composition.initial-proposals.v1");
-            hash.update(&selection.execution_profile);
-            *hash.finalize().as_bytes()
-        }
-    };
+    let profile = selection.profile_for(plan.goal);
     let supports_goal = |previous: &ComputedVerifiedV1<Evaluation>| {
-        previous.execution_profile == profile
-            || plan.goal == ProgramResolutionGoalV1::FirstFrame
-                && previous.execution_profile == selection.execution_profile
+        selection.can_reuse_profile(previous.execution_profile, profile, plan.goal)
     };
     epoch
         .bind_materials(&mut plan.bindings, &observation)

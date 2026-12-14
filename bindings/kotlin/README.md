@@ -208,6 +208,11 @@ program.resolveScene(scene).use { frame -> frame.paint(label)?.let(::drawLabel) 
 областей. В `placedPixelViolations()` у каждого участника свои координаты.
 Для управляемого обновления используйте `resolveSceneWith(scene, host)`.
 
+С пустым списком размещений `grid.scene(planes, emptyList())` охватывает
+всю зарегистрированную сетку. В обоих случаях вызовите
+`program.resolveScene(scene, priority = ColorResolutionPriority.FIRST_FRAME)`
+для раннего кадра и передайте ту же сцену с `QUALITY` для уточнения.
+
 ## Работать с явной wire-программой
 
 ```kotlin

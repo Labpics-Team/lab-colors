@@ -121,6 +121,26 @@ impl ProgramSessionV1 {
         placed: &[(u32, &ProgramPixelAreaV1)],
         opacities: &[(u32, f64)],
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_placed_pixels_with_goal(
+            revision,
+            grid,
+            inputs,
+            placed,
+            opacities,
+            ProgramResolutionGoalV1::Quality,
+        )
+    }
+
+    /// Every priority checks all occupied device sites before it can produce a frame.
+    pub fn prepare_placed_pixels_with_goal(
+        &mut self,
+        revision: u64,
+        grid: &ProgramPixelGridV1,
+        inputs: &[ProgramPixelInputV1<'_>],
+        placed: &[(u32, &ProgramPixelAreaV1)],
+        opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
         let materials = self.admit_materials(opacities)?;
         let current_emissions = materials
             .as_ref()
@@ -207,15 +227,11 @@ impl ProgramSessionV1 {
             .as_mut()
             .ok_or(ProgramRuntimeErrorV1::InternalInvariant)?;
         let (coverage, verified) = if let Some(previous) = unchanged {
-            let verified = (session.owner.snapshot_version() == 2)
-                .then(|| {
-                    session
-                        .session
-                        .evidence()
-                        .snapshot_evidence()
-                        .verified_observation()
-                })
-                .flatten();
+            let verified = session
+                .session
+                .evidence()
+                .snapshot_evidence()
+                .verified_pixel_observation(&session.owner, goal);
             (previous.coverage.clone(), verified)
         } else {
             let layout = session
@@ -233,6 +249,7 @@ impl ProgramSessionV1 {
             coverage.clone(),
             verified,
             opacities,
+            goal,
         )?;
         let frame = if let Some(previous) = previous.filter(|_| identical) {
             previous.clone()

@@ -79,6 +79,21 @@ impl PixelStorage {
         }
     }
 
+    pub(super) fn copy_rgba8(&self) -> Result<Vec<u8>, ProgramRuntimeErrorV1> {
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(self.base.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        if self.pages.is_empty() {
+            bytes.extend_from_slice(&self.base);
+        } else {
+            for index in 0..self.pages.len() {
+                bytes.extend_from_slice(self.page(index));
+            }
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn at(&self, ordinal: u32) -> Srgb8 {
         if self.pages.is_empty() {
             return color_at(&self.base, ordinal);

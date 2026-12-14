@@ -393,6 +393,8 @@ fn patched_coincidences_and_first_witnesses_match_full_images() -> Result<(), Pr
     let mut session = checker_program(false)?;
     let mut oracle = checker_program(false)?;
     for iteration in 0usize..60 {
+        assert_eq!(a.copy_rgba8()?, rgba(&left));
+        assert_eq!(b.copy_rgba8()?, rgba(&right));
         let rev = iteration as u64 + 1;
         let frame = session
             .prepare_observed_pixels(rev, &grid, &[a.input(), b.input()])?

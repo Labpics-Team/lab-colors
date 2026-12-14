@@ -163,6 +163,13 @@ impl ColorPixelArea {
 
 #[wasm_bindgen]
 impl ColorPixelPlane {
+    #[wasm_bindgen(js_name = copyRgba8)]
+    pub fn copy_rgba8(&self) -> Result<Vec<u8>, JsValue> {
+        self.plane
+            .copy_rgba8()
+            .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))
+    }
+
     #[wasm_bindgen(js_name = patchRgba8)]
     pub fn patch_rgba8(
         &self,
@@ -225,11 +232,17 @@ impl RegisteredPixelInputs {
         revision: JsValue,
         op: ProgramOperation,
         opacities: Option<Vec<f64>>,
+        priority: Option<&str>,
     ) -> Result<PreparedProgramUpdateV1<'a>, JsValue> {
         let revision = u64::try_from(revision)
             .map_err(|_| to_program_js_error(ProgramRuntimeErrorV1::Update, op))?;
         self.bindings
-            .prepare_with_opacities(session, revision, &super::material_inputs(opacities, op)?)
+            .prepare_with_goal(
+                session,
+                revision,
+                &super::material_inputs(opacities, op)?,
+                super::resolution_goal(priority, op)?,
+            )
             .map_err(|e| to_program_js_error(e, op))
     }
 }
@@ -304,11 +317,18 @@ impl RegisteredPixelInputs {
         #[wasm_bindgen(unchecked_param_type = "bigint")] revision: JsValue,
         accept: Option<js_sys::Function>,
         opacities: Option<Vec<f64>>,
+        priority: Option<String>,
     ) -> Result<JsValue, JsValue> {
         if let Some(accept) = accept {
             let op = ProgramOperation::UpdateObservedPixelsWith;
             accept_program_update(
-                self.prepare(&mut runtime.inner, revision, op, opacities)?,
+                self.prepare(
+                    &mut runtime.inner,
+                    revision,
+                    op,
+                    opacities,
+                    priority.as_deref(),
+                )?,
                 &accept,
                 op,
             )
@@ -318,6 +338,7 @@ impl RegisteredPixelInputs {
                 revision,
                 ProgramOperation::UpdateObservedPixels,
                 opacities,
+                priority.as_deref(),
             )?;
             Ok(ProgramSnapshot {
                 inner: prepared.commit(),
