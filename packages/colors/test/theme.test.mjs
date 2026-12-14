@@ -12,7 +12,7 @@ const readable = (ink, bg) => assert.equal(evaluateWcag22(hex(composite(ink,bg))
 
 test("one named declaration checks complete gradients and observed surface pixels", async () => {
   const ui = await createColors({surfaces:{paper:"#ffffff"}, palette:{ink:{color:"#000000",fixed:true}},
-    tokens:{label:{on:"paper",color:"ink",as:"text"}}});
+    tokens:{label:{on:"paper",color:"ink",as:"text"},caption:"label"}});
   try {
     const field = {kind:"linear-srgb8", stops:[{at:0,color:"#eeeeee"},{at:.45,color:"#ffffff"},{at:1,color:"#dddddd"}]};
     const modeled = ui.resolve({surfaces:{paper:field}});
@@ -27,11 +27,23 @@ test("one named declaration checks complete gradients and observed surface pixel
     assert.equal(observed.ok, true);
     assert.equal(observed.frame.scope, "observed-pixels");
     assert.equal(observed.frame.context.paper, paper);
-    assert.deepEqual(Object.keys(observed.css), ["--label"]);
+    assert.deepEqual(Object.keys(observed.css), ["--label", "--caption"]);
     const patched = paper.patch({x:1,y:0,width:1,height:1}, Uint8Array.of(0,0,0,255));
     const failure = ui.resolve({surfaces:{paper:patched}});
     assert.equal(failure.ok, false);
     assert.ok(failure.frame.diagnostics.some(d => d.pixelWitness?.x === 1));
+    const white = grid.mask(Uint8Array.of(255,0)), black = grid.mask(Uint8Array.of(0,255));
+    const at = placements => ui.resolve({surfaces:{paper:patched},placements});
+    const visible = at({caption:white});
+    assert.equal(visible.ok, true);
+    assert.equal(visible.frame.scope, "observed-pixel-areas");
+    assert.equal(visible.frame.placements[0].area, white);
+    assert.equal(visible.values.label, visible.values.caption);
+    assert.ok(at({label:black}).frame.diagnostics.some(d => d.pixelWitness?.x === 1));
+    assert.throws(() => at({label:white,caption:black}), {code:"color_invalid_context"});
+    assert.throws(() => at({wrong:white}), {code:"color_invalid_context"});
+    const other = pixelGrid({width:2,height:1});
+    assert.throws(() => at({label:other.mask(Uint8Array.of(255,0))}), {code:"color_unsupported_context"});
   } finally { ui.dispose(); }
 });
 

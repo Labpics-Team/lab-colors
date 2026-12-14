@@ -1,7 +1,7 @@
 import type {
   AuthoredColor, ColorAttachOptions, ColorIdentity, ColorOpacityDomain, ColorCharacter, ColorSeparation,
   ColorCleanlinessChoice, ColorFieldObservation, ColorResolution, ColorTonePolicy, EncodedColorSystem, ResolvedColor,
-  UnresolvedColorFrame, ModeledColorFrame, ColorAffineSrgb8Field, ColorLinearSrgb8Field, ColorPixelSurface,
+  UnresolvedColorFrame, ModeledColorFrame, ColorAffineSrgb8Field, ColorLinearSrgb8Field, ColorPixelSurface, ColorPixelArea,
 } from "./authoring.js";
 
 export type PaletteColor = AuthoredColor | Readonly<{
@@ -103,6 +103,10 @@ export interface ColorThemeChanges<Surface extends string, Palette extends strin
 }
 
 type DisplayableState = "ready" | "modeled";
+type ObservedChanges<Surface extends string, Palette extends string, Material extends string, Token extends string> =
+  ColorThemeChanges<Surface, Palette, Material, ThemeSurface | ColorPixelSurface> & {
+    readonly placements?: Readonly<Partial<Record<Token, ColorPixelArea>>>;
+  };
 export type ColorThemeReady<Surface extends string, Token extends string, State extends DisplayableState = "ready"> = Readonly<{
   ok: true;
   css: Readonly<Partial<Record<`--${Surface}`, string>> & Record<`--${Token}`, string>>;
@@ -124,9 +128,9 @@ export interface ColorThemeScope<Surface extends string, Palette extends string,
 }
 export interface ColorTheme<Surface extends string, Palette extends string, Token extends string, Material extends string> {
   /** Every calculation starts from the original definition. No hidden palette edits. */
-  resolve(changes?: ColorThemeChanges<Surface, Palette, Material, ThemeSurface | ColorPixelSurface>): ColorThemeResult<Surface, Token>;
+  resolve(changes?: ObservedChanges<Surface, Palette, Material, Token>): ColorThemeResult<Surface, Token>;
   /** Preview feasible materials in this palette and context. Never changes an attached scope. */
-  preferCleaner(changes: ColorThemeChanges<Surface, Palette, Material, ThemeSurface | ColorPixelSurface>, observation: ColorFieldObservation<Token>): ColorCleanlinessChoice<Token>;
+  preferCleaner(changes: ObservedChanges<Surface, Palette, Material, Token>, observation: ColorFieldObservation<Token>): ColorCleanlinessChoice<Token>;
   /** Abort the pending attachment with signal. The returned scope has its own dispose(). */
   attach(element: HTMLElement, changes?: ColorThemeChanges<Surface, Palette, Material>, options?: ColorAttachOptions & {readonly signal?: AbortSignal}):
     Promise<ColorThemeScope<Surface, Palette, Token, Material>>;

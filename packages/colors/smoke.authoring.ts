@@ -259,6 +259,10 @@ async function simpleColors(element: HTMLElement) {
     distinct: [["button", "badge"]],
   });
   const result = ui.resolve({ surfaces: { canvas: "#eeeeee" } });
+  const glyphs = pixelGrid({width:2,height:1}).mask(Uint8Array.of(255,0));
+  ui.resolve({placements:{text:glyphs}});
+  // @ts-expect-error the registered area refers to a declared token
+  ui.resolve({placements:{unknown:glyphs}});
   type Update = NonNullable<Parameters<typeof ui.resolve>[0]>;
   const allowedMaterial: keyof NonNullable<Update["materials"]> = "tint";
   const onlyObserved: Exclude<keyof NonNullable<Update["materials"]>, "tint"> extends never ? true : false = true;
