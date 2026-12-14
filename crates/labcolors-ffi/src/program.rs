@@ -565,7 +565,7 @@ impl ProgramRuntime {
             core::CleanlinessPresentation::from(presentation).into(),
             ordinary,
             observed,
-            prepare,
+            FieldPreparer::Material(prepare),
             draw,
             "preferCleanerMaterial",
         )
@@ -584,11 +584,54 @@ impl ProgramRuntime {
             core::MaterialFieldPreference::TowardReference(&reference.bitmap),
             ordinary,
             observed,
-            prepare,
+            FieldPreparer::Material(prepare),
             draw,
             "preferReferenceMaterial",
         )
     }
+
+    /// Select over the declared source pigments and scalar material ranks.
+    pub fn prefer_cleaner_composition(
+        &self,
+        presentation: crate::ColorFieldPresentation,
+        ordinary: u32,
+        observed: HashMap<u32, f64>,
+        prepare: Box<dyn crate::ProgramFieldCompositionPreparer>,
+        draw: Box<dyn crate::ProgramFieldRenderer>,
+    ) -> Result<crate::ProgramFieldChoice, LabColorsError> {
+        self.choose_rendered_field(
+            core::CleanlinessPresentation::from(presentation).into(),
+            ordinary,
+            observed,
+            FieldPreparer::Composition(prepare),
+            draw,
+            "preferCleanerComposition",
+        )
+    }
+
+    /// Compare the complete render with the retained reference under the same registration.
+    pub fn prefer_reference_composition(
+        &self,
+        reference: Arc<crate::RasterReference>,
+        ordinary: u32,
+        observed: HashMap<u32, f64>,
+        prepare: Box<dyn crate::ProgramFieldCompositionPreparer>,
+        draw: Box<dyn crate::ProgramFieldRenderer>,
+    ) -> Result<crate::ProgramFieldChoice, LabColorsError> {
+        self.choose_rendered_field(
+            core::MaterialFieldPreference::TowardReference(&reference.bitmap),
+            ordinary,
+            observed,
+            FieldPreparer::Composition(prepare),
+            draw,
+            "preferReferenceComposition",
+        )
+    }
+}
+
+enum FieldPreparer {
+    Material(Box<dyn crate::ProgramFieldPreparer>),
+    Composition(Box<dyn crate::ProgramFieldCompositionPreparer>),
 }
 
 impl ProgramRuntime {
@@ -597,24 +640,40 @@ impl ProgramRuntime {
         preference: core::MaterialFieldPreference<'_>,
         ordinary: u32,
         observed: HashMap<u32, f64>,
-        prepare: Box<dyn crate::ProgramFieldPreparer>,
+        prepare: FieldPreparer,
         draw: Box<dyn crate::ProgramFieldRenderer>,
         op: &'static str,
     ) -> Result<crate::ProgramFieldChoice, LabColorsError> {
-        let domains = enter(&self.inner, op, "program_busy")?.raster_opacities();
+        let (domains, pigments) = {
+            let session = enter(&self.inner, op, "program_busy")?;
+            let pigments = match prepare {
+                FieldPreparer::Material(_) => Vec::new(),
+                FieldPreparer::Composition(_) => session.raster_pigments(),
+            };
+            (session.raster_opacities(), pigments)
+        };
         let observed = ordered_opacities(observed, op)?;
         let selected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            core::prefer_cleaner(
+            draw.draw(ordinary)?.into_field(op)?.select_composition(
                 preference,
                 ordinary,
                 domains,
-                |trial| {
+                &pigments,
+                |trial, pins| {
                     let ports = trial
                         .bind_observed(observed.clone())
                         .map_err(|e| runtime_error(e, op))?;
-                    Ok(prepare.prepare(ports.into_iter().collect())?.into())
+                    let ports = ports.into_iter().collect();
+                    let prepared = match &prepare {
+                        FieldPreparer::Material(host) => host.prepare(ports)?,
+                        FieldPreparer::Composition(host) => host.prepare(
+                            ports,
+                            pins.iter().map(|&(slot, rgb)| (slot, rgb.into())).collect(),
+                        )?,
+                    };
+                    Ok(prepared.into())
                 },
-                |key| draw.draw(*key)?.into_field(op),
+                |key, _| draw.draw(*key)?.into_field(op).map(Some),
             )
         }))
         .map_err(|_| LabColorsError::new("program_host_protocol", op))??;

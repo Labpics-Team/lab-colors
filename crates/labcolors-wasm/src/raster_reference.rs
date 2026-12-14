@@ -131,6 +131,8 @@ pub fn capture_raster_reference(
     })
 }
 
+type PigmentDomains = Vec<(u32, std::sync::Arc<[labcolors_core::Srgb8]>)>;
+
 #[wasm_bindgen]
 impl ProgramRuntime {
     /// Selects an actual renderer input. JS retains the ordinary input and
@@ -146,6 +148,7 @@ impl ProgramRuntime {
     ) -> Result<js_sys::Array, JsValue> {
         self.choose_rendered_field(
             presentation(field)?.into(),
+            None,
             ordinary,
             observed,
             prepare,
@@ -164,6 +167,45 @@ impl ProgramRuntime {
     ) -> Result<js_sys::Array, JsValue> {
         self.choose_rendered_field(
             MaterialFieldPreference::TowardReference(&reference.bitmap),
+            None,
+            ordinary,
+            observed,
+            prepare,
+            draw,
+        )
+    }
+
+    #[wasm_bindgen(js_name = preferCleanerComposition)]
+    pub fn prefer_cleaner_composition(
+        &self,
+        field: &str,
+        ordinary: JsValue,
+        observed: Option<Vec<f64>>,
+        prepare: &js_sys::Function,
+        draw: &js_sys::Function,
+    ) -> Result<js_sys::Array, JsValue> {
+        self.choose_rendered_field(
+            presentation(field)?.into(),
+            Some(self.inner.raster_pigments()),
+            ordinary,
+            observed,
+            prepare,
+            draw,
+        )
+    }
+
+    #[wasm_bindgen(js_name = preferReferenceComposition)]
+    pub fn prefer_reference_composition(
+        &self,
+        reference: &RasterReference,
+        ordinary: JsValue,
+        observed: Option<Vec<f64>>,
+        prepare: &js_sys::Function,
+        draw: &js_sys::Function,
+    ) -> Result<js_sys::Array, JsValue> {
+        self.choose_rendered_field(
+            MaterialFieldPreference::TowardReference(&reference.bitmap),
+            Some(self.inner.raster_pigments()),
             ordinary,
             observed,
             prepare,
@@ -176,6 +218,7 @@ impl ProgramRuntime {
     fn choose_rendered_field(
         &self,
         preference: MaterialFieldPreference<'_>,
+        pigments: Option<PigmentDomains>,
         ordinary: JsValue,
         observed: Option<Vec<f64>>,
         prepare: &js_sys::Function,
@@ -184,22 +227,22 @@ impl ProgramRuntime {
         let operation = super::ProgramOperation::OpacityTrial;
         let observed = super::material_inputs(observed, operation)?;
         let image = FieldReadback::draw(draw, &ordinary)?.complete()?;
-        let selected = image.select_material(
+        let selected = image.select_composition(
             preference,
             ordinary,
             self.inner.raster_opacities(),
-            |trial| {
-                let ports = trial
-                    .bind_observed(observed.clone())
-                    .map_err(|e| super::to_program_js_error(e, operation))?;
-                let encoded: Vec<_> = ports
-                    .into_iter()
-                    .flat_map(|(p, v)| [f64::from(p), v])
-                    .collect();
-                let reply = prepare.call1(
-                    &JsValue::UNDEFINED,
-                    &js_sys::Float64Array::from(encoded.as_slice()),
-                )?;
+            pigments.as_deref().unwrap_or_default(),
+            |trial, pins| {
+                let ports = super::composition_input::ports(trial, &observed)?;
+                let reply = if pigments.is_some() {
+                    prepare.call2(
+                        &JsValue::UNDEFINED,
+                        &ports,
+                        &super::composition_input::pigment_pins(pins),
+                    )?
+                } else {
+                    prepare.call1(&JsValue::UNDEFINED, &ports)?
+                };
                 if reply.is_object() && !reply.is_null() {
                     return Ok(RasterPreparation::Ready(reply));
                 }

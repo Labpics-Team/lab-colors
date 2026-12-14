@@ -63,7 +63,7 @@ export async function compileColorSystem(entries, options) {
     let session;
     try {
       session = rasterSession(anchors);
-      return preferCleaner(values, observation, session.graph, session.runtime, session.constrained, options.reference);
+      return preferCleaner(values, observation, session.graph, session.runtime, options.reference);
     } finally {
       try { session?.runtime.free(); } finally { busy = false; }
     }

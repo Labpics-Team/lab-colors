@@ -72,6 +72,16 @@ pub trait ProgramFieldPreparer: Send + Sync {
 }
 
 #[uniffi::export(callback_interface)]
+pub trait ProgramFieldCompositionPreparer: Send + Sync {
+    /// Prepare the original graph at every supplied opacity and target pigment together.
+    fn prepare(
+        &self,
+        opacities: HashMap<u32, f64>,
+        pigments: HashMap<u32, crate::ProgramRgb8>,
+    ) -> Result<MaterialRasterPreparation, crate::LabColorsError>;
+}
+
+#[uniffi::export(callback_interface)]
 pub trait ProgramFieldRenderer: Send + Sync {
     /// Draw the complete prepared field registered by this key.
     fn draw(&self, input: u32) -> Result<MaterialRasterImage, crate::LabColorsError>;

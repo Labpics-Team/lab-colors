@@ -85,3 +85,39 @@ test("swatch readback can reject a trial by one pixel and recovers after memory 
   {encoding:"utf8", timeout:15000});
   assert.equal(run.status, 0, run.stderr || String(run.error));
 });
+
+
+test("wire composition readback carries intrinsic pigment pins independently of scalar material ranks", async () => {
+  const {readFileSync} = await import("node:fs");
+  const {default:init, colors, compileProgramWire} = await import("../index.js");
+  await init({module_or_path:readFileSync(new URL("../pkg/labcolors_bg.wasm",import.meta.url))});
+  const ordinary = {}, alternative = {};
+  const pigments = colors();
+  const source = pigments.role("source", "#b97a57", {domain:{palette:["#ffffff", "#b97a57"]}});
+  const ink = source.on(pigments.surface("sheet"));
+  const palette = compileProgramWire(pigments.encode({ink}).bytes, 1);
+  try {
+    const seen = new Set();
+    const prepare = (ports, pins) => {
+      assert.equal(ports.length, 0);
+      assert.equal(pins.length, 2);
+      seen.add(pins[1]);
+      return pins[1] === 0xffffff ? alternative : ordinary;
+    };
+    const render = input => [1,1,new Uint8ClampedArray(input === ordinary ? [185,122,87,255] : [255,255,255,255])];
+    const reference = palette.captureRasterReference(...render(alternative));
+    try {
+      for (const [pick, expected] of [
+        [() => palette.preferCleanerComposition("isolated-swatch", ordinary, undefined, prepare, render), "improved"],
+        [() => palette.preferReferenceComposition(reference, ordinary, undefined, prepare, render), "toward-reference"],
+      ]) {
+        seen.clear();
+        const selected = pick();
+        assert.equal(selected[0], alternative);
+        assert.equal(selected[1], expected);
+        assert.deepEqual(seen, new Set([0xb97a57, 0xffffff]));
+        assert.deepEqual([...selected[6]], [255,255,255,255]);
+      }
+    } finally { reference.free(); }
+  } finally { palette.free(); }
+});

@@ -442,3 +442,71 @@ fn native_wire_selects_the_actual_prepared_input_and_complete_image() -> Result<
     assert_eq!((toward.ordinary_rgb, toward.selected_rgb), (None, None));
     Ok(())
 }
+
+#[test]
+fn native_registered_swatch_selects_declared_paint_without_changing_coverage()
+-> Result<(), LabColorsError> {
+    let c = colors(Some(HashMap::from([("paper".into(), WHITE)])));
+    let pigment =
+        c.clone()
+            .role_from_palette("ink".into(), BROWN, vec![WHITE, BROWN], Default::default())?;
+    let ink = pigment.on(c.clone().surface("paper".into())?, 1., None, None)?;
+    let program = c.compile(vec![ink.clone()])?;
+    let grid = ColorPixelGrid::new(-1, 4, 3, 1)?;
+    let substrate = grid.rgba8([0, 0, 0, 255].repeat(3))?;
+    let scene = grid.scene(
+        HashMap::from([("paper".into(), substrate)]),
+        vec![ink.clone().at(grid.rectangle(-1, 4, 3, 1)?)],
+        None,
+    )?;
+    struct PigmentField(Arc<ColorUse>);
+    impl ColorFieldRenderer for PigmentField {
+        fn draw(
+            &self,
+            input: Arc<ColorMaterialRenderInput>,
+        ) -> Result<MaterialRasterImage, LabColorsError> {
+            let paint = input.paint(self.0.clone())?;
+            assert_eq!(paint.opacity, 1.);
+            let mut rgba = if let Some(substrate) = input.pixel_surface("paper".into()) {
+                substrate.copy_rgba8()?
+            } else {
+                let rgb = input.surface("paper".into()).expect("authored substrate");
+                assert_eq!(rgb, WHITE);
+                [rgb.red, rgb.green, rgb.blue, 255].repeat(3)
+            };
+            for pixel in rgba.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[paint.rgb.red, paint.rgb.green, paint.rgb.blue, 255]);
+            }
+            Ok(MaterialRasterImage {
+                width: 3,
+                height: 1,
+                rgba,
+            })
+        }
+    }
+    let observed = program.prefer_cleaner_scene(
+        scene.clone(),
+        HashMap::new(),
+        IsolatedSwatch,
+        Box::new(PigmentField(ink.clone())),
+    )?;
+    assert_eq!(observed.decision, "improved");
+    assert_eq!(observed.ordinary_rgb, Some(BROWN));
+    assert_eq!(
+        observed
+            .frame
+            .paint(ink.clone())?
+            .expect("physical selection")
+            .rgb,
+        WHITE
+    );
+    assert_eq!(observed.image.expect("complete readback").rgba, [255; 12]);
+    let replay = program.prefer_authored_pixel_field(
+        scene.clone(),
+        HashMap::new(),
+        Box::new(PigmentField(ink.clone())),
+    )?;
+    assert_eq!(replay.decision, "at-reference");
+    assert_eq!(replay.frame.paint(ink)?.expect("ordinary paint").rgb, BROWN);
+    Ok(())
+}

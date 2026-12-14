@@ -29,6 +29,26 @@ export async function verifyRasterRestoration(api) {
         choice.frame.values.film.opacity !== 1 || !choice.image.data.every(v => v === 255))
       throw Error("the selected swatch did not preserve its registered placement or physical frame");
   } finally { rendererFrame.remove(); swatchProgram.dispose(); }
+  const paints = api.colors({reference:{paper:"#ffffff"}});
+  const source = paints.role("source", "#b97a57", {domain:{palette:["#ffffff","#b97a57"]}});
+  const ink = source.on(paints.surface("paper"));
+  const pigmentProgram = await paints.compile({ink});
+  try {
+    const field = grid.scene({paper:[0,0,0]}, [[ink,grid.rectangle(grid.region)]]);
+    const ctx = new OffscreenCanvas(3,1).getContext("2d", {alpha:false,willReadFrequently:true});
+    const draw = input => {
+      ctx.fillStyle = input.paint(ink).css;
+      ctx.fillRect(0,0,3,1);
+      return ctx.getImageData(0,0,3,1);
+    };
+    const picked = pigmentProgram.preferCleaner(field, {presentation:"isolated-swatch", draw});
+    if (picked.decision !== "improved" || picked.frame.scope !== "observed-pixel-areas" ||
+        picked.rendering.paint(ink).opacity !== 1 || !picked.image.data.every(v => v === 255))
+      throw Error("an exact source pigment must keep its coverage, material and complete rendered image");
+    const replay = pigmentProgram.preferCleaner(field, {reference:"authored", draw});
+    if (replay.decision !== "at-reference" || replay.rendering.paint(ink).rgb.join() !== "185,122,87")
+      throw Error("a swatch choice must not replace the author's reference pigment");
+  } finally { pigmentProgram.dispose(); }
   async function verifyCapturedMaterial() {
     const base = [132, 132, 132], surfaces = {base};
     const c = api.colors({reference: surfaces});

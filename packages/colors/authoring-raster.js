@@ -270,7 +270,7 @@ function rasterFrame(runtime, graph, registration, context, revision, commit, en
   } finally { snapshot?.free(); }
 }
 
-export function preferCleaner(values, observation, graph, runtime, constrained, authoredReference) {
+export function preferCleaner(values, observation, graph, runtime, authoredReference) {
   const {presentation = "scene", draw, reference} = observation ?? {};
   if (typeof draw !== "function" || typeof presentation !== "string") {
     authoringError("preferCleaner", "expected a renderer and a registered presentation", "color_invalid_context");
@@ -295,12 +295,14 @@ export function preferCleaner(values, observation, graph, runtime, constrained, 
       ordinaryRgb:null, selectedRgb:null, image:null, rendering:null});
   }
   let session;
-  const prepare = ports => {
-    // Lower the same authored graph with its selected ports supplied by Core.
-    // This retains the accepted wire definition for per-site pixel observations.
-    session ??= materialTrial(constrained, "try-opacity", new Map());
-    if (!session) return "proposal-limit";
-    const trial = rasterFrame(session.runtime, session.graph, registration,
+  const prepare = (ports, pins) => {
+    if (!session || pins.length !== session.pins.length || !pins.every((v, i) => v === session.pins[i])) {
+      const trial = runtime.compositionTrial(pins);
+      if (!trial) return "proposal-limit";
+      session?.runtime.free();
+      session = {pins, runtime: trial};
+    }
+    const trial = rasterFrame(session.runtime, graph, registration,
       {...current, opacities:ports}, 1n, false, ordinary.rendering, true);
     if (!trial.rendering) return trial.failure ?? "not-ready";
     if (originalContext && trial.frame.state !== "ready") return "not-ready";
@@ -320,8 +322,8 @@ export function preferCleaner(values, observation, graph, runtime, constrained, 
       if (original.frame.state === "ready") referenceField = runtime.captureRasterReference(...render(original));
     }
     const [selected,decision,original,chosen,width,height,data] = referenceField
-      ? runtime.preferReferenceMaterial(referenceField, ordinary, current.opacities, prepare, render)
-      : runtime.preferCleanerMaterial(presentation, ordinary, current.opacities, prepare, render);
+      ? runtime.preferReferenceComposition(referenceField, ordinary, current.opacities, prepare, render)
+      : runtime.preferCleanerComposition(presentation, ordinary, current.opacities, prepare, render);
     const rgb = value => value === null ? null : Object.freeze(Array.from(value));
     return Object.freeze({state:"ready", model, decision, frame:selected.frame, rendering:selected.input,
       ordinaryRgb:rgb(original), selectedRgb:rgb(chosen), image:new ImageData(data,width,height,{colorSpace:"srgb"})});
