@@ -121,3 +121,39 @@ test("wire composition readback carries intrinsic pigment pins independently of 
     } finally { reference.free(); }
   } finally { palette.free(); }
 });
+
+test("authored source paints survive WASM memory growth during renderer readback", async () => {
+  const {readFileSync} = await import("node:fs");
+  const {default:init, compileProgramWire} = await import("../index.js");
+  const {default:wasm} = await import("../pkg/labcolors.js");
+  const {ProgramWireBuilderV3} = await import("../program-wire/abi-v3.js");
+  await init({module_or_path:readFileSync(new URL("../pkg/labcolors_bg.wasm",import.meta.url))});
+  const {memory} = await wasm();
+  const wire = new ProgramWireBuilderV3().colorTarget(12,[96,96,96],{appearance:62})
+    .surfaceInputPort(31).solidPaint(42,12).inputSurface(51,31).pointOccurrence(62,42,51)
+    .output(92,42).compose([12]).finish();
+  const program = compileProgramWire(wire,1);
+  const ordinary = {}, authored = {};
+  const image = frame => [1,1,new Uint8ClampedArray(frame === authored ? [96,96,96,255] : [98,98,98,255])];
+  const reference = program.captureRasterReference(...image(authored));
+  try {
+    // Use a new page outside the allocator's live data for the renderer-owned views.
+    const offset = memory.grow(1) * 65_536;
+    const registration = new Uint32Array(memory.buffer,offset,2);
+    const original = new Float64Array(memory.buffer,offset+8,2);
+    const current = new Float64Array(memory.buffer,offset+24,2);
+    registration.set([62,0]);
+    original.set([0x606060,1]);
+    current.set([0x626262,1]);
+    const selected = program.preferReferenceComposition(reference,ordinary,undefined,(_ports,pins) => {
+      assert.deepEqual([...pins],[12,0x606060]);
+      return authored;
+    }, frame => {
+      if (frame === ordinary) memory.grow(1);
+      return image(frame);
+    },[registration,original,current]);
+    assert.equal(registration.byteLength,0);
+    assert.equal(selected[0],authored);
+    assert.equal(selected[1],"toward-reference");
+  } finally { reference.free(); program.free(); }
+});
