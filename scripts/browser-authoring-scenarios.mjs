@@ -277,6 +277,9 @@ async function verifySimpleTheme(api, host) {
         ui.resolve().values.fill.css !== original.values.fill.css) return false;
     for (const [name, value] of Object.entries(first.current.css))
       if (getComputedStyle(a).getPropertyValue(name).trim() !== value) return false;
+    const restored = await first.update({palette:{accent:"#007aff"}});
+    const defaults = ui.resolve({surfaces:{card:"#dddddd"},materials:{tint:.25}});
+    if (!restored.ok || (await first.settled).values.fill.css !== defaults.values.fill.css) return false;
     const unfinished = first.update({surfaces:{card:"#eeeeee"}}).catch(error => error.name);
     const attaching = ui.attach(c).catch(error => error.name);
     ui.dispose();
