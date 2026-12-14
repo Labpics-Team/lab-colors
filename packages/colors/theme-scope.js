@@ -26,6 +26,16 @@ function deferred() {
 }
 
 export async function attachThemeScope({element, options, graph, scopes, initial, proposal, outcome, operation}) {
+  let signal;
+  if (options && typeof options === "object" && !Array.isArray(options) && Object.hasOwn(options, "signal")) {
+    ({signal, ...options} = options);
+    if (signal !== undefined && (typeof signal?.aborted !== "boolean" ||
+        typeof signal.addEventListener !== "function" || typeof signal.removeEventListener !== "function")) {
+      authoringError("attach.options.signal", "expected an AbortSignal", "color_invalid_context");
+    }
+  }
+  const abortReason = () => signal.reason === undefined ? new DOMException("Color attachment aborted", "AbortError") : signal.reason;
+  if (signal?.aborted) throw abortReason();
   if (typeof Worker !== "function") authoringError("attach", "a module Worker is required", "color_unsupported_context");
   const sink = createCssScope(element, options, "attach");
   let current, accepted = initial, settled, pending, worker, revision = 0n;
@@ -124,13 +134,22 @@ export async function attachThemeScope({element, options, graph, scopes, initial
     },
   });
   scopes.add(scope);
+  const onAbort = () => { if (!busy) scope.dispose(); };
   try {
+    signal?.addEventListener("abort", onAbort, {once: true});
+    if (signal?.aborted) throw abortReason();
     const first = await apply(initial);
+    if (signal?.aborted) throw abortReason();
     ensureLive();
     if (first.ok) return scope;
     const reason = first.frame.diagnostics?.find(d => d.kind === "requirement" || d.kind === "relation");
     const detail = reason?.kind === "requirement" ? reason.requirement + " for " + (reason.outputs.join(", ") || reason.role)
       : reason?.requirement ?? first.frame.state;
     throw new ColorAuthoringError("color_unavailable", "attach", "no admissible initial frame: " + detail, {cause: first.frame});
-  } catch (error) { scope.dispose(); throw error; }
+  } catch (error) {
+    scope.dispose();
+    throw signal?.aborted ? abortReason() : error;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
 }

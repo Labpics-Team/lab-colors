@@ -9,7 +9,7 @@ await init({module_or_path:readFileSync(new URL("../packages/colors/pkg/labcolor
 const names=["brand","danger","warning","success","info"];
 const members=Object.fromEntries(names.map(name=>[name,cfg.anchors[name].light]));
 const variants={};
-for(const [key,value] of Object.entries(cfg.roles)) if(/^(label|fill|border)-brand-/.test(key)){
+for(const [key,value] of Object.entries(cfg.roles)) if(typeof value !== "string" && /^(label|fill|border)-brand-/.test(key)){
   const pattern=key.replace("-brand-","-*-");
   variants[pattern]={on:"canvas",as:key.startsWith("label-")?"text":key.startsWith("fill-")?"surface":"decorative",opacity:value.opacity};
 }

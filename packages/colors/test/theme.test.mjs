@@ -79,6 +79,26 @@ test("sharing a text paint cannot silently discard readability, but a different 
   finally{explicit.dispose();}
 });
 
+test("a component can take a complete theme patch with declared inputs it never paints", async () => {
+  const ui = await createColors({
+    surfaces: {page:"#ffffff", rail:"#f0f0f0"},
+    palette: {ink:"#000000", brand:{color:"#007aff", input:true}},
+    materials: {film:0.7},
+    tokens: {label:{color:"ink", on:"page", as:"text"}},
+  });
+  try {
+    const patch = {surfaces:{page:"#121212", rail:"#111111"}, palette:{brand:"#8855dd"}, materials:{film:0.5}};
+    const expected = ui.resolve({surfaces:{page:"#121212"}});
+    assert.equal(expected.ok, true);
+    assert.deepEqual(ui.resolve(patch).css, expected.css);
+    assert.deepEqual(ui.encode().inputs.map(input => input.name), ["page"]);
+    assert.throws(() => ui.resolve({materials:{film:2}}), {code:"color_invalid_context"});
+    assert.throws(() => ui.resolve({surfaces:{raill:"#000000"}}), {code:"color_invalid_context"});
+    assert.throws(() => ui.resolve({surfaces:{rail:"wrong"}}));
+    assert.throws(() => ui.resolve({palette:{brand:"wrong"}}));
+  } finally { ui.dispose(); }
+});
+
 test("palette colors always describe physical paint; observed and selected materials keep their meaning",async()=>{
   const source=[138,192,240], surface=[255,255,255];
   const d={

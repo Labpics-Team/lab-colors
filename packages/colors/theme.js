@@ -249,18 +249,21 @@ export async function createColors(definition) {
     const patch = properties(changes, "update", ["surfaces", "palette", "materials"]);
     const context = {...previous};
     for (const [name, value] of entries(patch.surfaces ?? {}, "update.surfaces")) {
-      if (!surfaces.has(name) || !Object.hasOwn(defaults, name)) authoringError("update.surfaces." + name, "unknown or unused surface", "color_invalid_context");
-      Object.defineProperty(context, name, {value: authoredRgb(value, "update.surfaces." + name), enumerable: true, writable: true, configurable: true});
+      if (!surfaces.has(name)) authoringError("update.surfaces." + name, "unknown surface", "color_invalid_context");
+      const rgb = authoredRgb(value, "update.surfaces." + name);
+      if (Object.hasOwn(defaults, name)) context[name] = rgb;
     }
     for (const [name, value] of entries(patch.materials ?? {}, "update.materials")) {
-      if (!Object.hasOwn(materialDefaults, name) || !Object.hasOwn(defaults, name)) authoringError("update.materials." + name, "unknown or non-observed material", "color_invalid_context");
+      if (!Object.hasOwn(materialDefaults, name)) authoringError("update.materials." + name, "unknown or non-observed material", "color_invalid_context");
       if (!Number.isFinite(value) || value < 0 || value > 1) authoringError("update.materials." + name, "expected an opacity in [0, 1]", "color_invalid_context");
-      Object.defineProperty(context, name, {value, enumerable: true, writable: true, configurable: true});
+      if (Object.hasOwn(defaults, name)) context[name] = value;
     }
-    const anchors = Object.fromEntries(entries(patch.palette ?? {}, "update.palette").map(([name, value]) => {
-      if (!activeRoles.has(name) || !paletteInputs.has(name)) authoringError("update.palette." + name, "not a declared palette input", "color_invalid_context");
-      return [name, authoredRgb(value, "update.palette." + name)];
-    }));
+    const anchors = Object.create(null);
+    for (const [name, value] of entries(patch.palette ?? {}, "update.palette")) {
+      if (!paletteInputs.has(name)) authoringError("update.palette." + name, "not a declared palette input", "color_invalid_context");
+      const rgb = authoredRgb(value, "update.palette." + name);
+      if (activeRoles.has(name)) anchors[name] = rgb;
+    }
     return { context: Object.freeze(context), anchors };
   }
 
