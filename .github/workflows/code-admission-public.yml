@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   admission:
-    name: code-admission-public
+    name: Source code, dependencies and secrets
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

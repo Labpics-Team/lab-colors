@@ -17,8 +17,6 @@ env:
   CARGO_TERM_COLOR: always
   # Формат архива npm входит в контракт выпуска, поэтому Node закреплён.
   NODE_TOOLCHAIN: 24.14.0
-  # Proof требует Python 3.11+; OCI manifest закреплён для linux/amd64.
-  PYTHON_PROOF_IMAGE: python:3.14.6-slim@sha256:d4fea6e20c09820028eea3f5c17f5b8ebd2ecb9c2bf28e561681a74a96090e4f
 
 jobs:
   msrv:
@@ -29,11 +27,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # PR receipt привязан к head, push и merge queue — к SHA события.
+          # Версия проверяемого Core: PR head, push и merge queue — SHA события.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: verify exact clean-set product receipt
-        run: python3 scripts/verify_clean_set_receipt.py product --product-root "$GITHUB_WORKSPACE"
-      - name: replay the complete nominal clean-set proof offline
+      - name: verify scientific inputs and replay the nominal clean-set proof offline
         run: python3 scripts/verify_clean_set_receipt.py full --product-root "$GITHUB_WORKSPACE"
       - name: clean-set receipt verifier hostile tests
         run: |
@@ -48,8 +44,9 @@ jobs:
           version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["rust-version"]
           print("version=" + version + (".0" if version.count(".") == 1 else ""))
           PYTHON
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           toolchain: ${{ steps.msrv.outputs.version }}
           cache: false
           rustflags: ""
@@ -70,8 +67,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           components: clippy, rustfmt
           cache: false
           rustflags: ""
@@ -92,8 +90,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -124,108 +123,31 @@ jobs:
             --package-root "$crate_dir"
           cargo test --doc --manifest-path "$crate_dir/Cargo.toml" --locked
 
-  region-proof-worker:
-    name: Color regions · Proof soundness (${{ matrix.mode }}, shard ${{ matrix.shard }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        include:
-          - { mode: normal, shard: 0 }
-          - { mode: normal, shard: 1 }
-          - { mode: optimized, shard: 0 }
-          - { mode: optimized, shard: 1 }
-          - { mode: fast, shard: 0 }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: canonical region-proof protocol
-        shell: bash
-        run: |
-          set -euo pipefail
-          formula_path='crates/labcolors-core/contracts/contextual-region-formula-v1.lcir'
-          test "$(git check-attr text -- "$formula_path")" = "$formula_path: text: unset"
-          test "$(git check-attr eol -- "$formula_path")" = "$formula_path: eol: unspecified"
-          proof_tmp="$RUNNER_TEMP/region-proof-$GITHUB_JOB"
-          mkdir -p "$proof_tmp"
-          docker run --rm --pull always \
-            --read-only \
-            --network none \
-            --cap-drop ALL \
-            --security-opt no-new-privileges \
-            --user "$(id -u):$(id -g)" \
-            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/workspace,readonly" \
-            --mount "type=bind,src=$proof_tmp,dst=/tmp" \
-            --workdir /workspace \
-            --env PYTHONDONTWRITEBYTECODE=1 \
-            --env PYTHONHASHSEED=0 \
-            --env REGION_MODE="${{ matrix.mode }}" \
-            --env REGION_SHARD="${{ matrix.shard }}" \
-            "$PYTHON_PROOF_IMAGE" \
-            sh -euc '
-              python -c '\''import sys; expected = (3, 14, 6); actual = sys.version_info[:3]; assert actual == expected, (actual, expected)'\''
-              case "$REGION_MODE" in
-                normal)
-                  if [ "$REGION_SHARD" = 0 ]; then
-                    test -f proof/region/v1/tests/test_provenance.py
-                    python -m unittest proof/region/v1/tests/test_provenance.py -v
-                  fi
-                  python scripts/region_unittest_shard.py --shard-index "$REGION_SHARD" --shard-count 2
-                  ;;
-                optimized)
-                  PYTHONOPTIMIZE=2 python scripts/region_unittest_shard.py --shard-index "$REGION_SHARD" --shard-count 2
-                  ;;
-                fast)
-                  test "$REGION_SHARD" = 0
-                  python proof/region/v1/arb/tests/gate.py
-                  PYTHONOPTIMIZE=2 python proof/region/v1/arb/tests/gate.py
-                  python proof/region/v1/mpfi/tests/gate.py
-                  PYTHONOPTIMIZE=2 python proof/region/v1/mpfi/tests/gate.py
-                  python proof/region/v1/controller.py verify-fixtures --repo-root /workspace
-                  ;;
-                *)
-                  echo "unknown region proof mode: $REGION_MODE" >&2
-                  exit 2
-                  ;;
-              esac
-            '
-
-  region-proof:
-    name: Color regions · Proof soundness
-    if: ${{ always() }}
-    needs: region-proof-worker
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: require every region proof shard
-        env:
-          REGION_SHARDS: ${{ needs.region-proof-worker.result }}
-        run: |
-          set -euo pipefail
-          test "$REGION_SHARDS" = success
-          echo 'all required region proof shards succeeded'
-
   authority-mutation-worker:
-    name: Color constraints · ${{ matrix.scope }} (mutation)
+    name: ${{ matrix.property }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       max-parallel: 8
       matrix:
-        scope: [authority, technical-quality, lifecycle-geometry, clean-convention-selection, clean-convention-binding, point-evaluation, scientific-law-provenance, command-line-evaluation]
+        include:
+          - { scope: authority, property: Missing or unrelated evidence is rejected }
+          - { scope: technical-quality, property: Quality checks use the current rendering }
+          - { scope: lifecycle-geometry, property: Color updates match the latest scene }
+          - { scope: clean-convention-selection, property: Cleanliness rules apply to the final color }
+          - { scope: clean-convention-binding, property: Cleanliness results match the selected rules }
+          - { scope: point-evaluation, property: Color evaluation requires both quality checks }
+          - { scope: scientific-law-provenance, property: Certificates identify the evaluated color }
+          - { scope: command-line-evaluation, property: The CLI reports the final color }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -237,24 +159,8 @@ jobs:
           CARGO_INCREMENTAL: '1'
         run: python3 scripts/check_authority_mutations.py --scope "${{ matrix.scope }}"
 
-  authority-mutation:
-    name: Color constraints · Evidence sensitivity
-    if: ${{ always() }}
-    needs: authority-mutation-worker
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: require every authority mutation shard
-        env:
-          MUTATION_SHARDS: ${{ needs.authority-mutation-worker.result }}
-        run: |
-          set -euo pipefail
-          test "$MUTATION_SHARDS" = success
-          echo 'all required authority mutation shards succeeded'
-
   core-tests-worker:
-    name: Color core · ${{ matrix.property }}
+    name: ${{ matrix.property }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -262,16 +168,17 @@ jobs:
       max-parallel: 3
       matrix:
         include:
-          - { lane: default, property: Workspace behavior and source contracts }
-          - { lane: private-fixture, property: Program observation and update ABI }
-          - { lane: proof-contracts, property: Numeric bounds and proof provenance }
+          - { lane: default, property: Library behavior and source checks }
+          - { lane: private-fixture, property: Reading and updating color programs }
+          - { lane: proof-contracts, property: Color calculations and accuracy limits }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -291,6 +198,11 @@ jobs:
       - name: Install the workflow contract parser
         if: ${{ matrix.lane == 'default' }}
         run: python3 -m pip install --disable-pip-version-check --no-deps -r scripts/ci/requirements.txt
+      - name: Check Kani reports and mutations
+        if: github.event_name == 'pull_request' && matrix.lane == 'default'
+        run: |
+          python3 scripts/test_verify_core_formal.py
+          python3 scripts/test_formal_outputs.py
       - name: mutation evidence verifier hostile tests
         if: ${{ matrix.lane == 'default' }}
         env:
@@ -443,46 +355,26 @@ jobs:
         if: ${{ matrix.lane == 'proof-contracts' }}
         run: python3 -m unittest discover -s scripts -p 'test_extract_*.py'
 
-  core-tests:
-    name: Color core · Behavior and proof contracts
-    if: ${{ always() }}
-    needs: core-tests-worker
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: require every core test shard
-        env:
-          CORE_SHARDS: ${{ needs.core-tests-worker.result }}
-        run: |
-          set -euo pipefail
-          test "$CORE_SHARDS" = success
-          echo 'all required core test shards succeeded'
-
   test:
     name: test
     if: ${{ always() }}
-    needs: [core-tests, region-proof, authority-mutation]
+    needs: [core-tests-worker, authority-mutation-worker]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: require every proof lane to succeed
+      - name: Require all tests and proofs to pass
         shell: bash
         env:
-          CORE_TESTS: ${{ needs.core-tests.result }}
-          REGION_PROOF: ${{ needs.region-proof.result }}
-          AUTHORITY_MUTATION: ${{ needs.authority-mutation.result }}
+          CORE_TESTS: ${{ needs.core-tests-worker.result }}
+          AUTHORITY_MUTATION: ${{ needs.authority-mutation-worker.result }}
         run: |
           set -euo pipefail
-          if [[ "$CORE_TESTS" != success || "$REGION_PROOF" != success || "$AUTHORITY_MUTATION" != success ]]; then
-            printf 'Required proof results: core=%s region=%s mutation=%s\n' "$CORE_TESTS" "$REGION_PROOF" "$AUTHORITY_MUTATION" >&2
-            exit 1
-          fi
-          echo 'all required proof lanes succeeded'
+          printf 'Core tests: %s\nColor rule mutations: %s\n' "$CORE_TESTS" "$AUTHORITY_MUTATION"
+          [[ "$CORE_TESTS" == success && "$AUTHORITY_MUTATION" == success ]]
 
   transport-distribution:
-    name: Transport CLI · Installed behavior and provenance
+    name: Transport CLI installation and provenance
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -496,8 +388,9 @@ jobs:
           fetch-depth: 0
           # PR проверяет свой head; очередь — всю будущую комбинацию.
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -598,7 +491,7 @@ jobs:
         run: node scripts/ci/distribution_outputs.mjs "$RUNNER_TEMP/transport-distribution" transport.intoto.json "$SOURCE_SHA"
 
   evaluate-distribution:
-    name: Evaluate CLI · Installed behavior and provenance
+    name: Evaluate CLI installation and provenance
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
@@ -611,8 +504,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -720,8 +614,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root

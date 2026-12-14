@@ -109,9 +109,15 @@ def producer_result(job: dict, event: str) -> str:
     raise WorkflowError("native CI producer has an unknown job guard")
 
 
-def publication_graph(root: Path) -> tuple[dict, dict[str, list[str]]]:
-    workflow = load_workflow(root, ".github/workflows/ci.yml")
+def publication_graph(root: Path, worker: str) -> tuple[dict, dict[str, list[str]]]:
+    native = worker == ".github/workflows/native-conformance-worker.yml"
+    caller = "native-conformance.yml" if native else "ci.yml"
+    workflow = load_workflow(root, f".github/workflows/{caller}")
     trigger = workflow.get("on")
+    if native:
+        if not isinstance(trigger, dict) or "workflow_dispatch" not in trigger:
+            raise WorkflowError("Native conformance must be available to SDK authors before merge")
+        trigger = {event: value for event, value in trigger.items() if event != "workflow_dispatch"}
     if isinstance(trigger, (str, list)):
         valid = trigger in ("push", ["push"])
     elif isinstance(trigger, dict) and set(trigger) == {"push"}:
@@ -120,7 +126,7 @@ def publication_graph(root: Path) -> tuple[dict, dict[str, list[str]]]:
     else:
         valid = False
     if not valid:
-        raise WorkflowError("publication CI does not select every main branch push")
+        raise WorkflowError(f"{caller} does not select every main branch push")
     jobs = workflow["jobs"]
     return jobs, dependency_graph(jobs)
 
@@ -209,9 +215,8 @@ def graph(root: Path, event: str = "merge_group") -> dict[str, Producer]:
     if not any(value.checks is not None for value in result.values()):
         raise WorkflowError("required CI has no reusable checks")
     # Publication retains a full same-commit call for every deferred qualification.
-    push_jobs, push_edges = publication_graph(root)
     for path in qualifications:
-        verify_publication_qualification(root, path, push_jobs, push_edges)
+        verify_publication_qualification(root, path, *publication_graph(root, path))
     for path in sorted((root / ".github/workflows").glob("*.y*ml")):
         relative = path.relative_to(root).as_posix()
         triggers = load_workflow(root, relative).get("on", {})

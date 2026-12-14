@@ -111,7 +111,9 @@ function producerGraph(entry, readWorkflow = workflow) {
 
 function evidence(readWorkflow = workflow) {
   const ciGraph = producerGraph("ci.yml", readWorkflow), nativeGraph = producerGraph("native-conformance.yml", readWorkflow);
-  assert.ok(ciGraph.jobKeys.has("ci-worker.yml:core-tests"), "healthy control lacks the Core aggregate");
+  for (const id of ["core-tests-worker", "authority-mutation-worker"]) {
+    assert.ok(ciGraph.jobKeys.has(`ci-worker.yml:${id}`), `healthy control lacks ${id}`);
+  }
   assert.ok(ciGraph.names.some((name) => name.endsWith(" / test")), "healthy control lacks the full verification aggregate");
   const run = (id, file, references) => ({
     id, run_attempt: 1, path: ".github/workflows/" + file,
@@ -231,7 +233,7 @@ test("publication refuses duplicate actual reusable calls instead of deduplicati
   assertRefused(await admit(record), /expected one job/u);
 });
 
-for (const condition of ["missing", "duplicate", "foreign-run", "failure", "skipped", "in-progress"]) {
+for (const condition of ["missing", "duplicate", "foreign-run", "failure", "cancelled", "skipped", "in-progress"]) {
   test("publication refuses " + condition + " verification aggregate without partial outputs", async () => {
     const record = evidence();
     const jobs = record.jobs[101];

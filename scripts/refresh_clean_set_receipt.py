@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Обновить точные привязки исходников в квитанции и её единственный SHA-256 pin.
+"""Согласовать manifest научных входов, лицензии и runtime selector.
 
-Численные данные и научный допуск не изменяются. После обновления обязательны
-независимые проверки квитанции и её источников.
+Обычная правка Program, тестов или документации не требует этой команды.
+Она не выводит новую научную модель и не подтверждает её: это делает full replay.
 """
 import hashlib
 import json
@@ -11,8 +11,10 @@ import sys
 from pathlib import Path
 
 from verify_clean_set_receipt import (
+    CLASSIFIER_PATH,
     PRODUCT_ARTIFACT_LICENSES,
     PRODUCT_ARTIFACT_PATHS,
+    LEGAL_FILE_PATHS,
     RELEASE_PATH,
     RESEARCH_RELEASE_SHA256,
 )
@@ -39,7 +41,7 @@ release_sha = sha256hex((ROOT / RELEASE_PATH).read_bytes())
 if (release_sha != RESEARCH_RELEASE_SHA256
         or receipt["research"]["release_sha256"] != RESEARCH_RELEASE_SHA256):
     raise ValueError("scientific release and receipt must match the verifier-pinned identity")
-classifier_path = ROOT / PRODUCT_ARTIFACT_PATHS["classifier_source"]
+classifier_path = ROOT / CLASSIFIER_PATH
 classifier = classifier_path.read_bytes()
 selector = re.compile(
     rb"(pub\(crate\) const EXACT_NOMINAL_SRGB8_CLEAN_SET_RELEASE_SHA256_V2: \[u8; 32\] = \[\n)"
@@ -54,7 +56,7 @@ changed_artifacts = 0
 previous_artifacts = {entry["role"]: entry for entry in receipt["artifacts"]}
 artifacts = []
 for role, path in sorted(PRODUCT_ARTIFACT_PATHS.items()):
-    data = updated if role == "classifier_source" else (ROOT / path).read_bytes()
+    data = (ROOT / path).read_bytes()
     entry = {"role": role, "path": path, "bytes": len(data),
              "sha256": sha256hex(data), "license": PRODUCT_ARTIFACT_LICENSES[role]}
     previous = previous_artifacts.get(role)
@@ -66,15 +68,17 @@ changed_artifacts += len(previous_artifacts.keys() - PRODUCT_ARTIFACT_PATHS.keys
 receipt["artifacts"] = artifacts
 
 changed_legal = 0
-for entry in receipt.get("license_scope", {}).get("legal_files", []):
-    data = (ROOT / entry["path"]).read_bytes()
-    new_bytes = len(data)
-    new_sha = sha256hex(data)
-    if entry["bytes"] != new_bytes or entry["sha256"] != new_sha:
-        print(f"legal {entry['role']}: {entry['bytes']}->{new_bytes} bytes")
-        entry["bytes"] = new_bytes
-        entry["sha256"] = new_sha
+previous_legal = {entry["role"]: entry for entry in receipt["license_scope"]["legal_files"]}
+legal_files = []
+for role, path in sorted(LEGAL_FILE_PATHS.items()):
+    data = (ROOT / path).read_bytes()
+    entry = {"role": role, "path": path, "bytes": len(data), "sha256": sha256hex(data)}
+    if entry != previous_legal.get(role):
+        print(f"legal {role}: updated")
         changed_legal += 1
+    legal_files.append(entry)
+changed_legal += len(previous_legal.keys() - LEGAL_FILE_PATHS.keys())
+receipt["license_scope"]["legal_files"] = legal_files
 
 new_receipt_bytes = canonical_json(receipt).encode("ascii")
 pin_bytes = f"{sha256hex(new_receipt_bytes)}  receipt-v2.json\n".encode("ascii")

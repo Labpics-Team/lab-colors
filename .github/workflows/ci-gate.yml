@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   workflow-policy:
-    name: Delivery · Verification completeness
+    name: CI and verification tools
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -25,6 +25,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 -m pip install --disable-pip-version-check --no-deps -r scripts/ci/requirements.txt
+      - name: Check the Android SDK packaging tools
+        if: github.event_name == 'pull_request'
+        run: |
+          echo "The merge queue builds the SDKs and runs Kani. To try the SDKs now, open [Native conformance]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/native-conformance.yml), choose **Run workflow** and select your branch." >> "$GITHUB_STEP_SUMMARY"
+          python3 -m unittest discover -b -s bindings/kotlin/ci -p 'test_*.py'
       - name: Verify CI contracts before merge
         env:
           CI_WORKFLOW_SHA: ${{ github.workflow_sha }}
@@ -35,16 +40,17 @@ jobs:
     uses: ./.github/workflows/ci-worker.yml
 
   formal:
-    name: Color core · Proof qualification
+    name: Color proofs in the merge queue
     if: ${{ always() && github.event_name != 'pull_request' }}
     uses: ./.github/workflows/formal-worker.yml
 
   native:
-    name: Distribution · SDK compatibility
+    name: Native SDKs in the merge queue
+    if: ${{ always() && github.event_name != 'pull_request' }}
     uses: ./.github/workflows/native-conformance-worker.yml
 
   admission:
-    name: Source · Candidate safety
+    name: Security
     uses: ./.github/workflows/code-admission-public.yml
 
   gate:
@@ -59,7 +65,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - run: python3 -m pip install --disable-pip-version-check --no-deps -r scripts/ci/requirements.txt
-      - name: Require every result from this native dependency graph
+      - name: Require every result from the selected checks
         env:
           GATE_EVENT: ${{ github.event_name }}
           CI_NEEDS: ${{ toJSON(needs) }}

@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   native:
-    name: native library (${{ matrix.platform }})
+    name: Build the native library (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     timeout-minutes: 30
@@ -57,8 +57,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
+          build-warnings: ""
           cache: false
           rustflags: ""
       - name: Carry the selected Rust environment into every build root
@@ -87,7 +88,7 @@ jobs:
           retention-days: 3
 
   package:
-    name: assemble desktop Maven package
+    name: Install the desktop SDK in a Gradle app
     needs: native
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -152,7 +153,7 @@ jobs:
           test "$CONSUMER_RESULT" = success
 
   consumer:
-    name: installed desktop Program (${{ matrix.platform }})
+    name: Run the installed SDK (${{ matrix.platform }})
     needs: package
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
