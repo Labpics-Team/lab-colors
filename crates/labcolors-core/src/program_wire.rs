@@ -11,8 +11,8 @@
 use crate::Srgb8;
 pub use crate::appearance::raster_paints::ProgramRasterPaints;
 pub use crate::cleanliness::material_selection::{
-    CleanlinessPresentation, MaterialFieldPreference, ORDINAL_SWATCH_MODEL, SwatchDecision,
-    SwatchRaster, SwatchSelection, prefer_cleaner,
+    CleanlinessPresentation, MaterialFieldPreference, ORDINAL_SWATCH_MODEL, RasterPigmentTrials,
+    SwatchDecision, SwatchRaster, SwatchSelection, prefer_cleaner,
 };
 pub use crate::constraints::{
     ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
@@ -2428,7 +2428,32 @@ impl ProgramSessionV1 {
     /// Authored applications of adjustable source pigments outside exact palettes.
     #[must_use]
     pub fn raster_visible_occurrences(&self) -> Vec<u32> {
-        self.owner.raster_visible_occurrences()
+        self.owner
+            .raster_adjustable_uses()
+            .map(|(_, id)| id)
+            .collect()
+    }
+
+    /// Nominate physical sources from an authored ready frame under the current declaration.
+    /// The reader returns (authored, current) straight pigments of the same occurrence.
+    /// Shared targets appear once. Exact palettes already enumerate every allowed member.
+    pub fn raster_reference_pigments(
+        &self,
+        mut read: impl FnMut(u32) -> Option<(Srgb8, Srgb8)>,
+    ) -> Vec<(u32, Srgb8)> {
+        use std::collections::{BTreeMap, btree_map::Entry};
+        let mut targets = BTreeMap::new();
+        for (target, occurrence) in self.owner.raster_adjustable_uses() {
+            if let Entry::Vacant(entry) = targets.entry(target) {
+                if let Some((authored, current)) = read(occurrence) {
+                    entry.insert((authored != current).then_some(authored));
+                }
+            }
+        }
+        targets
+            .into_iter()
+            .filter_map(|(target, rgb)| Some((target, rgb?)))
+            .collect()
     }
 
     /// Unordered source alternatives explicitly admitted by the accepted declaration.

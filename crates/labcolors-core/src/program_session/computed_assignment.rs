@@ -887,7 +887,9 @@ impl ComputedSelectionV1 {
         Ok(())
     }
 
-    pub(super) fn raster_visible_sources(&self) -> std::collections::BTreeSet<PaintInputId> {
+    pub(super) fn raster_adjustable_sources(
+        &self,
+    ) -> std::collections::BTreeMap<PaintInputId, u32> {
         self.targets
             .iter()
             .filter(|target| {
@@ -895,7 +897,7 @@ impl ComputedSelectionV1 {
                 !matches!(domain, SourceDomainV1::Palette(_))
                     && domain.cardinality().is_some_and(|count| count > 1)
             })
-            .map(|target| target_paint_input_id(target.id))
+            .map(|target| (target_paint_input_id(target.id), target.id.value()))
             .collect()
     }
 

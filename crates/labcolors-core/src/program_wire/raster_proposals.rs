@@ -343,6 +343,82 @@ mod tests {
     }
 
     #[test]
+    fn authored_ready_pigments_address_physical_targets_once_across_nested_uses()
+    -> Result<(), Error> {
+        let charcoal = Srgb8::new([40; 3]);
+        let gray = Srgb8::new([80; 3]);
+        let role = |name: &str, fixed| AuthoredColorRole {
+            name: name.into(),
+            anchor: charcoal,
+            fixed,
+            neutral: false,
+        };
+        let paint = |role, backdrop, opacity| AuthoredColorNode::Use {
+            role,
+            backdrop,
+            opacity,
+            contrast: None,
+            tone: None,
+        };
+        let graph = AuthoredColorGraph {
+            roles: vec![
+                role("shared", false),
+                role("brand", true),
+                role("menu", false),
+            ],
+            nodes: vec![
+                AuthoredColorNode::Input {
+                    name: "canvas".into(),
+                    reference: Some(gray),
+                },
+                paint(0, 0, 1.0),
+                paint(0, 1, 1.0),
+                paint(1, 0, 1.0),
+                paint(2, 0, 1.0),
+            ],
+            relations: vec![],
+        };
+        let mut options = AuthoredColorOptions::default();
+        options.shared_paints.insert(2, 1);
+        options
+            .role_palettes
+            .insert(2, AuthoredPigmentPalette::new(vec![charcoal, gray])?);
+        let wire = graph.encode_with_options(&[2, 3, 4], true, &options)?;
+        let session = compile_color_program(&wire.composition.bytes)?.instantiate(1)?;
+        let shared: Vec<_> = wire
+            .occurrences
+            .iter()
+            .filter_map(|&(node, id)| (node == 1 || node == 2).then_some(id))
+            .collect();
+        let mut uses = session.raster_visible_occurrences();
+        uses.sort();
+        let mut expected = shared.clone();
+        expected.sort();
+        assert_eq!(uses, expected);
+        let target = wire
+            .anchor_targets
+            .iter()
+            .find(|(role, _)| *role == 0)
+            .ok_or(Error::Compile)?
+            .1;
+        let mut reads = 0;
+        let nominations = session.raster_reference_pigments(|id| {
+            assert!(shared.contains(&id));
+            reads += 1;
+            Some((charcoal, gray))
+        });
+        assert_eq!(nominations, [(target, charcoal)]);
+        assert_eq!(reads, 1);
+        assert!(
+            session
+                .raster_reference_pigments(|_| Some((charcoal, charcoal)))
+                .is_empty()
+        );
+        assert!(session.raster_reference_pigments(|_| None).is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn composition_trial_preserves_original_constraints_and_shared_target_ids() -> Result<(), Error>
     {
         let definition = compile_color_program(include_bytes!(

@@ -2714,21 +2714,20 @@ where
         Ok(())
     }
 
-    pub(crate) fn raster_visible_occurrences(&self) -> Vec<u32> {
+    pub(crate) fn raster_adjustable_uses(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         let owner = &self.owner_generation;
-        let CompiledTargetSelectionV1::Computed(selection) = &owner.target_selection else {
-            return Vec::new();
+        let sources = match &owner.target_selection {
+            CompiledTargetSelectionV1::Computed(selection) => selection.raster_adjustable_sources(),
+            _ => Default::default(),
         };
-        let sources = selection.raster_visible_sources();
         owner
             .presentation_occurrence_contexts
             .iter()
-            .filter_map(|context| {
+            .filter_map(move |context| {
                 let id = context.occurrence;
                 let input = owner.graph.occurrence_source_input(id)?;
-                sources.contains(&input).then_some(id.value())
+                sources.get(&input).map(|&target| (target, id.value()))
             })
-            .collect()
     }
 
     pub(crate) fn raster_pigments(&self) -> Vec<(u32, std::sync::Arc<[crate::Srgb8]>)> {
