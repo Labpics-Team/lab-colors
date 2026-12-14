@@ -87,15 +87,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - &check-current-native-head
-        name: Stop this check if the PR already contains a newer commit
-        if: github.event_name == 'pull_request'
-        env: &native-pr-environment
-          LABCOLORS_PR_TOKEN: ${{ github.event_name == 'pull_request' && github.token || '' }}
-          PR_REPOSITORY: ${{ github.event.pull_request.base.repo.full_name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/ci/pr_head.py
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
           build-warnings: ""
@@ -126,7 +117,6 @@ jobs:
       - name: assemble the self-contained Swift package
         run: python3 bindings/swift/ci/build-apple.py "$RUNNER_TEMP/swift-distribution"
       - name: exercise the exact archive as an external Apple consumer
-        env: *native-pr-environment
         run: python3 bindings/swift/ci/test-apple.py "$RUNNER_TEMP/swift-distribution" "$RUNNER_TEMP/swift-consumer"
       - name: retain the tested Apple SDK for native release
         if: inputs.retain_release_sdk
@@ -152,7 +142,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - *check-current-native-head
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
           build-warnings: ""
@@ -177,7 +166,7 @@ jobs:
       - name: install canonical declaration parser
         run: npm ci --prefix packages/colors --ignore-scripts
       - name: verify archive admission and native layout controls
-        run: python3 -m unittest discover -s bindings/kotlin/ci -p 'test_*.py'
+        run: python3 -m unittest discover -b -s bindings/kotlin/ci -p 'test_*.py'
       - name: build the complete Android AAR and Maven distribution
         run: python3 bindings/kotlin/ci/build.py "$RUNNER_TEMP/android-distribution"
       - name: retain the tested Android SDK for native release
