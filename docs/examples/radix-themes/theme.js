@@ -16,11 +16,11 @@ export function createReleaseColors() {
       "lc-solid": { color: "brand", on: "lc-panel", as: "ui" },
       "lc-hover": {
         color: "brand", on: "lc-panel", as: "ui",
-        character: { strength: 1, at: "#555555" },
+        character: { sample: "#2b48b3" },
       },
       "lc-on-solid": {
         color: "brand", on: "lc-solid", as: "text",
-        character: { strength: 0.09, at: "#ffffff" },
+        character: { sample: "#f9faff" },
       },
       "lc-on-hover": { paint: "lc-on-solid", on: "lc-hover", as: "text" },
       "lc-link": { color: "brand", on: "lc-panel", as: "text" },

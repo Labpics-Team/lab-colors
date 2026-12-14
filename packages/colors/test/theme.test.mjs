@@ -305,6 +305,34 @@ test("one authored chromatic character drives related text, icons and links acro
   }
 });
 
+test("one approved pigment and sample carry a family across brand edits", async () => {
+  const blue = "#0090ff", plum = "#ab4aba", ink = "#113264";
+  const ui = await createColors({
+    surfaces: {paper: "#ffffff"},
+    families: [colorFamily({brand: {color: blue, input: true}, alternate: plum}, {
+      "ink-*": {on: "paper", as: "text", character: {from: blue, sample: ink}},
+    })],
+    tokens: {
+      label: {color: "brand", on: "paper", as: "text", character: {sample: ink}},
+      copy: {paint: "label", on: "paper"},
+    },
+  });
+  try {
+    const original = ui.resolve();
+    assert.equal(original.ok, true);
+    assert.equal(hex(original.values.label.rgb), ink);
+    const changed = ui.resolve({palette: {brand: plum}});
+    assert.equal(changed.ok, true);
+    const migrated = changed.values.label.rgb;
+    assert.notDeepEqual(migrated, original.values.label.rgb);
+    for (const name of ["ink-brand", "ink-alternate", "copy"]) {
+      assert.deepEqual(changed.values[name].rgb, migrated);
+    }
+    readable(changed.values.label, [255, 255, 255]);
+    assert.deepEqual(ui.resolve({palette: {brand: blue}}).css, original.css);
+  } finally { ui.dispose(); }
+});
+
 test("character derives from the current authored pigment, not stale generated hex",async()=>{
   const family=colorFamily({brand:{color:"#007aff",fixed:true,input:true}},{
     "fill-*":{on:"canvas",as:"surface"},

@@ -91,9 +91,11 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       basePaint = id();
       occurrence = id();
       if (role.adaptive || policy.character !== undefined) {
+        const character = policy.character?.sample === undefined
+          ? policy.character : {...policy.character, from: policy.character.from ?? role.anchor};
         builder.colorTarget(target, anchor, {
           ...role.options,
-          ...(policy.character === undefined ? {} : {character: policy.character, prefer: "hue-and-chroma"}),
+          ...(character === undefined ? {} : {character, prefer: "hue-and-chroma"}),
           ...(options.reference === undefined ? { appearance: occurrence } : { referenceAppearance: occurrence }),
           tone: typeof policy.tone === "object"
             ? {

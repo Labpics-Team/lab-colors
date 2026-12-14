@@ -112,6 +112,8 @@ test("derived character preserves the native encoding with and without a tone sw
   const pigment = [255, 59, 48], prefer = "hue-and-chroma";
   assert.equal(hex(graph(new ProgramWireBuilderV3().colorTarget(21, pigment,
     {appearance: 61, prefer, character: {strength: 0.12, at: [16, 16, 18]}}), false).compose([21])), fixture.derivedCharacter);
+  assert.equal(hex(graph(new ProgramWireBuilderV3().colorTarget(21, [36, 101, 169],
+    {appearance: 61, prefer, character: {from: pigment, sample: [247, 204, 200]}}), false).compose([21])), fixture.sampledCharacter);
   assert.equal(hex(graph(new ProgramWireBuilderV3().colorTarget(21, pigment,
     {referenceAppearance: 61, prefer, character: {strength: 0.7}, tone: "reference"}), false)
     .composeReference([21], [[31, [255, 255, 255]]])), fixture.derivedCharacterReferenceTone);

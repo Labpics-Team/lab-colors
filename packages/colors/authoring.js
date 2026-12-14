@@ -245,12 +245,23 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference) {
   const character = read(value, "character", path);
   let copiedCharacter;
   if (character !== undefined) {
-    allowedKeys(character, ["strength", "at"], path + ".character");
-    const at = read(character, "at", path + ".character");
-    copiedCharacter = Object.freeze({
-      strength: number(read(character, "strength", path + ".character"), path + ".character.strength", 0, 1),
-      at: at === undefined ? undefined : authoredRgb(at, path + ".character.at"),
-    });
+    const characterPath = path + ".character";
+    const sample = read(character, "sample", characterPath);
+    if (sample !== undefined) {
+      allowedKeys(character, ["sample", "from"], characterPath);
+      const from = read(character, "from", characterPath);
+      copiedCharacter = Object.freeze({
+        sample: authoredRgb(sample, characterPath + ".sample"),
+        from: from === undefined ? undefined : authoredRgb(from, characterPath + ".from"),
+      });
+    } else {
+      allowedKeys(character, ["strength", "at"], characterPath);
+      const at = read(character, "at", characterPath);
+      copiedCharacter = Object.freeze({
+        strength: number(read(character, "strength", characterPath), characterPath + ".strength", 0, 1),
+        at: at === undefined ? undefined : authoredRgb(at, characterPath + ".at"),
+      });
+    }
   }
   let copiedTone;
   if (tone === "reference") {

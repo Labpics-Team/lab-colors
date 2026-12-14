@@ -605,6 +605,23 @@ impl ColorRole {
         }))
     }
 
+    /// Follow edits to the role's pigment using an approved physical paint as the reference.
+    #[uniffi::method(default(from = None))]
+    pub fn with_character_sample(
+        &self,
+        sample: ProgramRgb8,
+        from: Option<ProgramRgb8>,
+    ) -> Arc<ColorRole> {
+        Arc::new(Self {
+            system: self.system.clone(),
+            role: self.role,
+            character: Some(core::AuthoredColorCharacter::from_sample(
+                sample.into(),
+                from.map(Into::into),
+            )),
+        })
+    }
+
     #[uniffi::method(default(opacity = 1.0, contrast = None, tone = None))]
     pub fn on(
         &self,

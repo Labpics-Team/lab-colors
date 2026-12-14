@@ -229,12 +229,20 @@ export interface ColorOpacityInput {
   readonly reference: number;
 }
 
-/** Relative chroma of the authored pigment, at an optional reference tone.
- * Core forms the quantized anchor and adapts it with the other applications.
- * Not a guarantee of perceptual saturation or an opacity. */
+/** Relative chroma of the pigment and an optional tone sample. */
 export interface ColorCharacter {
   readonly strength: number;
   readonly at?: AuthoredColor;
+  readonly sample?: never;
+  readonly from?: never;
+}
+
+/** An approved paint and the original pigment it belongs to. Defaults to the role's initial pigment. */
+export interface ColorCharacterSample {
+  readonly sample: AuthoredColor;
+  readonly from?: AuthoredColor;
+  readonly strength?: never;
+  readonly at?: never;
 }
 
 /** Диапазон Oklab ΔE или множители его границ для исходного видимого нанесения.
@@ -242,7 +250,7 @@ export interface ColorCharacter {
 export type ColorSeparation = readonly [number, number] | Readonly<{ reference: readonly [number, number] }>;
 
 export interface ColorUsePolicy {
-  readonly character?: ColorCharacter;
+  readonly character?: ColorCharacter | ColorCharacterSample;
   readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic"
     | "wcag22-enhanced-text" | "wcag22-enhanced-large-text";
   /** Opacity самого paint, а не CSS opacity всей группы с дочерними элементами. */
@@ -259,7 +267,7 @@ export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "char
 }
 
 /** An explicit character derives an adaptive paint from the fixed authored pigment. */
-export type ColorFixedUsePolicy = ColorMaterialPolicy | (ColorUsePolicy & {readonly character: ColorCharacter});
+export type ColorFixedUsePolicy = ColorMaterialPolicy | (ColorUsePolicy & {readonly character: ColorCharacter | ColorCharacterSample});
 
 export type ColorRole = ColorAdaptiveRole | ColorFixedRole;
 

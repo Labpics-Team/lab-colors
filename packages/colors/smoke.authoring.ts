@@ -334,6 +334,7 @@ async function familyColors() {
       "fill-*": {on:"canvas", as:"surface"},
       "label-*": {on:"fill-*",as:"text",character:{strength:.12,at:"#101012"}},
       "icon-*": {on:"fill-*",as:"graphic",character:{strength:.32,at:"#303030"}},
+      "wash-*": {on:"canvas",as:"surface",character:{sample:"#e1f0ff",from:"#007aff"}},
     }, {distinct:["fill-*"],hierarchy:[["label-*","icon-*"]]})],
   });
   const result = ui.resolve({palette:{brand:"#8855dd"}});
