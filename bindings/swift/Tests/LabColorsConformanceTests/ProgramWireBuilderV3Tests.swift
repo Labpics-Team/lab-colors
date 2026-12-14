@@ -13,6 +13,7 @@ struct AuthoringV3Fixture: Decodable {
     let backdropTone: String
     let referenceVisibleTone: String
     let referenceVisibleToneHueChroma: String
+    let sampledCharacter: String
     let derivedCharacter: String
     let derivedCharacterReferenceTone: String
     let encodingOnly: String
@@ -192,7 +193,11 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         let referenceTone = try graph(ProgramWireBuilderV3().colorTarget(21, anchor: pigment,
             options: .init(referenceAppearance: 61, character: .init(strength: 0.7)),
             tone: .reference, prefer: .hueAndChroma), contrast: false).composeReference([21], reference: reference).finish()
-        for (wire, expected) in [(ordinary, fixture.derivedCharacter), (referenceTone, fixture.derivedCharacterReferenceTone)] {
+        let sampled = try graph(ProgramWireBuilderV3().colorTarget(21, anchor: [36, 101, 169],
+            options: .init(appearance: 61), character: .init(sample: [247, 204, 200], from: pigment)),
+            contrast: false).compose([21]).finish()
+        for (wire, expected) in [(ordinary, fixture.derivedCharacter), (referenceTone, fixture.derivedCharacterReferenceTone),
+                                 (sampled, fixture.sampledCharacter)] {
             XCTAssertEqual(wire, try bytes(expected))
             let frame = try compileProgramWire(bytes: wire, streamId: 1).updateObserved(
                 revision: 1, scenarioIds: [1], surfaces: Data([255, 255, 255]), surfaceCount: 1)

@@ -86,9 +86,12 @@ def composition(targets, reference=None, materials=(), choices=(), relation_refe
     return encode(sections)
 
 
-def tone_program(tone, appearance=1, character=None):
+def tone_program(tone, appearance=1, character=None, sample=None):
     sections = [[] for _ in range(14)]
-    if character is None:
+    if sample is not None:
+        current, original, swatch = sample
+        anchor = bytes([6, *current, *original, *swatch])
+    elif character is None:
         anchor = bytes([4, 68, 68, 68])
     else:
         strength, at = character
@@ -169,6 +172,8 @@ if __name__ == "__main__":
     fixture["referenceVisibleTone"] = tone_program(bytes([5]), appearance=2).hex()
     fixture["referenceVisibleToneHueChroma"] = tone_program(bytes([5]), appearance=4).hex()
     fixture["derivedCharacter"] = tone_program(bytes([0]), appearance=3, character=(0.12, [16, 16, 18])).hex()
+    fixture["sampledCharacter"] = tone_program(bytes([0]), appearance=3,
+        sample=([36, 101, 169], [255, 59, 48], [247, 204, 200])).hex()
     fixture["derivedCharacterReferenceTone"] = tone_program(bytes([5]), appearance=4, character=(0.7, None)).hex()
     # Three mixed knots: 0 -> white, red -> gray 34, white -> 0.
     knots = (u32(3) + struct.pack("<Bd3B", 2, 0, 255, 255, 255)
