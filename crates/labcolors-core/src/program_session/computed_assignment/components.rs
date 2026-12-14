@@ -1362,7 +1362,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
-            b"labcolors.visible-pair-separation.authored-range-first.conditioned-start.v3\0",
+            b"labcolors.visible-pair-separation.authored-range-first.conditioned-start.v4.identity-interior\0",
         );
     }
     if constraints.iter().any(|constraint| {

@@ -1,4 +1,4 @@
-//! Discover a joint starting tuple on and near the authored hue rays. The
+//! Discover a joint starting tuple from tone rays and the authored identity domains. The
 //! finite palette orders proposals; it never closes a physical RGB region.
 
 use super::*;
@@ -10,6 +10,12 @@ const TONES: usize = u32::BITS as usize;
 const NEIGHBORS: usize = 6; // one step in each direction of each encoded axis
 const EXTRA_COLUMNS: usize = (TONES - 2) / 2 * NEIGHBORS;
 const _: () = assert!(TONES + EXTRA_COLUMNS <= Mask::BITS as usize);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Palette {
+    TonalRay,
+    Identity,
+}
 
 fn neighboring_source(source: Srgb8, axis_and_side: usize) -> Srgb8 {
     // One step of a coarse 4-bit grid. Interleave it with the tonal walk;
@@ -102,6 +108,26 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
     scenarios: NonEmptyScenarioSetV1<'_>,
     arena: &mut ProgramEvaluationArenaV1<E>,
 ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    for palette in [Palette::TonalRay, Palette::Identity] {
+        sample_starts(
+            search, initial, limit, palette, work, runtime, epoch, scenarios, arena,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)] // Full V3 visits and physical proposal work have separate budgets.
+fn sample_starts<E: ProgramConstraintEvaluatorSetV1>(
+    search: &mut ReferenceRuntimeV1<'_, '_, '_, '_, E>,
+    initial: &[Srgb8],
+    limit: u64,
+    palette: Palette,
+    work: &mut u64,
+    runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+    epoch: &ProgramEpochV1<E>,
+    scenarios: NonEmptyScenarioSetV1<'_>,
+    arena: &mut ProgramEvaluationArenaV1<E>,
+) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
     if search.best.is_some() || *work == 0 || search.evidence.visited >= limit {
         return Ok(());
     }
@@ -133,6 +159,14 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
         return Ok(());
     }
     let conditioned = count != n;
+    if palette == Palette::Identity
+        && (conditioned
+            || slots
+                .iter()
+                .any(|&(_, i)| context.targets[i].effective_intent().is_none()))
+    {
+        return Ok(());
+    }
     slots.sort_unstable();
     let local = |slot| slots.binary_search_by_key(&slot, |p| p.0).ok();
     // Reserve physical projection, ray filtering and forward checks from the
@@ -141,9 +175,17 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
         .graph
         .case_node_bound(context.physical, runtime.workspace);
     let column = n.saturating_add(nodes).saturating_add(indices.len());
+    // Nine evenly spaced interior samples in both tone directions share one
+    // source-centered plane; each plane samples three hue and chroma positions.
+    const RANGE_COLUMNS: usize = 1 + 19 * 9;
+    let columns = if palette == Palette::Identity {
+        RANGE_COLUMNS
+    } else {
+        TONES
+    };
     let setup = count
         .saturating_mul(count)
-        .saturating_add(column.saturating_mul(TONES));
+        .saturating_add(column.saturating_mul(columns));
     let Some(left) = work.checked_sub(setup as u64) else {
         return Ok(());
     };
@@ -216,17 +258,34 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
     *work = left;
     let mut hints = buffer(count, Vec::<Hint>::new()).map_err(allocation)?;
     for row in &mut hints {
-        row.try_reserve_exact(TONES).map_err(|_| allocation(()))?;
+        row.try_reserve_exact(columns).map_err(|_| allocation(()))?;
     }
     let mut values = cloned(initial).map_err(allocation)?;
     let mut ray = cloned(initial).map_err(allocation)?;
+    let mut present = buffer(count, true).map_err(allocation)?;
     let mut sample = 0;
     let mut variant = 0;
     let mut wide = false;
-    // A column is the initial tuple, a tonal sample, or one RGB neighbour
-    // of that tone. All supports share the physical pass.
-    while sample < TONES {
-        for &(_, i) in &slots {
+    // A column measures one proposal per paint in a shared physical pass.
+    while sample < columns {
+        for (row, &(_, i)) in slots.iter().enumerate() {
+            if palette == Palette::Identity && sample > 0 {
+                let cell = sample - 1;
+                let tone = (cell / 9) as f64 / 10.0 - 0.9;
+                // Inset both boundaries to leave room for RGB8 rounding.
+                let chroma = [1.0 / 64.0, 0.5, 63.0 / 64.0][cell % 3];
+                let angle = [-31.0 / 32.0, 0.0, 31.0 / 32.0][(cell / 3) % 3];
+                let identity = context.targets[i]
+                    .effective_intent()
+                    .ok_or(ProgramSessionEvaluationError::InternalInvariant)?
+                    .identity;
+                let source = identity.sample_source(tone, chroma, angle);
+                present[row] = source.is_some();
+                if let Some(rgb) = source {
+                    values[i] = rgb;
+                }
+                continue;
+            }
             if sample != 0 && variant == 0 {
                 ray[i] = color_at_lightness(
                     context.targets[i].character_source(),
@@ -252,7 +311,7 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
         for (row, &(slot, i)) in slots.iter().enumerate() {
             let source = values[i];
             let t = &context.targets[i];
-            if !context.domains[i].contains(source) {
+            if !present[row] || !context.domains[i].contains(source) {
                 continue;
             }
             let sample = *evaluation
@@ -309,7 +368,11 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
             }
         }
 
-        if sample == 0 && conditioned && hints.iter().any(Vec::is_empty) {
+        if palette == Palette::TonalRay
+            && sample == 0
+            && conditioned
+            && hints.iter().any(Vec::is_empty)
+        {
             // Widen only when an initial support fails its own conditions.
             if let Some(left) = work.checked_sub(column.saturating_mul(EXTRA_COLUMNS) as u64) {
                 *work = left;
@@ -335,6 +398,14 @@ pub(super) fn start<E: ProgramConstraintEvaluatorSetV1>(
                 .then_with(|| a.source.cmp(&b.source))
         });
         row.dedup_by_key(|h| h.source);
+        if row.len() > Mask::BITS as usize {
+            // Cover the whole ordered interval with the available mask bits.
+            let last = row.len() - 1;
+            for i in 1..Mask::BITS as usize {
+                row[i] = row[i * last / (Mask::BITS as usize - 1)];
+            }
+            row.truncate(Mask::BITS as usize);
+        }
         if row.is_empty() {
             return Ok(());
         }

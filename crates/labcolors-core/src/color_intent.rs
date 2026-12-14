@@ -295,6 +295,23 @@ impl ColorIdentityDomainV1 {
         in_gamut(bounded) && srgb8_from_linear(bounded) == rgb
     }
 
+    /// Interior samples of this authored LCh domain, before quantization. A sample
+    /// outside sRGB has no physical representative along that direction.
+    pub(crate) fn sample_source(&self, tone: f64, chroma: f64, angle: f64) -> Option<Srgb8> {
+        let source_l = oklab(self.source)[0].clamp(self.lightness[0], self.lightness[1]);
+        let end = if tone < 0.0 {
+            self.lightness[0]
+        } else {
+            self.lightness[1]
+        };
+        let l = source_l + (end - source_l) * tone.abs();
+        let c = self.chroma[0] + (self.chroma[1] - self.chroma[0]) * chroma;
+        let h = (self.hue + self.hue_deviation * angle).to_radians();
+        let (sin, cos) = h.sin_cos();
+        let linear = oklab_to_srgb_linear([l, c * cos, c * sin]);
+        in_gamut(linear).then(|| srgb8_from_linear(linear))
+    }
+
     /// Начальная краска для явно заданной области, которая исключает саму опору.
     /// После квантования граница может оказаться снаружи; тогда пробуем внутреннюю
     /// точку. Полный поиск и проверка конечной композиции сохраняются.

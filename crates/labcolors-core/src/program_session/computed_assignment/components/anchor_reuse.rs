@@ -179,6 +179,108 @@ mod anchor_update_tests {
     }
 
     #[test]
+    fn cold_rebrand_jointly_preserves_declared_identity_and_reference_distances()
+    -> Result<(), ProgramRuntimeErrorV1> {
+        let originals = [
+            [0, 110, 219],
+            [48, 161, 71],
+            [235, 103, 15],
+            [206, 44, 133],
+            [184, 135, 0],
+            [223, 12, 36],
+        ];
+        let mut graph = AuthoredColorGraph::default();
+        let mut options = AuthoredColorOptions {
+            stable_relations: true,
+            ..Default::default()
+        };
+        graph.nodes.push(AuthoredColorNode::Input {
+            name: "paper".into(),
+            reference: Some(Srgb8::new([255; 3])),
+        });
+        let mut outputs = Vec::new();
+        for (i, pigment) in originals.into_iter().enumerate() {
+            graph.roles.push(AuthoredColorRole {
+                name: format!("series{i}"),
+                anchor: Srgb8::new(pigment),
+                fixed: false,
+                neutral: false,
+            });
+            options
+                .role_preferences
+                .insert(i, ColorRolePreference::HueAndChroma);
+            let node = graph.nodes.len();
+            graph.nodes.push(AuthoredColorNode::Use {
+                role: i,
+                backdrop: 0,
+                opacity: 1.0,
+                contrast: Some(Wcag22CriterionV1::Sc1411GraphicalObject),
+                tone: None,
+            });
+            for &other in &outputs {
+                graph
+                    .relations
+                    .push(AuthoredColorRelation::SeparateFromReference {
+                        members: [other, node],
+                    });
+            }
+            outputs.push(node);
+        }
+        let encoded = graph.encode_with_options(&outputs, true, &options)?;
+        let target = encoded
+            .anchor_targets
+            .iter()
+            .find(|(role, _)| *role == 0)
+            .unwrap()
+            .1;
+        let bytes = encoded.composition.bytes;
+        for goal in [
+            ProgramResolutionGoalV1::FirstFrame,
+            ProgramResolutionGoalV1::Quality,
+        ] {
+            let fresh = compile_color_program_owned(bytes.clone())?.instantiate(1)?;
+            let mut edited = fresh
+                .with_anchors(&[(target, Srgb8::new([189, 54, 128]))])?
+                .unwrap();
+            let background = ProgramObservationV1::from_rgb8(&[1], &[13, 17, 23], 1).unwrap();
+            let snapshot = edited
+                .prepare_observed_view_with_goal(1, background, &[], goal)?
+                .commit();
+            assert_eq!(
+                snapshot.state(),
+                ProgramSnapshotStateV1::Ready,
+                "{goal:?} {:?} {:?}",
+                snapshot.reason(),
+                snapshot.diagnostics()
+            );
+            let paints: Vec<_> = snapshot
+                .outputs()
+                .iter()
+                .map(|paint| paint.source())
+                .collect();
+            assert_eq!(paints.len(), originals.len());
+            for (i, &paint) in paints.iter().enumerate() {
+                let anchor = if i == 0 { [189, 54, 128] } else { originals[i] };
+                let identity = crate::color_intent::ColorIdentityDomainV1::new(
+                    Srgb8::new(anchor),
+                    false,
+                    Default::default(),
+                )
+                .unwrap();
+                assert!(identity.contains(paint));
+                for j in 0..i {
+                    let distance = |a: Srgb8, b: Srgb8| squared_distance(lab(a), lab(b)).sqrt();
+                    assert!(
+                        distance(paint, paints[j])
+                            >= distance(Srgb8::new(originals[i]), Srgb8::new(originals[j]))
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn changing_one_independent_anchor_only_searches_its_component()
     -> Result<(), ProgramRuntimeErrorV1> {
         for n in [2, 16, 64] {
