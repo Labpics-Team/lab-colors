@@ -1,4 +1,4 @@
-//! Pack 13 terminal C7c contract: recipe-ladder family and floorOverride
+//! Program conformance: recipe-ladder family and floorOverride
 //! projection are absent; four permanent canonical families remain byte-pinned.
 
 use labcolors_conformance::{FAMILY_FILES, MANIFEST_FILE, PACK_VERSION};
@@ -28,7 +28,7 @@ const CANONICAL_FAMILY_SHA256: [(&str, &str); 4] = [
     ),
     (
         "wcag22.json",
-        "444626d8d640616525e3a00729cbc9351bceda52b84c8fbb0e072f30ee41a766",
+        "df528a67ad1e7aab2a2865d55031961ffc322402a9ab609ebf757f0dd3cd7fda",
     ),
 ];
 fn vectors_dir() -> PathBuf {
@@ -44,8 +44,8 @@ fn read(path: impl AsRef<Path>) -> Vec<u8> {
 }
 
 #[test]
-fn pack_v13_family_inventory_and_bytes_are_exact() {
-    assert_eq!(PACK_VERSION, "13.0.0");
+fn family_inventory_and_bytes_are_exact() {
+    assert_eq!(PACK_VERSION, "14.0.0");
     assert_eq!(
         FAMILY_FILES.as_slice(),
         ["contrasts.json", "alpha.json", "solve.json", "wcag22.json"].as_slice()
@@ -55,7 +55,7 @@ fn pack_v13_family_inventory_and_bytes_are_exact() {
         assert_eq!(
             sha256::digest(&read(dir.join(name))).to_hex(),
             expected,
-            "pack-13 bytes drifted: {name}"
+            "canonical family bytes drifted: {name}"
         );
     }
     for removed in [
@@ -71,8 +71,8 @@ fn pack_v13_family_inventory_and_bytes_are_exact() {
     }
     let manifest: serde_json::Value =
         serde_json::from_slice(&read(dir.join(MANIFEST_FILE))).expect("valid manifest");
-    assert_eq!(manifest["packVersion"], "13.0.0");
-    assert_eq!(manifest["counts"]["total"], 61);
+    assert_eq!(manifest["packVersion"], "14.0.0");
+    assert_eq!(manifest["counts"]["total"], 64);
     assert!(manifest["counts"].get("ladders").is_none());
 }
 

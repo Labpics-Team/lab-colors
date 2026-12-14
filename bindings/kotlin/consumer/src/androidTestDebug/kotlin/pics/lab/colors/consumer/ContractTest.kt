@@ -367,6 +367,8 @@ class ContractTest {
                 "sc-1.4.3-text-large-scale" -> Wcag22Criterion.SC143_TEXT_LARGE_SCALE
                 "sc-1.4.11-ui-component-or-state" -> Wcag22Criterion.SC1411_UI_COMPONENT_OR_STATE
                 "sc-1.4.11-graphical-object" -> Wcag22Criterion.SC1411_GRAPHICAL_OBJECT
+                "sc-1.4.6-text-default" -> Wcag22Criterion.SC146_TEXT_DEFAULT
+                "sc-1.4.6-text-large-scale" -> Wcag22Criterion.SC146_TEXT_LARGE_SCALE
                 else -> error("unknown WCAG fixture")
             }
             val got = evaluateWcag22(row.getString("foreground"), row.getString("background"), criterion)

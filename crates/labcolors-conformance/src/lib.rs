@@ -47,7 +47,7 @@ use labcolors_core::{
 
 /// Семантическая версия conformance-пака. Меняется при изменении СХЕМЫ или
 /// состава векторов; значения векторов при этом диктует канон ядра.
-pub const PACK_VERSION: &str = "13.0.0";
+pub const PACK_VERSION: &str = "14.0.0";
 
 /// Версия ядра, к которой привязан пак. Все крейты воркспейса делят одну версию
 /// (`version.workspace = true`), поэтому собственная `CARGO_PKG_VERSION` этого
@@ -473,7 +473,7 @@ pub struct Wcag22Vector {
     pub profile_sha256: String,
 }
 
-const WCAG22_CASES: [(&str, &str, labcolors_core::wcag22::Wcag22CriterionV1); 6] = [
+const WCAG22_CASES: [(&str, &str, labcolors_core::wcag22::Wcag22CriterionV1); 9] = [
     (
         "#000000",
         "#FFFFFF",
@@ -503,6 +503,21 @@ const WCAG22_CASES: [(&str, &str, labcolors_core::wcag22::Wcag22CriterionV1); 6]
         "#8A8A8A",
         "#FFFFFF",
         labcolors_core::wcag22::Wcag22CriterionV1::Sc143TextLargeScale,
+    ),
+    (
+        "#47EF91",
+        "#184646",
+        labcolors_core::wcag22::Wcag22CriterionV1::Sc146TextDefault,
+    ),
+    (
+        "#63D2AD",
+        "#013740",
+        labcolors_core::wcag22::Wcag22CriterionV1::Sc146TextDefault,
+    ),
+    (
+        "#767676",
+        "#FFFFFF",
+        labcolors_core::wcag22::Wcag22CriterionV1::Sc146TextLargeScale,
     ),
 ];
 
@@ -942,18 +957,18 @@ mod tests {
     }
 
     #[test]
-    fn pack_v13_is_the_terminal_program_conformance_shape() {
+    fn pack_counts_cover_each_canonical_family() {
         let pack = Pack::generate().expect("canonical pack generation");
         let manifest = pack.manifest();
-        assert_eq!(PACK_VERSION, "13.0.0");
+        assert_eq!(PACK_VERSION, "14.0.0");
         assert_eq!(manifest.pack_version, PACK_VERSION);
         assert_eq!(manifest.core_version, env!("CARGO_PKG_VERSION"));
         // Recipe-ladder family и floorOverride удалены атомарным C7c.
-        assert_eq!(manifest.counts.total, 61);
+        assert_eq!(manifest.counts.total, 64);
         assert_eq!(manifest.counts.contrasts, 40);
         assert_eq!(manifest.counts.alpha, 7);
         assert_eq!(manifest.counts.solve, 8);
-        assert_eq!(manifest.counts.wcag22, 6);
+        assert_eq!(manifest.counts.wcag22, 9);
         let half_tie = pack
             .alpha
             .iter()

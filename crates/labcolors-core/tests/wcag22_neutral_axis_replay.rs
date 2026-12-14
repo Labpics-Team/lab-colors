@@ -34,24 +34,36 @@ struct Scenario {
     ranges: &'static [(u8, u8)],
 }
 
-const SCENARIOS: [Scenario; 5] = [
+const SCENARIOS: [Scenario; 7] = [
     Scenario {
         id: "normal-text-vs-767676",
         adjacent: &[0x76],
-        criteria: &["sc-1.4.3-text-default"],
+        criteria: &["sc-1.4.3-text-default", "sc-1.4.6-text-large-scale"],
         ranges: &[(0x00, 0x04), (0xFE, 0xFF)],
     },
     Scenario {
         id: "normal-text-vs-black-white",
         adjacent: &[0x00, 0xFF],
-        criteria: &["sc-1.4.3-text-default"],
+        criteria: &["sc-1.4.3-text-default", "sc-1.4.6-text-large-scale"],
         ranges: &[(0x75, 0x76)],
     },
     Scenario {
         id: "normal-text-vs-black-white-767676",
         adjacent: &[0x00, 0x76, 0xFF],
-        criteria: &["sc-1.4.3-text-default"],
+        criteria: &["sc-1.4.3-text-default", "sc-1.4.6-text-large-scale"],
         ranges: &[],
+    },
+    Scenario {
+        id: "enhanced-text-vs-black",
+        adjacent: &[0x00],
+        criteria: &["sc-1.4.6-text-default"],
+        ranges: &[(0x95, 0xFF)],
+    },
+    Scenario {
+        id: "enhanced-text-vs-white",
+        adjacent: &[0xFF],
+        criteria: &["sc-1.4.6-text-default"],
+        ranges: &[(0x00, 0x59)],
     },
     Scenario {
         id: "three-to-one-vs-767676",
@@ -133,7 +145,7 @@ fn replay_solution(adjacent: &[u8], criteria: &[Wcag22CriterionV1]) -> Vec<u8> {
 fn production_replay_is_bound_to_the_exact_independent_oracle_fixture() {
     assert_eq!(
         fixture_sha256::digest(oracle_fixture().as_bytes()).to_hex(),
-        "af56e71febf2994a186a7d4b1e51d5297263220f4adbe482d8c7a7f3b155f8b2"
+        "d7f846b152cf45422dafa75afa55c86c96ba4176889a55d5891fbf1a25b0d569"
     );
 }
 

@@ -5,7 +5,8 @@ import { ByteSink, byteValue, candidateList, f64Value, inputProperty, invalid,
 export { ProgramWireError, PROGRAM_WIRE_INVALID_DECLARATION, PROGRAM_WIRE_TOO_MANY_ENTRIES,
   SURROUND_AVERAGE_V1, SURROUND_DIM_V1, SURROUND_DARK_V1,
   WCAG22_SC143_TEXT_DEFAULT_V1, WCAG22_SC143_TEXT_LARGE_SCALE_V1,
-  WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1, WCAG22_SC1411_GRAPHICAL_OBJECT_V1 } from "./abi-v1.js";
+  WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1, WCAG22_SC1411_GRAPHICAL_OBJECT_V1,
+  WCAG22_SC146_TEXT_DEFAULT_V1, WCAG22_SC146_TEXT_LARGE_SCALE_V1 } from "./abi-v1.js";
 
 /** V3 передаёт области, опоры и предпочтения; назначение цветов принадлежит Core. */
 export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {

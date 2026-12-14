@@ -118,6 +118,8 @@ mod release_tag {
     pub(super) const WCAG22_SC_1_4_3_TEXT_LARGE_SCALE: u8 = 2;
     pub(super) const WCAG22_SC_1_4_11_UI_COMPONENT_OR_STATE: u8 = 3;
     pub(super) const WCAG22_SC_1_4_11_GRAPHICAL_OBJECT: u8 = 4;
+    pub(super) const WCAG22_SC_1_4_6_TEXT_DEFAULT: u8 = 5;
+    pub(super) const WCAG22_SC_1_4_6_TEXT_LARGE_SCALE: u8 = 6;
     pub(super) const DECLARED_SRGB8_CLEAN_SET_FAMILY_V1: u8 = 3;
     #[cfg(test)]
     pub(super) const MODELED_LCS_PROBE_FAMILY_V1: u8 = 7;
@@ -720,6 +722,8 @@ fn wcag_criterion_tag(criterion: Wcag22CriterionV1) -> u8 {
             release_tag::WCAG22_SC_1_4_11_UI_COMPONENT_OR_STATE
         }
         Wcag22CriterionV1::Sc1411GraphicalObject => release_tag::WCAG22_SC_1_4_11_GRAPHICAL_OBJECT,
+        Wcag22CriterionV1::Sc146TextDefault => release_tag::WCAG22_SC_1_4_6_TEXT_DEFAULT,
+        Wcag22CriterionV1::Sc146TextLargeScale => release_tag::WCAG22_SC_1_4_6_TEXT_LARGE_SCALE,
     }
 }
 
@@ -2486,12 +2490,7 @@ mod tests {
     fn every_wcag_criterion_has_distinct_constraint_content() {
         let evaluator = crate::constraints::Wcag22Srgb8V1;
         let mut colors = Vec::new();
-        for criterion in [
-            Wcag22CriterionV1::Sc143TextDefault,
-            Wcag22CriterionV1::Sc143TextLargeScale,
-            Wcag22CriterionV1::Sc1411UiComponentOrState,
-            Wcag22CriterionV1::Sc1411GraphicalObject,
-        ] {
+        for criterion in Wcag22CriterionV1::ALL {
             colors.push(
                 constraint_color(
                     vertex_tag::CONSTRAINT_HARD,
@@ -2502,7 +2501,7 @@ mod tests {
         }
         ordering::sort(&mut colors);
         colors.dedup();
-        assert_eq!(colors.len(), 4);
+        assert_eq!(colors.len(), Wcag22CriterionV1::ALL.len());
     }
 
     #[test]

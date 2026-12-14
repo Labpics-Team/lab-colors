@@ -1,13 +1,13 @@
 {
-  "packVersion": "13.0.0",
-  "coreVersion": "0.31.0",
-  "packDigest": "6a8132fc",
+  "packVersion": "14.0.0",
+  "coreVersion": "0.32.0",
+  "packDigest": "8251edea",
   "counts": {
     "contrasts": 40,
     "alpha": 7,
     "solve": 8,
-    "wcag22": 6,
-    "total": 61
+    "wcag22": 9,
+    "total": 64
   },
   "numericalCapabilities": {
     "schemaVersion": 2,

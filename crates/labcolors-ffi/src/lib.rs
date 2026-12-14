@@ -114,6 +114,10 @@ pub enum Wcag22Criterion {
     Sc1411UiComponentOrState,
     /// SC 1.4.11 required graphical-object information, 3:1.
     Sc1411GraphicalObject,
+    /// SC 1.4.6 enhanced contrast for ordinary text, 7:1.
+    Sc146TextDefault,
+    /// SC 1.4.6 enhanced contrast for explicitly declared large-scale text, 4.5:1.
+    Sc146TextLargeScale,
 }
 
 impl Wcag22Criterion {
@@ -124,6 +128,8 @@ impl Wcag22Criterion {
             Self::Sc143TextLargeScale => Core::Sc143TextLargeScale,
             Self::Sc1411UiComponentOrState => Core::Sc1411UiComponentOrState,
             Self::Sc1411GraphicalObject => Core::Sc1411GraphicalObject,
+            Self::Sc146TextDefault => Core::Sc146TextDefault,
+            Self::Sc146TextLargeScale => Core::Sc146TextLargeScale,
         }
     }
 }
@@ -403,6 +409,12 @@ pub fn evaluate_wcag22(
         }
         labcolors_core::wcag22::Wcag22CriterionV1::Sc1411GraphicalObject => {
             Wcag22Criterion::Sc1411GraphicalObject
+        }
+        labcolors_core::wcag22::Wcag22CriterionV1::Sc146TextDefault => {
+            Wcag22Criterion::Sc146TextDefault
+        }
+        labcolors_core::wcag22::Wcag22CriterionV1::Sc146TextLargeScale => {
+            Wcag22Criterion::Sc146TextLargeScale
         }
         _ => return Err(incompatible_core_variant("Wcag22CriterionV1")),
     };

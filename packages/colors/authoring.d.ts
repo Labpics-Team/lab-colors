@@ -243,7 +243,8 @@ export type ColorSeparation = readonly [number, number] | Readonly<{ reference: 
 
 export interface ColorUsePolicy {
   readonly character?: ColorCharacter;
-  readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic";
+  readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic"
+    | "wcag22-enhanced-text" | "wcag22-enhanced-large-text";
   /** Opacity самого paint, а не CSS opacity всей группы с дочерними элементами. */
   readonly opacity?: number | ColorOpacityInput | ColorSelectedOpacity;
   /** "reference" предпочитает видимый цвет этого применения в исходном окружении, включая его материал. */

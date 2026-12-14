@@ -2,13 +2,39 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { compileColorProgram } from "../pkg/labcolors.js";
 import { ProgramWireBuilderV3 } from "../program-wire/abi-v3.js";
-import { createColors, colorFamily, compileProgramWire, evaluateWcag22, pixelGrid } from "../index.js";
+import { createColors, colorFamily, compileProgramWire, evaluateWcag22, init, pixelGrid } from "../index.js";
 import { oklab } from "./helpers/oklab.mjs";
 import { WCAG22_SC143_TEXT_DEFAULT_V1 } from "../program-wire/abi-v3.js";
 
 const hex = rgb => "#" + Buffer.from(rgb).toString("hex");
 const composite = (paint, backdrop) => paint.rgb.map((v,i)=>Math.round(backdrop[i]+paint.opacity*(v-backdrop[i])));
 const readable = (ink, bg) => assert.equal(evaluateWcag22(hex(composite(ink,bg)), hex(bg), "sc-1.4.3-text-default").decision,"pass");
+
+test("enhanced text uses the declared size and the composited paint", async () => {
+  await init();
+  const passes = async (usage, opacity) => {
+    const ui = await createColors({
+      surfaces: {paper: "#ffffff"}, palette: {ink: {color: "#000000", fixed: true}},
+      tokens: {caption: {color: "ink", on: "paper", as: usage, opacity}},
+    });
+    try {
+      return ui.resolve().ok;
+    } finally {
+      ui.dispose();
+    }
+  };
+  // At 137/255 the reference is #767676. Raster emission also admits #797979.
+  const large = "sc-1.4.6-text-large-scale";
+  assert.equal(evaluateWcag22("#767676", "#ffffff", large).decision, "pass");
+  assert.equal(evaluateWcag22("#797979", "#ffffff", large).decision, "fail");
+  for (const usage of ["text", "enhanced-large-text"]) {
+    assert.equal(await passes(usage, 137 / 255), false);
+    assert.equal(await passes(usage, 139 / 255), false);
+    assert.equal(await passes(usage, 140 / 255), true);
+  }
+  assert.equal(await passes("enhanced-text", 140 / 255), false);
+  assert.equal(await passes("enhanced-text", 169 / 255), true);
+});
 
 test("one named declaration checks complete gradients and observed surface pixels", async () => {
   const ui = await createColors({surfaces:{paper:"#ffffff"}, palette:{ink:{color:"#000000",fixed:true}},

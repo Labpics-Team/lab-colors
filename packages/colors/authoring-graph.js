@@ -4,6 +4,8 @@ import {
   WCAG22_SC143_TEXT_LARGE_SCALE_V1,
   WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1,
   WCAG22_SC1411_GRAPHICAL_OBJECT_V1,
+  WCAG22_SC146_TEXT_DEFAULT_V1,
+  WCAG22_SC146_TEXT_LARGE_SCALE_V1,
 } from "./program-wire/abi-v3.js";
 import { authoringError } from "./authoring.js";
 import { analyzeMaterialField, encodeMaterialField, expandMaterialField } from "./authoring-material-field.js";
@@ -13,6 +15,8 @@ const criteria = Object.freeze({
   "wcag22-large-text": WCAG22_SC143_TEXT_LARGE_SCALE_V1,
   "wcag22-ui": WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1,
   "wcag22-graphic": WCAG22_SC1411_GRAPHICAL_OBJECT_V1,
+  "wcag22-enhanced-text": WCAG22_SC146_TEXT_DEFAULT_V1,
+  "wcag22-enhanced-large-text": WCAG22_SC146_TEXT_LARGE_SCALE_V1,
 });
 
 /** Only topology, identity maps and encoding: numerical work belongs to Program. */

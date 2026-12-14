@@ -210,6 +210,8 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             Wcag22Criterion.SC143_TEXT_LARGE_SCALE -> 2
             Wcag22Criterion.SC1411_UI_COMPONENT_OR_STATE -> 3
             Wcag22Criterion.SC1411_GRAPHICAL_OBJECT -> 4
+            Wcag22Criterion.SC146_TEXT_DEFAULT -> 5
+            Wcag22Criterion.SC146_TEXT_LARGE_SCALE -> 6
         }
         it.u32(id); it.u8(9); it.u32(occurrence); it.u8(tag)
     }

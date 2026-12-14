@@ -76,10 +76,6 @@ CONTRACTS.update({
         {"program section length must never exceed its admitted budget"},
         {"empty section", "budget boundary", "overbudget section"},
     ),
-    "wcag22::kernel::proofs::exact_points_are_total_symmetric_and_correct": (
-        {"exact Q55 points must match the unsimplified contrast ratio", "contrast decision must be independent of polarity"},
-        {"contrast passes", "contrast fails"},
-    ),
     "joint::proofs::joint_order_is_complete_unique_and_authored": (
         {"joint order must admit exactly the complete nonduplicated product", "joint admission must preserve authored tuple priority"},
         {"complete product", "invalid product", "nonlexicographic policy"},
@@ -110,10 +106,10 @@ MUTANTS = (
     ("wire-budget-boundary", "program/wire.rs", "program::wire::proofs::section_count_preserves_resource_limit",
      "program section length must never exceed its admitted budget",
      "        if count > MAX_SECTION_ENTRIES_V1 {", "        if count >= MAX_SECTION_ENTRIES_V1 {"),
-    ("wcag-normal-text-threshold", "wcag22/kernel.rs", "wcag22::kernel::proofs::exact_points_are_total_symmetric_and_correct",
+    ("wcag-normal-text-threshold", "wcag22/kernel.rs", "wcag22::kernel::proofs::exact_four_and_a_half_to_one",
      "exact Q55 points must match the unsimplified contrast ratio",
-     "        Wcag22CriterionV1::Sc143TextDefault => ThresholdV1::FourAndHalf,",
-     "        Wcag22CriterionV1::Sc143TextDefault => ThresholdV1::Three,"),
+     "        Wcag22CriterionV1::Sc143TextDefault | Wcag22CriterionV1::Sc146TextLargeScale => {\n            ThresholdV1::FourAndHalf",
+     "        Wcag22CriterionV1::Sc143TextDefault | Wcag22CriterionV1::Sc146TextLargeScale => {\n            ThresholdV1::Three"),
     ("joint-duplicate-admission", "joint.rs", "joint::proofs::joint_order_is_complete_unique_and_authored",
      "joint order must admit exactly the complete nonduplicated product",
      "        if *first != usize::MAX {", "        if false {"),
@@ -299,12 +295,21 @@ MUTANTS += (
 SOURCES += ("program/attachment/handoff.rs",)
 
 
-# Конъюнкция четырёх конкретных критериев равносильна прежнему одному
-# обязательству с символическим выбором критерия. Ни одна часть не факультативна.
+# Точные точки разделены по отношению, интервалы — по критерию.
+# Все части вместе покрывают каждую область применимости.
+for partition in ("exact_three_to_one", "exact_four_and_a_half_to_one", "exact_seven_to_one"):
+    CONTRACTS[f"wcag22::kernel::proofs::{partition}"] = (
+        {"exact Q55 points must match the unsimplified contrast ratio",
+         "contrast decision must be independent of polarity"},
+        {"contrast passes", "contrast fails"},
+    )
+
 WCAG_INTERVAL_PARTITIONS = (
     "interval_default_text_is_sound_for_every_enclosed_point",
     "interval_large_text_is_sound_for_every_enclosed_point",
     "interval_ui_component_is_sound_for_every_enclosed_point",
+    "interval_enhanced_text_is_sound_for_every_enclosed_point",
+    "interval_enhanced_large_text_is_sound_for_every_enclosed_point",
     "interval_graphical_object_is_sound_for_every_enclosed_point",
 )
 for partition in WCAG_INTERVAL_PARTITIONS:
