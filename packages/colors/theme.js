@@ -233,6 +233,7 @@ export async function createColors(definition) {
   const outputs = Object.fromEntries([...declarations.keys()].map(name => [name, tokens.get(name).use]));
   const program = await graph.compile(outputs);
   const {colorProgramSource} = await import("./authoring-program.js");
+  const {attachThemeScope} = await import("./theme-scope.js");
   const {cssContextValue, parseColorContext, resolveColorContext} = await import("./authoring-frame.js");
 
   const defaults = Object.freeze(Object.fromEntries(program.inputs.map(name =>
@@ -297,111 +298,8 @@ export async function createColors(definition) {
   }
 
   function attach(element, changes, options) {
-    return operation(() => attachScope(element, changes, options));
-  }
-  function attachScope(element, changes, options) {
-    const initial = proposal(defaults, changes);
-    const view = program.attach(element, undefined, options);
-    const realm = element.ownerDocument.defaultView;
-    // In a browser the first admissible frame may be installed immediately.
-    // The same ordinary quality policy follows automatically, once per accepted
-    // input. In a synchronous host use that policy from the beginning.
-    const schedule = typeof realm.requestIdleCallback === "function" && typeof realm.cancelIdleCallback === "function"
-      ? task => { const id = realm.requestIdleCallback(task); return () => realm.cancelIdleCallback(id); }
-      : typeof realm.requestAnimationFrame === "function" && typeof realm.cancelAnimationFrame === "function"
-        ? task => {
-            let id = realm.requestAnimationFrame(() => { id = realm.requestAnimationFrame(task); });
-            return () => realm.cancelAnimationFrame(id);
-          }
-        : undefined;
-    let current, accepted = defaults, closed = false, busy = false, pending, settled;
-    function cancelQuality() {
-      if (!pending) return;
-      const task = pending;
-      pending = undefined;
-      task.cancel();
-      task.resolve(current);
-    }
-    function finishQuality(early) {
-      settled = Promise.resolve(current);
-      if (!early || current.frame.optimality !== "unfinished" || !schedule) return;
-      let resolve, reject;
-      settled = new Promise((yes, no) => { resolve = yes; reject = no; });
-      // A caller that only consumes CSS need not register a promise handler;
-      // callers awaiting settled still observe a host failure.
-      settled.catch(() => {});
-      const task = { resolve, cancel: undefined };
-      pending = task;
-      task.cancel = schedule(() => {
-        if (closed || pending !== task) return;
-        pending = undefined;
-        busy = true;
-        try {
-          operation(() => {
-            const update = view.refine();
-            if (update?.state === "committed") current = outcome(update.frame);
-          });
-          resolve(current);
-        } catch (error) { reject(error); }
-        finally { busy = false; }
-      });
-    }
-    function apply(next) {
-      // A search limit is not an unsatisfiable declaration.
-      let early = schedule !== undefined;
-      let update = view.set(next.context, {anchors: next.anchors, ...(early ? {priority: "first-frame"} : {})});
-      if (early && update.state === "rejected" && update.proposed.state === "unresolved") {
-        early = false;
-        update = view.set(next.context, {anchors: next.anchors});
-      }
-      if (update.state === "committed") {
-        cancelQuality();
-        accepted = next.context;
-        current = outcome(update.frame);
-        finishQuality(early);
-        return current;
-      }
-      return outcome(update.proposed);
-    }
-    let first;
-    try { first = apply(initial); }
-    catch (error) { view.dispose(); throw error; }
-    if (!first.ok) {
-      view.dispose();
-      const reason = first.frame.diagnostics?.find(d => d.kind === "requirement" || d.kind === "relation");
-      const detail = reason?.kind === "requirement"
-        ? reason.requirement + " for " + (reason.outputs.join(", ") || reason.role)
-        : reason?.requirement ?? first.frame.state;
-      throw new ColorAuthoringError("color_unavailable", "attach", "no admissible initial frame: " + detail,
-        {cause: first.frame});
-    }
-    const scope = Object.freeze({
-      get current() {
-        if (closed) authoringError("scope", "scope is disposed", "color_disposed");
-        return current;
-      },
-      get settled() {
-        if (closed) authoringError("scope", "scope is disposed", "color_disposed");
-        return settled;
-      },
-      update(changes) {
-        if (closed) authoringError("scope", "scope is disposed", "color_disposed");
-        if (busy) authoringError("scope", "scope is already updating", "color_busy");
-        busy = true;
-        try { return operation(() => apply(proposal(accepted, changes))); }
-        finally { busy = false; }
-      },
-      dispose() {
-        if (closed) return;
-        if (busy) authoringError("scope", "scope is already updating", "color_busy");
-        cancelQuality();
-        view.dispose();
-        closed = true;
-        scopes.delete(scope);
-      },
-    });
-    scopes.add(scope);
-    return scope;
+    return operation(() => attachThemeScope({element, options, graph: colorProgramSource(program).graph,
+      scopes, initial: proposal(defaults, changes), proposal, outcome, operation}));
   }
   return Object.freeze({
     resolve, attach,

@@ -20,6 +20,12 @@ use wasm_bindgen::prelude::*;
 
 use crate::error::BindingError;
 
+/// Let a browser worker instantiate the already compiled module with its own memory.
+#[wasm_bindgen(js_name = compiledColorModule)]
+pub fn compiled_color_module() -> JsValue {
+    wasm_bindgen::module()
+}
+
 #[wasm_bindgen(typescript_custom_section)]
 const TERMINAL_CAPABILITY_TYPES: &str = r#"
 /** Proof-capable V2 site. Empty arrays explicitly mean no admitted evidence. */

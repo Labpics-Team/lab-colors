@@ -114,7 +114,8 @@ export interface ColorThemeScope<Surface extends string, Palette extends string,
   readonly current: ColorThemeReady<Surface, Token>;
   /** Completion of the accepted frame's automatic quality pass. */
   readonly settled: Promise<ColorThemeReady<Surface, Token>>;
-  update(changes?: ColorThemeChanges<Surface, Palette, Material>): ColorThemeResult<Surface, Token>;
+  /** Resolves with the first admissible frame or a diagnosed refusal. Superseded requests reject with AbortError. */
+  update(changes?: ColorThemeChanges<Surface, Palette, Material>): Promise<ColorThemeResult<Surface, Token>>;
   dispose(): void;
 }
 export interface ColorTheme<Surface extends string, Palette extends string, Token extends string, Material extends string> {
@@ -124,7 +125,7 @@ export interface ColorTheme<Surface extends string, Palette extends string, Toke
   preferCleaner(changes: ColorThemeChanges<Surface, Palette, Material>, observation: ColorFieldObservation<Token>): ColorCleanlinessChoice<Token>;
   /** Installs one complete frame or throws color_unavailable with the rejected frame as cause. */
   attach(element: HTMLElement, changes?: ColorThemeChanges<Surface, Palette, Material>, options?: ColorAttachOptions):
-    ColorThemeScope<Surface, Palette, Token, Material>;
+    Promise<ColorThemeScope<Surface, Palette, Token, Material>>;
   encode(): EncodedColorSystem<Token>;
   /** Releases all attached scopes and the compiled program. */
   dispose(): void;

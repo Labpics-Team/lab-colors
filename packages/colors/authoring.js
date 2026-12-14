@@ -77,6 +77,13 @@ export function prepareAnchorRuntime(runtime, graph, options, operation) {
   const changes = read(options, "anchors", path);
   if (changes === undefined) return undefined;
   if (Array.isArray(changes)) authoringError(path, "expected role names and colors");
+  const { targets, colors, edits } = colorAnchorEdits(graph, changes, path);
+  const changed = targets.length ? runtime.withAnchors(targets, colors) : undefined;
+  if (changed) runtimeAnchors.set(changed, new Map([...(acceptedAnchors(runtime) ?? []), ...edits]));
+  return changed;
+}
+
+export function colorAnchorEdits(graph, changes, path) {
   let byRole = roleTargetIndex.get(graph);
   if (byRole === undefined) {
     byRole = new Map();
@@ -97,9 +104,7 @@ export function prepareAnchorRuntime(runtime, graph, options, operation) {
       colors.push(...rgb);
     }
   }
-  const changed = targets.length ? runtime.withAnchors(Uint32Array.from(targets), Uint8Array.from(colors)) : undefined;
-  if (changed) runtimeAnchors.set(changed, new Map([...(acceptedAnchors(runtime) ?? []), ...edits]));
-  return changed;
+  return {targets: Uint32Array.from(targets), colors: Uint8Array.from(colors), edits};
 }
 
 function name(value, path) {

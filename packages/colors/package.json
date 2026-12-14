@@ -43,6 +43,8 @@
     "index.js",
     "index.d.ts",
     "theme.js",
+    "theme-scope.js",
+    "theme-worker.js",
     "theme.d.ts",
     "authoring.js",
     "authoring.d.ts",
