@@ -277,11 +277,15 @@ export interface ColorAdaptiveRole {
   readonly anchor: readonly [number, number, number];
   /** Новое локальное применение. Повторный handle сохраняет один общий paint. */
   on(surface: ColorSurface, policy?: ColorUsePolicy): ColorUse<ColorAdaptiveRole>;
+  /** One physical paint on every supplied surface. Tone and character refer to the first use. */
+  on<const S extends readonly ColorSurface[]>(surfaces: S, policy?: ColorUsePolicy): {readonly [K in keyof S]: ColorUse<ColorAdaptiveRole>};
 }
 
 export interface ColorFixedRole extends Omit<ColorAdaptiveRole, typeof colorHandle | "on"> {
   readonly [colorHandle]: "fixed-role";
   on(surface: ColorSurface, policy?: ColorFixedUsePolicy): ColorFixedUse;
+  /** One physical paint on every supplied surface. Tone and character refer to the first use. */
+  on<const S extends readonly ColorSurface[]>(surfaces: S, policy?: ColorFixedUsePolicy): {readonly [K in keyof S]: ColorFixedUse};
 }
 
 export interface ColorUse<Role extends ColorRole = ColorRole> {

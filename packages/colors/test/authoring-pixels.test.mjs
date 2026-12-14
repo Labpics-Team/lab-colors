@@ -319,6 +319,28 @@ test("raw scene admission preserves the JS numeric domain before placement", asy
   } finally { inputs.free(); area.free(); grid.free(); }
 });
 
+test("grouped applications keep each footprint when only one member is exported", async () => {
+  const c = colors(), paper = c.surface("paper"), panel = c.surface("panel");
+  const role = c.role("ink", "#000000", { maxChange: 0 });
+  assert.throws(() => role.on([]), { code: "color_invalid_definition" });
+  assert.throws(() => role.on([paper, colors().surface("paper")]), { code: "color_foreign_reference" });
+  const [body, quote] = role.on([paper, panel], { contrast: "wcag22-text" });
+  assert.equal(body.against, paper);
+  assert.equal(quote.against, panel);
+  const grid = pixelGrid({ width: 2, height: 1 }), captured = grid.surface(rgba([255, 0]));
+  const left = grid.points(Int32Array.of(0, 0)), right = grid.points(Int32Array.of(1, 0));
+  for (const label of [body, quote]) {
+    const p = await c.compile({ label });
+    try {
+      const scene = area => grid.scene({ paper: captured, panel: captured }, [[body, left], [quote, area]]);
+      assert.equal(p.resolve(scene(left)).state, "ready");
+      const rejected = p.resolve(scene(right));
+      assert.equal(rejected.state, "conflict");
+      assert.ok(rejected.diagnostics.some(d => d.use === quote && d.pixelWitness.x === 1));
+    } finally { p.dispose(); }
+  }
+});
+
 test("two placements of one selected paint check their own physical footprints", async () => {
   const c = colors(), paper = c.surface("paper");
   const original = c.role("ink", "#000000", { maxChange: 0 }).on(paper, { contrast: "wcag22-text" });

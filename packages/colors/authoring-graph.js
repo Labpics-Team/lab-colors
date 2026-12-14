@@ -35,6 +35,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     if (node.kind === "use") {
       pending.push(node.against);
       if (node.source !== undefined) pending.push(node.source);
+      if (node.companions) for (const companion of node.companions) pending.push(companion);
       if (typeof node.policy.tone === "object" && node.policy.tone.from !== undefined) pending.push(node.policy.tone.from);
       for (const relation of options.relationsByUse?.get(node) ?? []) {
         if (relation.ordinal >= options.beforeOrdinal) break;

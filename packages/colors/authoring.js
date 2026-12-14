@@ -409,10 +409,10 @@ export function createAuthoringGraph(options, stableReference) {
     return nodes;
   }
 
-  function declareUse(role, against, parent, policy, source) {
+  function declareUse(role, against, parent, policy, source, companions) {
     const use = Object.freeze({ role, against });
     uses.set(use, Object.freeze({ kind: "use", owner, ordinal: nextOrdinal++, handle: use,
-      role: roles.get(role), against: parent, policy, source }));
+      role: roles.get(role), against: parent, policy, source, companions }));
     return use;
   }
 
@@ -426,13 +426,29 @@ export function createAuthoringGraph(options, stableReference) {
       id: checkedId,
       anchor: copiedAnchor,
       on(against, policy) {
-        const parent = surface(against, owner, "role.on.surface");
+        const grouped = Array.isArray(against);
+        const grounds = grouped ? array(against, "role.on.surfaces", 1, MAX_SECTION_ENTRIES_V1) : [against];
+        const parents = grounds.map((ground, index) => surface(ground, owner,
+          grouped ? `role.on.surfaces[${index}]` : "role.on.surface"));
         const copiedPolicy = usePolicy(policy, owner, "role.on.policy", 1, reference !== undefined);
         if (!adaptive && copiedPolicy.character === undefined && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
         if (copiedPolicy.tone === "reference" && reference === undefined) {
           authoringError("role.on.policy.tone", "reference tone requires an authored reference context");
         }
-        return declareUse(handle, against, parent, copiedPolicy);
+        if (!grouped) return declareUse(handle, against, parents[0], copiedPolicy);
+        const companions = [];
+        const first = declareUse(handle, grounds[0], parents[0], copiedPolicy, undefined, companions);
+        const source = uses.get(first);
+        const { opacity, contrast, separation } = copiedPolicy;
+        const sharedPolicy = Object.freeze({ opacity, contrast, separation });
+        const applications = [first];
+        for (let index = 1; index < grounds.length; index++) {
+          const use = declareUse(handle, grounds[index], parents[index], sharedPolicy, source);
+          companions.push(uses.get(use));
+          applications.push(use);
+        }
+        Object.freeze(companions);
+        return Object.freeze(applications);
       },
     });
     roles.set(handle, Object.freeze({ kind: "role", owner, id: checkedId, anchor: copiedAnchor, adaptive, options: copiedOptions }));
