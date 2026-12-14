@@ -2,6 +2,19 @@
 use super::*;
 use std::sync::Arc;
 
+/// Sources of physically testable changes in an admitted graph. Each proposed
+/// combination still goes through its original constraints and full renderer.
+#[derive(Default)]
+pub struct RasterPigmentTrials<'a> {
+    /// Unordered exact source sets supplied by the declaration.
+    pub palettes: &'a [(u32, Arc<[Srgb8]>)],
+    /// Applications of adjustable sources that may reproduce a measured swatch.
+    pub visible_occurrences: &'a [u32],
+    /// Sources that differ between two ready renders of the same program. Used
+    /// only when the author asks to approach that registered reference.
+    pub reference_pigments: &'a [(u32, Srgb8)],
+}
+
 /// The common preference of all improving renders so far. For registered fidelity
 /// it takes one byte per channel, independent of the number of candidates.
 enum ObservedBest<'a> {
@@ -66,17 +79,12 @@ impl SwatchRaster {
     /// adjustable applications. Pigment array order is never a preference. A choice
     /// must match the best observed field and the best ranks on every port among
     /// strict improvements. Otherwise retain the ordinary frame and its own image.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the solver owns the three physical domains and the host owns preparation and drawing"
-    )]
     pub fn select_composition<'a, F: PartialEq, E>(
         self,
         preference: impl Into<MaterialFieldPreference<'a>>,
         ordinary: F,
         opacities: RasterOpacityDomains,
-        pigments: &[(u32, Arc<[Srgb8]>)],
-        occurrences: &[u32],
+        trials: RasterPigmentTrials<'_>,
         mut prepare: impl FnMut(
             MaterialOpacityTrial<'_>,
             &[(u32, Srgb8)],
@@ -85,13 +93,19 @@ impl SwatchRaster {
         mut draw: impl FnMut(&F, &Self) -> Result<Option<Self>, E>,
     ) -> Result<SwatchSelection<F>, E> {
         let preference = preference.into();
+        let pigments = trials.palettes;
+        let occurrences = trials.visible_occurrences;
+        let original = match preference {
+            MaterialFieldPreference::TowardReference(_) => trials.reference_pigments,
+            _ => &[],
+        };
         let nominees: Vec<_> = match preference {
             MaterialFieldPreference::Presentation(presentation) if !occurrences.is_empty() => {
                 self.strict_swatch_candidates(presentation).collect()
             }
             _ => Vec::new(),
         };
-        if pigments.is_empty() && nominees.is_empty() {
+        if pigments.is_empty() && nominees.is_empty() && original.is_empty() {
             return self.select_material(
                 preference,
                 ordinary,
@@ -121,6 +135,7 @@ impl SwatchRaster {
             .iter()
             .map(RasterOpacityDomains::count)
             .chain(pigments.iter().map(|(_, colors)| colors.len()))
+            .chain(original.iter().map(|_| 2))
             .collect();
         // The ordinary direction also covers finite pigments and material-only
         // changes. With neither, its one frame has already been drawn.
@@ -149,6 +164,7 @@ impl SwatchRaster {
                 tuple /= count;
             }
             let (ports, sources) = ranks.split_at(port_count);
+            let (sources, restore) = sources.split_at(pigments.len());
             pins.clear();
             pins.extend(
                 pigments
@@ -156,6 +172,15 @@ impl SwatchRaster {
                     .zip(sources)
                     .map(|((id, colors), &i)| (*id, colors[i])),
             );
+            pins.extend(
+                original
+                    .iter()
+                    .zip(restore)
+                    .filter_map(|(&source, &rank)| (rank == 1).then_some(source)),
+            );
+            if pins.is_empty() && ports.is_empty() && !original.is_empty() {
+                continue;
+            }
             let visible = tuple.checked_sub(ordinary_direction).map(|index| {
                 (
                     occurrences[index / nominees.len()],
@@ -242,8 +267,10 @@ mod tests {
                 CleanlinessPresentation::IsolatedSwatch,
                 brown,
                 Default::default(),
-                &[],
-                &[41, 42],
+                RasterPigmentTrials {
+                    visible_occurrences: &[41, 42],
+                    ..Default::default()
+                },
                 |_, pins, visible| {
                     assert!(pins.is_empty());
                     let (use_id, nominal) = visible.ok_or("missing visible proposal")?;
@@ -286,8 +313,10 @@ mod tests {
                 CleanlinessPresentation::IsolatedSwatch,
                 brown,
                 Default::default(),
-                &palette,
-                &[],
+                RasterPigmentTrials {
+                    palettes: &palette,
+                    ..Default::default()
+                },
                 |_ports, pins, _| Ok(RasterPreparation::Ready(pins[0].1.bytes())),
                 |&frame, _| Ok(Some(image(frame))),
             )?;
@@ -348,8 +377,10 @@ mod tests {
                 MaterialFieldPreference::TowardReference(&reference),
                 ordinary,
                 RasterOpacityDomains::new(vec![material]),
-                &palette,
-                &[],
+                RasterPigmentTrials {
+                    palettes: &palette,
+                    ..Default::default()
+                },
                 |trial, pins, _| {
                     let (_, alpha) = trial.ports().next().ok_or("missing material")?;
                     let pigment = colors

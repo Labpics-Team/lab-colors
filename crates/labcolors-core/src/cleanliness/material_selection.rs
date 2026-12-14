@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 
 mod pigment_choice;
 mod swatch_proposals;
+pub use pigment_choice::RasterPigmentTrials;
 
 /// Identifies the measured quantity, stimulus set and interpretation of the published bounds.
 pub const ORDINAL_SWATCH_MODEL: &str = "skilters-2023-ordinal-srgb8-v1";
