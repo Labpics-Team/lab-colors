@@ -51,6 +51,9 @@
 npm install @labpics/colors
 ```
 
+[Попробуйте переключить фон в примере с HTML и CSS](packages/colors/README.md#первый-запуск-в-браузере).
+В приложении со сборщиком подключите тему к своему элементу `.app`:
+
 ```js
 import { createColors } from "@labpics/colors";
 
@@ -58,7 +61,7 @@ const ui = await createColors({
   surfaces: { canvas: "#f5f3ed" },
   palette: { accent: { color: "#0067f4", input: true }, ink: "#ffffff" },
   tokens: {
-    action: { color: "accent", on: "canvas", as: "surface" },
+    action: { color: "accent", on: "canvas", as: "ui" },
     actionLabel: { color: "ink", on: "action", as: "text" },
     link: { color: "accent", on: "canvas", as: "text" },
   },
@@ -68,11 +71,11 @@ const view = await ui.attach(document.querySelector(".app"));
 await view.update({ surfaces: { canvas: "#44515f" } });
 ```
 
-Кнопка получает фон из `var(--action)` и цвет надписи из `var(--actionLabel)`,
-ссылка — из `var(--link)`. Ядро на Rust поставляется в пакете как WASM.
+Задайте `.app` фон `var(--canvas)`, кнопке — фон `var(--action)` и цвет
+надписи `var(--actionLabel)`, ссылке — цвет `var(--link)`.
+Ядро на Rust поставляется в пакете как WASM.
 При обновлении через `view.update` фон и связанные цвета применяются вместе.
 Пока браузер ждёт пригодный кадр, интерфейс показывает предыдущий.
-[Полный пример с HTML и CSS](packages/colors/README.md#первый-запуск-в-браузере).
 
 ## Качество цвета
 
