@@ -180,9 +180,9 @@ impl ColorProgram {
             .map_err(|_| host_error())??;
             image.into_field(DRAW)
         };
-        let reference = original
-            .filter(|input| input.paints.is_some())
-            .map(|input| draw(&input))
+        let authored = original.as_ref().filter(|input| input.paints.is_some());
+        let reference = authored
+            .map(draw)
             .transpose()?
             .and_then(core::SwatchRaster::into_reference);
         if source.is_some() && reference.is_none() {
@@ -200,8 +200,18 @@ impl ColorProgram {
             || core::CleanlinessPresentation::from(presentation).into(),
             core::MaterialFieldPreference::TowardReference,
         );
+        let restoration = authored
+            .map(|frame| {
+                definition.raster_proposals(
+                    &frame.frame.snapshot.inner,
+                    &ordinary.frame.snapshot.inner,
+                    &observed,
+                )
+            })
+            .transpose()
+            .map_err(error)?;
         let mut runtime = None;
-        let selection = draw(&ordinary)?.select_composition(
+        let selection = draw(&ordinary)?.select_composition_with_restoration(
             preference,
             ordinary,
             domains,
@@ -210,29 +220,46 @@ impl ColorProgram {
                 visible_occurrences: &occurrences,
                 reference_pigments: &reference_pigments,
             },
-            |trial, pins, visible| {
-                if runtime
-                    .as_ref()
-                    .is_none_or(|(previous_pins, previous_visible, _)| {
-                        previous_pins != pins || *previous_visible != visible
-                    })
-                {
-                    let Some(program) = definition
-                        .composition_trial_with_visible(pins, visible)
-                        .map_err(error)?
-                    else {
-                        return Ok(RasterPreparation::ProposalLimit);
-                    };
-                    runtime = Some((pins.to_vec(), visible, (program, revision)));
-                }
+            restoration.as_ref(),
+            |trial, proposal| {
+                let mut restored;
+                let session = match proposal {
+                    core::CompositionProposal::Restore(action) => {
+                        let proposals = restoration
+                            .as_ref()
+                            .ok_or_else(|| error(core::ProgramRuntimeErrorV1::Update))?;
+                        restored = match proposals.program_at_opacities(action).map_err(error)? {
+                            RasterPreparation::Ready(runtime) => (runtime, revision),
+                            RasterPreparation::NotReady => return Ok(RasterPreparation::NotReady),
+                            RasterPreparation::ProposalLimit => {
+                                return Ok(RasterPreparation::ProposalLimit);
+                            }
+                            RasterPreparation::SearchLimit => {
+                                return Ok(RasterPreparation::SearchLimit);
+                            }
+                        };
+                        &mut restored
+                    }
+                    core::CompositionProposal::Pigments { pins, visible } => {
+                        if runtime
+                            .as_ref()
+                            .is_none_or(|(previous_pins, previous_visible, _)| {
+                                previous_pins != pins || *previous_visible != visible
+                            })
+                        {
+                            let Some(program) = definition
+                                .composition_trial_with_visible(pins, visible)
+                                .map_err(error)?
+                            else {
+                                return Ok(RasterPreparation::ProposalLimit);
+                            };
+                            runtime = Some((pins.to_vec(), visible, (program, revision)));
+                        }
+                        &mut runtime.as_mut().expect("initialized above").2
+                    }
+                };
                 let ports = trial.bind_observed(observed.clone()).map_err(error)?;
-                let next = self.render_field_frame(
-                    &mut runtime.as_mut().expect("initialized above").2,
-                    &current,
-                    scene,
-                    Some(&ports),
-                    OP,
-                )?;
+                let next = self.render_field_frame(session, &current, scene, Some(&ports), OP)?;
                 Ok(if next.paints.is_some() {
                     RasterPreparation::Ready(next)
                 } else if next.frame.snapshot.inner.reason() == Some("limit") {
@@ -243,12 +270,17 @@ impl ColorProgram {
             },
             |input, _| draw(input).map(Some),
         )?;
+        let relation = reference
+            .as_ref()
+            .map_or(core::RasterFieldRelation::Unavailable, |field| {
+                selection.field_relation(field, true)
+            });
         Ok(ColorCleanlinessChoice {
             decision: selection.decision.as_str().into(),
             model,
             frame: selection.frame.frame.clone(),
             image: Some(selection.image.into()),
-            rendering: Some(selection.frame.sample(0)),
+            rendering: Some(selection.frame.sample_with_relation(0, relation)),
             ordinary_rgb: selection.ordinary_rgb.map(Into::into),
             selected_rgb: selection.selected_rgb.map(Into::into),
         })

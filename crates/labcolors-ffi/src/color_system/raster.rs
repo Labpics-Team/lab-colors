@@ -39,18 +39,45 @@ pub struct ColorMaterialRendering {
 pub struct ColorMaterialRenderInput {
     render: Arc<ColorMaterialRendering>,
     byte: u8,
+    relation: core::RasterFieldRelation,
 }
 
 #[uniffi::export]
 impl ColorMaterialRendering {
     /// Sample the selected immutable composition again when presenting a transition.
     pub fn sample(self: Arc<Self>, byte: u8) -> Arc<ColorMaterialRenderInput> {
-        Arc::new(ColorMaterialRenderInput { render: self, byte })
+        self.sample_with_relation(byte, core::RasterFieldRelation::Unavailable)
+    }
+}
+
+impl ColorMaterialRendering {
+    pub(super) fn sample_with_relation(
+        self: Arc<Self>,
+        byte: u8,
+        relation: core::RasterFieldRelation,
+    ) -> Arc<ColorMaterialRenderInput> {
+        Arc::new(ColorMaterialRenderInput {
+            render: self,
+            byte,
+            relation,
+        })
     }
 }
 
 #[uniffi::export]
 impl ColorMaterialRenderInput {
+    /// Compare this selected complete image with the registered authored field.
+    /// The host must establish that both images have the same viewing conditions.
+    pub fn field_relation(&self, same_viewing_context: bool) -> String {
+        if same_viewing_context {
+            self.relation
+        } else {
+            core::RasterFieldRelation::Unavailable
+        }
+        .as_str()
+        .into()
+    }
+
     pub fn paint(&self, application: Arc<ColorUse>) -> Result<ColorPaint> {
         let occurrence = self
             .render

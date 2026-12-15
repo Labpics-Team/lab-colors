@@ -4,7 +4,7 @@ import { verifyObservedPixels } from "./browser-observed-pixels.mjs";
 const NONCE = "Y29sb3JzLWF1dGhvcmluZy1wcm9vZg==";
 const CHECKS = {
   ownership: ["independent-modules", "independent-roots", "independent-dispose",
-    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme", "theme-refinement", "observed-theme", "theme-field-rollback", "theme-pixel-areas"],
+    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme", "theme-refinement", "observed-theme", "joint-authored-restoration", "theme-field-rollback", "theme-pixel-areas"],
   csp: ["csp-refusal"],
   nonce: ["nonce-acceptance", "field-preview", "positioned-preview", "preview-solid-update", "raster-reference", "observed-pixels"],
 };
@@ -26,13 +26,13 @@ export function authoringBrowserCases(browserCleanup) {
     scenario(origin) {
       return `const done=arguments[arguments.length-1];
         const browserCleanup=${browserCleanup.toString()};
-        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()},${verifyThemeRefinement.toString()},${verifyObservedTheme.toString()},${verifyThemeFieldRollback.toString()},${verifyThemePixelAreas.toString()})
+        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()},${verifyThemeRefinement.toString()},${verifyObservedTheme.toString()},${verifyThemeFieldRollback.toString()},${verifyThemePixelAreas.toString()},${verifyJointAuthoredRestoration.toString()})
           .then(proof=>done({proof}),error=>done({proof:browserCleanup(error,[])}));`;
     },
   }));
 }
 
-async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme, verifyRefinement, verifyObservation, verifyFieldRollback, verifyPixelAreas) {
+async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme, verifyRefinement, verifyObservation, verifyFieldRollback, verifyPixelAreas, verifyJointRestoration) {
   const resources = [];
   const evidence = { acquired: [], released: [], readback: {} };
   const result = { mode, checks: [] };
@@ -116,6 +116,7 @@ async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRast
       check("simple-theme", await verifyTheme(api, host));
       check("theme-refinement", await verifyRefinement(api, host));
       check("observed-theme", await verifyObservation(api, host));
+      check("joint-authored-restoration", await verifyJointRestoration(api, host));
       check("theme-field-rollback", await verifyFieldRollback(api, host));
       check("theme-pixel-areas", await verifyPixelAreas(api, host));
     } else if (mode === "csp") {
@@ -463,6 +464,86 @@ async function verifyObservedTheme(api, host) {
       caption.preferCleaner(changes, observation).decision === "reference-unavailable" &&
       unavailable.values.caption.css === ordinary.values.caption.css;
   } finally { caption.dispose(); previewRoot.remove(); }
+}
+
+// One translucent coating, two physical pigments, and a neighbor outside both.
+async function verifyJointAuthoredRestoration(api, host) {
+  const reference = {base: "#a0a0a0"}, surfaces = {base: "#8c8c8c"};
+  const identity = {maxHueDeviation: 180, chroma: [0, 1]};
+  const declaration = {
+    surfaces: reference,
+    palette: {film: {color: "#505050", domain: "neutral", maxChange: 0.25},
+      stamp: {color: "#3e5377", maxChange: 0.30, identity}},
+    materials: {coat: 0.5},
+    tokens: {film: {color: "film", on: "base", as: "surface", opacity: "coat"},
+      stamp: {color: "stamp", on: "base", as: "surface", opacity: "coat"}},
+  };
+  const ui = await api.createColors(declaration);
+  const c = api.colors({reference}), base = c.surface("base"), opacity = c.opacity("coat", 0.5);
+  const film = c.role("film", "#505050", {domain: "neutral", maxChange: 0.25, prefer: "hue-and-chroma"}).on(base, {opacity});
+  const stamp = c.role("stamp", "#3e5377", {maxChange: 0.30, prefer: "hue-and-chroma", identity}).on(base, {opacity});
+  const element = host.appendChild(document.createElement("section"));
+  const canvas = document.createElement("canvas");
+  canvas.width = 64; canvas.height = 40;
+  const ctx = canvas.getContext("2d", {willReadFrequently: true});
+  let changedNeighbor = false, program, capture, scope, protectedSystem, protectedScope;
+  const draw = ({context, values}) => {
+    ctx.fillStyle = "#e6e6e6"; ctx.fillRect(0, 0, 64, 40);
+    const ground = "rgb(" + context.base.join(" ") + ")";
+    ctx.fillStyle = ground; ctx.fillRect(5, 6, 48, 23);
+    ctx.fillStyle = values.film.css; ctx.fillRect(5, 6, 48, 23);
+    ctx.fillStyle = ground; ctx.fillRect(8, 9, 4, 4);
+    ctx.fillStyle = values.stamp.css; ctx.fillRect(8, 9, 4, 4);
+    if (changedNeighbor && context.base[0] === 140) {
+      ctx.fillStyle = "#e5e6e6"; ctx.fillRect(0, 0, 1, 1);
+    }
+    return ctx.getImageData(0, 0, 64, 40);
+  };
+  try {
+    const outputs = {film, stamp}, encoded = ui.encode().bytes, low = c.encode(outputs).bytes;
+    if (encoded.length !== low.length || !encoded.every((x, i) => x === low[i])) return false;
+    program = await c.compile(outputs);
+    capture = program.captureRaster(draw);
+    const current = {...surfaces, coat: 0.5}, same = {sameViewingContext: true};
+    const observation = {reference: "authored", draw, ...same};
+    const expected = draw(ui.resolve({}).frame).data;
+    const equal = image => image.data.every((value, i) => value === expected[i]);
+    const restored = capture.resolve(current, same);
+    if (restored.fieldRelation !== "not-dirtier" || !equal(restored.image)) return false;
+    scope = await ui.attach(element, {}, {preferCleaner: observation});
+    if ((await scope.settled).observation.fieldRelation !== "not-dirtier") return false;
+    await scope.update({surfaces});
+    for (const result of [ui.preferCleaner({surfaces}, observation), await scope.settled]) {
+      const verdict = result.observation ?? result, {film, stamp} = result.frame.values;
+      if (verdict.decision !== "restored" || verdict.fieldRelation !== "not-dirtier" ||
+          film.opacity !== 0.5 || stamp.opacity !== film.opacity || !equal(draw(result.frame)) ||
+          film.rgb.join() !== restored.frame.values.film.rgb.join() ||
+          stamp.rgb.join() !== restored.frame.values.stamp.rgb.join()) return false;
+    }
+    if (ui.preferCleaner({surfaces}, {reference:"authored", draw}).fieldRelation !== "unavailable") return false;
+    changedNeighbor = true;
+    await scope.update();
+    for (const result of [ui.preferCleaner({surfaces}, observation), await scope.settled]) {
+      const verdict = result.observation ?? result;
+      if (verdict.fieldRelation !== "incomparable" || verdict.decision === "restored" ||
+          draw(result.frame).data[0] !== 229) return false;
+    }
+    if (capture.resolve(current, same).fieldRelation !== "incomparable") return false;
+    scope.dispose();
+    changedNeighbor = false;
+    protectedSystem = await api.createColors({...declaration,
+      palette: {...declaration.palette, stamp: {color: "#3e5377", fixed: true}}});
+    protectedScope = await protectedSystem.attach(element, {surfaces}, {preferCleaner: observation});
+    for (const result of [protectedSystem.preferCleaner({surfaces}, observation), await protectedScope.settled]) {
+      const verdict = result.observation ?? result;
+      if (verdict.fieldRelation !== "incomparable" || verdict.decision === "restored" ||
+          result.frame.values.stamp.rgb.join() !== "62,83,119") return false;
+    }
+    return true;
+  } finally {
+    protectedScope?.dispose(); protectedSystem?.dispose(); scope?.dispose();
+    capture?.dispose(); program?.dispose(); ui.dispose(); element.remove();
+  }
 }
 
 async function verifyThemeFieldRollback(api, host) {
