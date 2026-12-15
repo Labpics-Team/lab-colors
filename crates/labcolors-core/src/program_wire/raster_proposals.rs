@@ -419,7 +419,12 @@ mod tests {
                         }
                         _ => return Err(Error::Update),
                     };
-                    Ok(id.map_or(RasterPreparation::NotReady, RasterPreparation::Ready))
+                    Ok(match id {
+                        None => RasterPreparation::NotReady,
+                        Some(5) => RasterPreparation::SearchLimit,
+                        Some(6) => RasterPreparation::ProposalLimit,
+                        Some(value) => RasterPreparation::Ready(value),
+                    })
                 },
                 |&id, _| match id {
                     1 | 2 => Ok(Some(image(42, 100)?)),
@@ -443,6 +448,20 @@ mod tests {
             restored.field_relation(&goal, false),
             RasterFieldRelation::Unavailable
         );
+        for (input, decision) in [
+            (5, SwatchDecision::SearchLimit),
+            (6, SwatchDecision::ProposalLimit),
+        ] {
+            for (inverse, visible) in [(input, 1), (1, input)] {
+                let limited = run(Some(inverse), Some(visible), None, None, 20)?;
+                assert_eq!((limited.decision, limited.frame), (decision, 0));
+            }
+            let partial = run(Some(input), Some(3), None, Some(4), 20)?;
+            assert_eq!(
+                (partial.decision, partial.frame),
+                (SwatchDecision::TowardReference, 4)
+            );
+        }
         // Two distinct exact physical frames at the minimum rank stay unresolved.
         for (inverse, visible, regular) in [(1, 2, 1), (2, 1, 2), (1, 1, 2)] {
             let ambiguous = run(Some(inverse), Some(visible), Some(regular), None, 20)?;
