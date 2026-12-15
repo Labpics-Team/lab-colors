@@ -128,13 +128,16 @@ def job_level_optional(source, name):
     return re.search(r"(?m)^    (?:if|continue-on-error):", job(source, name)) is not None
 
 
-def action_inputs(source, name, action):
+def workflow_steps(source, name):
     import yaml
     from ci.workflow_results import WorkflowLoader
 
     workflow = yaml.load(source, Loader=WorkflowLoader)
-    steps = workflow["jobs"][name]["steps"]
-    matches = [step for step in steps if step.get("uses", "").startswith(action + "@")]
+    return workflow["jobs"][name]["steps"]
+
+
+def action_inputs(source, name, action):
+    matches = [step for step in workflow_steps(source, name) if step.get("uses", "").startswith(action + "@")]
     if len(matches) != 1:
         raise AssertionError("expected one " + action + " step in " + name)
     return matches[0].get("with", {})
@@ -144,10 +147,14 @@ def validate_native_release(source):
     inputs = action_inputs(source, "publish", "actions/download-artifact")
     for name, expected in {
         "pattern": "*-sdk-${{ steps.source.outputs.sha }}",
-        "run-id": "${{ inputs.conformance_run_id }}",
+        "run-id": "${{ steps.source.outputs.run_id }}",
     }.items():
         if inputs.get(name) != expected:
             raise AssertionError("native release download changed: " + name)
+    (publisher,) = [step for step in workflow_steps(source, "publish")
+                    if step.get("run", "").startswith("python3 scripts/publish-native.py publish ")]
+    if publisher.get("env", {}).get("NATIVE_SOURCE_RUN_ID") != inputs["run-id"]:
+        raise AssertionError("native publication must use the downloaded run ID")
 
 
 def validate_native_storage(source):
@@ -445,13 +452,23 @@ class NativeStorageTests(unittest.TestCase):
     def test_native_download_parameters_cannot_be_satisfied_by_comments(self):
         release = (ROOT / ".github/workflows/release-native.yml").read_text()
         for name, value in (("pattern", "'*-sdk-${{ steps.source.outputs.sha }}'"),
-                            ("run-id", "${{ inputs.conformance_run_id }}")):
+                            ("run-id", "${{ steps.source.outputs.run_id }}")):
             with self.subTest(name=name):
                 before = "          " + name + ": " + value
                 after = "          # " + name + ": " + value + "\n          " + name + ": unrelated"
                 self.assertIn(before, release)
                 with self.assertRaisesRegex(AssertionError, "native release download changed: " + name):
                     validate_native_release(release.replace(before, after))
+
+    def test_release_cannot_bypass_the_identified_run_in_historical_mode(self):
+        release = (ROOT / ".github/workflows/release-native.yml").read_text()
+        for field, error in (("run-id", "native release download changed: run-id"),
+                             ("NATIVE_SOURCE_RUN_ID", "native publication must use the downloaded run ID")):
+            with self.subTest(field=field):
+                before = field + ": ${{ steps.source.outputs.run_id }}"
+                self.assertIn(before, release)
+                with self.assertRaisesRegex(AssertionError, error):
+                    validate_native_release(release.replace(before, field + ": ${{ inputs.conformance_run_id }}"))
 
     def test_complete_runtime_failure_context_must_reach_the_diagnostic_consumer(self):
         consumer = job(self.source, "android-consumer")

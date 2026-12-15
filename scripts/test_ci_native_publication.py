@@ -1,12 +1,14 @@
 """Native archives must retain their tested source identity at publication."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 
 spec = importlib.util.spec_from_file_location(
@@ -60,6 +62,98 @@ class NativeSourceTagTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(subprocess.CalledProcessError):
                 publisher.verify_source_tag(str(Path(directory) / "absent.git"), "native", "a" * 40)
+
+
+
+class NativeRunTest(unittest.TestCase):
+    sha = "a" * 40
+    repository = "Labpics-Team/lab-colors"
+    build = {"id": 41, "path": ".github/workflows/native-conformance.yml",
+           "head_repository": {"full_name": repository}, "head_sha": sha, "head_branch": "main",
+           "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1}
+    env = {"GITHUB_REPOSITORY": repository, "GITHUB_SHA": sha, "GITHUB_OUTPUT": "unused"}
+
+    def identify(self, responses, *, requested=""):
+        output = mock.mock_open()
+        with mock.patch.dict(os.environ, dict(self.env, NATIVE_RUN_ID=requested), clear=True), \
+                mock.patch.object(publisher, "api", side_effect=responses) as api, \
+                mock.patch("builtins.open", output):
+            publisher.identify()
+        return output().write.call_args.args[0], [call.args[0] for call in api.call_args_list]
+
+    def test_main_release_uses_the_exact_checked_run_without_an_id(self):
+        chosen, calls = self.identify([
+            {"total_count": 1, "workflow_runs": [{"id": 41}]}, self.build,
+            {"status": "identical", "merge_base_commit": {"sha": self.sha}},
+        ])
+        self.assertEqual(chosen, f"sha={self.sha}\nrun_id=41\nattempt=1\n")
+        self.assertTrue(calls[0].endswith(f"?branch=main&event=push&head_sha={self.sha}&per_page=2"))
+        self.assertTrue(calls[1].endswith("/actions/runs/41"))
+
+    def test_an_ambiguous_or_repeated_run_requires_an_explicit_id(self):
+        for ids in ([], [41, 42]):
+            listing = {"total_count": len(ids), "workflow_runs": [{"id": i} for i in ids]}
+            with self.subTest(ids=ids), self.assertRaisesRegex(ValueError, "one Native conformance run"):
+                self.identify([listing])
+        one = {"total_count": 1, "workflow_runs": [{"id": 41}]}
+        with self.assertRaisesRegex(ValueError, "first-attempt push"):
+            self.identify([one, dict(self.build, run_attempt=2)])
+
+    def test_choosing_a_historical_run_preserves_the_existing_path(self):
+        historical = "b" * 40
+        chosen, calls = self.identify([
+            dict(self.build, head_sha=historical, event="workflow_dispatch", run_attempt=2),
+            {"status": "ahead", "merge_base_commit": {"sha": historical}},
+        ], requested="41")
+        self.assertEqual(chosen, f"sha={historical}\nrun_id=41\nattempt=2\n")
+        self.assertTrue(calls[0].endswith("/actions/runs/41"))
+
+    def test_retry_after_selection_cannot_reach_publication(self):
+        env = dict(self.env, NATIVE_SOURCE_SHA=self.sha, NATIVE_SOURCE_RUN_ID="41",
+                   NATIVE_SOURCE_RUN_ATTEMPT="1")
+        for change in ({"run_attempt": 2}, {"head_sha": "b" * 40}, {"status": "in_progress"}):
+            with self.subTest(change=change), mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(publisher, "api", return_value=dict(self.build, **change)), \
+                    mock.patch.object(Path, "exists", return_value=False), \
+                    mock.patch.object(Path, "mkdir") as mkdir:
+                with self.assertRaisesRegex(ValueError, "changed while downloading|successful Native"):
+                    publisher.publish(Path("sdk"), Path("publication"))
+                mkdir.assert_not_called()
+
+    def test_published_notes_name_the_verified_run_with_the_form_left_blank(self):
+        env = dict(self.env, NATIVE_RUN_ID="", NATIVE_SOURCE_SHA=self.sha,
+                   NATIVE_SOURCE_RUN_ID="41", NATIVE_SOURCE_RUN_ATTEMPT="1", GH_TOKEN="test")
+        platforms = json.loads((Path(__file__).resolve().parents[1]
+                                / "bindings/kotlin/desktop/platforms.json").read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for platform, manifest_name, archive_name in (
+                ("android", "android-release-manifest.json", "LabColors.android.zip"),
+                ("apple", "swift-release-manifest.json", "LabColors.swiftpm.zip"),
+                ("desktop", "desktop-release-manifest.json", "LabColors.desktop.zip"),
+            ):
+                sdk = root / f"{platform}-sdk-{self.sha}"
+                sdk.mkdir()
+                archive = sdk / archive_name
+                with zipfile.ZipFile(archive, "w") as bundle:
+                    bundle.writestr(f"repository/{platform}/marker", "verified archive")
+                (sdk / manifest_name).write_text(json.dumps({
+                    "sourceCommit": self.sha, "archiveSha256": publisher.digest(archive),
+                    "version": f"1.2.3-{self.sha}",
+                    "platforms": [row["platform"] for row in platforms],
+                }))
+            output = root / "publication"
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(publisher, "api", return_value=self.build), \
+                    mock.patch.object(publisher, "run", return_value="") as command, \
+                    mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+                publisher.publish(root, output)
+            notes = (output / "release-notes.md").read_text()
+            self.assertIn(f"/{self.repository}/actions/runs/41)", notes)
+            self.assertEqual((output / "maven/README.md").read_text(), notes)
+            self.assertTrue(any(call.args[:3] == ("gh", "release", "create")
+                                and str(output / "release-notes.md") in call.args
+                                for call in command.call_args_list))
 
 
 if __name__ == "__main__":
