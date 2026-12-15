@@ -120,6 +120,21 @@ fn registered_film_reads_the_text_site_and_keeps_its_pigment() -> Result<(), Pro
         frame.observed_pixel_witness(0),
         Some(ProgramPixelV1 { x: 0, y: 9 })
     );
+    // Equal bytes on another registration have distinct device addresses.
+    let relocated = Arc::new(ProgramPixelGridV1::new(10, 12, 3, 1)?);
+    let mut relocated_inputs = ProgramPixelBindingsV1::new(relocated.clone(), &[0; 3])?;
+    relocated_inputs.bind(0, &relocated.own_rgba8(paper.copy_rgba8()?)?)?;
+    relocated_inputs.bind_opacity(port, &relocated.own_alpha8(coverage.copy_alpha8()?)?)?;
+    assert!(matches!(
+        relocated_inputs.prepare(&mut runtime, 4),
+        Err(ProgramRuntimeErrorV1::Update)
+    ));
+    let frame = relocated_inputs.prepare(&mut runtime, 5)?.commit();
+    assert_eq!(frame.observed_pixel_region(), Some(relocated.region()));
+    assert_eq!(
+        frame.observed_pixel_witness(0),
+        Some(ProgramPixelV1 { x: 12, y: 12 })
+    );
     assert_eq!(coverage.copy_alpha8()?, [192, 32, 0]);
     assert_eq!(crossed.copy_alpha8()?, [32, 192, 0]);
     assert_eq!(crossed.alpha8_at(-1, 9), Some(192));

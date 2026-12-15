@@ -269,7 +269,9 @@ impl ProgramSessionV1 {
         let previous = self.scene_head.frame.as_ref().filter(|f| {
             self.scene_head.active() == found
                 && f.inputs.len() == inputs.len()
-                && f.material_coverage.len() == material_coverage.len()
+                && f.material_coverage
+                    .first()
+                    .is_none_or(|(_, plane)| std::ptr::eq(grid, plane.grid()))
                 && f.same_geometry(&placed)
         });
         let identical = previous.is_some_and(|f| {
