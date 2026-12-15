@@ -272,16 +272,30 @@ Kotlin и Swift загружают их через `compileColorSystem(bytes, st
 применимой модели возвращает `status: "not-assessed"`: успешный подбор по
 идентичности и контрасту не выдаётся за оценку Cleanliness.
 
-Для выбора между допустимыми материалами вызовите `ui.preferCleaner(changes, observation)`
-на результате `createColors`. Как у `ui.resolve`, отсчёт идёт от исходной
-декларации. В `observation.draw` отрисуйте **весь** оцениваемый образец по
-именованным `values` этой пробы и верните его sRGB `ImageData`. Пигмент, фон
-и opacity в каждой пробе относятся к одной и той же предложенной палитре.
+Чтобы тема выбирала краски по реальному изображению при каждом обновлении, подключите рендерер приложения вместе с темой.
 
-Для многоцветной композиции передайте `{reference: "authored", draw}`. Ядро
+```js
+const scope = await ui.attach(panel, changes, {
+  preferCleaner: {
+    reference: "authored",
+    draw: (input, signal) => renderer.readPixels(input, signal),
+  },
+});
+await scope.update({ palette: { brand: "#d6409f" } });
+const selected = await scope.settled;
+```
+
+Здесь `renderer.readPixels` — функция приложения. Она рисует каждую пробу
+отдельно от видимого интерфейса и возвращает полный sRGB `ImageData`,
+сразу или через `Promise`. Первый допустимый кадр появляется сразу.
+После сравнения `scope.current` и CSS содержат выбранные краски,
+а `selected.observation.decision` объясняет выбор. Для разового расчёта
+с синхронным рендерером есть `ui.preferCleaner(changes, observation)`.
+
+При `reference: "authored"` ядро
 сравнит реальные пиксели с рисунком той же палитры в авторском окружении.
 `toward-reference` предлагает допустимый материал без ухудшения совпадения
-ни в одном канале ни одного пикселя. Это не человеческая оценка чистоты.
+ни в одном канале ни одного пикселя. Отношение описывает верность авторскому образцу.
 [Когда это полезно и как работает NoMove](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#приблизить-композицию-к-авторскому-образцу).
 
 Для отдельно предъявленной однородной плашки `presentation: "isolated-swatch"`

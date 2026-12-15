@@ -4,7 +4,7 @@ import { verifyObservedPixels } from "./browser-observed-pixels.mjs";
 const NONCE = "Y29sb3JzLWF1dGhvcmluZy1wcm9vZg==";
 const CHECKS = {
   ownership: ["independent-modules", "independent-roots", "independent-dispose",
-    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme", "theme-refinement", "theme-field-rollback", "theme-pixel-areas"],
+    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme", "theme-refinement", "observed-theme", "theme-field-rollback", "theme-pixel-areas"],
   csp: ["csp-refusal"],
   nonce: ["nonce-acceptance", "field-preview", "positioned-preview", "preview-solid-update", "raster-reference", "observed-pixels"],
 };
@@ -26,13 +26,13 @@ export function authoringBrowserCases(browserCleanup) {
     scenario(origin) {
       return `const done=arguments[arguments.length-1];
         const browserCleanup=${browserCleanup.toString()};
-        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()},${verifyThemeRefinement.toString()},${verifyThemeFieldRollback.toString()},${verifyThemePixelAreas.toString()})
+        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()},${verifyThemeRefinement.toString()},${verifyObservedTheme.toString()},${verifyThemeFieldRollback.toString()},${verifyThemePixelAreas.toString()})
           .then(proof=>done({proof}),error=>done({proof:browserCleanup(error,[])}));`;
     },
   }));
 }
 
-async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme, verifyRefinement, verifyFieldRollback, verifyPixelAreas) {
+async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme, verifyRefinement, verifyObservation, verifyFieldRollback, verifyPixelAreas) {
   const resources = [];
   const evidence = { acquired: [], released: [], readback: {} };
   const result = { mode, checks: [] };
@@ -115,6 +115,7 @@ async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRast
       check("managed-first-frame", await verifyFirstFrame(api, host));
       check("simple-theme", await verifyTheme(api, host));
       check("theme-refinement", await verifyRefinement(api, host));
+      check("observed-theme", await verifyObservation(api, host));
       check("theme-field-rollback", await verifyFieldRollback(api, host));
       check("theme-pixel-areas", await verifyPixelAreas(api, host));
     } else if (mode === "csp") {
@@ -334,6 +335,57 @@ async function verifyThemeRefinement(api, host) {
     scope.dispose();
     return await last === current && !element.hasAttribute("data-lab-colors-scope");
   } finally { ui.dispose(); element.remove(); }
+}
+
+// The hidden canvas renders candidates. Only the scope owns the displayed DOM.
+async function verifyObservedTheme(api, host) {
+  const element = host.appendChild(document.createElement("div"));
+  element.style.backgroundColor = "var(--fill)";
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 2;
+  const ctx = canvas.getContext("2d", {willReadFrequently:true});
+  const brown = "#b97a57", blue = "rgb(0, 163, 232)", black = "rgb(0, 0, 0)";
+  const ui = await api.createColors({
+    surfaces:{desk:"#008080"},
+    palette:{ink:{color:brown,input:true,maxChange:0.30,identity:{maxHueDeviation:180,chroma:[0,1]}}},
+    tokens:{fill:{color:"ink",on:"desk",as:"decorative"}},
+  });
+  let held = Promise.withResolvers(), started = Promise.withResolvers(), scope;
+  async function draw({context,values}, signal) {
+    const next = held;
+    if (next) {
+      held = null;
+      started.resolve(signal);
+      await next.promise; // Deliberately finish even if this request was aborted.
+    }
+    ctx.fillStyle = "rgb(" + context.desk.join(",") + ")";
+    ctx.fillRect(0,0,2,2);
+    ctx.fillStyle = values.fill.css;
+    ctx.fillRect(0,0,2,2);
+    return ctx.getImageData(0,0,2,2);
+  }
+  try {
+    const first = held;
+    scope = await ui.attach(element, {}, {preferCleaner:{presentation:"isolated-swatch",draw}});
+    if (getComputedStyle(element).backgroundColor !== "rgb(185, 122, 87)") return false;
+    await started.promise;
+    first.resolve();
+    const accepted = await scope.settled;
+    if (accepted !== scope.current || accepted.observation?.decision !== "improved" ||
+        accepted.values.fill.rgb.join() !== "0,163,232" || getComputedStyle(element).backgroundColor !== blue) return false;
+
+    started = Promise.withResolvers();
+    const obsolete = held = Promise.withResolvers();
+    await scope.update({});
+    const signal = await started.promise;
+    const latest = scope.update({palette:{ink:"#000000"}});
+    const aborted = signal.aborted;
+    obsolete.resolve();
+    await latest;
+    const chosen = await scope.settled;
+    return aborted && chosen === scope.current && chosen.values.fill.rgb.join() === "0,0,0"
+      && getComputedStyle(element).backgroundColor === black;
+  } finally { held?.resolve(); scope?.dispose(); ui.dispose(); element.remove(); }
 }
 
 async function verifyThemeFieldRollback(api, host) {
