@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       conformance_run_id:
-        description: Successful Native conformance run for a commit already merged into main
-        required: true
+        description: Blank uses current main. Enter a successful Native conformance run ID only for history or a rerun.
+        required: false
+        default: ''
         type: string
 
 concurrency:
@@ -17,7 +18,7 @@ permissions:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -36,10 +37,12 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.conformance_run_id }}
+          run-id: ${{ steps.source.outputs.run_id }}
           pattern: '*-sdk-${{ steps.source.outputs.sha }}'
           path: ${{ runner.temp }}/native-artifacts
       - name: publish those exact SDKs and Maven repository
         env:
           NATIVE_SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          NATIVE_SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
+          NATIVE_SOURCE_RUN_ATTEMPT: ${{ steps.source.outputs.attempt }}
         run: python3 scripts/publish-native.py publish "$RUNNER_TEMP/native-artifacts" "$RUNNER_TEMP/native-publication"

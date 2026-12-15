@@ -24,23 +24,47 @@ def api(path):
     return json.loads(run("gh", "api", path, capture=True))
 
 
-def identify():
-    repository = os.environ["GITHUB_REPOSITORY"]
-    run_id = os.environ["NATIVE_RUN_ID"]
+def verified_native_run(repository, run_id):
     if not re.fullmatch(r"[1-9][0-9]*", run_id):
         raise ValueError("native run ID must be a positive decimal integer")
     build = api(f"repos/{repository}/actions/runs/{run_id}")
-    if build["path"] != ".github/workflows/native-conformance.yml" or build["conclusion"] != "success":
-        raise ValueError("a successful Native conformance run is required")
+    if (build["id"] != int(run_id) or build["path"] != ".github/workflows/native-conformance.yml"
+            or (build.get("head_repository") or {}).get("full_name") != repository
+            or build["status"] != "completed" or build["conclusion"] != "success"):
+        raise ValueError("a successful Native conformance run from this repository is required")
+    if type(build.get("run_attempt")) is not int or build["run_attempt"] < 1:
+        raise ValueError("invalid Native conformance run attempt")
+    return build
+
+
+def identify():
+    repository = os.environ["GITHUB_REPOSITORY"]
+    run_id = os.environ.get("NATIVE_RUN_ID", "")
+    source = None
+    if not run_id:
+        source = os.environ["GITHUB_SHA"]
+        if not re.fullmatch(r"[0-9a-f]{40}", source):
+            raise ValueError("invalid main source revision")
+        candidates = api(f"repos/{repository}/actions/workflows/native-conformance.yml/runs"
+                         f"?branch=main&event=push&head_sha={source}&per_page=2")
+        if candidates["total_count"] != 1 or len(candidates["workflow_runs"]) != 1:
+            raise ValueError("main HEAD needs one Native conformance run; select an exact run if there are several")
+        run_id = str(candidates["workflow_runs"][0]["id"])
+    build = verified_native_run(repository, run_id)
     sha = build["head_sha"]
+    # A later attempt can retain SDKs from a previous one. Do not choose that
+    # mix implicitly; the existing explicit run input still supports recovery.
+    if source is not None and (sha != source or build["event"] != "push" or build["head_branch"] != "main"
+                               or build["run_attempt"] != 1):
+        raise ValueError("main HEAD needs an exact first-attempt push run; select a rerun explicitly")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("invalid native source revision")
     comparison = api(f"repos/{repository}/compare/{sha}...main")
     if comparison["status"] not in ("ahead", "identical") or comparison["merge_base_commit"]["sha"] != sha:
         raise ValueError("native source revision is not in main history")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        output.write("sha=" + sha + "\n")
-    print("Native build is successful and merged: " + sha)
+        output.write(f"sha={sha}\nrun_id={run_id}\nattempt={build['run_attempt']}\n")
+    print(f"Native conformance {run_id} verified source {sha}")
 
 
 def digest(path):
@@ -61,6 +85,11 @@ def publish(artifacts, output):
     sha = os.environ["NATIVE_SOURCE_SHA"]
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or output.exists():
         raise ValueError("valid source SHA and a new output directory are required")
+    # The verified archive has been downloaded. A retry between selection and
+    # retrieval cannot silently replace the attempt chosen for this release.
+    current = verified_native_run(repository, os.environ["NATIVE_SOURCE_RUN_ID"])
+    if current["head_sha"] != sha or str(current["run_attempt"]) != os.environ["NATIVE_SOURCE_RUN_ATTEMPT"]:
+        raise ValueError("Native conformance changed while downloading the SDKs")
     maven = output / "maven"
     assets = output / "assets"
     maven.mkdir(parents=True)
