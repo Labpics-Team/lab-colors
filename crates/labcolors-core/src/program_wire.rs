@@ -2112,8 +2112,8 @@ pub(crate) enum ProgramPlacementInputV1 {
 pub(crate) struct ProgramPlacementV1 {
     pub(crate) inputs: Vec<ProgramPlacementInputV1>,
     pub(crate) source_count: usize,
-    pub(crate) pixel_materials: std::sync::Arc<[(crate::appearance::OpacityInputId, usize)]>,
-    pub(crate) material_sources: std::sync::Arc<
+    pub(crate) pixel_materials: crate::shared::Shared<[(crate::appearance::OpacityInputId, usize)]>,
+    pub(crate) material_sources: crate::shared::Shared<
         [(
             crate::appearance::OpacityInputId,
             crate::appearance::OpacityInputId,
