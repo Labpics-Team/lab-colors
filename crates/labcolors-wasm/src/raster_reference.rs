@@ -221,6 +221,7 @@ impl ProgramRuntime {
     }
 
     /// Draws may return Promises for pixels supplied by another renderer thread.
+    /// With include_image=false, returns only the frame, decision and two RGB reports.
     #[wasm_bindgen(js_name = preferCleanerCompositionAsync)]
     pub fn prefer_cleaner_composition_async(
         &self,
@@ -229,6 +230,7 @@ impl ProgramRuntime {
         observed: Option<Vec<f64>>,
         prepare: js_sys::Function,
         draw: js_sys::Function,
+        include_image: Option<bool>,
     ) -> Result<js_sys::Promise, JsValue> {
         self.observed_composition(
             ObservedPreference::Presentation(presentation(field)?),
@@ -237,10 +239,13 @@ impl ProgramRuntime {
             prepare,
             draw,
             None,
+            include_image.unwrap_or(true),
         )
     }
 
+    /// Returns the same selection tuple as preferCleanerCompositionAsync.
     #[wasm_bindgen(js_name = preferReferenceCompositionAsync)]
+    #[allow(clippy::too_many_arguments)]
     pub fn prefer_reference_composition_async(
         &self,
         reference: &RasterReference,
@@ -249,6 +254,7 @@ impl ProgramRuntime {
         prepare: js_sys::Function,
         draw: js_sys::Function,
         reference_paints: Option<js_sys::Array>,
+        include_image: Option<bool>,
     ) -> Result<js_sys::Promise, JsValue> {
         self.observed_composition(
             ObservedPreference::Reference(Rc::clone(&reference.bitmap)),
@@ -257,6 +263,7 @@ impl ProgramRuntime {
             prepare,
             draw,
             reference_paints,
+            include_image.unwrap_or(true),
         )
     }
 }
@@ -460,6 +467,7 @@ fn read_prepared(
 
 fn selected_field(
     selected: labcolors_core::program_wire::SwatchSelection<RenderedFrame>,
+    include_image: bool,
 ) -> js_sys::Array {
     let result = js_sys::Array::new();
     let rgb = |value: Option<labcolors_core::Srgb8>| {
@@ -471,11 +479,13 @@ fn selected_field(
     result.push(&JsValue::from_str(selected.decision.as_str()));
     result.push(&rgb(selected.ordinary_rgb));
     result.push(&rgb(selected.selected_rgb));
-    result.push(&selected.image.width().into());
-    result.push(&selected.image.height().into());
-    result.push(&js_sys::Uint8ClampedArray::from(
-        selected.image.into_rgba().as_slice(),
-    ));
+    if include_image {
+        result.push(&selected.image.width().into());
+        result.push(&selected.image.height().into());
+        result.push(&js_sys::Uint8ClampedArray::from(
+            selected.image.into_rgba().as_slice(),
+        ));
+    }
     result
 }
 
@@ -488,6 +498,7 @@ async fn observed_readback(
 }
 
 impl ProgramRuntime {
+    #[allow(clippy::too_many_arguments)]
     fn observed_composition(
         &self,
         preference: ObservedPreference,
@@ -496,6 +507,7 @@ impl ProgramRuntime {
         prepare: js_sys::Function,
         draw: js_sys::Function,
         reference_paints: Option<js_sys::Array>,
+        include_image: bool,
     ) -> Result<js_sys::Promise, JsValue> {
         let observed = super::material_inputs(observed, super::ProgramOperation::OpacityTrial)?;
         let marker = js_sys::Symbol::for_("@labpics/colors.physical-paint-rows.v1");
@@ -527,7 +539,7 @@ impl ProgramRuntime {
                     },
                 )
                 .await?;
-            Ok(selected_field(selected).into())
+            Ok(selected_field(selected, include_image).into())
         }))
     }
 
@@ -562,7 +574,7 @@ impl ProgramRuntime {
                 FieldReadback::draw(draw, &frame.token)?.trial(ordinary_image, preference)
             },
         )?;
-        Ok(selected_field(selected))
+        Ok(selected_field(selected, true))
     }
 }
 

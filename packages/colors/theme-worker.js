@@ -77,8 +77,8 @@ async function observe(runtime, data, pixels, ordinary) {
     }
     const draw = candidate => readField(candidate);
     const [selected, decision, ordinaryRgb, selectedRgb] = field
-      ? await runtime.preferReferenceCompositionAsync(field, ordinary, data.opacities, trials.prepare, draw, referencePaints)
-      : await runtime.preferCleanerCompositionAsync(presentation, ordinary, data.opacities, trials.prepare, draw);
+      ? await runtime.preferReferenceCompositionAsync(field, ordinary, data.opacities, trials.prepare, draw, referencePaints, false)
+      : await runtime.preferCleanerCompositionAsync(presentation, ordinary, data.opacities, trials.prepare, draw, false);
     return {report: selected.report, observation: {decision, ordinaryRgb, selectedRgb}, done: true};
   } finally { field?.free(); trials.dispose(); }
 }

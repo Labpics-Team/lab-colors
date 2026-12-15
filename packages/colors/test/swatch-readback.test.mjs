@@ -124,6 +124,15 @@ test("wire composition readback carries intrinsic pigment pins independently of 
         assert.deepEqual(seen, new Set([0xb97a57, 0xffffff]));
         assert.deepEqual([...selected[6]], [255,255,255,255]);
       }
+      for (const [choose, args] of [
+        [palette.preferCleanerCompositionAsync, ["isolated-swatch", ordinary, undefined, prepare, render]],
+        [palette.preferReferenceCompositionAsync, [reference, ordinary, undefined, prepare, render, undefined]],
+      ]) {
+        const full = await choose.call(palette, ...args);
+        const frame = await choose.call(palette, ...args, false);
+        assert.deepEqual(frame, full.slice(0, 4));
+        assert.deepEqual(full.slice(4), [1, 1, Uint8ClampedArray.of(255, 255, 255, 255)]);
+      }
       const failure = new Error("observation cancelled");
       await assert.rejects(palette.preferCleanerCompositionAsync("isolated-swatch", ordinary, undefined, prepare,
         suspended(frame => { if (frame === alternative) throw failure; return render(frame); })), error => error === failure);

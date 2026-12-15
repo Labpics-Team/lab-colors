@@ -299,7 +299,7 @@ for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredFie
 // renderer calls back. Both can grow WASM and detach the caller's three views.
 for (const method of ["preferReferenceComposition", "preferReferenceCompositionAsync"]) {
   const choose = ProgramRuntime.prototype[method];
-  ProgramRuntime.prototype[method] = function(reference, ordinary, observed, prepare, draw, rows) {
+  ProgramRuntime.prototype[method] = function(reference, ordinary, observed, prepare, draw, rows, ...output) {
     if (rows != null) {
       const operation = "opacityTrial";
       if (!Array.isArray(rows) || rows.length !== 3) throw programIngressError(operation, "program_update");
@@ -309,7 +309,7 @@ for (const method of ["preferReferenceComposition", "preferReferenceCompositionA
         copyProgramInput(rows[2], positionStorage, operation, "program_update"),
       ];
     }
-    return choose.call(this, reference, ordinary, observed, prepare, draw, rows);
+    return choose.call(this, reference, ordinary, observed, prepare, draw, rows, ...output);
   };
 }
 
