@@ -2473,10 +2473,15 @@ pub(crate) enum ComputedOptimalityV1 {
 
 pub(super) fn prepare_point_anchors<E: ProgramConstraintEvaluatorSetV1>(
     epoch: &mut ProgramEpochV1<E>,
-    previous: Option<(&ProgramEpochV1<E>, Option<&ComputedVerifiedV1<E>>)>,
+    previous: Option<(
+        PriorCompilationV1<'_, E>,
+        crate::appearance::ChangedAppearanceInputsV1,
+    )>,
 ) -> Result<(), ProgramCompileError> {
     let (points, prior_components) = match previous {
-        Some((old, verified)) => components::unchanged_anchors(old, epoch, verified)?,
+        Some(((old, verified), changed)) => {
+            components::unchanged_anchors(old, epoch, verified, &changed)?
+        }
         None => Default::default(),
     };
     let needed = matches!(&epoch.target_selection, CompiledTargetSelectionV1::Computed(selection) if selection.components.iter().any(|component| matches!(component.mode, ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1)));

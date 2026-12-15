@@ -17,17 +17,23 @@ impl CompiledAppearanceConeV1 {
     }
 }
 
-/// During an RGB-only edit the physical graph is identical. A paint can affect
-/// each of its own applications and every application above them.
-pub(crate) struct ChangedAppearanceInputsV1(Vec<bool>);
+/// A visible unary predicate can read the final pixel and its immediate ground.
+#[derive(Clone, Copy, Default)]
+struct ChangedOccurrence {
+    visible: bool,
+    backdrop: bool,
+}
+
+pub(crate) struct ChangedAppearanceInputsV1(Vec<ChangedOccurrence>);
 
 impl ChangedAppearanceInputsV1 {
     pub(crate) fn new(
         graph: &CompiledAppearanceGraph,
         before: &AdmittedAppearanceBindings,
         after: &AdmittedAppearanceBindings,
+        layers: impl Fn(usize) -> (OccurrenceId, bool, bool),
     ) -> Result<Self, BindingError> {
-        let mut changed = slots(graph.occurrences.len(), false)?;
+        let mut changed = slots(graph.occurrences.len(), ChangedOccurrence::default())?;
         for node in &graph.render_topo {
             let RenderNode::Occurrence(index) = *node else {
                 continue;
@@ -36,14 +42,31 @@ impl ChangedAppearanceInputsV1 {
             let source = graph
                 .bind_paint_input(point.source_input)
                 .ok_or(BindingError::IncompatibleEvaluationCone)?;
-            changed[index] = before.paint_input_at(source) != after.paint_input_at(source)
-                || matches!(graph.surfaces[point.against], CompiledSurfaceSpec::FromOccurrence { occurrence, .. } if changed[occurrence]);
+            let (occurrence, reads_source, transmits_backdrop) = layers(index);
+            if occurrence != point.id {
+                return Err(BindingError::IncompatibleEvaluationCone);
+            }
+            let backdrop = match graph.surfaces[point.against] {
+                CompiledSurfaceSpec::Input { .. } => false,
+                CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => {
+                    changed[occurrence].visible
+                }
+            };
+            changed[index] = ChangedOccurrence {
+                visible: reads_source
+                    && before.paint_input_at(source) != after.paint_input_at(source)
+                    || transmits_backdrop && backdrop,
+                backdrop,
+            };
         }
         Ok(Self(changed))
     }
 
     pub(crate) fn affects(&self, cone: &CompiledAppearanceConeV1) -> bool {
-        cone.roots.iter().any(|slot| self.0[slot.index])
+        cone.roots.iter().any(|slot| {
+            let point = self.0[slot.index];
+            point.visible || point.backdrop
+        })
     }
 }
 

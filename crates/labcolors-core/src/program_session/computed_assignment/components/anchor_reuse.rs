@@ -29,18 +29,13 @@ pub(in crate::program_session::computed_assignment) fn unchanged_anchors<
     old_epoch: &ProgramEpochV1<E>,
     new_epoch: &ProgramEpochV1<E>,
     accepted: Option<&ComputedVerifiedV1<E>>,
+    changed: &crate::appearance::ChangedAppearanceInputsV1,
 ) -> Result<(PriorPoints, PriorComponents), ProgramCompileError> {
     let (CompiledTargetSelectionV1::Computed(old), CompiledTargetSelectionV1::Computed(new)) =
         (&old_epoch.target_selection, &new_epoch.target_selection)
     else {
         return Ok(Default::default());
     };
-    let changed = crate::appearance::ChangedAppearanceInputsV1::new(
-        &new_epoch.graph,
-        &old_epoch.binding_template,
-        &new_epoch.binding_template,
-    )
-    .map_err(map_binding_compile_error)?;
     let mut by_id = std::collections::HashMap::new();
     let exhausted = |_| ProgramCompileError::ResourceExhausted;
     by_id.try_reserve(old.components.len()).map_err(exhausted)?;
@@ -394,6 +389,116 @@ mod anchor_update_tests {
             assert_eq!(actual.outputs(), expected.outputs());
             assert_eq!(actual.assessment_report(), expected.assessment_report());
             assert_eq!(actual.optimality(), expected.optimality());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_text_reads_the_visible_card_and_its_actual_ground()
+    -> Result<(), ProgramRuntimeErrorV1> {
+        let gray = |value| Srgb8::new([value; 3]);
+        let paint = |role, backdrop, opacity, contrast| AuthoredColorNode::Use {
+            role,
+            backdrop,
+            opacity,
+            contrast,
+            tone: None,
+        };
+        // Each ink serves both the nested card and the paper directly.
+        for (card_opacity, edited_role, observed_card, expected_searches) in [
+            (1.0, 0, None, 0),
+            (1.0, 1, None, 12),
+            (0.5, 0, None, 12),
+            (0.0, 1, None, 0),
+            (1.0, 0, Some(0.5), 12),
+        ] {
+            let mut graph = AuthoredColorGraph::default();
+            graph.nodes.push(AuthoredColorNode::Input {
+                name: "paper".into(),
+                reference: Some(gray(250)),
+            });
+            for (name, value) in [("undercoat", 160), ("card", 252)] {
+                graph.roles.push(AuthoredColorRole {
+                    name: name.into(),
+                    anchor: gray(value),
+                    fixed: true,
+                    neutral: false,
+                });
+            }
+            graph.nodes.push(paint(0, 0, 1.0, None));
+            graph.nodes.push(paint(1, 1, card_opacity, None));
+            let mut options = AuthoredColorOptions::default();
+            if observed_card.is_some() {
+                options.opacity_ports.insert(2, 0);
+            }
+            let mut outputs = Vec::new();
+            for i in 0..12 {
+                let role = graph.roles.len();
+                graph.roles.push(AuthoredColorRole {
+                    name: format!("ink{i}"),
+                    anchor: gray(152 + i),
+                    fixed: false,
+                    neutral: false,
+                });
+                options
+                    .role_preferences
+                    .insert(role, ColorRolePreference::HueAndChroma);
+                let first = graph.nodes.len();
+                let read = Some(Wcag22CriterionV1::Sc143TextDefault);
+                graph.nodes.push(paint(role, 2, 1.0, read));
+                graph.nodes.push(paint(role, 0, 1.0, read));
+                options.shared_paints.insert(first + 1, first);
+                outputs.push(first + 1);
+            }
+            let encoded = graph.encode_with_options(&outputs, true, &options)?;
+            let target = encoded
+                .anchor_targets
+                .iter()
+                .find(|(role, _)| *role == edited_role)
+                .expect("each editable role exports its target")
+                .1;
+            let fresh = || compile_color_program(&encoded.composition.bytes)?.instantiate(1);
+            let observe = |session: &mut ProgramSessionV1, opacity| {
+                let input = ProgramObservationV1::from_rgb8(&[1], &[244; 3], 1).expect("one paper");
+                let material: Vec<_> = encoded
+                    .opacity_ports
+                    .iter()
+                    .map(|&(_, port)| (port, opacity))
+                    .collect();
+                Ok::<_, ProgramRuntimeErrorV1>(
+                    session
+                        .prepare_observed_view_with_goal(
+                            1,
+                            input,
+                            &material,
+                            ProgramResolutionGoalV1::Quality,
+                        )?
+                        .commit(),
+                )
+            };
+            let mut original = fresh()?;
+            let before = observe(&mut original, card_opacity)?;
+            let edits = [(target, gray(224))];
+            COMPONENT_SEARCHES.set(0);
+            COMPONENT_HITS.set(0);
+            let mut edited = original.with_anchors(&edits)?.expect("different pigment");
+            let alpha = observed_card.unwrap_or(card_opacity);
+            let actual = observe(&mut edited, alpha)?;
+            assert_eq!(
+                (COMPONENT_SEARCHES.get(), COMPONENT_HITS.get()),
+                (expected_searches, 12 - expected_searches),
+                "card {card_opacity}, edited role {edited_role}, observed {observed_card:?}"
+            );
+            let mut cold = fresh()?.with_anchors(&edits)?.expect("different pigment");
+            let expected = observe(&mut cold, alpha)?;
+            assert_eq!(before.state(), ProgramSnapshotStateV1::Ready);
+            assert_eq!(actual.state(), ProgramSnapshotStateV1::Ready);
+            assert_eq!(actual.outputs(), expected.outputs());
+            assert_eq!(actual.assessment_report(), expected.assessment_report());
+            assert_eq!(actual.optimality(), expected.optimality());
+            if expected_searches == 0 {
+                assert_eq!(before.outputs(), actual.outputs());
+            }
         }
         Ok(())
     }

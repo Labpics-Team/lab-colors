@@ -492,6 +492,22 @@ pub(in crate::program_session) struct ComponentPartitionV1 {
 }
 
 impl ComponentPartitionV1 {
+    pub(in crate::program_session) fn changed_appearance_inputs(
+        &self,
+        graph: &CompiledAppearanceGraph,
+        index: &IndexedProgramDependenciesV1,
+        before: &AdmittedAppearanceBindings,
+        after: &AdmittedAppearanceBindings,
+    ) -> Result<crate::appearance::ChangedAppearanceInputsV1, ProgramCompileError> {
+        crate::appearance::ChangedAppearanceInputsV1::new(graph, before, after, |slot| {
+            // Appearance slots and the dependency index are both ordered by OccurrenceId.
+            let (id, authored) = index.occurrence_ids[slot];
+            let layer = self.visible.layers[authored];
+            (id, layer.source, layer.backdrop)
+        })
+        .map_err(map_binding_compile_error)
+    }
+
     pub(in crate::program_session) fn has_joint_opacities(&self) -> bool {
         self.groups.iter().any(|group| group.choices.len() > 1)
     }

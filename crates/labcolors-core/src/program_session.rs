@@ -1525,10 +1525,7 @@ where
 
     fn compile_with_prior(
         mut self,
-        previous: Option<(
-            &ProgramEpochV1<Evaluation>,
-            Option<&ComputedVerifiedV1<Evaluation>>,
-        )>,
+        previous: Option<PriorCompilationV1<'_, Evaluation>>,
         expanded_material_rows: bool,
     ) -> Result<CompiledProgram<Evaluation>, ProgramCompileError> {
         computed_assignment::assign_preference(
@@ -1537,8 +1534,7 @@ where
                 .as_ref()
                 .map(ComputedSelectionPolicyV1::legacy_order),
         )?;
-        let mut epoch = prepare_program(self, expanded_material_rows)?;
-        computed_assignment::prepare_point_anchors(&mut epoch, previous)?;
+        let epoch = prepare_program(self, expanded_material_rows, previous)?;
         Ok(CompiledProgram {
             owner_generation: Shared::new(epoch),
         })
@@ -6449,9 +6445,12 @@ where
     Ok(())
 }
 
+type PriorCompilationV1<'a, E> = (&'a ProgramEpochV1<E>, Option<&'a ComputedVerifiedV1<E>>);
+
 fn prepare_program<Evaluation>(
     mut program: Program<Evaluation>,
     expanded_material_rows: bool,
+    prior: Option<PriorCompilationV1<'_, Evaluation>>,
 ) -> Result<ProgramEpochV1<Evaluation>, ProgramCompileError>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -6633,6 +6632,20 @@ where
         }
         _ => Vec::new(),
     };
+    // The partition already knows which sources and backdrops can ever be visible,
+    // including every admissible opacity. Use it while compiling the edit, then drop it.
+    let previous = match (prior, &partition) {
+        (Some(prior), Some(partition)) => Some((
+            prior,
+            partition.changed_appearance_inputs(
+                &graph,
+                &dependency_index,
+                &prior.0.binding_template,
+                &binding_template,
+            )?,
+        )),
+        _ => None,
+    };
     let joint_opacities = partition.as_ref().is_some_and(|p| p.has_joint_opacities());
     let compiled_identity =
         identity::compile_owner_identity_and_layout(&program, &preferences, joint_opacities)?;
@@ -6661,7 +6674,7 @@ where
         }
     }
     let families = program.families.into_boxed_slice();
-    Ok(ProgramEpochV1 {
+    let mut epoch = ProgramEpochV1 {
         content_identity,
         expanded_material_rows,
         evaluator: program.evaluator,
@@ -6686,7 +6699,9 @@ where
         outputs,
         field,
         target_selection,
-    })
+    };
+    computed_assignment::prepare_point_anchors(&mut epoch, previous)?;
+    Ok(epoch)
 }
 
 fn canonical_required_family_releases(
