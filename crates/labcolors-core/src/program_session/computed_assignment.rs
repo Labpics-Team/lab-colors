@@ -329,6 +329,15 @@ impl ComputedTargetV1 {
         self.domain.as_view()
     }
 
+    pub(super) fn restrict_to_authored_source(&mut self, rgb: Srgb8) {
+        if self.source_domain().contains(rgb) {
+            self.domain = SourceDomainV1::Cube {
+                lower: rgb.bytes(),
+                upper: rgb.bytes(),
+            };
+        }
+    }
+
     pub(crate) fn ordered_identity_bytes(&self) -> Result<Vec<u8>, ProgramCompileError> {
         self.identity_bytes_for(identity::CanonicalPreferenceV1::Ordered(self.preference))
     }

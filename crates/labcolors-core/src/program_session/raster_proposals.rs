@@ -14,6 +14,22 @@ pub(crate) struct RasterPaintConditions {
 }
 
 impl CoreProgramDraftV1 {
+    // The retained trial still verifies its hard intrinsic constraint. When its
+    // pigment is in the original source domain, only that one value needs a search.
+    pub(crate) fn restrict_raster_pigment(&mut self, target: TargetId, rgb: Srgb8) {
+        if let Some(Target {
+            intent: TargetIntentV1::Computed(declaration),
+            ..
+        }) = self
+            .program
+            .targets
+            .iter_mut()
+            .find(|entry| entry.id == target)
+        {
+            declaration.restrict_to_authored_source(rgb);
+        }
+    }
+
     pub(crate) fn raster_conditions(
         &self,
         reference: &[ProgramReferenceSelectionV1],

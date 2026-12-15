@@ -2095,6 +2095,16 @@ impl DraftV1 {
         self.inner.raster_conditions(reference, ordinary, observed)
     }
 
+    pub(crate) fn require_raster_pigment(
+        &mut self,
+        id: ConstraintIdV1,
+        target: TargetIdV1,
+        rgb: Srgb8,
+    ) {
+        self.inner.restrict_raster_pigment(target.into_core(), rgb);
+        self.push_exact_intrinsic_unary_hard(id, target, rgb);
+    }
+
     pub(crate) fn observe_selected_opacities(&mut self) {
         self.inner.observe_selected_opacities();
     }

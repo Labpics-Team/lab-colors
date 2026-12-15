@@ -194,11 +194,12 @@ impl ProgramRasterProposals {
                 && sorted_observations(observed).is_ok_and(|sorted| self.observed == sorted))
     }
 
-    /// The two directed strategies have no work if their joint condition set is empty.
-    pub(crate) fn restoration_actions(&self) -> impl Iterator<Item = RasterAction> {
+    /// A single authored restoration first lets the graph choose pigments for
+    /// the desired visible colours. Its inverse is a fallback witness.
+    pub(crate) fn restoration_attempts(&self) -> impl Iterator<Item = RasterAction> {
         [
-            (RasterAction::TryInverse, !self.paints.inverse.is_empty()),
             (RasterAction::TryVisible, !self.paints.visible.is_empty()),
+            (RasterAction::TryInverse, !self.paints.inverse.is_empty()),
         ]
         .into_iter()
         .filter_map(|(action, present)| present.then_some(action))
@@ -314,7 +315,7 @@ impl RasterTrial {
         for &(id, pin) in &self.pins {
             match pin {
                 RasterPin::Intrinsic(target, rgb) => {
-                    draft.push_exact_intrinsic_unary_hard(id, target, rgb);
+                    draft.require_raster_pigment(id, target, rgb);
                 }
                 RasterPin::Visible(occurrence, rgb) => {
                     draft.push_exact_visible_unary_hard(id, occurrence, rgb);
@@ -448,13 +449,22 @@ mod tests {
             restored.field_relation(&goal, false),
             RasterFieldRelation::Unavailable
         );
-        for (input, decision) in [
-            (5, SwatchDecision::SearchLimit),
-            (6, SwatchDecision::ProposalLimit),
-        ] {
+        // One visible restoration request has two ways to find its witness.
+        // The inverse is consulted only when the authored graph did not restore the field.
+        for (inverse, visible, selected) in [(1, 2, 2), (2, 1, 1), (1, 3, 1)] {
+            let chosen = run(Some(inverse), Some(visible), None, None, 20)?;
+            assert_eq!(
+                (chosen.decision, chosen.frame),
+                (SwatchDecision::Restored, selected)
+            );
+        }
+        for input in [5, 6] {
             for (inverse, visible) in [(input, 1), (1, input)] {
-                let limited = run(Some(inverse), Some(visible), None, None, 20)?;
-                assert_eq!((limited.decision, limited.frame), (decision, 0));
+                let chosen = run(Some(inverse), Some(visible), None, None, 20)?;
+                assert_eq!(
+                    (chosen.decision, chosen.frame),
+                    (SwatchDecision::Restored, 1)
+                );
             }
             let partial = run(Some(input), Some(3), None, Some(4), 20)?;
             assert_eq!(
@@ -462,13 +472,21 @@ mod tests {
                 (SwatchDecision::TowardReference, 4)
             );
         }
-        // Two distinct exact physical frames at the minimum rank stay unresolved.
-        for (inverse, visible, regular) in [(1, 2, 1), (2, 1, 2), (1, 1, 2)] {
-            let ambiguous = run(Some(inverse), Some(visible), Some(regular), None, 20)?;
+        // An independently admitted assignment at the same best material ranks
+        // still competes, even when it renders the same registered field.
+        for (selected, regular) in [(1, 2), (2, 1)] {
+            let ambiguous = run(None, Some(selected), Some(regular), None, 20)?;
             assert_eq!(
                 (ambiguous.decision, ambiguous.frame),
                 (SwatchDecision::AmbiguousComposition, 0)
             );
+        }
+        for (limited, decision) in [
+            (5, SwatchDecision::SearchLimit),
+            (6, SwatchDecision::ProposalLimit),
+        ] {
+            let pending = run(None, Some(1), Some(limited), None, 20)?;
+            assert_eq!((pending.decision, pending.frame), (decision, 0));
         }
         // One-pixel spill cannot win. Preserve the ordinary partial and exact
         // material-only search, even when both extra hints were admitted.
@@ -677,6 +695,67 @@ mod tests {
                 .is_empty()
         );
         assert!(session.raster_reference_pigments(|_| None).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_pinned_pigment_preserves_the_authored_source_set_and_recourse() -> Result<(), Error> {
+        let anchor = Srgb8::new([80; 3]);
+        let near = Srgb8::new([82; 3]);
+        let far = Srgb8::new([240; 3]);
+        let graph = AuthoredColorGraph {
+            roles: vec![AuthoredColorRole {
+                name: "ink".into(),
+                anchor,
+                fixed: false,
+                neutral: false,
+            }],
+            nodes: vec![
+                AuthoredColorNode::Input {
+                    name: "paper".into(),
+                    reference: Some(anchor),
+                },
+                AuthoredColorNode::Use {
+                    role: 0,
+                    backdrop: 0,
+                    opacity: 0.5,
+                    contrast: None,
+                    tone: None,
+                },
+            ],
+            relations: vec![],
+        };
+        let mut options = AuthoredColorOptions::default();
+        options
+            .role_palettes
+            .insert(0, AuthoredPigmentPalette::new(vec![anchor, near, far])?);
+        options.role_limits.insert(
+            0,
+            AuthoredRoleLimits {
+                max_change: Some(0.1),
+                ..Default::default()
+            },
+        );
+        let encoded = graph.encode_with_options(&[1], true, &options)?;
+        let target = encoded.anchor_targets[0].1;
+        let source = compile_color_program(&encoded.composition.bytes)?
+            .instantiate(5)?
+            .raster_definition()?;
+        let observed = [ProgramScenarioV1::new(4, vec![anchor])];
+        for (rgb, state) in [
+            (near, ProgramSnapshotStateV1::Ready),
+            (Srgb8::new([81; 3]), ProgramSnapshotStateV1::Unsatisfied),
+            (far, ProgramSnapshotStateV1::Unsatisfied),
+        ] {
+            let mut trial = source
+                .composition_trial(&[(target, rgb)])?
+                .ok_or(Error::Compile)?;
+            let frame = trial.update_observed(1, &observed)?;
+            assert_eq!(frame.state(), state);
+            if state == ProgramSnapshotStateV1::Ready {
+                assert_eq!(frame.outputs()[0].source(), near);
+            }
+        }
         Ok(())
     }
 

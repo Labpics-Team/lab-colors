@@ -205,63 +205,35 @@ impl SwatchRaster {
             Ok(Baseline::Field(reference)) => Some(*reference),
             _ => None,
         };
-        let mut winner: Option<SwatchSelection<F>> = None;
-        let mut unique = true;
-        let mut restoration_limit = None;
+        let mut winner = None;
         if let Some((reference, plan)) = reference.zip(restoration) {
-            // The registered pigments may restore the target at the author's
-            // first choice on every material port. A failed extra hint leaves
-            // ordinary physical alternatives and their budgets untouched.
-            for action in plan.restoration_actions() {
-                let frame =
-                    match prepare(opacities.requested(), CompositionProposal::Restore(action))
-                        .await?
-                    {
-                        RasterPreparation::Ready(frame) => frame,
-                        RasterPreparation::NotReady => continue,
-                        RasterPreparation::SearchLimit => {
-                            restoration_limit.get_or_insert(SwatchDecision::SearchLimit);
-                            continue;
-                        }
-                        RasterPreparation::ProposalLimit => {
-                            restoration_limit.get_or_insert(SwatchDecision::ProposalLimit);
-                            continue;
-                        }
-                    };
-                if frame == ordinary || winner.as_ref().is_some_and(|best| frame == best.frame) {
+            // Both preparations serve the same requested visible field. The
+            // original graph's preferred physical assignment has first choice.
+            for action in plan.restoration_attempts() {
+                let RasterPreparation::Ready(frame) =
+                    prepare(opacities.requested(), CompositionProposal::Restore(action)).await?
+                else {
+                    continue;
+                };
+                if frame == ordinary {
                     continue;
                 }
                 let Some(candidate) = draw(&frame, &self).await? else {
                     continue;
                 };
                 if candidate.matches(reference) {
-                    if winner.is_some() {
-                        unique = false;
-                    } else {
-                        winner = Some(SwatchSelection {
-                            decision: SwatchDecision::Restored,
-                            frame,
-                            image: candidate,
-                            ordinary_rgb: None,
-                            selected_rgb: None,
-                        });
-                    }
+                    winner = Some(SwatchSelection {
+                        decision: SwatchDecision::Restored,
+                        frame,
+                        image: candidate,
+                        ordinary_rgb: None,
+                        selected_rgb: None,
+                    });
+                    break;
                 }
             }
         }
-        // An unresolved sibling may produce the same exact field with different
-        // physical paints. If neither directed trial matched, keep the old search.
-        if winner.is_some() {
-            if let Some(decision) = restoration_limit {
-                return Ok(SwatchSelection {
-                    decision,
-                    frame: ordinary,
-                    image: self,
-                    ordinary_rgb: None,
-                    selected_rgb: None,
-                });
-            }
-        }
+        let mut unique = true;
         let restored_at_requested_material = winner.is_some();
         let pigments = trials.palettes;
         let occurrences = trials.visible_occurrences;
