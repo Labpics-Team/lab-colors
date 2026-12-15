@@ -628,8 +628,8 @@ pub use field::{
 };
 pub use located_pixels::{ProgramPixelAreaV1, ProgramPixelAxisV1};
 pub use observed_pixels::{
-    ProgramObservedPixelRegionV1, ProgramPixelBindingsV1, ProgramPixelGridV1, ProgramPixelInputV1,
-    ProgramPixelPlaneV1, ProgramPixelV1,
+    ProgramObservedPixelRegionV1, ProgramPixelBindingsV1, ProgramPixelCoverageV1,
+    ProgramPixelGridV1, ProgramPixelInputV1, ProgramPixelPlaneV1, ProgramPixelV1,
 };
 
 impl RasterSelection {
@@ -2107,6 +2107,13 @@ pub(crate) enum ProgramPlacementInputV1 {
 pub(crate) struct ProgramPlacementV1 {
     pub(crate) inputs: Vec<ProgramPlacementInputV1>,
     pub(crate) source_count: usize,
+    pub(crate) pixel_materials: std::sync::Arc<[(crate::appearance::OpacityInputId, usize)]>,
+    pub(crate) material_sources: std::sync::Arc<
+        [(
+            crate::appearance::OpacityInputId,
+            crate::appearance::OpacityInputId,
+        )],
+    >,
     pub(crate) occurrences: std::sync::Arc<[(u32, u32)]>,
     pub(crate) groups: Vec<Vec<usize>>,
 }
@@ -2119,12 +2126,13 @@ fn compile_program_at_sites(
     trial: Option<&raster_proposals::RasterTrial>,
     shared_emissions: &[(u32, u32, u32)],
     placements: &[(u32, u32)],
+    pixel_ports: &[u32],
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
     let mut draft = decode_program_wire(bytes).map_err(runtime_wire_error)?;
     if let Some(trial) = trial {
         trial.apply(&mut draft);
     }
-    let mut placement = draft.place(placements, shared_emissions)?;
+    let mut placement = draft.place(placements, shared_emissions, pixel_ports)?;
     let inputs = &placement.inputs;
     let mut compiled = compile_draft(draft)?;
     let mut groups = Vec::<Vec<usize>>::new();

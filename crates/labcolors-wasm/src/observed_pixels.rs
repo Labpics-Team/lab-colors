@@ -78,6 +78,15 @@ impl ColorPixelGrid {
         })
     }
 
+    pub fn alpha8(&self, input: &Uint8Array) -> Result<ColorPixelCoverage, JsValue> {
+        let op = ProgramOperation::UpdateObservedPixels;
+        let bytes = copy_input(input.length(), op, |dst| input.copy_to(dst))?;
+        self.grid
+            .own_alpha8(bytes)
+            .map(|plane| ColorPixelCoverage { plane })
+            .map_err(|e| to_program_js_error(e, op))
+    }
+
     pub fn rgba8(&self, rgba: &Uint8Array) -> Result<ColorPixelPlane, JsValue> {
         let plane = capture_plane(&self.grid, rgba, ProgramOperation::UpdateObservedPixels)?;
         Ok(ColorPixelPlane { plane })
@@ -137,6 +146,53 @@ pub struct ColorPixelPlane {
 }
 
 #[wasm_bindgen]
+pub struct ColorPixelCoverage {
+    plane: labcolors_core::program_wire::ProgramPixelCoverageV1,
+}
+#[wasm_bindgen]
+impl ColorPixelCoverage {
+    #[wasm_bindgen(js_name=alphaAt)]
+    pub fn alpha_at(&self, x: f64, y: f64) -> Option<u8> {
+        let (col, row) = (x as i32, y as i32);
+        if f64::from(col) != x || f64::from(row) != y {
+            return None;
+        }
+        self.plane.alpha8_at(col, row)
+    }
+    #[wasm_bindgen(js_name=copyAlpha8)]
+    pub fn copy_alpha8(&self) -> Result<Vec<u8>, JsValue> {
+        self.plane
+            .copy_alpha8()
+            .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))
+    }
+    #[wasm_bindgen(js_name=patchAlpha8)]
+    pub fn patch_alpha8(
+        &self,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        input: &Uint8Array,
+    ) -> Result<ColorPixelCoverage, JsValue> {
+        let op = ProgramOperation::UpdateObservedPixels;
+        let (left, top, w, h) = bounds(x, y, width, height)?;
+        let bytes = copy_input(input.length(), op, |dst| input.copy_to(dst))?;
+        let plane = self
+            .plane
+            .patch_alpha8(left, top, w, h, &bytes)
+            .map_err(|e| to_program_js_error(e, op))?;
+        Ok(Self { plane })
+    }
+}
+fn bounds(x: f64, y: f64, width: f64, height: f64) -> Result<(i32, i32, u32, u32), JsValue> {
+    let (left, top, w, h) = (x as i32, y as i32, width as u32, height as u32);
+    if [f64::from(left), f64::from(top), f64::from(w), f64::from(h)] != [x, y, width, height] {
+        return Err(invalid_pixels());
+    }
+    Ok((left, top, w, h))
+}
+
+#[wasm_bindgen]
 pub struct ColorPixelArea {
     area: labcolors_core::program_wire::ProgramPixelAreaV1,
 }
@@ -180,10 +236,7 @@ impl ColorPixelPlane {
         rgba: &Uint8Array,
     ) -> Result<ColorPixelPlane, JsValue> {
         let op = ProgramOperation::UpdateObservedPixels;
-        let (left, top, w, h) = (x as i32, y as i32, width as u32, height as u32);
-        if [f64::from(left), f64::from(top), f64::from(w), f64::from(h)] != [x, y, width, height] {
-            return Err(to_program_js_error(ProgramRuntimeErrorV1::Update, op));
-        }
+        let (left, top, w, h) = bounds(x, y, width, height)?;
         let bytes = copy_input(rgba.length(), op, |dst| rgba.copy_to(dst))?;
         let plane = self
             .plane
@@ -200,6 +253,20 @@ pub struct RegisteredPixelInputs {
 
 #[wasm_bindgen]
 impl RegisteredPixelInputs {
+    #[wasm_bindgen(js_name=bindOpacity)]
+    pub fn bind_opacity(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] port: JsValue,
+        coverage: &ColorPixelCoverage,
+    ) -> Result<(), JsValue> {
+        self.bindings
+            .bind_opacity(
+                checked_u32(port).ok_or_else(invalid_pixels)?,
+                &coverage.plane,
+            )
+            .map_err(|e| to_program_js_error(e, ProgramOperation::UpdateObservedPixels))
+    }
+
     #[wasm_bindgen(js_name=place)]
     pub fn place(
         &mut self,

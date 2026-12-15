@@ -687,7 +687,49 @@ impl ProgramSessionV1 {
             coverage: coverage.clone(),
             inputs,
         };
-        let mut update = self.prepare_material_source_for(revision, &cases, opacities, goal)?;
+        let layout = self.placement.as_ref().ok_or(Error::InternalInvariant)?;
+        let mut update = if layout.material_sources.is_empty() {
+            self.prepare_material_source_for(revision, &cases, opacities, goal)?
+        } else {
+            let mut initial = Vec::with_capacity(self.owner.material_ports().len());
+            let mut scalars = opacities.iter().peekable();
+            for &port in self.owner.material_ports() {
+                let alpha = if layout
+                    .pixel_materials
+                    .binary_search_by_key(&port, |v| v.0)
+                    .is_ok()
+                {
+                    0.0
+                } else {
+                    let (_, value) = scalars
+                        .next_if(|(id, _)| *id == port.value())
+                        .ok_or(Error::Update)?;
+                    *value
+                };
+                initial.push(
+                    crate::composition::AdmittedOpacityV1::new(alpha).map_err(|_| Error::Update)?,
+                );
+            }
+            if scalars.next().is_some() {
+                return Err(Error::Update);
+            }
+            let materials = crate::observation::ObservedOpacitiesV1::Pixels {
+                initial: initial.into(),
+                columns: layout.pixel_materials.clone(),
+                source_ports: layout.material_sources.clone(),
+            };
+            self.prepare_admitted_source(
+                revision,
+                &MaterialScenario {
+                    source: &cases,
+                    materials,
+                },
+                goal,
+            )?
+        };
+        if coverage.sites.len() == 1 && coverage.sites[0].site == 0 {
+            update.snapshot.observed_pixel_region = Some(coverage.region);
+        }
         update.snapshot.located_pixels = Some(coverage);
         Ok(update)
     }
@@ -709,10 +751,17 @@ impl ProgramSnapshotV1 {
     }
 
     pub fn located_pixel_region(&self) -> Option<ProgramObservedPixelRegionV1> {
-        self.located_pixels.as_ref().map(|capture| capture.region)
+        self.located_pixels
+            .as_ref()
+            .filter(|_| self.observed_pixel_region.is_none())
+            .map(|capture| capture.region)
     }
     /// Device coordinate of one endpoint of a reported violation in its own area.
-    fn located_pixel_witness(&self, violation: usize, site: u32) -> Option<ProgramPixelV1> {
+    pub(super) fn located_pixel_witness(
+        &self,
+        violation: usize,
+        site: u32,
+    ) -> Option<ProgramPixelV1> {
         let coverage = self.located_pixels.as_ref()?;
         let case = self.violation_scenario_id(violation)?.checked_sub(1)?;
         if case >= coverage.segments.last()?.end {
@@ -839,6 +888,8 @@ mod tests {
                 })
                 .collect(),
             source_count: 4,
+            pixel_materials: Default::default(),
+            material_sources: Default::default(),
             occurrences: Arc::from([]),
             groups: vec![vec![0, 1], vec![2], vec![3]],
         };
@@ -892,6 +943,7 @@ mod tests {
             None,
             &ordinary.owner.shared_emission_relations(None)?,
             &sites,
+            &[],
         )?;
         let placement = compiled
             .placement

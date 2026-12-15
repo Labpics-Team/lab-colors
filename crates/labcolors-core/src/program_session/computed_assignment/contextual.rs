@@ -297,8 +297,8 @@ fn compare_local_rows(
         .cmp(inputs.iter().map(|&input| right[input]))
         .then_with(|| {
             left.material
-                .map(|row| row.byte)
-                .cmp(&right.material.map(|row| row.byte))
+                .and_then(|row| row.phase())
+                .cmp(&right.material.and_then(|row| row.phase()))
         })
 }
 

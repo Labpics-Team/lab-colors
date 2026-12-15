@@ -11,6 +11,7 @@ struct Projection<'a> {
     backgrounds: &'a [Surface],
     sites: HashMap<u32, u32>,
     appearances: HashMap<(u32, u32), OccurrenceId>,
+    occurrence_sites: Vec<u32>,
     surfaces: HashMap<(u32, u32), SurfaceId>,
     ports: HashMap<(u32, u32), SurfaceInputPortId>,
     next_occurrence: u32,
@@ -31,6 +32,108 @@ fn checked_index(len: usize) -> Result<u32, Error> {
         return Err(Error::ResourceExhausted);
     }
     Ok(len as u32)
+}
+
+struct PlacedOpacity {
+    input: OpacityInputId,
+    declared_index: usize,
+    site: u32,
+}
+
+/// Only opacity applications are specialized per sampled site. Solid pigments,
+/// selected opacities and all unaffected paint chains retain their original identity.
+fn place_pixel_materials(
+    paints: &mut Vec<Paint>,
+    opacities: &mut Vec<OpacityInput>,
+    projection: &mut Projection<'_>,
+    registered: &[u32],
+) -> Result<Vec<PlacedOpacity>, Error> {
+    if registered.is_empty() {
+        return Ok(Default::default());
+    }
+    let id_of = |paint: &Paint| match *paint {
+        Paint::Solid { id, .. } | Paint::Opacity { id, .. } => id,
+    };
+    let mut next_paint = paints.iter().map(|p| id_of(p).value()).max().unwrap_or(0);
+    let mut next_port = opacities.iter().map(|p| p.id.value()).max().unwrap_or(0);
+    let definitions: HashMap<_, _> = paints.iter().map(|p| (id_of(p).value(), *p)).collect();
+    let original: Vec<_> = registered
+        .iter()
+        .map(|&id| {
+            opacities
+                .iter()
+                .find(|p| p.id.value() == id && p.source == OpacitySourceV1::Observed)
+                .map(|p| p.value)
+                .ok_or(Error::Update)
+        })
+        .collect::<Result<_, _>>()?;
+    let mut specialized = HashMap::<(u32, u32), PaintId>::new();
+    let mut ports = std::collections::BTreeMap::<(OpacityInputId, u32), OpacityInputId>::new();
+    let mut columns = Vec::new();
+    let mut chain = Vec::new();
+    for (occurrence, &site) in projection
+        .occurrences
+        .iter_mut()
+        .zip(&projection.occurrence_sites)
+    {
+        chain.clear();
+        let mut current = occurrence.subject;
+        let mut source = loop {
+            if let Some(&found) = specialized.get(&(current.value(), site)) {
+                break found;
+            }
+            match definitions
+                .get(&current.value())
+                .ok_or(Error::InternalInvariant)?
+            {
+                Paint::Solid { .. } => break current,
+                &Paint::Opacity {
+                    id,
+                    source,
+                    opacity,
+                } => {
+                    chain.push((id, source, opacity));
+                    current = source;
+                }
+            }
+        };
+        for &(id, old_source, port) in chain.iter().rev() {
+            let mut bound = port;
+            if let Ok(index) = registered.binary_search(&port.value()) {
+                bound = match ports.entry((port, site)) {
+                    std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        checked_index(opacities.len())?;
+                        next_port = next_port.checked_add(1).ok_or(Error::ResourceExhausted)?;
+                        let bound = OpacityInputId::new(next_port);
+                        opacities.push(OpacityInput::observed(bound, original[index]));
+                        columns.push(PlacedOpacity {
+                            input: bound,
+                            declared_index: index,
+                            site,
+                        });
+                        *entry.insert(bound)
+                    }
+                };
+            }
+            source = if old_source == source && port == bound {
+                id
+            } else {
+                checked_index(paints.len())?;
+                next_paint = next_paint.checked_add(1).ok_or(Error::ResourceExhausted)?;
+                let id = PaintId::new(next_paint);
+                paints.push(Paint::Opacity {
+                    id,
+                    source,
+                    opacity: bound,
+                });
+                id
+            };
+            specialized.insert((id.value(), site), source);
+        }
+        occurrence.subject = source;
+    }
+    Ok(columns)
 }
 
 impl Projection<'_> {
@@ -113,6 +216,7 @@ impl Projection<'_> {
                 OccurrenceId::new(self.next_occurrence)
             };
             self.appearances.insert((declared.id.value(), site), id);
+            self.occurrence_sites.push(site);
             self.occurrences.push(Occurrence {
                 id,
                 against,
@@ -221,10 +325,11 @@ impl CoreProgramDraftV1 {
         &mut self,
         placements: &[(u32, u32)],
         shared_emissions: &[(u32, u32, u32)],
+        pixel_ports: &[u32],
     ) -> Result<crate::program_wire::ProgramPlacementV1, Error> {
         let program = &mut self.program;
         let syntax = Error::Compile;
-        if placements.is_empty()
+        if (placements.is_empty() && pixel_ports.is_empty())
             || !program
                 .assignment
                 .as_ref()
@@ -256,6 +361,7 @@ impl CoreProgramDraftV1 {
             backgrounds: &program.surfaces,
             sites,
             appearances: HashMap::new(),
+            occurrence_sites: Vec::new(),
             surfaces: HashMap::new(),
             ports: HashMap::new(),
             occurrences: Vec::new(),
@@ -307,7 +413,9 @@ impl CoreProgramDraftV1 {
                 });
             }
         }
-        let mut ports = projection.ports.into_iter().collect::<Vec<_>>();
+        let mut ports = std::mem::take(&mut projection.ports)
+            .into_iter()
+            .collect::<Vec<_>>();
         ports.sort_unstable_by_key(|&(_, port)| port);
         let mut original = program.observation_group.surface_input_ports.clone();
         original.sort_unstable();
@@ -361,6 +469,38 @@ impl CoreProgramDraftV1 {
                 .placed_coincidences
                 .push((ConstraintId::new(constraint), slot));
         }
+        let columns = place_pixel_materials(
+            &mut program.paints,
+            &mut program.opacities,
+            &mut projection,
+            pixel_ports,
+        )?;
+        let mut pixel_materials = Vec::with_capacity(columns.len());
+        let mut material_sources: Vec<_> = pixel_ports
+            .iter()
+            .map(|&p| (OpacityInputId::new(p), OpacityInputId::new(p)))
+            .collect();
+        for column in columns {
+            pixel_materials.push((column.input, bindings.len()));
+            material_sources.push((
+                column.input,
+                OpacityInputId::new(pixel_ports[column.declared_index]),
+            ));
+            let slot = SurfaceInputPortId::new(checked_index(bindings.len())?);
+            program.observation_group.surface_input_ports.push(slot);
+            if let Some(reference) = &mut program.reference_inputs {
+                reference.push((slot, Srgb8::new([0; 3])));
+            }
+            projection.edges.push(Surface::Input {
+                id: SurfaceId::new(checked_index(projection.edges.len())?),
+                input: slot,
+            });
+            bindings.push(ProgramPlacementInputV1::Surface {
+                source_index: original.len() + column.declared_index,
+                site: column.site,
+            });
+        }
+        program.pixel_material_columns = pixel_materials.clone();
         let authored: Vec<_> = program
             .occurrences
             .iter()
@@ -370,10 +510,11 @@ impl CoreProgramDraftV1 {
             })
             .collect();
         if !program.placed_coincidences.is_empty()
-            && program
-                .opacities
-                .iter()
-                .any(|input| matches!(input.source, OpacitySourceV1::Selected(_)))
+            && (!pixel_ports.is_empty()
+                || program
+                    .opacities
+                    .iter()
+                    .any(|input| matches!(input.source, OpacitySourceV1::Selected(_))))
         {
             // At identical sampled coordinates, only layers emitted by the
             // same authored occurrence share their raster uncertainty.
@@ -392,7 +533,9 @@ impl CoreProgramDraftV1 {
         program.surfaces = surfaces;
         Ok(crate::program_wire::ProgramPlacementV1 {
             inputs: bindings,
-            source_count: original.len(),
+            source_count: original.len() + pixel_ports.len(),
+            pixel_materials: pixel_materials.into(),
+            material_sources: material_sources.into(),
             occurrences: authored.into(),
             groups: Vec::new(),
         })

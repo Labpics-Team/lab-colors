@@ -205,6 +205,16 @@ impl RegisteredPixelInputs {
 
 #[uniffi::export]
 impl RegisteredPixelInputs {
+    pub fn bind_opacity(
+        &self,
+        port: u32,
+        coverage: Arc<crate::ColorPixelCoverage>,
+    ) -> Result<(), LabColorsError> {
+        let op = "updateObservedPixels";
+        enter(&self.bindings, op, "program_busy")?
+            .bind_opacity(port, &coverage.plane)
+            .map_err(|e| runtime_error(e, op))
+    }
     pub fn place(
         &self,
         occurrence: u32,

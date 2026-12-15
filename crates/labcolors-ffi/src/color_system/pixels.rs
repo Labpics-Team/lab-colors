@@ -32,6 +32,13 @@ impl ColorPixelGrid {
     }
 
     /// Построчные, уже совмещённые пиксели завершённой непрозрачной подложки в sRGB.
+    pub fn alpha8(&self, bytes: Vec<u8>) -> Result<Arc<ColorPixelCoverage>> {
+        self.grid
+            .own_alpha8(bytes)
+            .map(|plane| Arc::new(ColorPixelCoverage { plane }))
+            .map_err(|e| crate::program::runtime_error(e, "alpha8"))
+    }
+
     pub fn rgba8(&self, bytes: Vec<u8>) -> Result<Arc<ColorPixelPlane>> {
         let plane = self
             .grid
@@ -41,6 +48,34 @@ impl ColorPixelGrid {
     }
 }
 
+#[derive(uniffi::Object)]
+pub struct ColorPixelCoverage {
+    pub(crate) plane: core::ProgramPixelCoverageV1,
+}
+#[uniffi::export]
+impl ColorPixelCoverage {
+    pub fn alpha_at(&self, x: i32, y: i32) -> Option<u8> {
+        self.plane.alpha8_at(x, y)
+    }
+    pub fn copy_alpha8(&self) -> Result<Vec<u8>> {
+        self.plane
+            .copy_alpha8()
+            .map_err(|e| crate::program::runtime_error(e, "copyAlpha8"))
+    }
+    pub fn patch_alpha8(
+        &self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    ) -> Result<Arc<Self>> {
+        self.plane
+            .patch_alpha8(x, y, width, height, &bytes)
+            .map(|plane| Arc::new(Self { plane }))
+            .map_err(|e| crate::program::runtime_error(e, "patchAlpha8"))
+    }
+}
 #[derive(uniffi::Object)]
 pub struct ColorPixelPlane {
     pub(crate) plane: core::ProgramPixelPlaneV1,

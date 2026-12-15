@@ -6,8 +6,8 @@ use super::{
 use crate::Srgb8;
 use crate::observation::pixels::{PixelCapture, PixelCases};
 pub use crate::observation::pixels::{
-    ProgramObservedPixelRegionV1, ProgramPixelGridV1, ProgramPixelInputV1, ProgramPixelPlaneV1,
-    ProgramPixelV1,
+    ProgramObservedPixelRegionV1, ProgramPixelCoverageV1, ProgramPixelGridV1, ProgramPixelInputV1,
+    ProgramPixelPlaneV1, ProgramPixelV1,
 };
 
 /// Входы схемы на одной зарегистрированной сетке. После привязки текстуры
@@ -16,6 +16,7 @@ pub struct ProgramPixelBindingsV1 {
     grid: std::sync::Arc<ProgramPixelGridV1>,
     values: Vec<BoundPixelInput>,
     areas: Vec<(u32, super::ProgramPixelAreaV1)>,
+    coverage: Vec<(u32, ProgramPixelCoverageV1)>,
 }
 
 enum BoundPixelInput {
@@ -42,6 +43,7 @@ impl ProgramPixelBindingsV1 {
             grid,
             values,
             areas: Vec::new(),
+            coverage: Vec::new(),
         })
     }
 
@@ -58,6 +60,25 @@ impl ProgramPixelBindingsV1 {
             return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
         }
         *value = BoundPixelInput::Plane(plane.clone());
+        Ok(())
+    }
+
+    /// Binds a registered byte plane to an observed opacity port for this frame.
+    pub fn bind_opacity(
+        &mut self,
+        port: u32,
+        plane: &ProgramPixelCoverageV1,
+    ) -> Result<(), ProgramRuntimeErrorV1> {
+        if !std::ptr::eq(&*self.grid, plane.grid()) {
+            return Err(ProgramRuntimeErrorV1::FieldCorrelationRequired);
+        }
+        let Err(index) = self.coverage.binary_search_by_key(&port, |v| v.0) else {
+            return Err(ProgramRuntimeErrorV1::Update);
+        };
+        self.coverage
+            .try_reserve(1)
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        self.coverage.insert(index, (port, plane.clone()));
         Ok(())
     }
 
@@ -118,13 +139,19 @@ impl ProgramPixelBindingsV1 {
             BoundPixelInput::Solid(rgb) => ProgramPixelInputV1::solid(*rgb),
             BoundPixelInput::Plane(plane) => plane.input(),
         }));
-        if self.areas.is_empty() {
+        if self.areas.is_empty() && self.coverage.is_empty() {
             session
                 .prepare_observed_pixels_with_goal(revision, &self.grid, &inputs, opacities, goal)
         } else {
             let areas: Vec<_> = self.areas.iter().map(|(id, area)| (*id, area)).collect();
-            session.prepare_placed_pixels_with_goal(
-                revision, &self.grid, &inputs, &areas, opacities, goal,
+            session.prepare_registered_material_pixels(
+                revision,
+                &self.grid,
+                &inputs,
+                &areas,
+                &self.coverage,
+                opacities,
+                goal,
             )
         }
     }
@@ -340,8 +367,11 @@ impl ProgramSnapshotV1 {
     /// Реальное место конкретного нарушения в массиве diagnostics.witness.violations.
     /// Условия без привязки к физическому case не имеют координатного свидетельства.
     pub fn observed_pixel_witness(&self, violation: usize) -> Option<ProgramPixelV1> {
-        self.observed_pixel_region?
-            .pixel(self.violation_scenario_id(violation)?)
+        let region = self.observed_pixel_region?;
+        if self.located_pixels.is_some() {
+            return self.located_pixel_witness(violation, 0);
+        }
+        region.pixel(self.violation_scenario_id(violation)?)
     }
 
     pub(super) fn violation_scenario_id(&self, violation: usize) -> Option<u32> {

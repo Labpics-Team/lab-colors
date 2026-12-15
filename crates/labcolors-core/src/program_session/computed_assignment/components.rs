@@ -80,6 +80,7 @@ struct VisibleDependenciesV1 {
     choice_seen: Vec<bool>,
     material_by_paint: Vec<Option<usize>>,
     material_seen: Vec<bool>,
+    pixel_material_inputs: Vec<(usize, usize)>,
     materials: Vec<usize>,
     directly_read: Vec<bool>,
     material_roots: MaterialRootsV1,
@@ -203,6 +204,16 @@ impl VisibleDependenciesV1 {
             material_roots,
             material_by_paint,
             material_seen: false_slots(material_ports.len())?,
+            pixel_material_inputs: program
+                .pixel_material_columns
+                .iter()
+                .map(|&(port, slot)| {
+                    material_ports
+                        .binary_search(&port)
+                        .map(|index| (index, slot))
+                        .map_err(|_| ProgramCompileError::InternalInvariant)
+                })
+                .collect::<Result<_, _>>()?,
             materials,
             layers,
             seen: false_slots(program.occurrences.len())?,
@@ -242,6 +253,12 @@ impl VisibleDependenciesV1 {
             }
         }
         if let Some(&Some(input)) = self.material_by_paint.get(paint) {
+            if let Ok(i) = self
+                .pixel_material_inputs
+                .binary_search_by_key(&input, |v| v.0)
+            {
+                self.input(self.pixel_material_inputs[i].1);
+            }
             self.directly_read[input] |= direct;
             if !self.material_seen[input] {
                 self.material_seen[input] = true;
@@ -2193,7 +2210,11 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 observed,
                 &selection.material_layers,
                 &paints.opacities,
-                !coordinate.is_empty(),
+                !coordinate.is_empty()
+                    || matches!(
+                        observation.materials(),
+                        Some(crate::observation::ObservedOpacitiesV1::Pixels { .. })
+                    ),
             )
             .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
         let reusable = previous.filter(|previous| {

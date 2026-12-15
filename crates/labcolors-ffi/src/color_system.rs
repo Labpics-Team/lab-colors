@@ -20,8 +20,8 @@ pub use diagnostics::{ColorRequirement, ColorViolation, ColorViolationUse};
 pub use gradients::*;
 pub use opacity::*;
 pub use pixels::{
-    ColorDevicePixel, ColorObservedPixelRegion, ColorPixelArea, ColorPixelAxis, ColorPixelGrid,
-    ColorPixelPlacement, ColorPixelPlane, ColorPixelScene, ColorPixelViolation,
+    ColorDevicePixel, ColorObservedPixelRegion, ColorPixelArea, ColorPixelAxis, ColorPixelCoverage,
+    ColorPixelGrid, ColorPixelPlacement, ColorPixelPlane, ColorPixelScene, ColorPixelViolation,
     ColorPlacedViolation, ColorUsePixel, resolve_pixel_scene_with_host_and_priority,
     resolve_pixel_scene_with_priority,
 };

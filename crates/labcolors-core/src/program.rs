@@ -2064,9 +2064,10 @@ impl DraftV1 {
         &mut self,
         placements: &[(u32, u32)],
         shared_emissions: &[(u32, u32, u32)],
+        pixel_ports: &[u32],
     ) -> Result<crate::program_wire::ProgramPlacementV1, crate::program_wire::ProgramRuntimeErrorV1>
     {
-        self.inner.place(placements, shared_emissions)
+        self.inner.place(placements, shared_emissions, pixel_ports)
     }
 
     pub(crate) fn raster_constraint_space(&self) -> (Option<u32>, usize) {

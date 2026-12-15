@@ -1402,6 +1402,8 @@ where
     authored_surfaces: Vec<SurfaceId>,
     projected_origins: Vec<(OccurrenceId, OccurrenceId)>,
     placed_coincidences: Vec<(ConstraintId, usize)>,
+    /// Registered opacity port → sampled input column in the placed graph.
+    pixel_material_columns: Vec<(OpacityInputId, usize)>,
     #[cfg(test)]
     computed_budget: Option<u64>,
     observation_group: ObservationGroup,
@@ -1447,6 +1449,7 @@ where
             authored_surfaces: Vec::new(),
             projected_origins: Vec::new(),
             placed_coincidences: Vec::new(),
+            pixel_material_columns: Vec::new(),
             #[cfg(test)]
             computed_budget: None,
             observation_group,
