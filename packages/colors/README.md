@@ -28,19 +28,23 @@ JavaScript и TypeScript, ESM. Ядро на Rust/WASM включено в па�
 
 ## Первый запуск в браузере
 
+Создайте два файла в одной папке. Кнопка переключит фон карточки между
+светлым и тёмным, а Lab Colors подберёт цвета кнопки, надписи и ссылки.
+
 ### Объявление ролей
 
-Один исходный пигмент может работать на разных подложках. Укажите его один
-раз в палитре; в токенах опишите применение.
+В `theme.js` задайте один синий. Он станет заливкой кнопки и цветом ссылки.
 
 ```js
-import { createColors, colorFamily } from "@labpics/colors";
+import { createColors } from "@labpics/colors";
 
-const ui = await createColors({
-  surfaces: { canvas: "#e6ddd0" },
+export const light = "#e6ddd0";
+export const dark = "#283548";
+export const ui = await createColors({
+  surfaces: { canvas: light },
   palette: { accent: { color: "#0067f4", input: true }, ink: "#242424" },
   tokens: {
-    fill: { color: "accent", on: "canvas", as: "surface", separation: [0.1, 2] },
+    fill: { color: "accent", on: "canvas", as: "ui" },
     label: { color: "ink", on: "fill", as: "text" },
     link: { color: "accent", on: "canvas", as: "text" },
     text: { color: "ink", on: "canvas", as: "text" },
@@ -48,36 +52,81 @@ const ui = await createColors({
 });
 ```
 
-`surfaces` задаёт исходное окружение, `palette` — RGB самих красок,
-`tokens` — их применения. Подложка может быть другим токеном.
-Назначение `as` задают для каждого самостоятельного применения. Обычный текст (`text`) требует 4,5:1, крупный (`large-text`) — 3:1. Для усиленного контраста выберите `enhanced-text` (7:1) или `enhanced-large-text` (4,5:1). Ядро проверяет видимую краску после наложения на подложку. Для компонентов и графики предусмотрены `ui` и `graphic`. [WCAG 2.2, SC 1.4.6](https://www.w3.org/TR/WCAG22/#contrast-enhanced)
-"surface" и "decorative" не накладывают требований к контрасту самого
-применения; библиотека не угадывает смысл по имени токена.
-
 ### Подключение к интерфейсу
 
+В `index.html` подключите тему к карточке:
+
 ```html
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Смена фона</title>
+<style>
+  #project { background: var(--canvas); color: var(--text); padding: 24px; }
+  #project button { background: var(--fill); color: var(--label); border: 0; padding: 8px 12px; }
+  #project a { color: var(--link); }
+</style>
 <section id="project">
-  <button>Открыть проект</button>
+  <button type="button" aria-pressed="false" disabled>Тёмный фон</button>
   <a href="#project-details">Все материалы</a>
   <p id="project-details">Документы и решения команды.</p>
 </section>
+<script type="module">
+  import { ui, light, dark } from "./theme.js";
+
+  const project = document.querySelector("#project");
+  const view = await ui.attach(project);
+  const button = project.querySelector("button");
+  let wantDark = false;
+
+  button.disabled = false;
+  button.onclick = async () => {
+    wantDark = !wantDark;
+    const canvas = wantDark ? dark : light;
+    try {
+      const result = await view.update({ surfaces: { canvas } });
+      if (result.ok) {
+        button.ariaPressed = String(canvas === dark);
+        return;
+      }
+      console.warn(result.frame.diagnostics);
+    } catch (error) {
+      if (error.name === "AbortError") return;
+      console.error(error);
+    }
+    wantDark = button.ariaPressed === "true";
+  };
+</script>
+</html>
 ```
 
-```css
-#project { background: var(--canvas); color: var(--text); padding: 24px; }
-#project button { background: var(--fill); color: var(--label); }
-#project a { color: var(--link); }
-```
+Запустите сервер разработки проекта. Если начали с пустой папки, используйте
+[`npx vite`](https://vite.dev/guide/) с Node.js 22.12+. Откройте адрес
+из терминала и нажмите «Тёмный фон». При быстрых нажатиях `update` отменяет
+предыдущий расчёт с `AbortError`. Кнопка показывает уже применённую тему.
 
-```js
-const view = await ui.attach(document.querySelector("#project"));
-const result = await view.update({ surfaces: { canvas: "#283548" } });
-if (!result.ok) console.log(result.frame.diagnostics);
+Вызывайте `view.dispose()` при удалении карточки. Когда тема больше не
+нужна, `ui.dispose()` снимает стили со всех её элементов.
 
-// При удалении интерфейса:
-ui.dispose();
-```
+В браузере без сборщика разрешите `@labpics/colors` через import map в
+установленный ESM-пакет; публикуйте `pkg/labcolors_bg.wasm` рядом с
+`pkg/labcolors.js`. Если WASM расположен отдельно, можно заранее вызвать
+`init({ module_or_path: wasmUrl })`.
+
+### Как меняются цвета
+
+В `surfaces` задают фон, в `palette` — исходные цвета, в `tokens` — их применение.
+Здесь кнопка (`fill`) должна выделяться на фоне карточки (`canvas`), а надпись
+(`label`) — читаться на самой кнопке. Ссылка использует тот же исходный синий,
+но её контраст проверяется относительно карточки.
+
+Назначение `as` задаёт минимальный контраст видимых цветов после наложения:
+
+- [Текст](https://www.w3.org/TR/WCAG22/#contrast-minimum): `text` — 4,5:1, `large-text` — 3:1.
+- [Усиленный контраст](https://www.w3.org/TR/WCAG22/#contrast-enhanced): `enhanced-text` — 7:1, `enhanced-large-text` — 4,5:1.
+- [Элементы управления и графика](https://www.w3.org/TR/WCAG22/#non-text-contrast): `ui` и `graphic` — 3:1.
+- `surface` и `decorative` сами по себе не требуют контраста.
 
 `await ui.attach(element)` возвращает область с первым пригодным кадром в
 `view.current`. Если ядру не удалось подобрать такой кадр, вызов завершается
@@ -102,6 +151,8 @@ const view = await ui.preview(element, {surfaces: {
 сетке физических пикселей. Область устанавливает только рассчитанные краски.
 
 ```js
+import { pixelGrid } from "@labpics/colors";
+
 const grid = pixelGrid({width: image.width, height: image.height});
 const canvas = grid.surface(image);
 const view = await ui.attach(element, {
@@ -124,13 +175,11 @@ Core проверяет цвет надписи на подложках под �
 его уже можно показать. Для снимка после автоматического уточнения
 дождитесь `view.settled`. Если поступит новый ввод, незавершённый
 `update` завершится ошибкой `AbortError`. Отменённое уточнение возвращает
-последний принятый кадр. `view.dispose()` останавливает работу области,
-а `ui.dispose()` освобождает все её подключения.
+последний принятый кадр.
 
 При размонтировании компонента до готовности первой темы передайте
 `{ signal: controller.signal }` третьим аргументом `attach`. Вызов
 `controller.abort()` сразу освобождает узел для нового подключения.
-После успешного `attach` освобождайте область через `view.dispose()`.
 
 Для CSP передайте nonce стиля в `await ui.attach(element, changes, { nonce })`
 и разрешите загрузку модуля Worker политикой `worker-src`. В среде без
@@ -139,6 +188,8 @@ Web Worker используйте `ui.resolve(changes)` для синхронн�
 ### Отношения и материалы
 
 ```js
+import { createColors, colorFamily } from "@labpics/colors";
+
 const statuses = await createColors({
   surfaces: { canvas: "#ffffff" },
   tokens: { pending: "fill-warning" },
@@ -224,12 +275,12 @@ RGB-краску. Назначение и opacity наследуются; лок
 
 ## Node.js
 
-В Node.js 22.11+ выполните [объявление ролей](#объявление-ролей) без вызова
-`attach`. `createColors` сам загружает WASM из установленного пакета.
-Для статической темы или SSR запросите нужное окружение:
+Для статической темы или SSR в Node.js 22.11+ скопируйте [объявление ролей](#объявление-ролей)
+и код ниже в один файл `render.mjs`. `createColors` загрузит WASM из пакета.
+Разметка и `attach` не нужны:
 
 ```js
-for (const canvas of ["#e6ddd0", "#283548"]) {
+for (const canvas of [light, dark]) {
   const result = ui.resolve({ surfaces: { canvas } });
   console.log(result); // при ok: css для stylesheet, values для renderer
 }
@@ -245,11 +296,6 @@ Kotlin и Swift загружают их через `compileColorSystem(bytes, st
 Обновления view
 патчат последнюю принятую композицию. При отказе результат не содержит
 готовых CSS-переменных.
-
-В браузере без сборщика разрешите `@labpics/colors` через import map в
-установленный ESM-пакет; публикуйте `pkg/labcolors_bg.wasm` рядом с
-`pkg/labcolors.js`. Если WASM расположен отдельно, можно заранее вызвать
-`init({ module_or_path: wasmUrl })`.
 
 ## Расширенный граф
 
