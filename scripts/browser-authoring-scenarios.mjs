@@ -350,8 +350,9 @@ async function verifyObservedTheme(api, host) {
     palette:{ink:{color:brown,input:true,maxChange:0.30,identity:{maxHueDeviation:180,chroma:[0,1]}}},
     tokens:{fill:{color:"ink",on:"desk",as:"decorative"}},
   });
-  let held = Promise.withResolvers(), started = Promise.withResolvers(), scope;
+  let held = Promise.withResolvers(), started = Promise.withResolvers(), scope, draws = 0, neighbor = false;
   async function draw({context,values}, signal) {
+    draws++;
     const next = held;
     if (next) {
       held = null;
@@ -362,6 +363,7 @@ async function verifyObservedTheme(api, host) {
     ctx.fillRect(0,0,2,2);
     ctx.fillStyle = values.fill.css;
     ctx.fillRect(0,0,2,2);
+    if (neighbor) { ctx.fillStyle = "#334455"; ctx.fillRect(0,0,1,2); }
     return ctx.getImageData(0,0,2,2);
   }
   try {
@@ -374,9 +376,36 @@ async function verifyObservedTheme(api, host) {
     if (accepted !== scope.current || accepted.observation?.decision !== "improved" ||
         accepted.values.fill.rgb.join() !== "0,163,232" || getComputedStyle(element).backgroundColor !== blue) return false;
 
+    const before = draws;
+    const same = await scope.update({surfaces:{desk:[0,128,128]},palette:{ink:[185,122,87]}});
+    if (same !== accepted || await scope.settled !== accepted || draws !== before) return false;
+    element.style.setProperty("--fill", "red");
+    let conflict;
+    try { await scope.update({palette:{ink:brown}}); } catch (error) { conflict = error; }
+    element.style.removeProperty("--fill");
+    if (conflict?.code !== "color_host_changed" || scope.current !== accepted || draws !== before) return false;
+
+
+    // A neighbor entered the renderer independently of the declared inputs.
+    neighbor = true;
+    started = Promise.withResolvers();
+    const refreshed = held = Promise.withResolvers();
+    const redisplay = scope.update();
+    await started.promise;
+    const preserved = scope.current === accepted && getComputedStyle(element).backgroundColor === blue;
+    refreshed.resolve();
+    await redisplay;
+    const observed = await scope.settled;
+    if (!preserved || draws === before || observed.observation?.decision !== "outside-model"
+        || getComputedStyle(element).backgroundColor !== "rgb(185, 122, 87)") return false;
+    neighbor = false;
+    await scope.update({});
+    if ((await scope.settled).observation?.decision !== "improved" || getComputedStyle(element).backgroundColor !== blue) return false;
+
     started = Promise.withResolvers();
     const obsolete = held = Promise.withResolvers();
-    await scope.update({});
+    const pendingRefresh = scope.update({});
+    pendingRefresh.catch(() => {});
     const signal = await started.promise;
     const latest = scope.update({palette:{ink:"#000000"}});
     const aborted = signal.aborted;
