@@ -147,15 +147,8 @@ impl ProgramRasterDefinition {
             return Err(Error::Update);
         }
         let draft = self.draft()?;
-        fn selections(snapshot: &ProgramSnapshotV1) -> &[ProgramReferenceSelectionV1] {
-            snapshot
-                .assessment_report()
-                .map(|report| report.reference_selections())
-                .unwrap_or_default()
-        }
         let observed = sorted_observations(observed)?;
-        let paints =
-            draft.raster_conditions(selections(reference), selections(ordinary), &observed)?;
+        let paints = draft.raster_conditions(reference, ordinary, &observed)?;
         Ok(ProgramRasterProposals {
             definition: self.clone(),
             paints,
@@ -192,6 +185,38 @@ impl ProgramRasterProposals {
         self.observed == observed
             || (!observed.is_sorted_by_key(|row| row.0)
                 && sorted_observations(observed).is_ok_and(|sorted| self.observed == sorted))
+    }
+
+    /// Visit one joint path between the registered physical pigments. Missing or
+    /// mismatched endpoints invalidate this optional proposal. The caller reuses
+    /// its existing pins buffer for each of the seven possible RGB8 subdivisions.
+    pub(crate) fn source_step(
+        &self,
+        authored: &[(u32, Srgb8)],
+        shift: u32,
+        pins: &mut Vec<(u32, Srgb8)>,
+    ) -> bool {
+        let mut moved = false;
+        pins.clear();
+        for &(id, end) in authored {
+            let changes = &self.paints.source_changes;
+            let Ok(index) = changes.binary_search_by_key(&id, |row| row.0) else {
+                return false;
+            };
+            let (_, start, saved) = changes[index];
+            if saved != end {
+                return false;
+            }
+            let from = start.bytes();
+            let to = end.bytes();
+            let source = Srgb8::new(std::array::from_fn(|i| {
+                let delta = i16::from(to[i]) - i16::from(from[i]);
+                (i16::from(from[i]) + delta / (1 << shift)) as u8
+            }));
+            moved |= source != start;
+            pins.push((id, source));
+        }
+        moved
     }
 
     /// A single authored restoration first lets the graph choose pigments for
@@ -356,6 +381,81 @@ mod tests {
                 .raster_proposals(&authored, &foreign, &observations)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn authored_backtracking_reads_one_joint_path_at_most_seven_times() -> Result<(), Error> {
+        let rgb = |v| Srgb8::new([v; 3]);
+        // Two shared targets move in opposite directions. The external renderer
+        // spills at the endpoint and at nearer inputs, or on every attempted step.
+        let plan = ProgramRasterProposals {
+            definition: compile_color_program(include_bytes!(
+                "../../tests/fixtures/visible-separation.lcpw"
+            ))?
+            .instantiate(99)?
+            .raster_definition()?,
+            observed: vec![],
+            paints: RasterPaintConditions {
+                source_changes: vec![(4, rgb(0), rgb(255)), (7, rgb(255), rgb(0))],
+                ..Default::default()
+            },
+        };
+        let originals = [(4, rgb(255)), (7, rgb(0))];
+        let mut pins = Vec::new();
+        assert!(!plan.source_step(&[(4, rgb(240))], 1, &mut pins));
+        assert!(!plan.source_step(&[(9, rgb(255))], 1, &mut pins));
+        let ordinary = [0, 255];
+        let make_image = |value| {
+            SwatchRaster::new(2, 1, vec![value, 0, 4, 255, 7, 9, 8, 255]).ok_or(Error::Update)
+        };
+        let reference = make_image(180)?.into_reference().ok_or(Error::Update)?;
+        let attempted = [255, 127, 63, 31, 15, 7, 3, 1];
+        for (accept, count) in [(None, 8), (Some(63), 3), (Some(1), 8), (Some(255), 1)] {
+            let mut reads = Vec::new();
+            let selected = make_image(10)?.select_composition_with_restoration(
+                MaterialFieldPreference::TowardReference(&reference),
+                ordinary,
+                RasterOpacityDomains::default(),
+                RasterPigmentTrials {
+                    reference_pigments: &originals,
+                    ..Default::default()
+                },
+                Some(&plan),
+                |_, proposal| {
+                    let CompositionProposal::Pigments {
+                        pins,
+                        visible: None,
+                    } = proposal
+                    else {
+                        return Err(Error::Update);
+                    };
+                    if pins.len() != 2 {
+                        return Ok(RasterPreparation::NotReady);
+                    }
+                    let pair = [pins[0].1.bytes()[0], pins[1].1.bytes()[0]];
+                    assert_eq!(u16::from(pair[0]) + u16::from(pair[1]), 255);
+                    Ok(RasterPreparation::Ready(pair))
+                },
+                |pair, _| {
+                    reads.push(pair[0]);
+                    if Some(pair[0]) == accept {
+                        return Ok(Some(make_image(70)?));
+                    }
+                    Ok(SwatchRaster::new(2, 1, vec![20, 0, 4, 255, 7, 9, 9, 255]))
+                },
+            )?;
+            assert_eq!(reads, &attempted[..count]);
+            let decision = accept.map_or(SwatchDecision::Incomparable, |_| {
+                SwatchDecision::TowardReference
+            });
+            let frame = accept.map_or(ordinary, |v| [v, 255 - v]);
+            assert_eq!((selected.decision, selected.frame), (decision, frame));
+            assert_eq!(
+                selected.field_relation(&reference, true),
+                RasterFieldRelation::Incomparable
+            );
+        }
         Ok(())
     }
 

@@ -2085,8 +2085,8 @@ impl DraftV1 {
 
     pub(crate) fn raster_conditions(
         &self,
-        reference: &[crate::program_wire::ProgramReferenceSelectionV1],
-        ordinary: &[crate::program_wire::ProgramReferenceSelectionV1],
+        reference: &crate::program_wire::ProgramSnapshotV1,
+        ordinary: &crate::program_wire::ProgramSnapshotV1,
         observed: &[(u32, f64)],
     ) -> Result<
         crate::program_session::raster_proposals::RasterPaintConditions,

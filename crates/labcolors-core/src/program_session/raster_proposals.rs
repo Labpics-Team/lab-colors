@@ -1,7 +1,8 @@
 //! Derive additional conditions from the admitted graph and its two ready reports.
 use super::*;
 use crate::program_wire::{
-    ProgramReferenceSelectionV1, ProgramRuntimeErrorV1 as Error, raster_paint_proposal,
+    ProgramReferenceSelectionV1, ProgramRuntimeErrorV1 as Error, ProgramSnapshotV1,
+    raster_paint_proposal,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -9,6 +10,8 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct RasterPaintConditions {
     pub(crate) inverse: Vec<(u32, Srgb8)>,
     pub(crate) visible: Vec<(u32, Srgb8)>,
+    /// Changes in the physical source of registered terminal paints, ordered by target.
+    pub(crate) source_changes: Vec<(u32, Srgb8, Srgb8)>,
     pub(crate) first_constraint: Option<u32>,
     pub(crate) capacity: usize,
 }
@@ -32,12 +35,18 @@ impl CoreProgramDraftV1 {
 
     pub(crate) fn raster_conditions(
         &self,
-        reference: &[ProgramReferenceSelectionV1],
-        ordinary: &[ProgramReferenceSelectionV1],
+        reference: &ProgramSnapshotV1,
+        ordinary: &ProgramSnapshotV1,
         observed: &[(u32, f64)],
     ) -> Result<RasterPaintConditions, Error> {
         let program = &self.program;
-        let expected: HashMap<_, _> = reference
+        fn selections(snapshot: &ProgramSnapshotV1) -> &[ProgramReferenceSelectionV1] {
+            snapshot
+                .assessment_report()
+                .map(|report| report.reference_selections())
+                .unwrap_or_default()
+        }
+        let expected: HashMap<_, _> = selections(reference)
             .iter()
             .filter_map(|s| {
                 Some((
@@ -72,7 +81,34 @@ impl CoreProgramDraftV1 {
             })
             .collect();
         let mut constraints = RasterPaintConditions::default();
-        for selection in ordinary {
+        // Terminal paints expose their straight source independently of their alpha.
+        // Follow the same local paint through its opacity wrappers to the owning target.
+        for output in &program.outputs {
+            let mut paint = output.paint;
+            while let Some(Paint::Opacity { source, .. }) = paints.get(&paint.value()) {
+                paint = *source;
+            }
+            let Some(Paint::Solid { target, .. }) = paints.get(&paint.value()) else {
+                continue;
+            };
+            let source = |snapshot: &ProgramSnapshotV1| {
+                let outputs = snapshot.outputs();
+                let index = outputs
+                    .binary_search_by_key(&output.output.value(), |row| row.slot())
+                    .ok()?;
+                Some(outputs[index].source())
+            };
+            if let (Some(before), Some(goal)) = (source(ordinary), source(reference)) {
+                if before != goal {
+                    constraints
+                        .source_changes
+                        .push((target.value(), before, goal));
+                }
+            }
+        }
+        constraints.source_changes.sort_unstable_by_key(|row| row.0);
+        constraints.source_changes.dedup();
+        for selection in selections(ordinary) {
             let Some(&desired) = expected.get(&(selection.target_id(), selection.occurrence_id()))
             else {
                 continue;

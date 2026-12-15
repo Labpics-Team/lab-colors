@@ -319,6 +319,7 @@ impl SwatchRaster {
         let mut pins = Vec::with_capacity(pigments.len());
         let mut observed = ObservedBest::new(&baseline);
         let mut improved = restored_at_requested_material;
+        let mut refine_authored = false;
         for ordinal in 0..total {
             let mut tuple = ordinal;
             for (rank, &count) in ranks.iter_mut().zip(&counts) {
@@ -388,6 +389,13 @@ impl SwatchRaster {
                 continue;
             }
             let (decision, selected_rgb) = baseline.compare(&retained.image, &image);
+            if decision == SwatchDecision::Incomparable
+                && !original.is_empty()
+                && ports.iter().all(|&rank| rank == 0)
+                && restore.iter().all(|&take| take == 1)
+            {
+                refine_authored = true;
+            }
             if !matches!(
                 decision,
                 SwatchDecision::Improved | SwatchDecision::TowardReference
@@ -417,6 +425,35 @@ impl SwatchRaster {
         }
         if improved {
             retained.decision = SwatchDecision::AmbiguousComposition;
+        } else if let Some(plan) = restoration.filter(|_| refine_authored) {
+            // A rejected readback says nothing about its neighbors. Stop at
+            // the first observed strict progress over the retained frame.
+            for shift in 1..u8::BITS {
+                if !plan.source_step(original, shift, &mut pins) {
+                    break;
+                }
+                let proposal = CompositionProposal::Pigments {
+                    pins: &pins,
+                    visible: None,
+                };
+                let RasterPreparation::Ready(frame) =
+                    prepare(opacities.requested(), proposal).await?
+                else {
+                    continue;
+                };
+                if frame == retained.frame {
+                    continue;
+                }
+                if let Some(image) = draw(&frame, &retained.image).await? {
+                    let (decision, _) = baseline.compare(&retained.image, &image);
+                    if decision == SwatchDecision::TowardReference {
+                        retained.frame = frame;
+                        retained.image = image;
+                        retained.decision = decision;
+                        break;
+                    }
+                }
+            }
         }
         let mut selected = winner.filter(|_| unique).unwrap_or(retained);
         selected.recognize_restoration(reference.filter(|_| restoration.is_some()));
