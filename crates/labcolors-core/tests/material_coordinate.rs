@@ -162,7 +162,8 @@ fn endpoint_document(graph: &[u8], bindings: &[(u32, f64, f64)]) -> Vec<u8> {
 }
 
 #[test]
-fn opposite_material_paths_agree_at_reflected_bytes_and_preserve_exact_endpoints() {
+fn opposite_material_paths_agree_at_reflected_bytes_and_preserve_exact_endpoints()
+-> Result<(), Error> {
     assert_eq!(Byte::range(-0.0, 1.0), Some(Byte::Direct));
     assert_eq!(Byte::range(1.0, -0.0), Some(Byte::Complement));
     for invalid in [f64::NAN, f64::INFINITY, -0.01, 1.000001] {
@@ -176,8 +177,8 @@ fn opposite_material_paths_agree_at_reflected_bytes_and_preserve_exact_endpoints
         (f64::from_bits(0.75f64.to_bits() - 1), 0.75),
         (0.0, 1.0),
     ] {
-        let ascending = Byte::range(low, high).unwrap();
-        let descending = Byte::range(high, low).unwrap();
+        let ascending = Byte::range(low, high).ok_or(Error::Update)?;
+        let descending = Byte::range(high, low).ok_or(Error::Update)?;
         assert_eq!(ascending.opacity(0).to_bits(), low.to_bits());
         assert_eq!(ascending.opacity(255).to_bits(), high.to_bits());
         let mut previous = low;
@@ -188,6 +189,7 @@ fn opposite_material_paths_agree_at_reflected_bytes_and_preserve_exact_endpoints
             previous = value;
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -196,17 +198,20 @@ fn canonical_endpoint_document_binds_the_same_path_to_renderer_and_assessor() ->
         ProgramWireCheckErrorV1::Wire, check_program_wire, compile_color_program_with_byte_material,
     };
     let definition = |from, to| endpoint_document(ADAPTIVE, &[(7, 1.0, 0.0), (13, from, to)]);
-    let path = Byte::range(0.125, 0.625).unwrap();
+    let path = Byte::range(0.125, 0.625).ok_or(Error::Update)?;
     let owner =
         compile_color_program_with_byte_material(ADAPTIVE, &[(7, Byte::Complement), (13, path)])?;
     let identity = owner.content_identity();
     assert_eq!(check_program_wire(&definition(0.125, 0.625)), Ok(identity));
     for (from, to) in [(0.625, 0.125), (0.0, 0.625), (0.125, 1.0)] {
-        assert_ne!(check_program_wire(&definition(from, to)).unwrap(), identity);
+        assert!(check_program_wire(&definition(from, to)).is_ok_and(|actual| actual != identity));
     }
     let legacy = compile_color_program_with_byte_material(
         ADAPTIVE,
-        &[(7, Byte::Complement), (13, Byte::range(0.0, 1.0).unwrap())],
+        &[
+            (7, Byte::Complement),
+            (13, Byte::range(0.0, 1.0).ok_or(Error::Update)?),
+        ],
     )?;
     assert_eq!(
         check_program_wire(&document(ADAPTIVE, &[(7, 2), (13, 1)])),
@@ -238,7 +243,7 @@ fn canonical_endpoint_document_binds_the_same_path_to_renderer_and_assessor() ->
             Some(0.125 + 0.5 * (f64::from(k) / 255.0))
         );
     }
-    let report = update.snapshot().assessment_report().unwrap();
+    let report = update.snapshot().assessment_report().ok_or(Error::Update)?;
     assert_eq!(report.content_identity(), identity);
     assert_eq!(report.cells().len(), 256);
     Ok(())

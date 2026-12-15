@@ -44,9 +44,8 @@ fn named_coverage_uses_device_sites_while_an_independent_opacity_stays_scalar() 
     assert_eq!(
         resolve(current.clone())?
             .paint(letters.clone())?
-            .unwrap()
-            .opacity,
-        1.
+            .map(|paint| paint.opacity),
+        Some(1.)
     );
     assert_eq!(
         resolve(scene(alpha.clone(), vec![])?)?.state(),
@@ -92,8 +91,13 @@ fn named_coverage_uses_device_sites_while_an_independent_opacity_stays_scalar() 
             assert!(input.paint(self.film.clone()).is_err());
             assert!(input.opacity(self.coat.clone()).is_err());
             assert!(input.paint_at(self.film.clone(), -3, 3).is_err());
-            let plane = input.pixel_opacity("coating".into()).unwrap();
-            assert_eq!(plane.copy_alpha8()?, [255, 0]);
+            assert_eq!(
+                input
+                    .pixel_opacity("coating".into())
+                    .map(|plane| plane.copy_alpha8())
+                    .transpose()?,
+                Some(vec![255, 0])
+            );
             let mut rgba = Vec::new();
             for (x, expected) in [(-2, 1.), (-1, 0.)] {
                 let film = input.paint_at(self.film.clone(), x, 3)?;
@@ -127,7 +131,10 @@ fn named_coverage_uses_device_sites_while_an_independent_opacity_stays_scalar() 
             ink: ink_alpha,
         }),
     )?;
-    assert_eq!(choice.image.unwrap().rgba, [0, 0, 0, 255, 0, 0, 0, 255]);
+    assert_eq!(
+        choice.image.map(|image| image.rgba),
+        Some(vec![0, 0, 0, 255, 0, 0, 0, 255])
+    );
     Ok(())
 }
 

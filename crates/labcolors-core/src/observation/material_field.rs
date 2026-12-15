@@ -20,7 +20,7 @@ pub struct ByteOpacityRange {
 }
 
 impl ProgramByteOpacityV1 {
-    /// Binds finite endpoints in [0,1]. Full-range paths keep their existing representation.
+    /// Binds finite endpoints in `[0, 1]`. Full-range paths keep their existing representation.
     pub fn range(from: f64, to: f64) -> Option<Self> {
         let from = AdmittedOpacityV1::new(from).ok()?;
         let to = AdmittedOpacityV1::new(to).ok()?;
