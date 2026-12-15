@@ -248,7 +248,9 @@ test("compact bytes carry ordered bindings while the caller supplies the indepen
   const ordinary = c.encode(outputs);
   const compact = c.encode(outputs, {materialField, encoding: "compact"});
   assert.deepEqual(compact.inputs, ordinary.inputs);
-  assert.deepEqual(compact.outputs, ordinary.outputs);
+  const scalarOutputs = ordinary.outputs.map(({name, slot}) => ({name, slot}));
+  assert.deepEqual(compact.outputs, scalarOutputs);
+  assert.ok(c.encode(outputs, {materialField}).outputs.every(output => !("occurrence" in output)));
   const [first, scalar, last] = ordinary.opacities;
   assert.deepEqual(compact.opacities, [scalar]);
   const view = new DataView(compact.bytes.buffer);

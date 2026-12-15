@@ -615,7 +615,9 @@ export interface ColorProgram<Name extends string = string> {
   dispose(): void;
 }
 
-/** A portable program and the names needed to use its ports and output slots. */
+type EncodedColorOutput<Name extends string> = Readonly<{ name: Name; slot: number }>;
+
+/** A portable program and the names needed to read paints and place their applications. */
 export interface EncodedColorSystem<Name extends string = string> {
   /** Owned by this invocation. Mutating these bytes cannot change other programs. */
   readonly bytes: Uint8Array;
@@ -626,7 +628,12 @@ export interface EncodedColorSystem<Name extends string = string> {
   /** Editable palette names and every target driven by each pigment. An unused input has no targets. */
   readonly anchors: Readonly<Record<string, readonly number[]>>;
   readonly opacities?: readonly Readonly<{ name: string; port: number }>[];
-  readonly outputs: readonly Readonly<{ name: Name; slot: number }>[];
+  /** Material-field programs span a separate byte coordinate and omit pixel placements. */
+  readonly outputs: readonly (EncodedColorOutput<Name> & { readonly occurrence?: number })[];
+}
+
+export interface EncodedPointColorSystem<Name extends string = string> extends EncodedColorSystem<Name> {
+  readonly outputs: readonly (EncodedColorOutput<Name> & { readonly occurrence: number })[];
 }
 
 export interface ColorSystem {
@@ -646,6 +653,9 @@ export interface ColorSystem {
   /** Сохраняет исходные отношения силы контраста сильнее → слабее на общей поверхности. Требует reference. */
   preserveTonalHierarchy(members: readonly ColorUse[]): void;
   /** Encode once at build time for distribution to compatible Core runtimes. */
+  encode<const Outputs extends Readonly<Record<string, ColorUse>>>(
+    outputs: Outputs, options?: Readonly<{ materialField?: undefined; encoding?: undefined }>,
+  ): EncodedPointColorSystem<Extract<keyof Outputs, string>>;
   encode<const Outputs extends Readonly<Record<string, ColorUse>>>(
     outputs: Outputs, options?: ColorEncodeOptions,
   ): EncodedColorSystem<Extract<keyof Outputs, string>>;

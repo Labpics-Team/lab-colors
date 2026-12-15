@@ -29,6 +29,14 @@ const { bytes, inputs, outputs } = c.encode({ fill, label, caption: label });
 `caption` делят один слот. Идентификаторы действуют для этих байтов программы.
 Каждый вызов `encode` возвращает собственный `Uint8Array`.
 
+Для измеренной подложки загрузите эти байты через `compileColorSystem` в native.
+С npm 1.34.0 строка выхода содержит также `occurrence` для
+`RegisteredPixelInputs.place(occurrence, area)`. У `label` и его псевдонима
+`caption` одно нанесение. У повтора через `reapply` и у каждого элемента
+`role.on([paper, panel])` свой идентификатор. Экспортируйте имя для
+каждого нанесения, которому приложение задаёт маску. Программа с `materialField`
+использует отдельную байтовую координату и экспортирует только слоты краски.
+
 Обычный `c.compile(outputs)` строит тот же граф и открывает JS runtime.
 Примеры запуска в native есть в документации для [Swift](../../bindings/swift/DISTRIBUTION.md)
 и [Kotlin](../../bindings/kotlin/README.md).

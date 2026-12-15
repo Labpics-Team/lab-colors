@@ -52,6 +52,8 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
     composition.composition.canvas;
   }
   const encoded = c.encode({ fill, label, pane });
+  const placement: number = encoded.outputs[0].occurrence;
+  void placement;
   const wash = fixed.on(canvas, {opacity: c.opacity("fade", 0)});
   const edge = fixed.on(wash, {separation: [0, 2]});
   const materialField = {kind: "unorm8", coordinate: "load", opacities: {fade: "direct"}} as const;

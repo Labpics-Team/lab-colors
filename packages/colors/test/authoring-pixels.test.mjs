@@ -2,12 +2,46 @@ import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import init, { colors, pixelGrid } from "../index.js";
+import init, { colors, compileColorProgram, pixelGrid } from "../index.js";
 import {pixelObservation, pixelReceiver, pixelSender} from "../authoring-pixels.js";
-import {ColorPixelPlane, RegisteredPixelInputs} from "../pkg/labcolors.js";
+import {ColorPixelGrid, ColorPixelPlane, RegisteredPixelInputs} from "../pkg/labcolors.js";
 
 await init({module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url))});
 const rgba = grays => Uint8ClampedArray.from(grays.flatMap(v => [v, v, v, 255]));
+
+test("encoded output names place each application of shared pigment on its own pixels", () => {
+  const c = colors(), paper = c.surface("paper"), panel = c.surface("panel");
+  const ink = c.fixed("ink", "#000000");
+  const [body, quote] = ink.on([paper, panel], {contrast: "wcag22-text"});
+  const repeated = c.reapply(body, panel, {opacity: 0.9, contrast: "wcag22-text"});
+  const encoded = c.encode({body, quote, alias: quote, repeated});
+  const outputs = Object.fromEntries(encoded.outputs.map(output => [output.name, output]));
+  assert.equal(outputs.quote.slot, outputs.alias.slot);
+  assert.equal(outputs.quote.occurrence, outputs.alias.occurrence);
+  assert.equal(new Set([outputs.body, outputs.quote, outputs.repeated].map(o => o.occurrence)).size, 3);
+
+  const runtime = compileColorProgram(encoded.bytes, 1);
+  const grid = new ColorPixelGrid(0, 0, 2, 1);
+  const left = grid.rectangle(0, 0, 1, 1), right = grid.rectangle(1, 0, 1, 1);
+  const planes = {paper: grid.rgba8(rgba([255, 0])), panel: grid.rgba8(rgba([0, 255]))};
+  function resolve(revision, repeatArea) {
+    const inputs = grid.observation(new Uint8Array(3 * encoded.inputs.length));
+    try {
+      encoded.inputs.forEach(({name}, index) => inputs.bind(index, planes[name]));
+      inputs.place(outputs.body.occurrence, left);
+      inputs.place(outputs.alias.occurrence, right);
+      inputs.place(outputs.repeated.occurrence, repeatArea);
+      const frame = inputs.update(runtime, revision);
+      try { return frame.state; } finally { frame.free(); }
+    } finally { inputs.free(); }
+  }
+  try {
+    assert.equal(resolve(1n, right), "ready");
+    assert.equal(resolve(2n, left), "unsatisfied");
+  } finally {
+    planes.paper.free(); planes.panel.free(); left.free(); right.free(); grid.free(); runtime.free();
+  }
+});
 
 test("an unplaced use still reads outside the other use's footprint after a local patch", async () => {
   const c = colors(), paper = c.surface("paper");

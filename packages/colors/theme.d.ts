@@ -1,6 +1,6 @@
 import type {
   AuthoredColor, ColorAttachOptions, ColorIdentity, ColorOpacityDomain, ColorUsePolicy, ColorSeparation,
-  ColorCleanlinessChoice, ColorFieldObservation, ColorFieldPreference, ColorFieldRenderInput, ColorResolution, ColorTonePolicy, EncodedColorSystem, ResolvedColor,
+  ColorCleanlinessChoice, ColorFieldObservation, ColorFieldPreference, ColorFieldRenderInput, ColorResolution, ColorTonePolicy, EncodedPointColorSystem, ResolvedColor,
   UnresolvedColorFrame, ModeledColorFrame, ColorAffineSrgb8Field, ColorLinearSrgb8Field, ColorPixelSurface, ColorPixelArea,
 } from "./authoring.js";
 
@@ -149,7 +149,7 @@ export interface ColorTheme<Surface extends string, Palette extends string, Toke
   /** Also displays a complete nominal gradient model. The frame retains its rendering coverage. */
   preview(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Token>, options?: ThemeAttachOptions<Token>):
     Promise<ColorThemeScope<Surface, Palette, Token, Material, DisplayableState>>;
-  encode(): EncodedColorSystem<Token>;
+  encode(): EncodedPointColorSystem<Token>;
   /** Releases all attached scopes and the compiled program. */
   dispose(): void;
 }
