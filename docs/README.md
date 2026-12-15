@@ -1,67 +1,28 @@
-# Документация Lab Colors
+# Lab Colors
 
-Начните с [объявления цветовой системы](../packages/colors/README.md#первый-запуск-в-браузере):
-руководство показывает путь от исходных цветов и связей до интерфейса,
-который меняется вместе с контекстом.
+[Соберите первую тему в браузере](../packages/colors/README.md#первый-запуск-в-браузере). При смене фона посмотрите, как меняются связанные цвета.
 
 ## Выполнить задачу
 
-- [Собрать связанную цветовую систему](../packages/colors/README.md): роли,
-  местные применения, собственные поверхности и совместное обновление.
-- [Перенести цвета Radix Themes](how-to/radix-themes.md): привязать переменные,
-  сохранить поведение компонентов и проверить итоговые краски в браузере.
-- [Объявить конечные варианты цвета](how-to/adapt-contrast.md): низкоуровневый
-  пример Program V2 с явными кандидатами и ограничением контраста.
-- [Оценить объявленную точку через CLI](../crates/labcolors-evaluate-cli/README.md):
-  отдельный командный вход для численной оценки.
+- [Перенести тему Radix](how-to/radix-themes.md)
+- [Выбрать одну краску для нескольких фонов](reference/javascript-program.md#роли-и-локальные-применения)
+- [Ограничить выбор заданными вариантами](how-to/adapt-contrast.md)
+- [Оценить цвет через CLI](../crates/labcolors-evaluate-cli/README.md)
 
 ## Контракты
 
-- [Совместное обновление контекста и цветов](contracts/program-transaction.md):
-  принятие или отмена подготовленного результата одним действием приложения.
-- [Оценка через CLI](contracts/evaluation-cli-v1.md): вход, результат
-  и ошибки.
-- [Core](../crates/labcolors-core/README.md): цветовая математика и граф.
-- [Транспорт](../crates/labcolors-transport-cli/README.md):
-  конверты и сериализация.
-- [JavaScript и WASM](../packages/colors/README.md):
-  создание программы и чтение результатов.
-- [Swift](contracts/swift-binding.md): Program, отображение и жизненный цикл.
-- [Kotlin для Android](../bindings/kotlin/README.md): установка AAR, Program и ресурсы.
-- [Платформенные адаптеры](contracts/native-adapters.md): границы и условия поддержки.
+[Совместное обновление фона и цветов](contracts/program-transaction.md) · [Результаты CLI](contracts/evaluation-cli-v1.md) · [Ядро](../crates/labcolors-core/README.md) · [Транспорт](../crates/labcolors-transport-cli/README.md)
+
+[JavaScript и WASM](../packages/colors/README.md) · [Swift](contracts/swift-binding.md) · [Android](../bindings/kotlin/README.md) · [Возможности адаптеров](contracts/native-adapters.md)
 
 ## Устройство и качество
 
-[Связанная цветовая система](explanation/color-system.md) объясняет роли,
-контекстные предпочтения, композицию и поведение обновлений.
-
-[Цветовая система и Cleanliness](explanation/color-quality.md) закрепляет
-продуктовую цель, реальные композиции, реализованные возможности и незавершённые
-обязательства. [Исследовательская база](explanation/color-quality.md#исследовательская-база)
-связывает опубликованные работы и контрпримеры с решениями в библиотеке.
-
-[Архитектура](whitepaper.md) объясняет разделение декларации,
-вычисления и отображения. Принятые решения по конфигурации и
-математике находятся в [decisions](decisions/).
+- [Как роли зависят друг от друга](explanation/color-system.md)
+- [Что влияет на чистоту цвета](explanation/color-quality.md) и [где применимы результаты исследований](explanation/color-quality.md#исследовательская-база)
+- [Как разделены декларация, вычисление и отображение](whitepaper.md) · [Принятые решения](decisions/)
 
 ## Проверить реализацию и данные
 
-- [Адаптивный цветовой контракт](how-to/test-adaptive-contract.md): поведение
-  публичного API на разных декларациях и контекстах.
-- [Производительность](how-to/benchmark-program.md): время и ресурсы от
-  компиляции до обновлённых цветов.
-- [Математическое ядро](how-to/formal-core.md): численные проверки Core.
-- [Номинальная модель clean-set](how-to/reproduce-nominal-clean-set.md):
-  первичные данные и повторный расчёт конкретной модели.
-- [Человеческие оценки Sato и Inoue](contracts/human-ratings.md): исходные
-  ответы участников и формат отчёта по ним. В разделе
-  [«Исследовательская база»](explanation/color-quality.md#исследовательская-база)
-  сопоставлены опыты с отдельной плашкой, сочетаниями цветов и окрашенными
-  комнатами. Для каждого примера приведены первоисточник и границы применения.
-- [Инвентарь численных политик](empirical-inventory.md): константы оставшихся
-  модулей, их происхождение и условия применения.
-- [Исходники и артефакты](how-to/source-audit.md) и
-  [проверки перед слиянием](contracts/ci-evidence.md): воспроизводимость сборки
-  и проверяемого изменения.
-
-История экспериментального протокола областей: [Arb/MPFI](https://github.com/Labpics-Team/lab-colors/tree/db39fc443105f8d837c2eb1b2b2435b4677e6999/proof/region/v1).
+- [Проверить математику ядра](how-to/formal-core.md) · [Происхождение констант](empirical-inventory.md)
+- [Повторить расчёт clean-set](how-to/reproduce-nominal-clean-set.md) · [Оценки участников опытов Sato и Inoue](contracts/human-ratings.md)
+- [Сверить сборку с исходниками](how-to/source-audit.md) · [Что проверяет CI](contracts/ci-evidence.md)
