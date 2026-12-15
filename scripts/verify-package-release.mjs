@@ -1298,15 +1298,15 @@ assert.equal(typedFailure.code, "program_wire");
 assert.equal(typedFailure.operation, "compileProgramWire");
 
 for (const open of [colors.compileProgramWire, colors.compileColorProgram]) {
-const runtime = open(wire, 1);
-const snapshot = runtime.updateObserved(1n, new Uint32Array([1]), new Uint8Array([255, 255, 255]), 1);
-assert.equal(snapshot.state, "ready");
-assert.equal(snapshot.outputCount(), 1);
-assert.equal(snapshot.outputSlot(0), 91);
-assert.deepEqual(Array.from(snapshot.outputRgb(0)), [20, 20, 20]);
-assert.equal(snapshot.outputOpacity(0), 1);
-snapshot.free();
-runtime.free();
+  const runtime = open(wire, 1);
+  const snapshot = runtime.updateObserved(1n, new Uint32Array([1]), new Uint8Array([255, 255, 255]), 1);
+  assert.equal(snapshot.state, "ready");
+  assert.equal(snapshot.outputCount(), 1);
+  assert.equal(snapshot.outputSlot(0), 91);
+  assert.deepEqual(Array.from(snapshot.outputRgb(0)), [20, 20, 20]);
+  assert.equal(snapshot.outputOpacity(0), 1);
+  snapshot.free();
+  runtime.free();
 }
 
 const attachmentWire = new wireApi.ProgramWireBuilderV1();
