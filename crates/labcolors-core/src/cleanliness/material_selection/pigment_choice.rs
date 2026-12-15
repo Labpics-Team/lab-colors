@@ -98,6 +98,32 @@ impl SwatchRaster {
         ) -> Result<RasterPreparation<F>, E>,
         mut draw: impl FnMut(&F, &Self) -> Result<Option<Self>, E>,
     ) -> Result<SwatchSelection<F>, E> {
+        synchronous(self.select_composition_async(
+            preference,
+            ordinary,
+            opacities,
+            trials,
+            async |trial, pins, visible| prepare(trial, pins, visible),
+            async |frame, raster| draw(frame, raster),
+        ))
+    }
+
+    /// Choose by the same complete readbacks when preparing or rendering an
+    /// individual frame may suspend. Only the current trial is outstanding.
+    /// Dropping the future discards the uncommitted comparison and its images.
+    pub async fn select_composition_async<'a, F: PartialEq, E>(
+        self,
+        preference: impl Into<MaterialFieldPreference<'a>>,
+        ordinary: F,
+        opacities: RasterOpacityDomains,
+        trials: RasterPigmentTrials<'_>,
+        mut prepare: impl AsyncFnMut(
+            MaterialOpacityTrial<'_>,
+            &[(u32, Srgb8)],
+            Option<(u32, Srgb8)>,
+        ) -> Result<RasterPreparation<F>, E>,
+        mut draw: impl AsyncFnMut(&F, &Self) -> Result<Option<Self>, E>,
+    ) -> Result<SwatchSelection<F>, E> {
         let preference = preference.into();
         let pigments = trials.palettes;
         let occurrences = trials.visible_occurrences;
@@ -112,13 +138,15 @@ impl SwatchRaster {
             _ => Vec::new(),
         };
         if pigments.is_empty() && nominees.is_empty() && original.is_empty() {
-            return self.select_material(
-                preference,
-                ordinary,
-                opacities,
-                |t| prepare(t, &[], None),
-                draw,
-            );
+            return self
+                .select_material_async(
+                    preference,
+                    ordinary,
+                    opacities,
+                    async |t| prepare(t, &[], None).await,
+                    draw,
+                )
+                .await;
         }
         let baseline = preference.baseline(&self);
         let rgb = baseline.as_ref().ok().and_then(Baseline::rgb);
@@ -193,7 +221,7 @@ impl SwatchRaster {
                     nominees[index % nominees.len()],
                 )
             });
-            let frame = match prepare(opacities.trial(ports), &pins, visible)? {
+            let frame = match prepare(opacities.trial(ports), &pins, visible).await? {
                 RasterPreparation::Ready(frame) => frame,
                 RasterPreparation::NotReady => continue,
                 RasterPreparation::SearchLimit => {
@@ -208,7 +236,7 @@ impl SwatchRaster {
             if frame == retained.frame {
                 continue;
             }
-            let Some(image) = draw(&frame, &retained.image)? else {
+            let Some(image) = draw(&frame, &retained.image).await? else {
                 retained
                     .decision
                     .observe_without_improvement(SwatchDecision::OutsideModel);
@@ -417,6 +445,102 @@ mod tests {
                     );
                 }
             }
+        }
+        Ok(())
+    }
+    #[test]
+    fn suspended_preparations_and_renders_are_visited_once() -> Result<(), &'static str> {
+        use std::cell::Cell;
+        use std::task::{Context, Poll, Waker};
+
+        async fn pause() {
+            let mut first = true;
+            std::future::poll_fn(|cx| {
+                if std::mem::take(&mut first) {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
+        }
+
+        let brown = [185, 122, 87];
+        let blue = [0, 163, 232];
+        let yellow = [254, 242, 0];
+        let palette = [(3, Arc::from([Srgb8::new(blue), Srgb8::new(yellow)]))];
+        for pigments in [false, true] {
+            let trials = || RasterPigmentTrials {
+                palettes: if pigments { &palette } else { &[] },
+                ..Default::default()
+            };
+            let domains = if pigments {
+                RasterOpacityDomains::default()
+            } else {
+                RasterOpacityDomains::new(vec![OpacityInput::selected(
+                    OpacityInputId::new(17),
+                    0.0,
+                    OpacityAlternativesV1::Unorm8 {
+                        from: 0,
+                        through: 255,
+                    },
+                )])
+            };
+            let source = |ports: MaterialOpacityTrial<'_>, pins: &[(u32, Srgb8)]| {
+                if let Some(&(_, color)) = pins.first() {
+                    color.bytes()
+                } else if ports.ports().any(|(_, alpha)| alpha == 1.0) {
+                    blue
+                } else {
+                    brown
+                }
+            };
+            let preference = CleanlinessPresentation::IsolatedSwatch;
+            let expected = image(brown).select_composition::<_, &'static str>(
+                preference,
+                brown,
+                domains.clone(),
+                trials(),
+                |ports, pins, _| Ok(RasterPreparation::Ready(source(ports, pins))),
+                |&frame, _| Ok(Some(image(frame))),
+            )?;
+            let visits = Cell::new(0);
+            let run = || {
+                image(brown).select_composition_async(
+                    preference,
+                    brown,
+                    domains.clone(),
+                    trials(),
+                    async |ports, pins, _| {
+                        visits.set(visits.get() + 1);
+                        pause().await;
+                        Ok(RasterPreparation::Ready(source(ports, pins)))
+                    },
+                    async |frame, _| {
+                        visits.set(visits.get() + 1);
+                        pause().await;
+                        Ok::<_, &'static str>(Some(image(*frame)))
+                    },
+                )
+            };
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(std::pin::pin!(run()).poll(&mut cx).is_pending());
+            assert_eq!(visits.replace(0), 1); // Cancellation during preparation never calls draw.
+            let mut future = std::pin::pin!(run());
+            // Two distinct pigment renders, or 256 material preparations with one different render.
+            let callbacks = if pigments { 4 } else { 257 };
+            for invoked in 1..=callbacks {
+                assert!(future.as_mut().poll(&mut cx).is_pending());
+                assert_eq!(visits.get(), invoked);
+            }
+            let Poll::Ready(selected) = future.poll(&mut cx) else {
+                return Err("selection replayed a trial");
+            };
+            let selected = selected?;
+            assert_eq!(selected.decision, expected.decision);
+            assert_eq!(selected.frame, expected.frame);
+            assert_eq!(selected.image.rgba, expected.image.rgba);
         }
         Ok(())
     }

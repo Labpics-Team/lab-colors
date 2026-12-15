@@ -343,6 +343,17 @@ pub fn prefer_cleaner<'a, F: PartialEq, E>(
     })
 }
 
+// These callers supply only synchronous preparation and readback. Polling once
+// keeps their existing stack-only path while sharing the asynchronous selector.
+fn synchronous<T>(future: impl Future<Output = T>) -> T {
+    use std::task::{Context, Poll, Waker};
+    let Poll::Ready(result) = std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop()))
+    else {
+        unreachable!("synchronous material callbacks cannot suspend");
+    };
+    result
+}
+
 impl SwatchRaster {
     /// Select a material against this complete ordinary image. The trial renderer may
     /// return None when an actual pixel or extent excludes the field from the model.
@@ -354,6 +365,23 @@ impl SwatchRaster {
         domains: RasterOpacityDomains,
         mut prepare: impl FnMut(MaterialOpacityTrial<'_>) -> Result<RasterPreparation<F>, E>,
         mut draw: impl FnMut(&F, &Self) -> Result<Option<Self>, E>,
+    ) -> Result<SwatchSelection<F>, E> {
+        synchronous(self.select_material_async(
+            preference,
+            ordinary,
+            domains,
+            async |trial| prepare(trial),
+            async |frame, raster| draw(frame, raster),
+        ))
+    }
+
+    async fn select_material_async<'a, F: PartialEq, E>(
+        self,
+        preference: impl Into<MaterialFieldPreference<'a>>,
+        ordinary: F,
+        domains: RasterOpacityDomains,
+        mut prepare: impl AsyncFnMut(MaterialOpacityTrial<'_>) -> Result<RasterPreparation<F>, E>,
+        mut draw: impl AsyncFnMut(&F, &Self) -> Result<Option<Self>, E>,
     ) -> Result<SwatchSelection<F>, E> {
         use SwatchDecision::*;
         let baseline = preference.into().baseline(&self);
@@ -402,7 +430,7 @@ impl SwatchRaster {
             {
                 continue;
             }
-            let frame = match prepare(domains.trial(&ranks))? {
+            let frame = match prepare(domains.trial(&ranks)).await? {
                 RasterPreparation::Ready(frame) => frame,
                 RasterPreparation::NotReady => continue,
                 RasterPreparation::SearchLimit => {
@@ -417,7 +445,7 @@ impl SwatchRaster {
             if frame == retained.frame {
                 continue;
             }
-            let Some(image) = draw(&frame, &retained.image)? else {
+            let Some(image) = draw(&frame, &retained.image).await? else {
                 retained.decision = OutsideModel;
                 continue;
             };
