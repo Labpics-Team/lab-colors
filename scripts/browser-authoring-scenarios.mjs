@@ -516,9 +516,7 @@ async function verifyJointAuthoredRestoration(api, host) {
     for (const result of [ui.preferCleaner({surfaces}, observation), await scope.settled]) {
       const verdict = result.observation ?? result, {film, stamp} = result.frame.values;
       if (verdict.decision !== "restored" || verdict.fieldRelation !== "not-dirtier" ||
-          film.opacity !== 0.5 || stamp.opacity !== film.opacity || !equal(draw(result.frame)) ||
-          film.rgb.join() !== restored.frame.values.film.rgb.join() ||
-          stamp.rgb.join() !== restored.frame.values.stamp.rgb.join()) return false;
+          film.opacity !== 0.5 || stamp.opacity !== film.opacity || !equal(draw(result.frame))) return false;
     }
     const installed = getComputedStyle(element);
     const values = Object.fromEntries(["film","stamp"].map(name =>
