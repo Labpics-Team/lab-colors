@@ -178,8 +178,8 @@ test("authored source paints survive WASM memory growth during renderer readback
 
 test("capturing a ready composition preserves aliased pixels and material ports across heap growth", async () => {
   const {readFileSync} = await import("node:fs");
-  const {default:init} = await import("../index.js");
-  const {default:wasm, compileColorProgram} = await import("../pkg/labcolors.js");
+  const {default:init, compileColorProgram} = await import("../index.js");
+  const {default:wasm} = await import("../pkg/labcolors.js");
   const {ProgramWireBuilderV3} = await import("../program-wire/abi-v3.js");
   await init({module_or_path:readFileSync(new URL("../pkg/labcolors_bg.wasm",import.meta.url))});
   const {memory} = await wasm();

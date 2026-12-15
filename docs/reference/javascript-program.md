@@ -204,8 +204,9 @@ const {bytes, inputs, outputs} = c.encode({stroke}, {materialField, encoding: "c
 Компактный документ обводки занимает 424 байта. `inputs` и `outputs` связывают
 имена с портами и слотами. Наблюдаемые скалярные непрозрачности перечислены в
 `opacities`, направления общей координаты уже записаны в `bytes`.
-В JavaScript передайте эти байты целиком в `compileProgramWire(bytes, streamId)`.
-В Swift и Kotlin их принимают `compileProgramWire` и `compileColorProgram`.
+В JavaScript, Swift и Kotlin передайте байты в `compileProgramWire(bytes, streamId)`.
+Для измеренных областей и восстановления по полному авторскому изображению
+откройте их через `compileColorProgram(bytes, streamId)`: он сохраняет исходную декларацию.
 При каждом обновлении передаются цвета входных поверхностей. Если в
 `opacities` перечислены скалярные порты, в Swift и Kotlin передайте их значения
 через `updateObservedWithOpacities`. Ядро проверяет все 256 уровней общей

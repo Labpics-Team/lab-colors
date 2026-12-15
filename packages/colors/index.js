@@ -11,6 +11,7 @@ import { borrowForAcceptance, checkSnapshotFree, programIngressError, withRuntim
 import initWasm, {
   initSync as initWasmSync,
   compileProgramWire as compileProgramWireWasm,
+  compileColorProgram as compileColorProgramWasm,
   attachProgramWire as attachProgramWireWasm,
   decodeCertificateEnvelope as decodeCertificateEnvelopeWasm,
   issueSourceCertificateEnvelope as issueSourceCertificateEnvelopeWasm,
@@ -237,6 +238,12 @@ function copyGradientInputs(surfaces, input, positions, colors, operation) {
 
 export function compileProgramWire(bytes, streamId) {
   return compileProgramWireWasm(copyProgramInput(
+    bytes, byteStorage, "compileProgramWire", "program_wire",
+  ), streamId);
+}
+
+export function compileColorProgram(bytes, streamId) {
+  return compileColorProgramWasm(copyProgramInput(
     bytes, byteStorage, "compileProgramWire", "program_wire",
   ), streamId);
 }
