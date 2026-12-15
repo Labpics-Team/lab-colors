@@ -87,7 +87,8 @@ def publish(artifacts, output):
         raise ValueError("valid source SHA and a new output directory are required")
     # The verified archive has been downloaded. A retry between selection and
     # retrieval cannot silently replace the attempt chosen for this release.
-    current = verified_native_run(repository, os.environ["NATIVE_SOURCE_RUN_ID"])
+    run_id = os.environ["NATIVE_SOURCE_RUN_ID"]
+    current = verified_native_run(repository, run_id)
     if current["head_sha"] != sha or str(current["run_attempt"]) != os.environ["NATIVE_SOURCE_RUN_ATTEMPT"]:
         raise ValueError("Native conformance changed while downloading the SDKs")
     maven = output / "maven"
@@ -141,7 +142,7 @@ def publish(artifacts, output):
              f"- Android: `pics.lab:colors-android:{version}`\n"
              f"- Desktop: `pics.lab:colors-desktop:{version}`\n"
              "- Apple: `LabColors.swiftpm.zip`, self-contained SwiftPM package and XCFramework.\n\n"
-             f"Exact archives exercised by [Native conformance](https://github.com/{repository}/actions/runs/{os.environ['NATIVE_RUN_ID']}).\n")
+             f"Exact archives exercised by [Native conformance](https://github.com/{repository}/actions/runs/{run_id}).\n")
     (maven / "README.md").write_text(notes)
     notes_path = output / "release-notes.md"
     notes_path.write_text(notes)

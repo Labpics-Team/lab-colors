@@ -1,12 +1,14 @@
 """Native archives must retain their tested source identity at publication."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 
 spec = importlib.util.spec_from_file_location(
@@ -117,6 +119,41 @@ class NativeRunTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "changed while downloading|successful Native"):
                     publisher.publish(Path("sdk"), Path("publication"))
                 mkdir.assert_not_called()
+
+    def test_published_notes_name_the_verified_run_with_the_form_left_blank(self):
+        env = dict(self.env, NATIVE_RUN_ID="", NATIVE_SOURCE_SHA=self.sha,
+                   NATIVE_SOURCE_RUN_ID="41", NATIVE_SOURCE_RUN_ATTEMPT="1", GH_TOKEN="test")
+        platforms = json.loads((Path(__file__).resolve().parents[1]
+                                / "bindings/kotlin/desktop/platforms.json").read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for platform, manifest_name, archive_name in (
+                ("android", "android-release-manifest.json", "LabColors.android.zip"),
+                ("apple", "swift-release-manifest.json", "LabColors.swiftpm.zip"),
+                ("desktop", "desktop-release-manifest.json", "LabColors.desktop.zip"),
+            ):
+                sdk = root / f"{platform}-sdk-{self.sha}"
+                sdk.mkdir()
+                archive = sdk / archive_name
+                with zipfile.ZipFile(archive, "w") as bundle:
+                    bundle.writestr(f"repository/{platform}/marker", "verified archive")
+                (sdk / manifest_name).write_text(json.dumps({
+                    "sourceCommit": self.sha, "archiveSha256": publisher.digest(archive),
+                    "version": f"1.2.3-{self.sha}",
+                    "platforms": [row["platform"] for row in platforms],
+                }))
+            output = root / "publication"
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(publisher, "api", return_value=self.build), \
+                    mock.patch.object(publisher, "run", return_value="") as command, \
+                    mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+                publisher.publish(root, output)
+            notes = (output / "release-notes.md").read_text()
+            self.assertIn(f"/{self.repository}/actions/runs/41)", notes)
+            self.assertEqual((output / "maven/README.md").read_text(), notes)
+            self.assertTrue(any(call.args[:3] == ("gh", "release", "create")
+                                and str(output / "release-notes.md") in call.args
+                                for call in command.call_args_list))
 
 
 if __name__ == "__main__":
