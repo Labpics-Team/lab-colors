@@ -4,7 +4,7 @@ import { ProgramWireError, PROGRAM_WIRE_TOO_MANY_ENTRIES } from "./program-wire/
 import { authoringError } from "./authoring.js";
 import { copyColorFrame, cssColor, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
 
-function readBitmap(image) {
+export function readBitmap(image) {
   const prototype = globalThis.ImageData?.prototype;
   const read = (key) => Object.getOwnPropertyDescriptor(prototype, key).get.call(image);
   let width, height, data, colorSpace;
@@ -199,7 +199,7 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
 // Each authored use has one physical pigment and at most one local opacity on
 // that pigment. All uses of a phase port share its 256 values. An expanded V3
 // document supplies separate occurrence ids for those same values.
-function rasterLayout(graph) {
+export function rasterLayout(graph) {
   const phaseNames = new Map();
   for (const node of graph.materialPhaseUses?.keys() ?? []) phaseNames.set(node.handle, node.policy.opacity.id);
   const uses = new Map(), phases = new Map(), rows = [];
@@ -270,9 +270,9 @@ function rasterFrame(runtime, graph, registration, context, revision, commit, en
   } finally { snapshot?.free(); }
 }
 
-const physicalPaintRows = Symbol.for("@labpics/colors.physical-paint-rows.v1");
+export const physicalPaintRows = Symbol.for("@labpics/colors.physical-paint-rows.v1");
 
-export function preferCleaner(values, observation, graph, runtime, authoredReference) {
+export function fieldObservation(observation) {
   const {presentation = "scene", draw, reference} = observation ?? {};
   if (typeof draw !== "function" || typeof presentation !== "string") {
     authoringError("preferCleaner", "expected a renderer and a registered presentation", "color_invalid_context");
@@ -286,6 +286,36 @@ export function preferCleaner(values, observation, graph, runtime, authoredRefer
     if (error !== "unknown field presentation") throw error;
     authoringError("preferCleaner", error, "color_invalid_context");
   }
+  return {presentation, draw, reference, model};
+}
+
+export function fieldRenderInput(registration, rows, values, environment) {
+  const {context, opacities} = environment;
+  const {paint} = rasterRendering(registration, rows, values, environment).sample(0);
+  return Object.freeze({context, values, opacities, paint});
+}
+
+// Reuse a private pinned graph while varying its material. Preparation never
+// commits a candidate to the ordinary runtime.
+export function compositionTrials(runtime, evaluate) {
+  let session;
+  return {
+    prepare(ports, pins, visible) {
+      if (!session || pins.length !== session.pins.length || !pins.every((v, i) => v === session.pins[i]) ||
+          visible?.[0] !== session.visible?.[0] || visible?.[1] !== session.visible?.[1]) {
+        const trial = runtime.compositionTrialWithVisible(pins, visible);
+        if (!trial) return "proposal-limit";
+        session?.runtime.free();
+        session = {pins, visible, runtime: trial};
+      }
+      return evaluate(session.runtime, ports);
+    },
+    dispose() { session?.runtime.free(); },
+  };
+}
+
+export function preferCleaner(values, observation, graph, runtime, authoredReference) {
+  const {presentation, draw, reference, model} = fieldObservation(observation);
   const registration = rasterLayout(graph), current = parseColorContext(graph, values);
   const originalContext = reference === "authored" ? authoredContext(authoredReference, graph) : null;
   // Include raw material ports in physical equality: a shared port can be
@@ -297,45 +327,40 @@ export function preferCleaner(values, observation, graph, runtime, authoredRefer
       ordinaryRgb:null, selectedRgb:null, image:null, rendering:null});
   }
   ordinary[physicalPaintRows] = ordinary.rows;
-  let session;
-  const prepare = (ports, pins, visible) => {
-    if (!session || pins.length !== session.pins.length || !pins.every((v, i) => v === session.pins[i]) ||
-        visible?.[0] !== session.visible?.[0] || visible?.[1] !== session.visible?.[1]) {
-      const trial = runtime.compositionTrialWithVisible(pins, visible);
-      if (!trial) return "proposal-limit";
-      session?.runtime.free();
-      session = {pins, visible, runtime: trial};
-    }
-    const trial = rasterFrame(session.runtime, graph, registration,
+  const trials = compositionTrials(runtime, (trialRuntime, ports) => {
+    const trial = rasterFrame(trialRuntime, graph, registration,
       {...current, opacities:ports}, 1n, false, ordinary.rendering, true);
     if (!trial.rendering) return trial.failure ?? "not-ready";
-    if (originalContext && trial.frame.state !== "ready") return "not-ready";
     // Every physical paint the draw callback can read is present in these rows.
     trial[physicalPaintRows] = trial.rows;
     return trial;
-  };
+  });
   const render = choice => {
-    const {context, opacities} = choice.rendering;
-    choice.input = Object.freeze({context, values:choice.frame.values, opacities, paint:choice.rendering.sample(0).paint});
+    choice.input = fieldRenderInput(registration, choice.rows, choice.frame.values, choice.rendering);
     const image = readBitmap(draw(choice.input));
     return [image.width, image.height, image.data];
   };
   let referenceField, referencePaints;
   try {
-    if (originalContext && ordinary.frame.state === "ready") {
+    if (originalContext) {
       const original = rasterFrame(runtime, graph, registration, originalContext, 2n, false);
-      if (original.frame.state === "ready") {
+      if (original.rendering) {
         referenceField = runtime.captureRasterReference(...render(original));
         referencePaints = [registration.rows, original.rows, ordinary.rows];
       }
+      if (!referenceField) {
+        const [width, height, data] = render(ordinary);
+        return Object.freeze({state:"ready", model, decision:"reference-unavailable", frame:ordinary.frame,
+          rendering:ordinary.input, ordinaryRgb:null, selectedRgb:null, image:retain({width, height, data})});
+      }
     }
     const [selected,decision,original,chosen,width,height,data] = referenceField
-      ? runtime.preferReferenceComposition(referenceField, ordinary, current.opacities, prepare, render, referencePaints)
-      : runtime.preferCleanerComposition(presentation, ordinary, current.opacities, prepare, render);
+      ? runtime.preferReferenceComposition(referenceField, ordinary, current.opacities, trials.prepare, render, referencePaints)
+      : runtime.preferCleanerComposition(presentation, ordinary, current.opacities, trials.prepare, render);
     const rgb = value => value === null ? null : Object.freeze(Array.from(value));
     return Object.freeze({state:"ready", model, decision, frame:selected.frame, rendering:selected.input,
       ordinaryRgb:rgb(original), selectedRgb:rgb(chosen), image:new ImageData(data,width,height,{colorSpace:"srgb"})});
-  } finally { referenceField?.free(); session?.runtime.free(); }
+  } finally { referenceField?.free(); trials.dispose(); }
 }
 
 /** Compare the two renderer inputs now, at each common physical material byte. */

@@ -571,20 +571,20 @@ export type ColorFieldPresentation = "scene" | "isolated-swatch";
 export type ColorCleanlinessChoice<Name extends string = string> =
   | Readonly<{state:"ready"; model:string | null;
       decision:"improved" | "toward-reference" | "at-reference" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
-        "no-alternative" | "ambiguous-material" | "ambiguous-composition" | "search-limit" | "proposal-limit";
+        "no-alternative" | "ambiguous-material" | "ambiguous-composition" | "search-limit" | "proposal-limit" | "reference-unavailable";
       frame:Extract<ColorResolution<Name>, {state:"ready" | "modeled"}>; image:ImageData;
       rendering:ColorFieldRenderInput<Name>;
       ordinaryRgb:readonly [number,number,number] | null; selectedRgb:readonly [number,number,number] | null}>
   | Readonly<{state:"unavailable"; decision:"unavailable"; model:string | null; frame:UnresolvedColorFrame;
       image:null; rendering:null; ordinaryRgb:null; selectedRgb:null}>;
 
-export type ColorFieldObservation<Name extends string = string> = {
-  readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
-} & (
+export type ColorFieldPreference =
   | {readonly presentation?: ColorFieldPresentation; readonly reference?: never}
   /** Compare co-registered complete renders; not a prediction of human cleanliness. */
-  | {readonly presentation?: "scene"; readonly reference: "authored"}
-);
+  | {readonly presentation?: "scene"; readonly reference: "authored"};
+export type ColorFieldObservation<Name extends string = string> = ColorFieldPreference & {
+  readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
+};
 
 export interface ColorProgram<Name extends string = string> {
   /** Preview a feasible material against a supported swatch observation or the author's registered field. */

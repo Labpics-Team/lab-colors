@@ -2,6 +2,7 @@ import { authoringError, ColorAuthoringError, colorAnchorEdits } from "./authori
 import { createCssScope } from "./authoring-css.js";
 import { copyColorFrame, parseColorContext, pixelDiagnosticEndpoints } from "./authoring-frame.js";
 import { pixelSender } from "./authoring-pixels.js";
+import { fieldObservation, fieldRenderInput, rasterLayout, readBitmap } from "./authoring-raster.js";
 import { compiledColorModule } from "./pkg/labcolors.js";
 
 // Structured clone preserves data, but removes the freeze on Core reports.
@@ -29,10 +30,18 @@ function deferred() {
   return {promise, resolve, reject};
 }
 
-export async function attachThemeScope({element, options, graph, scopes, initial, proposal, outcome, operation, preview}) {
-  let signal;
-  if (options && typeof options === "object" && !Array.isArray(options) && Object.hasOwn(options, "signal")) {
-    ({signal, ...options} = options);
+export async function attachThemeScope({element, options, graph, scopes, defaults, initial, proposal, outcome, operation, preview}) {
+  let signal, observation, registration, authored;
+  if (options && typeof options === "object" && !Array.isArray(options)) {
+    const {signal: abort, preferCleaner, ...css} = options;
+    signal = abort;
+    options = css;
+    if (preferCleaner !== undefined) {
+      if (graph.materialField) authoringError("attach.preferCleaner", "one bitmap cannot represent a material transition", "color_unsupported_context");
+      observation = fieldObservation(preferCleaner);
+      registration = rasterLayout(graph);
+      if (observation.reference) authored = parseColorContext(graph, defaults);
+    }
     if (signal !== undefined && (typeof signal?.aborted !== "boolean" ||
         typeof signal.addEventListener !== "function" || typeof signal.removeEventListener !== "function")) {
       authoringError("attach.options.signal", "expected an AbortSignal", "color_invalid_context");
@@ -57,19 +66,45 @@ export async function attachThemeScope({element, options, graph, scopes, initial
     const task = pending;
     pending = undefined;
     stopWorker();
-    if (error.name === "AbortError") task.quality.resolve(current);
+    task.controller?.abort(error);
+    if (error?.name === "AbortError") task.quality.resolve(current);
     else task.quality.reject(error);
     task.first.reject(error);
   }
 
-  function receive(task, {report, done, error}) {
+  async function draw(task, request) {
+    try {
+      const context = request.authored ? authored : task.context;
+      const frame = readFrame(request.report, graph, context);
+      const result = await observation.draw(fieldRenderInput(registration, request.rows, frame.values, frame), task.controller.signal);
+      if (pending !== task) return;
+      const {width, height, data} = readBitmap(result);
+      // draw owns its bitmap. Structured clone snapshots it without detaching a reusable canvas buffer.
+      worker.postMessage({image: [width, height, data]});
+    } catch (error) {
+      if (pending === task) abandon(error);
+    }
+  }
+
+  function receive(task, message) {
     if (pending !== task) return;
+    if (message.draw) { void draw(task, message.draw); return; }
+    const {report, done, error} = message;
     busy = true;
     try {
       if (error) throw new ColorAuthoringError(error.code ?? "color_worker_error", "scope", error.message);
       const frame = readFrame(report, graph, task.context);
-      const result = outcome(frame, task.context, preview);
+      let result = outcome(frame, task.context, preview);
+      // A fresh read of the same declaration may change the field decision.
+      // Its ordinary proposals have no reason to displace the accepted paint.
+      if (task.reread && result.ok && !done) return;
       if (result.ok) {
+        if (message.observation) {
+          const {decision, ordinaryRgb, selectedRgb} = message.observation;
+          const rgb = value => value && Object.freeze(Array.from(value));
+          result = Object.freeze({...result, observation: Object.freeze({decision, model: observation.model,
+            ordinaryRgb: rgb(ordinaryRgb), selectedRgb: rgb(selectedRgb)})});
+        }
         operation(() => sink.install(sink.prepare(task.context, frame)));
         current = result;
         accepted = task.next;
@@ -84,21 +119,24 @@ export async function attachThemeScope({element, options, graph, scopes, initial
     finally { busy = false; }
   }
 
-  function apply(next) {
+  function apply(next, reread = false) {
     const context = parseColorContext(graph, next.context);
     const {targets, colors} = colorAnchorEdits(graph, next.anchors, "scope.update.palette");
     abandon(new DOMException("Superseded by a newer color update", "AbortError"));
-    const task = {next, context, first: deferred(), quality: deferred()};
+    const task = {next, context, reread, first: deferred(), quality: deferred(), controller: observation && new AbortController()};
     // Callers reading only CSS may leave an automatic refinement unobserved.
     task.quality.promise.catch(() => {});
     pending = task;
+    if (reread) settled = task.quality.promise;
     revision += 2n;
     try {
       let initialize;
       if (!worker) {
         worker = new Worker(new URL("./theme-worker.js", import.meta.url), {type: "module"});
         sendPixels = pixelSender();
-        initialize = {wire: graph.wire, module: compiledColorModule()};
+        initialize = {wire: graph.wire, module: compiledColorModule(),
+          observation: observation && {rows: registration.rows, presentation: observation.presentation,
+            authored: authored && {rgb: authored.rgb, opacities: authored.opacities, fields: []}}};
       }
       worker.onmessage = ({data}) => receive(task, data);
       worker.onerror = event => {
@@ -127,8 +165,16 @@ export async function attachThemeScope({element, options, graph, scopes, initial
       busy = true;
       try {
         return operation(() => {
-          const next = proposal(accepted.context, changes);
-          next.anchors = {...accepted.anchors, ...next.anchors};
+          const next = proposal(accepted.context, changes, accepted.anchors);
+          if (current?.observation && next.context === accepted.context && next.anchors === accepted.anchors) {
+            if (next.reread) return apply(next, true);
+            try {
+              const context = parseColorContext(graph, accepted.context);
+              sink.install(sink.prepare(context, current.frame));
+            } catch (error) { return Promise.reject(error); }
+            if (pending && !pending.reread) abandon(new DOMException("Superseded by a newer color update", "AbortError"));
+            return Promise.resolve(current);
+          }
           return apply(next);
         });
       } finally { busy = false; }

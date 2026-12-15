@@ -1409,6 +1409,8 @@ program.dispose();
 `no-alternative` означает, что среди проверенных предложений не нашлось другого
 готового назначения. При `identical` пиксели одинаковы, при `ordinary-preferred`
 наблюдение в пользу исходного кадра, при `incomparable` порядок не установлен.
+`reference-unavailable` сохраняет обычный кадр, когда для `reference: "authored"`
+недоступна авторская композиция или её непрозрачная отрисовка.
 `outside-model` сообщает, что условия показа, размер или пиксели выходят за область
 модели. Во всех этих случаях остаётся исходная отрисовка. Если даже исходная
 композиция не готова, результат содержит диагностику, `state: "unavailable"` и
@@ -1427,6 +1429,14 @@ const choice = ui.preferCleaner({surfaces: changedPapers}, {
 });
 if (choice.decision === "toward-reference") showPreview(choice.image);
 ```
+
+Для подключённой темы передайте тот же режим в
+`ui.attach(element, changes, {preferCleaner: {reference: "authored", draw}})`.
+`draw(input, signal)` рисует пробу отдельно от видимой области и возвращает
+`ImageData` или `Promise<ImageData>`. Пока она выполняется, область уже может
+показать первый допустимый кадр. После `await scope.settled` в `scope.current`
+и CSS установлены выбранные краски, а в `observation.decision` указано основание.
+Следующее обновление и `dispose()` отменяют незавершённое сравнение.
 
 И в `createColors`, и в `colors({reference})` ядро использует готовую композицию
 в исходном окружении **для той же редакции палитры**, а не первый случайный кадр.

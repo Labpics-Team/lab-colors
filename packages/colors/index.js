@@ -297,19 +297,21 @@ for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredFie
 
 // Capture the source projection before the generated binding allocates or the
 // renderer calls back. Both can grow WASM and detach the caller's three views.
-const preferReferenceComposition = ProgramRuntime.prototype.preferReferenceComposition;
-ProgramRuntime.prototype.preferReferenceComposition = function(reference, ordinary, observed, prepare, draw, rows) {
-  if (rows != null) {
-    const operation = "opacityTrial";
-    if (!Array.isArray(rows) || rows.length !== 3) throw programIngressError(operation, "program_update");
-    rows = [
-      copyProgramInput(rows[0], scenarioStorage, operation, "program_update"),
-      copyProgramInput(rows[1], positionStorage, operation, "program_update"),
-      copyProgramInput(rows[2], positionStorage, operation, "program_update"),
-    ];
-  }
-  return preferReferenceComposition.call(this, reference, ordinary, observed, prepare, draw, rows);
-};
+for (const method of ["preferReferenceComposition", "preferReferenceCompositionAsync"]) {
+  const choose = ProgramRuntime.prototype[method];
+  ProgramRuntime.prototype[method] = function(reference, ordinary, observed, prepare, draw, rows) {
+    if (rows != null) {
+      const operation = "opacityTrial";
+      if (!Array.isArray(rows) || rows.length !== 3) throw programIngressError(operation, "program_update");
+      rows = [
+        copyProgramInput(rows[0], scenarioStorage, operation, "program_update"),
+        copyProgramInput(rows[1], positionStorage, operation, "program_update"),
+        copyProgramInput(rows[2], positionStorage, operation, "program_update"),
+      ];
+    }
+    return choose.call(this, reference, ordinary, observed, prepare, draw, rows);
+  };
+}
 
 const snapshotFree = ProgramSnapshot.prototype.free;
 ProgramSnapshot.prototype.free = function guardedSnapshotFree(...args) {

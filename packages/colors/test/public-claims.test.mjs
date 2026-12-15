@@ -75,7 +75,7 @@ test("README reusable surface policy runs two client topologies and preserves it
 });
 
 test("the standalone README Cleanliness example evaluates the declared convention", () => {
-  const rows = runReadme("Cleanliness в рабочем пути");
+  const rows = runReadme("Номинальная конвенция sRGB8");
   assert.equal(rows.length, 1);
   const [[paint, assessment]] = rows;
   assert.equal(paint.opacity, 1);
