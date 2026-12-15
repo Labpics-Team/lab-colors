@@ -46,7 +46,7 @@ fn renderer_row(row: JsValue) -> Result<(Option<(u32, u32)>, js_sys::Uint8Clampe
     let row: js_sys::Array = row.unchecked_into();
     Ok((
         extent(row.get(0), row.get(1)),
-        super::renderer_pixels(&row.get(2))?,
+        super::renderer_pixels(&row.get(2), false)?,
     ))
 }
 
@@ -733,10 +733,10 @@ impl ProgramRuntime {
         &self,
         width: JsValue,
         height: JsValue,
-        rgba: Vec<u8>,
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array | Uint8ClampedArray")] rgba: JsValue,
         authored: &ProgramSnapshot,
         ordinary: &ProgramSnapshot,
-        observed: Option<Vec<f64>>,
+        observed: Option<js_sys::Float64Array>,
         same_viewing_context: bool,
         prepare: js_sys::Function,
     ) -> Result<Option<RasterReference>, JsValue> {
@@ -745,22 +745,40 @@ impl ProgramRuntime {
         {
             return Ok(None);
         }
-        let Some(mut reference) = self.capture_raster(width, height, rgba) else {
+        let Some((width, height)) = extent(width, height) else {
+            return Ok(None);
+        };
+        let pixels = super::renderer_pixels(&rgba, true)?;
+        if SwatchRaster::byte_len(width, height) != Some(pixels.length() as usize) {
+            return Ok(None);
+        }
+        // Both inputs may alias this instance. Stabilize the small ports before
+        // allocating the bitmap; copy_pixels already protects a WASM-backed image.
+        let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
+        let ports = observed
+            .map(|ports| super::capture_material_ports(&ports, &memory.buffer()))
+            .transpose()?;
+        let mut bytes = Vec::new();
+        copy_pixels(pixels, &mut bytes)?;
+        let Ok(bitmap) = OpaqueRasterReference::capture(width, height, bytes) else {
             return Ok(None);
         };
         let op = super::ProgramOperation::OpacityTrial;
-        let observed = super::material_inputs(observed, op)?;
+        let observed = super::material_inputs(ports.map(|p| p.to_vec()), op)?;
         let plan = self
             .inner
             .raster_definition()
             .and_then(|d| d.raster_proposals(&authored.inner, &ordinary.inner, &observed))
             .map_err(|e| super::to_program_js_error(e, op))?;
-        reference.restoration = Some(Rc::new(Restoration {
-            plan,
-            prepare,
-            same_viewing_context,
-        }));
-        Ok(Some(reference))
+        Ok(Some(RasterReference {
+            bitmap: Rc::new(bitmap),
+            opacities: self.inner.raster_opacities(),
+            restoration: Some(Rc::new(Restoration {
+                plan,
+                prepare,
+                same_viewing_context,
+            })),
+        }))
     }
 
     /// Stream one author's readback and all still-possible frames at the same byte.
