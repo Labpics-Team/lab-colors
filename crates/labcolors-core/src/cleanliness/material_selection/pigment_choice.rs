@@ -31,30 +31,6 @@ pub enum CompositionProposal<'a> {
     Restore(RasterAction),
 }
 
-struct ExactRestoration<F> {
-    frame: F,
-    image: SwatchRaster,
-    unique: bool,
-}
-
-impl<F: PartialEq> ExactRestoration<F> {
-    /// Only physically equal assignments are interchangeable.
-    fn compare(&mut self, other: &F) {
-        self.unique &= self.frame == *other;
-    }
-
-    fn finish(self, mut retained: SwatchSelection<F>) -> SwatchSelection<F> {
-        if self.unique {
-            retained.decision = SwatchDecision::Restored;
-            retained.frame = self.frame;
-            retained.image = self.image;
-        } else {
-            retained.decision = SwatchDecision::AmbiguousComposition;
-        }
-        retained
-    }
-}
-
 /// The common preference of all improving renders so far. For registered fidelity
 /// it takes one byte per channel, independent of the number of candidates.
 enum ObservedBest<'a> {
@@ -229,42 +205,40 @@ impl SwatchRaster {
             Ok(Baseline::Field(reference)) => Some(*reference),
             _ => None,
         };
-        let mut exact: Option<ExactRestoration<F>> = None;
+        let mut winner: Option<SwatchSelection<F>> = None;
+        let mut unique = true;
         if let Some((reference, plan)) = reference.zip(restoration) {
             // The registered pigments may restore the target at the author's
             // first choice on every material port. A failed extra hint leaves
             // ordinary physical alternatives and their budgets untouched.
-            let requested: Vec<_> = vec![0; opacities.inputs().len()];
             for action in plan.restoration_actions() {
-                let RasterPreparation::Ready(frame) = prepare(
-                    opacities.trial(&requested),
-                    CompositionProposal::Restore(action),
-                )
-                .await?
+                let RasterPreparation::Ready(frame) =
+                    prepare(opacities.requested(), CompositionProposal::Restore(action)).await?
                 else {
                     continue;
                 };
-                if frame == ordinary || exact.as_ref().is_some_and(|best| frame == best.frame) {
+                if frame == ordinary || winner.as_ref().is_some_and(|best| frame == best.frame) {
                     continue;
                 }
                 let Some(candidate) = draw(&frame, &self).await? else {
                     continue;
                 };
-                if reference.same_field(candidate.width, candidate.height, &candidate.rgba)
-                    == Some(true)
-                {
-                    if let Some(best) = &mut exact {
-                        best.compare(&frame);
+                if candidate.matches(reference) {
+                    if winner.is_some() {
+                        unique = false;
                     } else {
-                        exact = Some(ExactRestoration {
+                        winner = Some(SwatchSelection {
+                            decision: SwatchDecision::Restored,
                             frame,
                             image: candidate,
-                            unique: true,
+                            ordinary_rgb: None,
+                            selected_rgb: None,
                         });
                     }
                 }
             }
         }
+        let restored_at_requested_material = winner.is_some();
         let pigments = trials.palettes;
         let occurrences = trials.visible_occurrences;
         let original = match preference {
@@ -277,7 +251,11 @@ impl SwatchRaster {
             }
             _ => Vec::new(),
         };
-        if exact.is_none() && pigments.is_empty() && nominees.is_empty() && original.is_empty() {
+        if !restored_at_requested_material
+            && pigments.is_empty()
+            && nominees.is_empty()
+            && original.is_empty()
+        {
             let mut result = self
                 .select_material_async(
                     baseline,
@@ -296,15 +274,7 @@ impl SwatchRaster {
                     draw,
                 )
                 .await?;
-            if result.decision == SwatchDecision::TowardReference
-                && restoration.is_some()
-                && reference.is_some_and(|r| {
-                    r.same_field(result.image.width, result.image.height, &result.image.rgba)
-                        == Some(true)
-                })
-            {
-                result.decision = SwatchDecision::Restored;
-            }
+            result.recognize_restoration(reference.filter(|_| restoration.is_some()));
             return Ok(result);
         }
         let rgb = baseline.as_ref().ok().and_then(Baseline::rgb);
@@ -326,7 +296,7 @@ impl SwatchRaster {
             .inputs()
             .iter()
             .map(|input| {
-                if exact.is_some() {
+                if restored_at_requested_material {
                     1
                 } else {
                     RasterOpacityDomains::count(input)
@@ -352,9 +322,7 @@ impl SwatchRaster {
         let mut lowest = vec![usize::MAX; port_count];
         let mut pins = Vec::with_capacity(pigments.len());
         let mut observed = ObservedBest::new(&baseline);
-        let mut winner: Option<SwatchSelection<F>> = None;
-        let mut unique = true;
-        let mut improved = false;
+        let mut improved = restored_at_requested_material;
         for ordinal in 0..total {
             let mut tuple = ordinal;
             for (rank, &count) in ranks.iter_mut().zip(&counts) {
@@ -405,7 +373,10 @@ impl SwatchRaster {
                     return Ok(retained);
                 }
             };
-            if frame == retained.frame || exact.as_ref().is_some_and(|best| frame == best.frame) {
+            if frame == retained.frame
+                || (restored_at_requested_material
+                    && winner.as_ref().is_some_and(|best| frame == best.frame))
+            {
                 continue;
             }
             let Some(image) = draw(&frame, &retained.image).await? else {
@@ -414,12 +385,9 @@ impl SwatchRaster {
                     .observe_without_improvement(SwatchDecision::OutsideModel);
                 continue;
             };
-            if let Some(best) = &mut exact {
-                if image.width == best.image.width
-                    && image.height == best.image.height
-                    && image.rgba == best.image.rgba
-                {
-                    best.compare(&frame);
+            if restored_at_requested_material {
+                if reference.is_some_and(|goal| image.matches(goal)) {
+                    unique = false; // separate physical assignment, same exact field at the same rank
                 }
                 continue;
             }
@@ -451,22 +419,11 @@ impl SwatchRaster {
                 unique = false;
             }
         }
-        if let Some(best) = exact {
-            return Ok(best.finish(retained));
-        }
         if improved {
             retained.decision = SwatchDecision::AmbiguousComposition;
         }
         let mut selected = winner.filter(|_| unique).unwrap_or(retained);
-        if selected.decision == SwatchDecision::TowardReference
-            && restoration.is_some()
-            && reference.is_some_and(|r| {
-                selected.field_relation(r, true)
-                    == super::super::raster_reference::RasterFieldRelation::NotDirtier
-            })
-        {
-            selected.decision = SwatchDecision::Restored;
-        }
+        selected.recognize_restoration(reference.filter(|_| restoration.is_some()));
         Ok(selected)
     }
 }

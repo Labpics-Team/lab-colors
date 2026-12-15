@@ -222,6 +222,10 @@ impl SwatchRaster {
             }
     }
 
+    fn matches(&self, reference: &OpaqueRasterReference) -> bool {
+        reference.matches(self.width, self.height, &self.rgba)
+    }
+
     /// Width of the selected complete image.
     pub fn width(&self) -> u32 {
         self.width
@@ -331,6 +335,14 @@ pub struct SwatchSelection<F> {
 }
 
 impl<F> SwatchSelection<F> {
+    fn recognize_restoration(&mut self, reference: Option<&OpaqueRasterReference>) {
+        if self.decision == SwatchDecision::TowardReference
+            && reference.is_some_and(|goal| self.image.matches(goal))
+        {
+            self.decision = SwatchDecision::Restored;
+        }
+    }
+
     /// Whole-field identity under the same viewing conditions. The selected
     /// image is the actual readback, including any fallback to the ordinary frame.
     pub fn field_relation(

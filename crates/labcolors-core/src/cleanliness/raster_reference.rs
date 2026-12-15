@@ -43,16 +43,21 @@ impl OpaqueRasterReference {
         })
     }
 
+    // For an exact restoration the captured bytes already establish opacity.
+    // A mismatch rejects this proposal without inspecting the rest of its alpha channel.
+    pub(super) fn matches(&self, width: u32, height: u32, rgba: &[u8]) -> bool {
+        width == self.width && height == self.height && rgba == self.rgba
+    }
+
     /// Sufficient evidence of preservation for the same viewing context.
     /// Byte equality covers every pixel including its alpha and position.
     #[must_use]
     pub fn same_field(&self, width: u32, height: u32, rgba: &[u8]) -> Option<bool> {
+        if self.matches(width, height, rgba) {
+            return Some(true);
+        }
         if width != self.width || height != self.height || rgba.len() != self.rgba.len() {
             return None;
-        }
-        if rgba == self.rgba {
-            // The captured bitmap was opaque; equality proves the candidate is as well.
-            return Some(true);
         }
         rgba.chunks_exact(4)
             .all(|pixel| pixel[3] == 255)
@@ -259,6 +264,13 @@ impl RasterOpacityDomains {
             }),
             count > MAX_RASTER_OPACITY_TRIALS,
         )
+    }
+
+    pub(crate) fn requested(&self) -> MaterialOpacityTrial<'_> {
+        MaterialOpacityTrial {
+            inputs: &self.0,
+            ranks: TrialRanks::Ordinal(0),
+        }
     }
 
     pub(crate) fn trial<'a>(&'a self, ranks: &'a [usize]) -> MaterialOpacityTrial<'a> {
