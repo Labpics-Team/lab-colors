@@ -107,17 +107,26 @@ test("wire composition readback carries intrinsic pigment pins independently of 
     const render = input => [1,1,new Uint8ClampedArray(input === ordinary ? [185,122,87,255] : [255,255,255,255])];
     const reference = palette.captureRasterReference(...render(alternative));
     try {
+      const suspended = fn => async (...args) => {
+        await new Promise(resolve => setImmediate(resolve));
+        return fn(...args);
+      };
       for (const [pick, expected] of [
         [() => palette.preferCleanerComposition("isolated-swatch", ordinary, undefined, prepare, render), "improved"],
         [() => palette.preferReferenceComposition(reference, ordinary, undefined, prepare, render), "toward-reference"],
+        [() => palette.preferCleanerCompositionAsync("isolated-swatch", ordinary, undefined, suspended(prepare), suspended(render)), "improved"],
+        [() => palette.preferReferenceCompositionAsync(reference, ordinary, undefined, suspended(prepare), suspended(render)), "toward-reference"],
       ]) {
         seen.clear();
-        const selected = pick();
+        const selected = await pick();
         assert.equal(selected[0], alternative);
         assert.equal(selected[1], expected);
         assert.deepEqual(seen, new Set([0xb97a57, 0xffffff]));
         assert.deepEqual([...selected[6]], [255,255,255,255]);
       }
+      const failure = new Error("observation cancelled");
+      await assert.rejects(palette.preferCleanerCompositionAsync("isolated-swatch", ordinary, undefined, prepare,
+        suspended(frame => { if (frame === alternative) throw failure; return render(frame); })), error => error === failure);
     } finally { reference.free(); }
   } finally { palette.free(); }
 });
@@ -156,4 +165,44 @@ test("authored source paints survive WASM memory growth during renderer readback
     assert.equal(selected[0],authored);
     assert.equal(selected[1],"toward-reference");
   } finally { reference.free(); program.free(); }
+});
+
+test("a suspended reference comparison owns its source projection and releases the live program", async () => {
+  const {readFileSync} = await import("node:fs");
+  const {default:init, compileProgramWire} = await import("../index.js");
+  const {ProgramWireBuilderV3} = await import("../program-wire/abi-v3.js");
+  await init({module_or_path:readFileSync(new URL("../pkg/labcolors_bg.wasm",import.meta.url))});
+  const wire = new ProgramWireBuilderV3().colorTarget(12,[96,96,96],{appearance:62})
+    .surfaceInputPort(31).solidPaint(42,12).inputSurface(51,31).pointOccurrence(62,42,51)
+    .output(92,42).compose([12]).finish();
+  const program = compileProgramWire(wire,1);
+  const ordinary = {}, authored = {};
+  const image = frame => [1,1,new Uint8ClampedArray(frame === authored ? [96,96,96,255] : [98,98,98,255])];
+  const reference = program.captureRasterReference(...image(authored));
+  const authoredRows = Float64Array.of(0x606060,1);
+  let start, resume;
+  const started = new Promise(resolve => { start = resolve; });
+  const waiting = new Promise(resolve => { resume = resolve; });
+  const pending = program.preferReferenceCompositionAsync(reference, ordinary, undefined, async (_ports, pins) => {
+    assert.deepEqual([...pins], [12,0x606060]);
+    return authored;
+  }, async frame => {
+    if (frame === ordinary) {
+      start();
+      await waiting;
+    }
+    return image(frame);
+  }, [Uint32Array.of(62,0), authoredRows, Float64Array.of(0x626262,1)]);
+  try {
+    await Promise.race([started, pending.then(() => assert.fail("comparison completed before readback"))]);
+    authoredRows[0] = 0;
+  } finally {
+    reference.free();
+    program.free();
+    resume();
+  }
+  const [frame, decision, , , , , rgba] = await pending;
+  assert.equal(frame, authored);
+  assert.equal(decision, "toward-reference");
+  assert.deepEqual([...rgba], [96,96,96,255]);
 });

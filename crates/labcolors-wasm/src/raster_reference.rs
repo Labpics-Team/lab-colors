@@ -219,6 +219,46 @@ impl ProgramRuntime {
             reference_paints,
         )
     }
+
+    /// Draws may return Promises for pixels supplied by another renderer thread.
+    #[wasm_bindgen(js_name = preferCleanerCompositionAsync)]
+    pub fn prefer_cleaner_composition_async(
+        &self,
+        field: &str,
+        ordinary: JsValue,
+        observed: Option<Vec<f64>>,
+        prepare: js_sys::Function,
+        draw: js_sys::Function,
+    ) -> Result<js_sys::Promise, JsValue> {
+        self.observed_composition(
+            ObservedPreference::Presentation(presentation(field)?),
+            ordinary,
+            observed,
+            prepare,
+            draw,
+            None,
+        )
+    }
+
+    #[wasm_bindgen(js_name = preferReferenceCompositionAsync)]
+    pub fn prefer_reference_composition_async(
+        &self,
+        reference: &RasterReference,
+        ordinary: JsValue,
+        observed: Option<Vec<f64>>,
+        prepare: js_sys::Function,
+        draw: js_sys::Function,
+        reference_paints: Option<js_sys::Array>,
+    ) -> Result<js_sys::Promise, JsValue> {
+        self.observed_composition(
+            ObservedPreference::Reference(Rc::clone(&reference.bitmap)),
+            ordinary,
+            observed,
+            prepare,
+            draw,
+            reference_paints,
+        )
+    }
 }
 
 /// Read the same physical registration used to project both ready frames.
@@ -325,7 +365,172 @@ impl RenderedFrame {
     }
 }
 
+enum ObservedPreference {
+    Presentation(CleanlinessPresentation),
+    Reference(Rc<OpaqueRasterReference>),
+}
+
+struct CompositionSources {
+    opacities: RasterOpacityDomains,
+    palettes: Vec<(u32, std::sync::Arc<[labcolors_core::Srgb8]>)>,
+    occurrences: Vec<u32>,
+    reference: Vec<(u32, labcolors_core::Srgb8)>,
+}
+
+impl CompositionSources {
+    fn capture(
+        runtime: &ProgramRuntime,
+        composition: bool,
+        reference_paints: Option<js_sys::Array>,
+    ) -> Result<Self, JsValue> {
+        let (pigments, occurrences) = if composition {
+            (
+                runtime.inner.raster_pigments(),
+                runtime.inner.raster_visible_occurrences(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let reference_pigments = match reference_paints {
+            None => Vec::new(),
+            Some(rows) => {
+                let paints = reference_paint_rows(&rows)?;
+                runtime
+                    .inner
+                    .raster_reference_pigments(|id| paints.get(&id).copied())
+            }
+        };
+        Ok(Self {
+            opacities: runtime.inner.raster_opacities(),
+            palettes: pigments,
+            occurrences,
+            reference: reference_pigments,
+        })
+    }
+
+    fn trials(&self) -> labcolors_core::program_wire::RasterPigmentTrials<'_> {
+        labcolors_core::program_wire::RasterPigmentTrials {
+            palettes: &self.palettes,
+            visible_occurrences: &self.occurrences,
+            reference_pigments: &self.reference,
+        }
+    }
+}
+
+fn call_preparer(
+    prepare: &js_sys::Function,
+    trial: labcolors_core::program_wire::MaterialOpacityTrial<'_>,
+    observed: &[(u32, f64)],
+    pins: &[(u32, labcolors_core::Srgb8)],
+    visible: Option<(u32, labcolors_core::Srgb8)>,
+    composition: bool,
+) -> Result<JsValue, JsValue> {
+    let ports = super::composition_input::ports(trial, observed)?;
+    if composition {
+        let visible = visible.as_ref().map_or(JsValue::UNDEFINED, |pin| {
+            super::composition_input::pigment_pins(std::slice::from_ref(pin)).into()
+        });
+        prepare.call3(
+            &JsValue::UNDEFINED,
+            &ports,
+            &super::composition_input::pigment_pins(pins),
+            &visible,
+        )
+    } else {
+        prepare.call1(&JsValue::UNDEFINED, &ports)
+    }
+}
+
+fn read_prepared(
+    reply: JsValue,
+    marker: Option<&js_sys::Symbol>,
+) -> Result<RasterPreparation<RenderedFrame>, JsValue> {
+    if reply.is_object() && !reply.is_null() {
+        return Ok(RasterPreparation::Ready(RenderedFrame::read(
+            reply, marker,
+        )?));
+    }
+    Ok(match reply.as_string().as_deref() {
+        Some("not-ready") => RasterPreparation::NotReady,
+        Some("search-limit") => RasterPreparation::SearchLimit,
+        Some("proposal-limit") => RasterPreparation::ProposalLimit,
+        _ => return Err(JsValue::from_str("invalid material preparation")),
+    })
+}
+
+fn selected_field(
+    selected: labcolors_core::program_wire::SwatchSelection<RenderedFrame>,
+) -> js_sys::Array {
+    let result = js_sys::Array::new();
+    let rgb = |value: Option<labcolors_core::Srgb8>| {
+        value.map_or(JsValue::NULL, |v| {
+            js_sys::Uint8Array::from(v.bytes().as_slice()).into()
+        })
+    };
+    result.push(&selected.frame.token);
+    result.push(&JsValue::from_str(selected.decision.as_str()));
+    result.push(&rgb(selected.ordinary_rgb));
+    result.push(&rgb(selected.selected_rgb));
+    result.push(&selected.image.width().into());
+    result.push(&selected.image.height().into());
+    result.push(&js_sys::Uint8ClampedArray::from(
+        selected.image.into_rgba().as_slice(),
+    ));
+    result
+}
+
+async fn observed_readback(
+    draw: &js_sys::Function,
+    frame: &RenderedFrame,
+) -> Result<FieldReadback, JsValue> {
+    let row = draw.call1(&JsValue::UNDEFINED, &frame.token)?;
+    FieldReadback::from_row(js_sys::Promise::resolve(&row).await?)
+}
+
 impl ProgramRuntime {
+    fn observed_composition(
+        &self,
+        preference: ObservedPreference,
+        ordinary: JsValue,
+        observed: Option<Vec<f64>>,
+        prepare: js_sys::Function,
+        draw: js_sys::Function,
+        reference_paints: Option<js_sys::Array>,
+    ) -> Result<js_sys::Promise, JsValue> {
+        let observed = super::material_inputs(observed, super::ProgramOperation::OpacityTrial)?;
+        let marker = js_sys::Symbol::for_("@labpics/colors.physical-paint-rows.v1");
+        let ordinary = RenderedFrame::read(ordinary, Some(&marker))?;
+        // No borrowed runtime or JS reference handle survives an asynchronous renderer.
+        let sources = CompositionSources::capture(self, true, reference_paints)?;
+        Ok(js_sys::futures::future_to_promise(async move {
+            let preference = match &preference {
+                ObservedPreference::Presentation(field) => (*field).into(),
+                ObservedPreference::Reference(bitmap) => {
+                    MaterialFieldPreference::TowardReference(bitmap)
+                }
+            };
+            let image = observed_readback(&draw, &ordinary).await?.complete()?;
+            let selected = image
+                .select_composition_async(
+                    preference,
+                    ordinary,
+                    sources.opacities.clone(),
+                    sources.trials(),
+                    async |trial, pins, visible| {
+                        let value = call_preparer(&prepare, trial, &observed, pins, visible, true)?;
+                        read_prepared(js_sys::Promise::resolve(&value).await?, Some(&marker))
+                    },
+                    async |frame, baseline| {
+                        observed_readback(&draw, frame)
+                            .await?
+                            .trial(baseline, preference)
+                    },
+                )
+                .await?;
+            Ok(selected_field(selected).into())
+        }))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn choose_rendered_field(
         &self,
@@ -342,80 +547,22 @@ impl ProgramRuntime {
         let marker =
             composition.then(|| js_sys::Symbol::for_("@labpics/colors.physical-paint-rows.v1"));
         let ordinary = RenderedFrame::read(ordinary, marker.as_ref())?;
+        let sources = CompositionSources::capture(self, composition, reference_paints)?;
         let image = FieldReadback::draw(draw, &ordinary.token)?.complete()?;
-        let (pigments, occurrences) = if composition {
-            (
-                self.inner.raster_pigments(),
-                self.inner.raster_visible_occurrences(),
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        let reference_pigments = match reference_paints {
-            None => Vec::new(),
-            Some(rows) => {
-                let paints = reference_paint_rows(&rows)?;
-                self.inner
-                    .raster_reference_pigments(|id| paints.get(&id).copied())
-            }
-        };
         let selected = image.select_composition(
             preference,
             ordinary,
-            self.inner.raster_opacities(),
-            labcolors_core::program_wire::RasterPigmentTrials {
-                palettes: &pigments,
-                visible_occurrences: &occurrences,
-                reference_pigments: &reference_pigments,
-            },
+            sources.opacities.clone(),
+            sources.trials(),
             |trial, pins, visible| {
-                let ports = super::composition_input::ports(trial, &observed)?;
-                let reply = if composition {
-                    let visible = visible.as_ref().map_or(JsValue::UNDEFINED, |pin| {
-                        super::composition_input::pigment_pins(std::slice::from_ref(pin)).into()
-                    });
-                    prepare.call3(
-                        &JsValue::UNDEFINED,
-                        &ports,
-                        &super::composition_input::pigment_pins(pins),
-                        &visible,
-                    )?
-                } else {
-                    prepare.call1(&JsValue::UNDEFINED, &ports)?
-                };
-                if reply.is_object() && !reply.is_null() {
-                    return Ok(RasterPreparation::Ready(RenderedFrame::read(
-                        reply,
-                        marker.as_ref(),
-                    )?));
-                }
-                Ok(match reply.as_string().as_deref() {
-                    Some("not-ready") => RasterPreparation::NotReady,
-                    Some("search-limit") => RasterPreparation::SearchLimit,
-                    Some("proposal-limit") => RasterPreparation::ProposalLimit,
-                    _ => return Err(JsValue::from_str("invalid material preparation")),
-                })
+                let value = call_preparer(prepare, trial, &observed, pins, visible, composition)?;
+                read_prepared(value, marker.as_ref())
             },
             |frame, ordinary_image| {
                 FieldReadback::draw(draw, &frame.token)?.trial(ordinary_image, preference)
             },
         )?;
-        let result = js_sys::Array::new();
-        let rgb = |value: Option<labcolors_core::Srgb8>| {
-            value.map_or(JsValue::NULL, |v| {
-                js_sys::Uint8Array::from(v.bytes().as_slice()).into()
-            })
-        };
-        result.push(&selected.frame.token);
-        result.push(&JsValue::from_str(selected.decision.as_str()));
-        result.push(&rgb(selected.ordinary_rgb));
-        result.push(&rgb(selected.selected_rgb));
-        result.push(&selected.image.width().into());
-        result.push(&selected.image.height().into());
-        result.push(&js_sys::Uint8ClampedArray::from(
-            selected.image.into_rgba().as_slice(),
-        ));
-        Ok(result)
+        Ok(selected_field(selected))
     }
 }
 
