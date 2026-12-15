@@ -37,6 +37,9 @@ fun ColorProgram.compareMaterialRaster(
 fun ColorSystem.compile(outputs: List<ColorUse>, materialField: ColorMaterialField): ColorProgram =
     compileMaterialColors(this, outputs, materialField)
 
+fun ColorSystem.compile(outputs: List<ColorUse>, coordinate: String, opacities: List<ColorOpacityRange>): ColorProgram =
+    compileColorOpacityRanges(this, outputs, coordinate, opacities)
+
 /** Наносит выбранные RGB на локальную подложку. Явная opacity заменяет прежнюю. */
 fun ColorSystem.reapply(application: ColorUse, surface: ColorSurface, opacity: Double? = null,
                         contrast: Wcag22Criterion? = null): ColorUse =

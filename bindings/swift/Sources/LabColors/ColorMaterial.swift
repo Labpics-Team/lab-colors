@@ -47,6 +47,10 @@ public extension ColorSystem {
         try compileMaterialColors(system: self, outputs: outputs, materialField: materialField)
     }
 
+    func compile(outputs: [ColorUse], coordinate: String, opacities: [ColorOpacityRange]) throws -> ColorProgram {
+        try compileColorOpacityRanges(system: self, outputs: outputs, coordinate: coordinate, ranges: opacities)
+    }
+
     /// Наносит выбранные RGB на локальную подложку. Явная opacity заменяет прежнюю.
     func reapply(application: ColorUse, surface: ColorSurface, opacity: Double? = nil,
                  contrast: Wcag22Criterion? = nil) throws -> ColorUse {

@@ -80,6 +80,14 @@ export interface ColorPixelSurface {
 export interface ColorPixelArea {
   readonly [colorHandle]: "pixel-area";
 }
+export interface ColorPixelCoverage {
+  readonly [colorHandle]: "pixel-coverage";
+  readonly kind: "observed-opacity";
+  readonly region: ColorPixelRegion;
+  /** Registered alpha byte, or undefined outside the grid. */
+  alphaAt(x: number, y: number): number | undefined;
+  patch(region: ColorPixelRegion, source: ImageData | Uint8Array | Uint8ClampedArray): ColorPixelCoverage;
+}
 export interface ColorPixelGrid {
   rectangle(region: ColorPixelRegion): ColorPixelArea;
   /** Включает все пиксели с ненулевой alpha ImageData или с ненулевым байтом маски. */
@@ -88,11 +96,13 @@ export interface ColorPixelGrid {
   points(coordinates: Int32Array): ColorPixelArea;
   /** Связывает i-й пиксель каждой области. Размеры последовательностей должны совпадать. */
   correspond(areas: Iterable<ColorPixelArea>): readonly ColorPixelArea[];
-  scene(inputs: Readonly<Record<string, number | AuthoredColor | ColorPixelSurface | null | undefined>>,
+  scene(inputs: Readonly<Record<string, number | AuthoredColor | ColorPixelSurface | ColorPixelCoverage | null | undefined>>,
     placements: Iterable<readonly [ColorUse, ColorPixelArea]>): ColorContext;
   readonly region: ColorPixelRegion;
   /** Сохраняет плоскость encoded sRGB RGBA8 в порядке строк. Все пиксели должны быть непрозрачными. */
   surface(source: ImageData | Uint8Array | Uint8ClampedArray): ColorPixelSurface;
+  /** Copies the alpha channel of ImageData or one material opacity byte per device pixel. */
+  coverage(source: ImageData | Uint8Array | Uint8ClampedArray): ColorPixelCoverage;
 }
 
 /** Совместная регистрация входов в одной системе координат. По умолчанию начало (0, 0). */
@@ -106,6 +116,7 @@ export type ResolvedColorContext = ResolvedFieldContext | ResolvedPixelContext;
 interface ObservedMaterialInputs {
   /** Observed opacity ports carried by the captured context when the program uses them. */
   readonly opacities?: Readonly<Record<string, number>>;
+  readonly pixelOpacities?: Readonly<Record<string, ColorPixelCoverage>>;
 }
 
 type ObservedPixelScope = Readonly<{
@@ -329,11 +340,11 @@ type FieldDiagnostic = { readonly materialWitness?: Readonly<{ coordinate: strin
   pixelWitnesses: readonly Readonly<{use: ColorUse; x: number; y: number}>[];
 }>);
 
-/** A physical byte drive shared by every named opacity. Direct uses k/255 and complement uses (255-k)/255. */
+/** One physical byte coordinate shared by the listed opacity inputs. Endpoints are exact at bytes 0 and 255. */
 export interface ColorMaterialField {
   readonly kind: "unorm8";
   readonly coordinate: string;
-  readonly opacities: Readonly<Record<string, "direct" | "complement">>;
+  readonly opacities: Readonly<Record<string, "direct" | "complement" | {readonly from: number; readonly to: number}>>;
 }
 
 export interface ColorCompileOptions {
@@ -459,7 +470,7 @@ export type ColorViewUpdate<Name extends string = string, State extends Displaya
   | Readonly<{ state: "rejected"; proposed: UnresolvedColorFrame | ModeledColorFrame<Name> }>;
 
 /** Каждая выбираемая компонента и каждое условие могут читать несколько полей на одной координате с общими позициями остановок. */
-export type ColorContext = Readonly<Record<string, number | AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | ColorPixelSurface | null | undefined>>;
+export type ColorContext = Readonly<Record<string, number | AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | ColorPixelSurface | ColorPixelCoverage | null | undefined>>;
 type GradientColorContext = Readonly<Record<string, number | AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field | null | undefined>>;
 
 /** Выбирает объём поиска. Для любого кадра действуют все объявленные условия. */
@@ -522,6 +533,7 @@ export interface ColorMaterialRasterSample {
   readonly opacities: Readonly<Record<string, number>>;
   /** Физический пигмент и локальная непрозрачность достижимого применения на этом байте. */
   paint(use: ColorUse): ResolvedColor;
+  paintAt(use: ColorUse, x: number, y: number): ResolvedColor;
 }
 
 type MaterialRendererFrame<Name extends string> =
@@ -565,7 +577,8 @@ export type ColorCompositionMatch<Name extends string = string> =
 
 /** Physical paints of one candidate under the same registered rendering operation. */
 export type ColorFieldRenderInput<Name extends string = string> = MaterialRendererFrame<Name> &
-  Readonly<{paint(use: ColorUse): ResolvedColor}>;
+  Readonly<{paint(use: ColorUse): ResolvedColor; paintAt(use: ColorUse, x: number, y: number): ResolvedColor;
+    pixelOpacities?: Readonly<Record<string, ColorPixelCoverage>>}>;
 
 export type ColorFieldPresentation = "scene" | "isolated-swatch";
 export type ColorCleanlinessChoice<Name extends string = string> =

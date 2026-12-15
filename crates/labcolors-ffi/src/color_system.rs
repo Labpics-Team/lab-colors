@@ -504,7 +504,7 @@ impl ColorSystem {
     fn compile_outputs(
         &self,
         outputs: Vec<Arc<ColorUse>>,
-        material_field: Option<ColorMaterialField>,
+        material_field: Option<(String, HashMap<usize, core::ProgramByteOpacityV1>)>,
     ) -> Result<Arc<ColorProgram>> {
         let op = "compileColors";
         let nodes = outputs
@@ -534,10 +534,8 @@ impl ColorSystem {
             inputs.push(name.clone());
         }
         let bytes = std::mem::take(&mut encoded.composition.bytes);
-        let mut directions = material_field
-            .as_ref()
-            .map(|field| field.directions(self, op))
-            .transpose()?
+        let (coordinate, mut directions) = material_field
+            .map(|(name, bindings)| (Some(name), bindings))
             .unwrap_or_default();
         let mut bindings = Vec::with_capacity(directions.len());
         let mut reference_opacities = HashMap::new();
@@ -569,7 +567,7 @@ impl ColorSystem {
             self.identity.clone(),
             &draft.graph,
             encoded,
-            material_field.map(|field| field.coordinate),
+            coordinate,
             inputs,
         )?;
         drop(draft);

@@ -208,7 +208,7 @@ test("runtime rows fit a graph whose portable occurrences exceed the V3 section 
   assert.equal(document.opacities, undefined);
   assert.deepEqual(document.bytes.slice(0, 4), Uint8Array.of(76, 67, 77, 70));
   assert.deepEqual(document.bytes.slice(28), c.encode(entries).bytes);
-  for (const [offset, value, code] of [[4, 2, "program_material_field_version"],
+  for (const [offset, value, code] of [[4, 3, "program_material_field_version"],
     [16, 3, "program_material_field_bindings"], [12, 0xffffffff, "program_material_field_port"]]) {
     const bytes = document.bytes.slice();
     new DataView(bytes.buffer).setUint32(offset, value, true);

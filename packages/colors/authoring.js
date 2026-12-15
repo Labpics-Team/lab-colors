@@ -367,11 +367,15 @@ export function createAuthoringGraph(options, stableReference) {
       }
       const members = read(declared, "opacities", "materialField.opacities");
       const opacities = Object.fromEntries(keys(members, "materialField.opacities").map(id => {
-        const direction = read(members, id, "materialField.opacities." + id);
-        if (direction !== "direct" && direction !== "complement") {
-          authoringError("materialField.opacities." + id, "expected direct or complement");
-        }
-        return [id, direction];
+        const path = "materialField.opacities." + id;
+        const mapping = read(members, id, path);
+        if (mapping === "direct" || mapping === "complement") return [id, mapping];
+        allowedKeys(mapping, ["from", "to"], path);
+        const from = number(read(mapping, "from", path + ".from"), path + ".from", 0, 1);
+        const to = number(read(mapping, "to", path + ".to"), path + ".to", 0, 1);
+        if (from === 0 && to === 1) return [id, "direct"];
+        if (from === 1 && to === 0) return [id, "complement"];
+        return [id, Object.freeze({from, to})];
       }));
       if (!Object.keys(opacities).length) authoringError("materialField.opacities", "expected at least one observed opacity");
       materialField = Object.freeze({kind, coordinate, opacities: Object.freeze(opacities), stateCount: 256});

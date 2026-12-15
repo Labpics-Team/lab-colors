@@ -4,22 +4,41 @@ import { MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_TOO_MANY_ENTRIES, ProgramWireError
 /** The LCMF document binds the coordinate before a runtime can open its V3 graph. */
 export function encodeMaterialField(wire, observed, directions) {
   const count = directions.size;
-  const graphOffset = 12 + 8 * count;
+  const ranged = [...directions.values()].some(mapping => typeof mapping === "object");
+  const entrySize = ranged ? 20 : 8;
+  const graphOffset = 12 + entrySize * count;
   const document = new Uint8Array(graphOffset + wire.length);
   document.set([0x4c, 0x43, 0x4d, 0x46]); // LCMF
   const header = new DataView(document.buffer);
-  header.setUint32(4, 1, true);
+  header.setUint32(4, ranged ? 2 : 1, true);
   header.setUint32(8, count, true);
   let offset = 12;
   for (const {port, name} of observed) {
     const direction = directions.get(name);
     if (direction === undefined) continue;
     header.setUint32(offset, port, true);
-    header.setUint32(offset + 4, direction === "direct" ? 1 : 2, true);
-    offset += 8;
+    if (ranged) {
+      header.setFloat64(offset + 4, opacityAt(direction, 0), true);
+      header.setFloat64(offset + 12, opacityAt(direction, 255), true);
+    } else {
+      header.setUint32(offset + 4, direction === "direct" ? 1 : 2, true);
+    }
+    offset += entrySize;
   }
   document.set(wire, graphOffset);
   return document;
+}
+
+// Use the same ascending interpolation in both directions, including exact endpoints.
+function opacityAt(mapping, byte) {
+  if (mapping === "direct") return byte / 255;
+  if (mapping === "complement") return (255 - byte) / 255;
+  const {from, to} = mapping;
+  if (byte === 0) return from;
+  if (byte === 255) return to;
+  const lower = Math.min(from, to), upper = Math.max(from, to);
+  const index = from <= to ? byte : 255 - byte;
+  return lower + (upper - lower) * (index / 255);
 }
 
 /** Identify the affected uses once for validation, diagnostics and portable V3. */
@@ -36,31 +55,33 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
     if (node.kind !== "use") continue;
     const material = node.policy.opacity;
     const direction = typeof material === "object" && directions.get(material.id);
+    const changes = direction && (typeof direction === "string" || direction.from !== direction.to);
+    const constantOpacity = direction && !changes ? direction.from : material;
     if (options.encoding === "compact" && node.source && !options.reference) {
       const original = repeated.get(node.source) ?? node.source;
       repeated.set(node, original);
       if (original.role.adaptive && !original.role.options.prefer && original.policy.character === undefined && original.policy.opacity !== 1) {
-        if (direction) varyingExposure.add(original);
-        else if (material === 1) opaqueRepeats.add(original);
+        if (changes) varyingExposure.add(original);
+        else if (constantOpacity === 1) opaqueRepeats.add(original);
       }
     }
     if (direction) {
       direct.set(node, direction);
       touchedPorts.add(material.id);
     }
-    if (!direction && !visible.has(node.against)) continue;
+    if (!changes && !visible.has(node.against)) continue;
     varying.add(node);
     if (node.policy.separation?.reference !== undefined) {
       authoringError("materialField", "a changing separation derived from the reference needs a per-state reference", "color_unsupported_context");
     }
     // An opaque occurrence still tests contrast/separation against its own
     // backdrop. Its shared pigment, however, covers that backdrop for all children.
-    if (direction || material !== 1) visible.add(node);
+    if (changes || constantOpacity !== 1) visible.add(node);
     // V3 reapplication shares physical RGB. Opaque adaptive pigments retain
     // exactly their own identity and displacement at every occurrence. A
     // changing visible target or tone would require a per-state objective.
     if (node.source === undefined && (node.role.adaptive || node.policy.character !== undefined) &&
-        (material !== 1 || options.reference !== undefined || node.policy.tone !== undefined)) {
+        (constantOpacity !== 1 || options.reference !== undefined || node.policy.tone !== undefined)) {
       authoringError("materialField", "a varying adaptive appearance requires a per-state selection objective", "color_unsupported_context");
     }
   }
@@ -71,7 +92,8 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
     authoringError("encode.options.encoding", "a varying reapplication of a translucent adaptive pigment requires expanded material states", "color_unsupported_context");
   }
   for (const {name, node} of entries) {
-    if (direct.has(node)) authoringError(options.operation + ".outputs." + name,
+    const mapping = direct.get(node);
+    if (mapping && (typeof mapping === "string" || mapping.from !== mapping.to)) authoringError(options.operation + ".outputs." + name,
       "a field-varying opacity cannot be projected as a scalar paint", "color_unsupported_context");
   }
   const changingRelations = new Set(relations.filter(relation => {
@@ -106,7 +128,7 @@ export function expandMaterialField(nodes, relations, entries, {direct, varying,
         against: current.get(node.against),
         source: first.get(node) ?? current.get(node.source),
         ...(changes ? {materialByte: byte, visibleMaterialByte: visible.has(node) ? byte : undefined} : {}),
-        policy: direction === undefined ? node.policy : {...node.policy, opacity: (direction === "direct" ? byte : 255 - byte) / 255}};
+        policy: direction === undefined ? node.policy : {...node.policy, opacity: opacityAt(direction, byte)}};
       if (changes && byte === 0) first.set(node, instance);
       current.set(node, instance);
       expanded.push(instance);
