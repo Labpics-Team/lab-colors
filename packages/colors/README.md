@@ -303,6 +303,8 @@ const selected = await scope.settled;
 порядке `improved` возвращает готовый материал и изображение.
 [Какие замены поддерживают оценки участников](https://github.com/Labpics-Team/lab-colors/blob/main/docs/explanation/cleanliness-ordinal-swatches.md).
 
+### Номинальная конвенция sRGB8
+
 Если дизайн-система выбирает опубликованную номинальную конвенцию sRGB8,
 она подключается одной настройкой и участвует в обычном автоматическом поиске:
 
