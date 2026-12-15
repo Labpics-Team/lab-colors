@@ -237,12 +237,14 @@ async function verifyManagedFirstFrame(api, host) {
 async function verifySimpleTheme(api, host) {
   const ui = await api.createColors({
     surfaces: { canvas: "#ffffff", card: "#eeeeee" },
-    palette: { ink: { color: "#000000", fixed: true }, accent: {color:"#007aff",input:true} },
+    palette: { ink: { color: "#000000", fixed: true }, accent: {color:"#007aff",input:true},
+      edge: {color:"#334455",fixed:true,input:true} },
     materials: { tint: 0.5 },
     tokens: {
       ink: { color: "ink", on: "canvas", as: "text" },
       fill: { color: "accent", on: "card", as:"surface", opacity: "tint" },
       alias: "fill",
+      edge: {color:"edge", on:"card", as:"surface"},
     },
   });
   const a = document.createElement("section"), b = document.createElement("section");
@@ -300,7 +302,19 @@ async function verifySimpleTheme(api, host) {
         preview.current !== shown) return false;
     if ((await preview.update({surfaces:{canvas:"#ffffff"}})).frame.state !== "ready") return false;
     preview.dispose();
-    const restored = await first.update({palette:{accent:"#007aff"}});
+    // Reset one override while another remains on the already accepted runtime.
+    const edge = await first.update({palette:{edge:"#776655"}});
+    if (!edge.ok) return false;
+    const withEdge = await first.settled;
+    // The unchanged selected edge still belongs to the accepted palette.
+    const rejectedPair = await first.update({surfaces:{canvas:"#000000"},palette:{accent:"#007aff"}});
+    if (rejectedPair.ok || first.current !== withEdge) return false;
+    const partial = await first.update({palette:{accent:"#007aff"}});
+    const one = ui.resolve({surfaces:{card:"#dddddd"},palette:{edge:"#776655"},materials:{tint:.25}});
+    const partialFinal = await first.settled;
+    if (!partial.ok || partialFinal.css["--edge"] !== one.css["--edge"] ||
+        partialFinal.css["--fill"] !== one.css["--fill"]) return false;
+    const restored = await first.update({palette:{edge:"#334455"}});
     const defaults = ui.resolve({surfaces:{card:"#dddddd"},materials:{tint:.25}});
     if (!restored.ok || (await first.settled).values.fill.css !== defaults.values.fill.css) return false;
     const unfinished = first.update({surfaces:{card:"#eeeeee"}}).catch(error => error.name);

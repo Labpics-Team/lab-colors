@@ -3,11 +3,10 @@ import { updateColorField, violationOccurrences } from "./authoring-frame.js";
 import { pixelReceiver, pixelUpdateError } from "./authoring-pixels.js";
 import { compositionTrials, physicalPaintRows } from "./authoring-raster.js";
 
-let base, runtime, previousTargets, previousColors, endpoints;
+let runtime, authoredRuntime, endpoints;
 let observation, pendingRead;
 const receivePixels = pixelReceiver();
 const scenario = Uint32Array.of(1);
-const equal = (a, b) => b !== undefined && a.length === b.length && a.every((v, i) => v === b[i]);
 
 function snapshotReport(snapshot, fieldCount, pixels) {
   const {state, revision} = snapshot;
@@ -103,24 +102,24 @@ self.onmessage = async ({data}) => {
   try {
     if (data.wire) {
       initSync({module: data.module});
-      base = compileColorProgram(data.wire, 1);
+      runtime = compileColorProgram(data.wire, 1);
       observation = data.observation;
     }
     if (data.endpoints) endpoints = data.endpoints;
-    const sameAnchors = equal(data.targets, previousTargets) && equal(data.colors, previousColors);
-    proposed = runtime;
-    if (!sameAnchors) proposed = data.targets.length ? (base.withAnchors(data.targets, data.colors) ?? base) : base;
+    // A full reset can revisit the admitted original palette, including its
+    // completed reference search. Partial resets fork the current palette.
+    proposed = data.authoredPalette && authoredRuntime ? authoredRuntime
+      : (data.targets.length ? runtime.withAnchors(data.targets, data.colors) : undefined) ?? runtime;
     const accepts = state => state === "ready" && (!data.fields.length || data.preview);
     pixels = receivePixels(data.pixels, data.rgb);
     const resolve = (revision, priority) => {
       const result = evaluate(proposed, data, pixels, revision, priority, !data.fields.length || data.preview,
         observation?.rows, !!observation?.authored);
       // Preserve the last accepted palette and material assignment across a refusal.
-      if (accepts(result.report.state) && !sameAnchors) {
-        if (runtime && runtime !== base && runtime !== proposed) runtime.free();
+      if (accepts(result.report.state)) {
+        if (runtime !== proposed && runtime !== authoredRuntime) runtime.free();
         runtime = proposed;
-        previousTargets = data.targets;
-        previousColors = data.colors;
+        if (data.authoredPalette) authoredRuntime = proposed;
       }
       return result;
     };
@@ -144,6 +143,6 @@ self.onmessage = async ({data}) => {
   } finally {
     result?.snapshot?.free();
     pixels?.free();
-    if (proposed && proposed !== base && proposed !== runtime) proposed.free();
+    if (proposed && proposed !== runtime && proposed !== authoredRuntime) proposed.free();
   }
 };

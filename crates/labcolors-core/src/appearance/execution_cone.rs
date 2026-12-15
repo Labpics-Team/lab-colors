@@ -17,6 +17,36 @@ impl CompiledAppearanceConeV1 {
     }
 }
 
+/// During an RGB-only edit the physical graph is identical. A paint can affect
+/// each of its own applications and every application above them.
+pub(crate) struct ChangedAppearanceInputsV1(Vec<bool>);
+
+impl ChangedAppearanceInputsV1 {
+    pub(crate) fn new(
+        graph: &CompiledAppearanceGraph,
+        before: &AdmittedAppearanceBindings,
+        after: &AdmittedAppearanceBindings,
+    ) -> Result<Self, BindingError> {
+        let mut changed = slots(graph.occurrences.len(), false)?;
+        for node in &graph.render_topo {
+            let RenderNode::Occurrence(index) = *node else {
+                continue;
+            };
+            let point = &graph.occurrences[index];
+            let source = graph
+                .bind_paint_input(point.source_input)
+                .ok_or(BindingError::IncompatibleEvaluationCone)?;
+            changed[index] = before.paint_input_at(source) != after.paint_input_at(source)
+                || matches!(graph.surfaces[point.against], CompiledSurfaceSpec::FromOccurrence { occurrence, .. } if changed[occurrence]);
+        }
+        Ok(Self(changed))
+    }
+
+    pub(crate) fn affects(&self, cone: &CompiledAppearanceConeV1) -> bool {
+        cone.roots.iter().any(|slot| self.0[slot.index])
+    }
+}
+
 pub(crate) struct AppearanceConeCompilerV1<'graph> {
     graph: &'graph CompiledAppearanceGraph,
     seen: Vec<bool>,

@@ -30,7 +30,7 @@ function deferred() {
   return {promise, resolve, reject};
 }
 
-export async function attachThemeScope({element, options, graph, scopes, defaults, initial, proposal, outcome, operation, preview}) {
+export async function attachThemeScope({element, options, graph, roles, scopes, defaults, initial, proposal, outcome, operation, preview}) {
   let signal, observation, registration, authored;
   if (options && typeof options === "object" && !Array.isArray(options)) {
     const {signal: abort, preferCleaner, ...css} = options;
@@ -121,7 +121,6 @@ export async function attachThemeScope({element, options, graph, scopes, default
 
   function apply(next, reread = false) {
     const context = parseColorContext(graph, next.context);
-    const {targets, colors} = colorAnchorEdits(graph, next.anchors, "scope.update.palette");
     abandon(new DOMException("Superseded by a newer color update", "AbortError"));
     const task = {next, context, reread, first: deferred(), quality: deferred(), controller: observation && new AbortController()};
     // Callers reading only CSS may leave an automatic refinement unobserved.
@@ -130,6 +129,16 @@ export async function attachThemeScope({element, options, graph, scopes, default
     if (reread) settled = task.quality.promise;
     revision += 2n;
     try {
+      // A new worker starts at the authored palette; an idle worker owns the
+      // last accepted runtime. Send removed overrides as their authored color.
+      const changes = Object.assign(Object.create(null), next.anchors);
+      if (worker) {
+        for (const [name, rgb] of Object.entries(accepted.anchors)) {
+          if (!Object.hasOwn(changes, name)) changes[name] = roles.get(name).anchor;
+          else if (changes[name] === rgb) delete changes[name];
+        }
+      }
+      const {targets, colors} = colorAnchorEdits(graph, changes, "scope.update.palette");
       let initialize;
       if (!worker) {
         worker = new Worker(new URL("./theme-worker.js", import.meta.url), {type: "module"});
@@ -147,7 +156,7 @@ export async function attachThemeScope({element, options, graph, scopes, default
       };
       const endpoints = context.scene && !sentEndpoints ? pixelDiagnosticEndpoints(graph) : undefined;
       if (endpoints) sentEndpoints = true;
-      worker.postMessage({...initialize, endpoints, revision, targets, colors, rgb: context.rgb, opacities: context.opacities,
+      worker.postMessage({...initialize, endpoints, revision, targets, colors, authoredPalette: !Object.keys(next.anchors).length, rgb: context.rgb, opacities: context.opacities,
         fields: context.fields, pixels: sendPixels(context), preview});
     } catch (error) { abandon(error); }
     return task.first.promise;
