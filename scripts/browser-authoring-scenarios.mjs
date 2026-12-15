@@ -350,9 +350,10 @@ async function verifyObservedTheme(api, host) {
     palette:{ink:{color:brown,input:true,maxChange:0.30,identity:{maxHueDeviation:180,chroma:[0,1]}}},
     tokens:{fill:{color:"ink",on:"desk",as:"decorative"}},
   });
-  let held = Promise.withResolvers(), started = Promise.withResolvers(), scope, draws = 0, neighbor = false;
+  let held = Promise.withResolvers(), started = Promise.withResolvers(), scope, draws = 0, neighbor = false, drawError;
   async function draw({context,values}, signal) {
     draws++;
+    if (drawError) throw drawError;
     const next = held;
     if (next) {
       held = null;
@@ -385,6 +386,11 @@ async function verifyObservedTheme(api, host) {
     element.style.removeProperty("--fill");
     if (conflict?.code !== "color_host_changed" || scope.current !== accepted || draws !== before) return false;
 
+    drawError = new Error("renderer failed");
+    let failed;
+    try { await scope.update(); } catch (error) { failed = error; }
+    if (failed !== drawError || scope.current !== accepted || getComputedStyle(element).backgroundColor !== blue) return false;
+    drawError = undefined;
 
     // A neighbor entered the renderer independently of the declared inputs.
     neighbor = true;
