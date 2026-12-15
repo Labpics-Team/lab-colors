@@ -289,6 +289,14 @@ async function simpleColors(element: HTMLElement) {
   // @ts-expect-error misspelled paint
   ui.resolve({palette: {brnad: "#eeeeee"}});
   const scope = await ui.attach(element, undefined, {signal: new AbortController().signal});
+  const observedScope = await ui.attach(element, undefined, {preferCleaner:{reference:"authored", async draw(frame, signal) {
+    const value: string = frame.values.text.css;
+    if (signal.aborted) throw signal.reason;
+    void value;
+    return new ImageData(2, 2);
+  }}});
+  (await observedScope.settled).observation?.decision;
+  observedScope.dispose();
   await scope.update({placements:{text:glyphs}});
   // @ts-expect-error placement must name a declared token
   await scope.update({placements:{unknown:glyphs}});

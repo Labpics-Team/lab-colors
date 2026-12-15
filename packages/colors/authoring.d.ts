@@ -578,13 +578,13 @@ export type ColorCleanlinessChoice<Name extends string = string> =
   | Readonly<{state:"unavailable"; decision:"unavailable"; model:string | null; frame:UnresolvedColorFrame;
       image:null; rendering:null; ordinaryRgb:null; selectedRgb:null}>;
 
-export type ColorFieldObservation<Name extends string = string> = {
-  readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
-} & (
+export type ColorFieldPreference =
   | {readonly presentation?: ColorFieldPresentation; readonly reference?: never}
   /** Compare co-registered complete renders; not a prediction of human cleanliness. */
-  | {readonly presentation?: "scene"; readonly reference: "authored"}
-);
+  | {readonly presentation?: "scene"; readonly reference: "authored"};
+export type ColorFieldObservation<Name extends string = string> = ColorFieldPreference & {
+  readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
+};
 
 export interface ColorProgram<Name extends string = string> {
   /** Preview a feasible material against a supported swatch observation or the author's registered field. */

@@ -1,6 +1,6 @@
 import type {
   AuthoredColor, ColorAttachOptions, ColorIdentity, ColorOpacityDomain, ColorUsePolicy, ColorSeparation,
-  ColorCleanlinessChoice, ColorFieldObservation, ColorResolution, ColorTonePolicy, EncodedColorSystem, ResolvedColor,
+  ColorCleanlinessChoice, ColorFieldObservation, ColorFieldPreference, ColorFieldRenderInput, ColorResolution, ColorTonePolicy, EncodedColorSystem, ResolvedColor,
   UnresolvedColorFrame, ModeledColorFrame, ColorAffineSrgb8Field, ColorLinearSrgb8Field, ColorPixelSurface, ColorPixelArea,
 } from "./authoring.js";
 
@@ -104,6 +104,13 @@ export interface ColorThemeChanges<Surface extends string, Palette extends strin
 }
 
 type DisplayableState = "ready" | "modeled";
+type FieldChoice = Pick<Extract<ColorCleanlinessChoice, {state:"ready"}>, "model" | "decision" | "ordinaryRgb" | "selectedRgb">;
+type ThemeAttachOptions<Token extends string> = ColorAttachOptions & {
+  readonly signal?: AbortSignal;
+  readonly preferCleaner?: ColorFieldPreference & {
+    readonly draw: (input: ColorFieldRenderInput<Token>, signal: AbortSignal) => ImageData | Promise<ImageData>;
+  };
+};
 type ObservedChanges<Surface extends string, Palette extends string, Material extends string, Token extends string> =
   ColorThemeChanges<Surface, Palette, Material, ThemeSurface | ColorPixelSurface> & {
     readonly placements?: Readonly<Partial<Record<Token, ColorPixelArea>>>;
@@ -113,6 +120,8 @@ export type ColorThemeReady<Surface extends string, Token extends string, State 
   css: Readonly<Partial<Record<`--${Surface}`, string>> & Record<`--${Token}`, string>>;
   values: Readonly<Record<Token, ResolvedColor>>;
   frame: Extract<ColorResolution<Token>, {state: State}>;
+  /** Present when the field renderer has finished comparing the accepted alternatives. */
+  observation?: FieldChoice;
 }>;
 export type ColorThemeRejected<Token extends string = string> = Readonly<{ok: false; frame: UnresolvedColorFrame | ModeledColorFrame<Token>}>;
 export type ColorThemeResult<Surface extends string, Token extends string, State extends DisplayableState = "ready"> =
@@ -133,10 +142,10 @@ export interface ColorTheme<Surface extends string, Palette extends string, Toke
   /** Preview feasible materials in this palette and context. Never changes an attached scope. */
   preferCleaner(changes: ObservedChanges<Surface, Palette, Material, Token>, observation: ColorFieldObservation<Token>): ColorCleanlinessChoice<Token>;
   /** Abort the pending attachment with signal. The returned scope has its own dispose(). */
-  attach(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Token>, options?: ColorAttachOptions & {readonly signal?: AbortSignal}):
+  attach(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Token>, options?: ThemeAttachOptions<Token>):
     Promise<ColorThemeScope<Surface, Palette, Token, Material>>;
   /** Also displays a complete nominal gradient model. The frame retains its rendering coverage. */
-  preview(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Token>, options?: ColorAttachOptions & {readonly signal?: AbortSignal}):
+  preview(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Token>, options?: ThemeAttachOptions<Token>):
     Promise<ColorThemeScope<Surface, Palette, Token, Material, DisplayableState>>;
   encode(): EncodedColorSystem<Token>;
   /** Releases all attached scopes and the compiled program. */
