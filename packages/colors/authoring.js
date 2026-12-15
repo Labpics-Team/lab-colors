@@ -528,7 +528,9 @@ export function createAuthoringGraph(options, stableReference) {
         anchors: Object.freeze(Object.fromEntries(Array.from(roleTargets(graph),
           ([name, targets]) => [name, Object.freeze([...targets])]))),
         ...(graph.materials.length ? { opacities: Object.freeze(graph.materials.map(({ name, port }) => Object.freeze({ name, port }))) } : {}),
-        outputs: Object.freeze(graph.outputs.map(({ name, slot }) => Object.freeze({ name, slot }))),
+        outputs: Object.freeze(graph.outputs.map(({ name, slot, node }) => Object.freeze(
+          options.materialField ? { name, slot } : { name, slot, occurrence: graph.occurrenceByUse.get(node.handle) }
+        ))),
       });
     },
     async compile(outputs, compileOptions) {

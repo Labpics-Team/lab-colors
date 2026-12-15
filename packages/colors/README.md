@@ -291,6 +291,8 @@ ui.dispose();
 бренда передайте `palette: { accent: "#8055cc" }`. Для native SDK сохраните
 из `ui.encode()` байты программы, имена входов и выходов и карту `anchors`.
 Kotlin и Swift загружают их через `compileColorSystem(bytes, streamId, anchors)`.
+У каждого имени выхода `slot` указывает цвет готового кадра, а `occurrence`
+передаётся в `RegisteredPixelInputs.place` вместе с маской глифа или фигуры.
 У полученной программы `withPalette` принимает пигменты по тем же именам
 с `input: true`, включая все производные краски. [Пример передачи в Kotlin и Swift](../../conformance/portable-material-scene/README.md).
 Обновления view
