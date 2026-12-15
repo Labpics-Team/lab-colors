@@ -213,3 +213,152 @@ fn native_color_program_matches_its_own_gradients_and_intermediate_material()
     assert!(missing.reference_frame.is_some());
     Ok(())
 }
+
+#[test]
+fn raw_authored_reference_restores_through_a_verified_independent_trial()
+-> Result<(), LabColorsError> {
+    use labcolors_core::program_wire as core;
+    struct Paint(u32);
+    impl ProgramRestorationPreparer for Paint {
+        fn prepare(
+            &self,
+            runtime: Arc<ProgramRuntime>,
+            opacities: HashMap<u32, f64>,
+        ) -> Result<MaterialRasterPreparation, LabColorsError> {
+            assert!(opacities.is_empty());
+            let frame = runtime.update_observed(1, vec![9], vec![0; 3], 1)?;
+            if frame.state() != "ready" {
+                return Ok(MaterialRasterPreparation::NotReady);
+            }
+            let rgb = frame.output_rgb(0)?;
+            assert_eq!(rgb, [self.0 as u8; 3]);
+            assert_eq!(frame.output_opacity(0)?, 0.5);
+            Ok(MaterialRasterPreparation::Ready { input: self.0 })
+        }
+    }
+    impl ProgramFieldRenderer for Paint {
+        fn draw(&self, input: u32) -> Result<MaterialRasterImage, LabColorsError> {
+            let visible = (f64::from(input) * 0.5).round() as u8;
+            Ok(MaterialRasterImage {
+                width: 2,
+                height: 1,
+                rgba: vec![visible, visible, visible, 255, 1, 2, 3, 255],
+            })
+        }
+    }
+    impl ProgramFieldCompositionPreparer for Paint {
+        fn prepare(
+            &self,
+            _: HashMap<u32, f64>,
+            _: HashMap<u32, ProgramRgb8>,
+            _: Option<ProgramVisibleColor>,
+        ) -> Result<MaterialRasterPreparation, LabColorsError> {
+            Ok(MaterialRasterPreparation::NotReady)
+        }
+    }
+    let graph = core::AuthoredColorGraph {
+        roles: vec![core::AuthoredColorRole {
+            name: "ink".into(),
+            anchor: labcolors_core::Srgb8::new([48; 3]),
+            fixed: false,
+            neutral: true,
+        }],
+        nodes: vec![
+            core::AuthoredColorNode::Input {
+                name: "ground".into(),
+                reference: Some(labcolors_core::Srgb8::new([0; 3])),
+            },
+            core::AuthoredColorNode::Use {
+                role: 0,
+                backdrop: 0,
+                opacity: 0.5,
+                contrast: None,
+                tone: None,
+            },
+        ],
+        relations: vec![],
+    };
+    let mut options = core::AuthoredColorOptions::default();
+    options
+        .role_preferences
+        .insert(0, core::ColorRolePreference::HueAndChroma);
+    let encoded = graph
+        .encode_with_options(&[1], true, &options)
+        .expect("physical program");
+    let target = encoded.anchor_targets[0].1;
+    let bytes = encoded.composition.bytes;
+    let runtime = compile_color_program(bytes, 1)?;
+    let authored = runtime
+        .composition_trial(HashMap::from([(
+            target,
+            ProgramRgb8 {
+                red: 40,
+                green: 40,
+                blue: 40,
+            },
+        )]))?
+        .expect("room for a pigment")
+        .update_observed(1, vec![9], vec![0; 3], 1)?;
+    let ordinary = runtime.update_observed(1, vec![9], vec![0; 3], 1)?;
+    let ordinary_input = u32::from(ordinary.output_rgb(0)?[0]);
+    assert_ne!(ordinary_input, 40);
+    for same_view in [true, false] {
+        let reference = runtime
+            .clone()
+            .capture_composition_reference(
+                2,
+                1,
+                Paint(40).draw(40)?.rgba,
+                authored.clone(),
+                ordinary.clone(),
+                HashMap::new(),
+                same_view,
+                Box::new(Paint(40)),
+            )?
+            .expect("registered complete field");
+        let run = |owner: &ProgramRuntime| {
+            owner.prefer_reference_composition(
+                reference.clone(),
+                ordinary_input,
+                HashMap::new(),
+                Box::new(Paint(40)),
+                Box::new(Paint(40)),
+                None,
+            )
+        };
+        let selected = run(&runtime)?;
+        assert_eq!(
+            (selected.input, selected.decision.as_str()),
+            (40, "restored")
+        );
+        assert_eq!(selected.image.rgba, [20, 20, 20, 255, 1, 2, 3, 255]);
+        assert_eq!(
+            reference.field_relation(selected.image),
+            if same_view {
+                "not-dirtier"
+            } else {
+                "unavailable"
+            }
+        );
+        let rebranded = runtime
+            .with_anchors(vec![target], vec![47; 3])?
+            .expect("changed pigment");
+        assert_eq!(run(&rebranded)?.input, ordinary_input);
+    }
+    let unresolved = runtime.update_unknown(2, 1)?;
+    assert!(
+        runtime
+            .capture_composition_reference(
+                2,
+                1,
+                Paint(40).draw(40)?.rgba,
+                unresolved,
+                ordinary,
+                HashMap::new(),
+                true,
+                Box::new(Paint(40))
+            )?
+            .is_none()
+    );
+    Ok(())
+}
