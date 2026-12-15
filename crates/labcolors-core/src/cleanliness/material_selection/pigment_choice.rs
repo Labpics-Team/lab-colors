@@ -245,9 +245,9 @@ impl SwatchRaster {
             MaterialFieldPreference::TowardReference(_) => trials.reference_pigments,
             _ => &[],
         };
-        let nominees: Vec<_> = match preference {
-            MaterialFieldPreference::Presentation(presentation) if !occurrences.is_empty() => {
-                self.strict_swatch_candidates(presentation).collect()
+        let nominees: Vec<_> = match &baseline {
+            Ok(Baseline::Swatch(swatch)) if !occurrences.is_empty() => {
+                swatch.successors().collect()
             }
             _ => Vec::new(),
         };
