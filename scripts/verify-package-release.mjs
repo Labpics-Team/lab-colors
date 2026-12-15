@@ -1156,6 +1156,7 @@ assert.deepEqual(Object.keys(colors).sort(), [
   "attachProgramWire",
   "colorFamily",
   "colors",
+  "compileColorProgram",
   "compileProgramWire",
   "createColors",
   "decodeCertificateEnvelope",
@@ -1296,7 +1297,8 @@ try {
 assert.equal(typedFailure.code, "program_wire");
 assert.equal(typedFailure.operation, "compileProgramWire");
 
-const runtime = colors.compileProgramWire(wire, 1);
+for (const open of [colors.compileProgramWire, colors.compileColorProgram]) {
+const runtime = open(wire, 1);
 const snapshot = runtime.updateObserved(1n, new Uint32Array([1]), new Uint8Array([255, 255, 255]), 1);
 assert.equal(snapshot.state, "ready");
 assert.equal(snapshot.outputCount(), 1);
@@ -1305,6 +1307,7 @@ assert.deepEqual(Array.from(snapshot.outputRgb(0)), [20, 20, 20]);
 assert.equal(snapshot.outputOpacity(0), 1);
 snapshot.free();
 runtime.free();
+}
 
 const attachmentWire = new wireApi.ProgramWireBuilderV1();
 attachmentWire.source(1, [64, 64, 64]).fixedTarget(2, 1).surfaceInputPort(6).opacityInput(5, 0.5)
