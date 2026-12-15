@@ -460,6 +460,85 @@ mod tests {
     }
 
     #[test]
+    fn inadmissible_authored_endpoint_can_have_an_admissible_partial_move() -> Result<(), Error> {
+        let rgb = |value| Srgb8::new([value; 3]);
+        let plan = ProgramRasterProposals {
+            definition: compile_color_program(include_bytes!(
+                "../../tests/fixtures/visible-separation.lcpw"
+            ))?
+            .instantiate(99)?
+            .raster_definition()?,
+            observed: vec![],
+            paints: RasterPaintConditions {
+                source_changes: vec![(4, rgb(60), rgb(72))],
+                ..Default::default()
+            },
+        };
+        let image = |value| {
+            SwatchRaster::new(2, 1, vec![value, 0, 4, 255, 7, 9, 8, 255]).ok_or(Error::Update)
+        };
+        let goal = image(72)?.into_reference().ok_or(Error::Update)?;
+        for (limited_at, decision) in [
+            (None, SwatchDecision::TowardReference),
+            (Some(72), SwatchDecision::SearchLimit),
+            (Some(72), SwatchDecision::ProposalLimit),
+            (Some(66), SwatchDecision::SearchLimit),
+            (Some(66), SwatchDecision::ProposalLimit),
+        ] {
+            let mut prepared = Vec::new();
+            let mut drawn = Vec::new();
+            let selected = image(60)?.select_composition_with_restoration(
+                MaterialFieldPreference::TowardReference(&goal),
+                60,
+                RasterOpacityDomains::default(),
+                RasterPigmentTrials {
+                    reference_pigments: &[(4, rgb(72))],
+                    ..Default::default()
+                },
+                Some(&plan),
+                |_, proposal| {
+                    let CompositionProposal::Pigments {
+                        pins: [(4, ink)],
+                        visible: None,
+                    } = proposal
+                    else {
+                        return Err(Error::Update);
+                    };
+                    let value = ink.bytes()[0];
+                    prepared.push(value);
+                    Ok(if Some(value) == limited_at {
+                        match decision {
+                            SwatchDecision::SearchLimit => RasterPreparation::SearchLimit,
+                            _ => RasterPreparation::ProposalLimit,
+                        }
+                    } else if value > 63 {
+                        RasterPreparation::NotReady
+                    } else {
+                        RasterPreparation::Ready(value)
+                    })
+                },
+                |&value, _| {
+                    drawn.push(value);
+                    Ok(Some(image(value)?))
+                },
+            )?;
+            let attempts: &[u8] = match limited_at {
+                Some(72) => &[72],
+                Some(66) => &[72, 66],
+                _ => &[72, 66, 63],
+            };
+            assert_eq!(prepared, attempts);
+            assert_eq!(
+                drawn.as_slice(),
+                if limited_at.is_some() { &[][..] } else { &[63] }
+            );
+            assert_eq!(selected.decision, decision);
+            assert_eq!(selected.frame, drawn.first().copied().unwrap_or(60));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn exact_joint_proposals_use_the_returned_complete_field_and_the_authored_material_rank()
     -> Result<(), Error> {
         let compiled = compile_color_program(include_bytes!(

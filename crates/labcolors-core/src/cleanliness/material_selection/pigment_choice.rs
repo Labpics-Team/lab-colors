@@ -350,6 +350,9 @@ impl SwatchRaster {
                     nominees[index % nominees.len()],
                 )
             });
+            let authored_endpoint = !original.is_empty()
+                && ports.iter().all(|&rank| rank == 0)
+                && restore.iter().all(|&take| take == 1);
             let frame = match prepare(
                 opacities.trial(ports),
                 CompositionProposal::Pigments {
@@ -360,7 +363,10 @@ impl SwatchRaster {
             .await?
             {
                 RasterPreparation::Ready(frame) => frame,
-                RasterPreparation::NotReady => continue,
+                RasterPreparation::NotReady => {
+                    refine_authored |= authored_endpoint;
+                    continue;
+                }
                 RasterPreparation::SearchLimit => {
                     retained.decision = SwatchDecision::SearchLimit;
                     return Ok(retained);
@@ -389,11 +395,7 @@ impl SwatchRaster {
                 continue;
             }
             let (decision, selected_rgb) = baseline.compare(&retained.image, &image);
-            if decision == SwatchDecision::Incomparable
-                && !original.is_empty()
-                && ports.iter().all(|&rank| rank == 0)
-                && restore.iter().all(|&take| take == 1)
-            {
+            if decision == SwatchDecision::Incomparable && authored_endpoint {
                 refine_authored = true;
             }
             if !matches!(
@@ -426,8 +428,8 @@ impl SwatchRaster {
         if improved {
             retained.decision = SwatchDecision::AmbiguousComposition;
         } else if let Some(plan) = restoration.filter(|_| refine_authored) {
-            // A rejected readback says nothing about its neighbors. Stop at
-            // the first observed strict progress over the retained frame.
+            // An inadmissible endpoint or a spill in its readback says nothing
+            // about nearer pigments. Each still needs admission and a full draw.
             for shift in 1..u8::BITS {
                 if !plan.source_step(original, shift, &mut pins) {
                     break;
@@ -436,10 +438,17 @@ impl SwatchRaster {
                     pins: &pins,
                     visible: None,
                 };
-                let RasterPreparation::Ready(frame) =
-                    prepare(opacities.requested(), proposal).await?
-                else {
-                    continue;
+                let frame = match prepare(opacities.requested(), proposal).await? {
+                    RasterPreparation::Ready(frame) => frame,
+                    RasterPreparation::NotReady => continue,
+                    RasterPreparation::SearchLimit => {
+                        retained.decision = SwatchDecision::SearchLimit;
+                        break;
+                    }
+                    RasterPreparation::ProposalLimit => {
+                        retained.decision = SwatchDecision::ProposalLimit;
+                        break;
+                    }
                 };
                 if frame == retained.frame {
                     continue;
