@@ -2222,8 +2222,10 @@ impl OwnerV1 {
     pub(crate) fn bind_material_coordinate_identity(
         &mut self,
         bindings: &[u8],
+        bounded: bool,
     ) -> Result<(), ProgramCompileError> {
-        self.compiled.bind_material_coordinate_identity(bindings)
+        self.compiled
+            .bind_material_coordinate_identity(bindings, bounded)
     }
 
     pub(crate) fn snapshot_version(&self) -> u32 {

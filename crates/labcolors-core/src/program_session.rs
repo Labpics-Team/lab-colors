@@ -2691,11 +2691,12 @@ where
         self.owner_generation.content_identity
     }
 
-    /// Bind the validated, canonical port directions before the epoch is shared with any session.
+    /// Bind the validated, canonical port mappings before the epoch is shared with any session.
     /// Every subsequent verification then carries the address of the complete declaration.
     pub(crate) fn bind_material_coordinate_identity(
         &mut self,
         bindings: &[u8],
+        bounded: bool,
     ) -> Result<(), ProgramCompileError> {
         let epoch = Shared::get_mut(&mut self.owner_generation)
             .ok_or(ProgramCompileError::InternalInvariant)?;
@@ -2703,7 +2704,11 @@ where
             return Err(ProgramCompileError::InternalInvariant);
         };
         let mut digest = crate::sha256::Hasher::new();
-        digest.update(b"labcolors/material-field/v1\0");
+        digest.update(if bounded {
+            b"labcolors/material-field/v2\0"
+        } else {
+            b"labcolors/material-field/v1\0"
+        });
         digest.update(&identity.0);
         digest.update(bindings);
         *identity = ComputedIdentityV1(*digest.finalize().as_bytes());

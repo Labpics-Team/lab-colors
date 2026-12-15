@@ -149,6 +149,101 @@ fn document(graph: &[u8], bindings: &[(u32, u32)]) -> Vec<u8> {
     bytes
 }
 
+fn endpoint_document(graph: &[u8], bindings: &[(u32, f64, f64)]) -> Vec<u8> {
+    let mut bytes = b"LCMF\x02\x00\x00\x00".to_vec();
+    bytes.extend_from_slice(&(bindings.len() as u32).to_le_bytes());
+    for (port, from, to) in bindings {
+        bytes.extend_from_slice(&port.to_le_bytes());
+        bytes.extend_from_slice(&from.to_le_bytes());
+        bytes.extend_from_slice(&to.to_le_bytes());
+    }
+    bytes.extend_from_slice(graph);
+    bytes
+}
+
+#[test]
+fn opposite_material_paths_agree_at_reflected_bytes_and_preserve_exact_endpoints() {
+    assert_eq!(Byte::range(-0.0, 1.0), Some(Byte::Direct));
+    assert_eq!(Byte::range(1.0, -0.0), Some(Byte::Complement));
+    for invalid in [f64::NAN, f64::INFINITY, -0.01, 1.000001] {
+        assert!(Byte::range(0.0, invalid).is_none() && Byte::range(invalid, 0.0).is_none());
+    }
+    for (low, high) in [
+        (0.0, 0.5),
+        (0.123, 0.731),
+        (0.4, 0.4),
+        (0.0, f64::from_bits(17)),
+        (f64::from_bits(0.75f64.to_bits() - 1), 0.75),
+        (0.0, 1.0),
+    ] {
+        let ascending = Byte::range(low, high).unwrap();
+        let descending = Byte::range(high, low).unwrap();
+        assert_eq!(ascending.opacity(0).to_bits(), low.to_bits());
+        assert_eq!(ascending.opacity(255).to_bits(), high.to_bits());
+        let mut previous = low;
+        for k in 0..=255 {
+            let value = ascending.opacity(k);
+            assert!((previous..=high).contains(&value));
+            assert_eq!(value.to_bits(), descending.opacity(255 - k).to_bits());
+            previous = value;
+        }
+    }
+}
+
+#[test]
+fn canonical_endpoint_document_binds_the_same_path_to_renderer_and_assessor() -> Result<(), Error> {
+    use labcolors_core::program_wire::{
+        ProgramWireCheckErrorV1::Wire, check_program_wire, compile_color_program_with_byte_material,
+    };
+    let definition = |from, to| endpoint_document(ADAPTIVE, &[(7, 1.0, 0.0), (13, from, to)]);
+    let path = Byte::range(0.125, 0.625).unwrap();
+    let owner =
+        compile_color_program_with_byte_material(ADAPTIVE, &[(7, Byte::Complement), (13, path)])?;
+    let identity = owner.content_identity();
+    assert_eq!(check_program_wire(&definition(0.125, 0.625)), Ok(identity));
+    for (from, to) in [(0.625, 0.125), (0.0, 0.625), (0.125, 1.0)] {
+        assert_ne!(check_program_wire(&definition(from, to)).unwrap(), identity);
+    }
+    let legacy = compile_color_program_with_byte_material(
+        ADAPTIVE,
+        &[(7, Byte::Complement), (13, Byte::range(0.0, 1.0).unwrap())],
+    )?;
+    assert_eq!(
+        check_program_wire(&document(ADAPTIVE, &[(7, 2), (13, 1)])),
+        Ok(legacy.content_identity())
+    );
+    for (from, to, offset) in [
+        (0.0, 1.0, 12),
+        (-0.0, 0.25, 36),
+        (f64::NAN, 0.25, 36),
+        (0.25, 1.01, 44),
+    ] {
+        assert_eq!(
+            check_program_wire(&definition(from, to)),
+            Err(Wire {
+                section: "material-field-bindings",
+                offset
+            })
+        );
+    }
+    let mut session = owner.instantiate(1)?;
+    let update = session.prepare_observed_view(1, matte(&[18; 3]))?;
+    let paints = update
+        .raster_paints()?
+        .expect("whole material domain has a ready pigment");
+    for k in 0..=255 {
+        assert_eq!(paints.opacity(7, k), Some(f64::from(255 - k) / 255.0));
+        assert_eq!(
+            paints.opacity(13, k),
+            Some(0.125 + 0.5 * (f64::from(k) / 255.0))
+        );
+    }
+    let report = update.snapshot().assessment_report().unwrap();
+    assert_eq!(report.content_identity(), identity);
+    assert_eq!(report.cells().len(), 256);
+    Ok(())
+}
+
 #[test]
 fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_revision()
 -> Result<(), Error> {
@@ -249,7 +344,7 @@ fn document_admits_remaining_scalars_and_distinguishes_invalid_bindings() -> Res
     }
     let doc = document(ADAPTIVE, &[(7, 2)]);
     let mut unknown_version = doc.clone();
-    unknown_version[4] = 2;
+    unknown_version[4] = 3;
     assert!(matches!(
         compile_program_wire(&unknown_version),
         Err(Error::MaterialFieldVersion)
@@ -429,11 +524,53 @@ fn one_pigment_passes_every_byte_and_replay_distinguishes_ports() -> Result<(), 
 #[test]
 fn each_fixed_failure_matches_the_corresponding_scalar_composition() -> Result<(), Error> {
     let mut field_session = compile_program_wire(FIXED)?.instantiate(1)?;
-    let mut scalar_session = compile_program_wire(FIXED)?.instantiate(2)?;
     let background = [18; 3];
     let field = field_session
         .prepare_byte_material_field(1, matte(&background), FIELD, Goal::Quality)?
         .commit();
+    let failures = check_scalar_failures(&field, |byte| {
+        [
+            (7, f64::from(255 - byte) / 255.0),
+            (13, f64::from(byte) / 255.0),
+        ]
+    })?;
+    assert_eq!(failures, 154);
+    let bounded = compile_program_wire(&endpoint_document(
+        FIXED,
+        &[(7, 0.95, 0.15), (13, 0.05, 0.75)],
+    ))?
+    .instantiate(1)?
+    .update_observed_view(1, matte(&background))?;
+    let failures = check_scalar_failures(&bounded, |byte| {
+        [
+            (
+                7,
+                match byte {
+                    0 => 0.95,
+                    255 => 0.15,
+                    _ => 0.15 + (0.95 - 0.15) * (f64::from(255 - byte) / 255.0),
+                },
+            ),
+            (
+                13,
+                match byte {
+                    0 => 0.05,
+                    255 => 0.75,
+                    _ => 0.05 + (0.75 - 0.05) * (f64::from(byte) / 255.0),
+                },
+            ),
+        ]
+    })?;
+    assert!((1..256).contains(&failures) && failures != 154);
+    Ok(())
+}
+
+fn check_scalar_failures(
+    field: &labcolors_core::program_wire::ProgramSnapshotV1,
+    opacities: impl Fn(u8) -> [(u32, f64); 2],
+) -> Result<usize, Error> {
+    let mut scalar_session = compile_program_wire(FIXED)?.instantiate(2)?;
+    let background = [18; 3];
     assert_eq!(field.state(), State::Unsatisfied);
     let violations = field
         .diagnostics()
@@ -449,10 +586,7 @@ fn each_fixed_failure_matches_the_corresponding_scalar_composition() -> Result<(
         failed[case_index] = true;
     }
     for byte in 0..=u8::MAX {
-        let alphas = [
-            (7, f64::from(255 - byte) / 255.0),
-            (13, f64::from(byte) / 255.0),
-        ];
+        let alphas = opacities(byte);
         let scalar = scalar_session
             .prepare_observed_view_with_opacities(u64::from(byte) + 1, matte(&background), &alphas)?
             .commit();
@@ -462,8 +596,7 @@ fn each_fixed_failure_matches_the_corresponding_scalar_composition() -> Result<(
             "byte {byte}"
         );
     }
-    assert_eq!(failed.iter().filter(|flag| **flag).count(), 154);
-    Ok(())
+    Ok(failed.iter().filter(|flag| **flag).count())
 }
 
 #[test]
@@ -505,5 +638,23 @@ fn graph_cannot_expose_a_coordinate_port_as_one_scalar_output() -> Result<(), Er
         session.prepare_byte_material_field(1, matte(&[18; 3]), FIELD, Goal::Quality),
         Err(Error::UnsupportedMaterialField)
     ));
+    let doc = endpoint_document(VARYING_OUTPUT, &[(7, 1.0, 0.0), (13, 0.5, 0.5)]);
+    let mut bound = compile_program_wire(&doc)?.instantiate(2)?;
+    let scalar = session
+        .prepare_observed_view_with_opacities(1, matte(&[18; 3]), &[(7, 1.0), (13, 0.5)])?
+        .commit();
+    let fixed = bound.update_observed_view(1, matte(&[18; 3]))?;
+    let scalar_output = scalar
+        .outputs()
+        .iter()
+        .find(|output| output.opacity() == 0.5)
+        .expect("the exported material uses port 13");
+    assert_eq!(
+        fixed
+            .outputs()
+            .iter()
+            .find(|output| output.slot() == scalar_output.slot()),
+        Some(scalar_output)
+    );
     Ok(())
 }

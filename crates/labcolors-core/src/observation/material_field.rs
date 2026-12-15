@@ -9,16 +9,53 @@ pub enum ProgramByteOpacityV1 {
     Direct,
     /// (255-k)/255, taking the complement before normalization.
     Complement,
+    /// Two admitted straight-opacity endpoints on the same UNORM8 coordinate.
+    Range(ByteOpacityRange),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteOpacityRange {
+    from: AdmittedOpacityV1,
+    to: AdmittedOpacityV1,
 }
 
 impl ProgramByteOpacityV1 {
+    /// Binds finite endpoints in [0,1]. Full-range paths keep their existing representation.
+    pub fn range(from: f64, to: f64) -> Option<Self> {
+        let from = AdmittedOpacityV1::new(from).ok()?;
+        let to = AdmittedOpacityV1::new(to).ok()?;
+        Some(match (from, to) {
+            (AdmittedOpacityV1::TRANSPARENT, AdmittedOpacityV1::OPAQUE) => Self::Direct,
+            (AdmittedOpacityV1::OPAQUE, AdmittedOpacityV1::TRANSPARENT) => Self::Complement,
+            _ => Self::Range(ByteOpacityRange { from, to }),
+        })
+    }
+
     /// Physical straight opacity at this registered renderer byte.
     pub fn opacity(self, byte: u8) -> f64 {
         let level = match self {
             Self::Direct => byte,
             Self::Complement => 255 - byte,
+            Self::Range(range) => {
+                let from = range.from.value();
+                let to = range.to.value();
+                let (low, high, phase) = if from <= to {
+                    (from, to, byte)
+                } else {
+                    (to, from, 255 - byte)
+                };
+                return match phase {
+                    0 => low,
+                    255 => high,
+                    _ => low + (high - low) * (f64::from(phase) / 255.0),
+                };
+            }
         };
         f64::from(level) / 255.0
+    }
+
+    pub(crate) fn varies(self) -> bool {
+        !matches!(self, Self::Range(range) if range.from == range.to)
     }
 
     pub(crate) fn value(self, byte: u8) -> AdmittedOpacityV1 {

@@ -1,4 +1,4 @@
-//! LCMF v1 ties one byte coordinate to an ordinary V3 graph before instantiation.
+//! LCMF ties one byte coordinate to an ordinary V3 graph before instantiation.
 
 use super::*;
 use crate::appearance::OpacityInputId;
@@ -9,7 +9,8 @@ use crate::shared::Shared;
 use ProgramRuntimeErrorV1 as Error;
 
 pub(super) const MAGIC: &[u8; 4] = b"LCMF";
-const VERSION: u32 = 1;
+const DIRECTIONS: u32 = 1;
+const ENDPOINTS: u32 = 2;
 const DIRECT: u32 = 1;
 const COMPLEMENT: u32 = 2;
 
@@ -22,23 +23,39 @@ pub fn compile_color_program_with_byte_material(
     if bindings.is_empty() || bindings.len() > MAX_SECTION_ENTRIES_V1 as usize {
         return Err(Error::MaterialFieldBindings);
     }
+    let endpoints = bindings
+        .iter()
+        .any(|(_, path)| matches!(path, ProgramByteOpacityV1::Range(_)));
+    let (version, entry_size) = if endpoints {
+        (ENDPOINTS, 20)
+    } else {
+        (DIRECTIONS, 8)
+    };
     let mut document = Vec::new();
-    let bytes = (12 + 8 * bindings.len())
+    let bytes = (12 + entry_size * bindings.len())
         .checked_add(graph.len())
         .ok_or(Error::ResourceExhausted)?;
     document
         .try_reserve_exact(bytes)
         .map_err(|_| Error::ResourceExhausted)?;
     document.extend_from_slice(MAGIC);
-    document.extend_from_slice(&VERSION.to_le_bytes());
+    document.extend_from_slice(&version.to_le_bytes());
     document.extend_from_slice(&(bindings.len() as u32).to_le_bytes());
-    for &(port, direction) in bindings {
+    for &(port, path) in bindings {
         document.extend_from_slice(&port.to_le_bytes());
-        let tag: u32 = match direction {
-            ProgramByteOpacityV1::Direct => DIRECT,
-            ProgramByteOpacityV1::Complement => COMPLEMENT,
-        };
-        document.extend_from_slice(&tag.to_le_bytes());
+        if endpoints {
+            document.extend_from_slice(&path.opacity(0).to_le_bytes());
+            document.extend_from_slice(&path.opacity(255).to_le_bytes());
+        } else {
+            let tag = match path {
+                ProgramByteOpacityV1::Direct => DIRECT,
+                ProgramByteOpacityV1::Complement => COMPLEMENT,
+                ProgramByteOpacityV1::Range(_) => {
+                    unreachable!("bounded path selected endpoint encoding")
+                }
+            };
+            document.extend_from_slice(&tag.to_le_bytes());
+        }
     }
     document.extend_from_slice(graph);
     super::compile_color_program_owned(document)
@@ -91,13 +108,18 @@ pub(super) fn compile(
     let header = bytes
         .get(..12)
         .ok_or_else(|| Refusal::at(Error::Wire, "header", 0))?;
-    if header[4..8] != VERSION.to_le_bytes() {
-        return Err(Refusal::at(
-            Error::MaterialFieldVersion,
-            "material-field-version",
-            4,
-        ));
-    }
+    let version = u32::from_le_bytes(header[4..8].try_into().expect("checked header"));
+    let entry_size = match version {
+        DIRECTIONS => 8,
+        ENDPOINTS => 20,
+        _ => {
+            return Err(Refusal::at(
+                Error::MaterialFieldVersion,
+                "material-field-version",
+                4,
+            ));
+        }
+    };
     let invalid_binding = |offset| {
         Refusal::at(
             Error::MaterialFieldBindings,
@@ -110,7 +132,7 @@ pub(super) fn compile(
         return Err(invalid_binding(8));
     }
     let (bindings, graph) = bytes[12..]
-        .split_at_checked(count as usize * 8)
+        .split_at_checked(count as usize * entry_size)
         .ok_or_else(|| invalid_binding(8))?;
     let graph_start = 12 + bindings.len();
     if !graph.starts_with(b"LCPW\x03\x00") {
@@ -126,8 +148,8 @@ pub(super) fn compile(
     ports
         .try_reserve_exact(count as usize)
         .map_err(|_| Error::ResourceExhausted)?;
-    for (index, entry) in bindings.chunks_exact(8).enumerate() {
-        let offset = 12 + index * 8;
+    for (index, entry) in bindings.chunks_exact(entry_size).enumerate() {
+        let offset = 12 + index * entry_size;
         let id = u32::from_le_bytes(entry[..4].try_into().expect("complete binding"));
         if ports
             .last()
@@ -135,24 +157,47 @@ pub(super) fn compile(
         {
             return Err(invalid_binding(offset));
         }
-        let direction = match u32::from_le_bytes(entry[4..].try_into().expect("complete binding")) {
-            DIRECT => ProgramByteOpacityV1::Direct,
-            COMPLEMENT => ProgramByteOpacityV1::Complement,
-            _ => return Err(invalid_binding(offset + 4)),
+        let path = if version == DIRECTIONS {
+            match u32::from_le_bytes(entry[4..].try_into().expect("complete binding")) {
+                DIRECT => ProgramByteOpacityV1::Direct,
+                COMPLEMENT => ProgramByteOpacityV1::Complement,
+                _ => return Err(invalid_binding(offset + 4)),
+            }
+        } else {
+            let endpoint = |start| {
+                let alpha = f64::from_le_bytes(
+                    entry[start..start + 8]
+                        .try_into()
+                        .expect("complete endpoint"),
+                );
+                if alpha.is_sign_negative() || !(0.0..=1.0).contains(&alpha) {
+                    return Err(invalid_binding(offset + start));
+                }
+                Ok(alpha)
+            };
+            ProgramByteOpacityV1::range(endpoint(4)?, endpoint(12)?).expect("validated endpoints")
         };
         let index = schema
             .binary_search_by_key(&id, |port| port.value())
             .map_err(|_| Error::MaterialFieldPort)?;
-        ports.push((schema[index], direction));
+        ports.push((schema[index], path));
     }
-    if !compiled.owner.accepts_material_coordinate(|port| {
-        ports.binary_search_by_key(&port, |entry| entry.0).is_ok()
-    }) {
+    if version == ENDPOINTS
+        && !ports
+            .iter()
+            .any(|(_, path)| matches!(path, ProgramByteOpacityV1::Range(_)))
+    {
+        return Err(invalid_binding(12));
+    }
+    if !compiled
+        .owner
+        .accepts_material_coordinate(|port| varies(&ports, port))
+    {
         return Err(Error::UnsupportedMaterialField.into());
     }
     compiled
         .owner
-        .bind_material_coordinate_identity(bindings)
+        .bind_material_coordinate_identity(bindings, version == ENDPOINTS)
         .map_err(|_| Error::InternalInvariant)?;
     compiled.material_field = Some(Box::new(BoundField {
         ports: ports.into(),
@@ -161,11 +206,15 @@ pub(super) fn compile(
     Ok(compiled)
 }
 
+fn varies(ports: &[(OpacityInputId, ProgramByteOpacityV1)], port: OpacityInputId) -> bool {
+    ports
+        .binary_search_by_key(&port, |entry| entry.0)
+        .is_ok_and(|index| ports[index].1.varies())
+}
+
 impl BoundField {
     pub(super) fn varies(&self, port: OpacityInputId) -> bool {
-        self.ports
-            .binary_search_by_key(&port, |entry| entry.0)
-            .is_ok()
+        varies(&self.ports, port)
     }
     /// Each remaining port needs one observed scalar. The compiler decides
     /// whether spatial and material marginals suffice for all factors.

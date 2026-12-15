@@ -136,7 +136,7 @@ pub fn check_program_wire_v1(bytes: &[u8]) -> Result<[u8; 32], ProgramWireCheckE
 
 /// Check a supported Program envelope without creating runtime or writer authority.
 ///
-/// LCPW versions 1–3 identify an ordinary graph. LCMF v1 also identifies
+/// LCPW versions 1–3 identify an ordinary graph. LCMF also identifies
 /// the directions that bind opacity ports to the byte coordinate.
 ///
 /// # Errors
@@ -2585,7 +2585,9 @@ impl ProgramSessionV1 {
             return Err(ProgramRuntimeErrorV1::Update);
         }
         if !self.owner.accepts_material_coordinate(|port| {
-            varying.binary_search_by_key(&port, |entry| entry.0).is_ok()
+            varying
+                .binary_search_by_key(&port, |entry| entry.0)
+                .is_ok_and(|index| varying[index].1.varies())
         }) {
             return Err(ProgramRuntimeErrorV1::UnsupportedMaterialField);
         }
