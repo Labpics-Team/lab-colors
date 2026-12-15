@@ -95,6 +95,9 @@ export async function attachThemeScope({element, options, graph, scopes, default
       if (error) throw new ColorAuthoringError(error.code ?? "color_worker_error", "scope", error.message);
       const frame = readFrame(report, graph, task.context);
       let result = outcome(frame, task.context, preview);
+      // A fresh read of the same declaration may change the field decision.
+      // Its ordinary proposals have no reason to displace the accepted paint.
+      if (task.reread && result.ok && !done) return;
       if (result.ok) {
         if (message.observation) {
           const {decision, ordinaryRgb, selectedRgb} = message.observation;
@@ -116,14 +119,15 @@ export async function attachThemeScope({element, options, graph, scopes, default
     finally { busy = false; }
   }
 
-  function apply(next) {
+  function apply(next, reread = false) {
     const context = parseColorContext(graph, next.context);
     const {targets, colors} = colorAnchorEdits(graph, next.anchors, "scope.update.palette");
     abandon(new DOMException("Superseded by a newer color update", "AbortError"));
-    const task = {next, context, first: deferred(), quality: deferred(), controller: observation && new AbortController()};
+    const task = {next, context, reread, first: deferred(), quality: deferred(), controller: observation && new AbortController()};
     // Callers reading only CSS may leave an automatic refinement unobserved.
     task.quality.promise.catch(() => {});
     pending = task;
+    if (reread) settled = task.quality.promise;
     revision += 2n;
     try {
       let initialize;
@@ -161,8 +165,16 @@ export async function attachThemeScope({element, options, graph, scopes, default
       busy = true;
       try {
         return operation(() => {
-          const next = proposal(accepted.context, changes);
-          next.anchors = {...accepted.anchors, ...next.anchors};
+          const next = proposal(accepted.context, changes, accepted.anchors);
+          if (current?.observation && next.context === accepted.context && next.anchors === accepted.anchors) {
+            if (next.reread) return apply(next, true);
+            try {
+              const context = parseColorContext(graph, accepted.context);
+              sink.install(sink.prepare(context, current.frame));
+            } catch (error) { return Promise.reject(error); }
+            if (pending && !pending.reread) abandon(new DOMException("Superseded by a newer color update", "AbortError"));
+            return Promise.resolve(current);
+          }
           return apply(next);
         });
       } finally { busy = false; }

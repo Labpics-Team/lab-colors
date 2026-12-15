@@ -132,7 +132,9 @@ export interface ColorThemeScope<Surface extends string, Palette extends string,
   readonly current: ColorThemeReady<Surface, Token, State>;
   /** Completion of the accepted frame's automatic quality pass. */
   readonly settled: Promise<ColorThemeReady<Surface, Token, State>>;
-  /** Resolves with the first admissible frame or a diagnosed refusal. Superseded requests reject with AbortError. */
+  /** Resolves with the first admissible frame or a diagnosed refusal. Superseded requests reject with AbortError.
+   * After a field decision, repeated input values retain the selected paint. Call update() without a patch
+   * to observe a change in external drawing. The accepted paint stays visible during that read. */
   update(changes?: ObservedChanges<Surface, Palette, Material, Token>): Promise<ColorThemeResult<Surface, Token, State>>;
   dispose(): void;
 }

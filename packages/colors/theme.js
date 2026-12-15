@@ -25,6 +25,17 @@ function properties(value, path, allowed) {
   return Object.fromEntries(entries(value, path, allowed));
 }
 
+function sameInput(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a)) return Array.isArray(b) && a.every((channel, i) => channel === b[i]);
+  // contextValue owns and normalizes gradient descriptors. Each observed pixel
+  // surface, on the other hand, identifies a particular immutable capture.
+  if (a?.kind === "linear-srgb8" || a?.kind === "affine-srgb8") {
+    return a.kind === b?.kind && JSON.stringify(a) === JSON.stringify(b);
+  }
+  return false;
+}
+
 function lookup(map, key, path) {
   if (!map.has(key)) authoringError(path, "unknown name: " + String(key));
   return map.get(key);
@@ -248,24 +259,34 @@ export async function createColors(definition) {
     if (disposed) authoringError("colors", "color system is disposed", "color_disposed");
   }
 
-  function proposal(previous, changes = {}) {
+  function proposal(previous, changes = {}, previousAnchors = Object.create(null)) {
     const patch = properties(changes, "update", ["surfaces", "palette", "materials", "placements"]);
-    const context = {...previous};
+    let context = previous;
+    function setInput(name, value) {
+      if (!Object.hasOwn(defaults, name) || sameInput(previous[name], value)) return;
+      if (context === previous) context = {...previous};
+      context[name] = value;
+    }
     for (const [name, value] of entries(patch.surfaces ?? {}, "update.surfaces")) {
       if (!surfaces.has(name)) authoringError("update.surfaces." + name, "unknown surface", "color_invalid_context");
       const surface = contextValue(value, "update.surfaces." + name);
-      if (Object.hasOwn(defaults, name)) context[name] = surface;
+      setInput(name, surface);
     }
     for (const [name, value] of entries(patch.materials ?? {}, "update.materials")) {
       if (!Object.hasOwn(materialDefaults, name)) authoringError("update.materials." + name, "unknown or non-observed material", "color_invalid_context");
       if (!Number.isFinite(value) || value < 0 || value > 1) authoringError("update.materials." + name, "expected an opacity in [0, 1]", "color_invalid_context");
-      if (Object.hasOwn(defaults, name)) context[name] = value;
+      setInput(name, value);
     }
-    const anchors = Object.create(null);
+    let anchors = previousAnchors;
     for (const [name, value] of entries(patch.palette ?? {}, "update.palette")) {
       if (!paletteInputs.has(name)) authoringError("update.palette." + name, "not a declared palette input", "color_invalid_context");
       const rgb = authoredRgb(value, "update.palette." + name);
-      if (activeRoles.has(name)) anchors[name] = rgb;
+      if (!activeRoles.has(name)) continue;
+      const original = roles.get(name).anchor;
+      if (sameInput(rgb, previousAnchors[name] ?? original)) continue;
+      if (anchors === previousAnchors) anchors = Object.assign(Object.create(null), previousAnchors);
+      if (sameInput(rgb, original)) delete anchors[name];
+      else anchors[name] = rgb;
     }
     let scene = pixelScene(previous);
     if (patch.placements !== undefined) {
@@ -273,9 +294,16 @@ export async function createColors(definition) {
         if (!tokens.has(name)) authoringError("update.placements." + name, "unknown token", "color_invalid_context");
         return [tokens.get(name).use, area];
       });
-      scene = placements.length ? registerPlacements(placements) : undefined;
+      const proposed = placements.length ? registerPlacements(placements) : undefined;
+      if (proposed !== scene) {
+        const byUse = new Map(placements);
+        if (scene?.proposed.length !== byUse.size || !scene.proposed.every(({use, area}) => byUse.get(use) === area)) {
+          scene = proposed;
+          if (context === previous) context = {...previous};
+        }
+      }
     }
-    return { context: retainPixelScene(Object.freeze(context), scene), anchors };
+    return {context: retainPixelScene(Object.freeze(context), scene), anchors, reread: Object.keys(patch).length === 0};
   }
 
   function outcome(frame, context, preview = false) {

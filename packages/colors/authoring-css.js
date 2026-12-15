@@ -97,7 +97,7 @@ export function createCssScope(element, options, operation = "attach") {
       // CSS acceptance is checked before confirming the Core transaction. A blocked
       // sheet or a stronger cascade rolls back within this task, before a browser paint.
       try {
-        Reflect.apply(setText, style, [prepared.text]);
+        if (prepared.text !== text) Reflect.apply(setText, style, [prepared.text]);
         if (style.sheet === null || style.sheet.disabled) {
           authoringError("view.stylesheet", "the browser blocked or disabled the owned stylesheet", "color_host_changed");
         }
