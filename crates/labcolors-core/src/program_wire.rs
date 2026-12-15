@@ -717,10 +717,15 @@ impl PreparedProgramUpdateV1<'_> {
     /// Capture all physical occurrence paints from this verified tuple, including hidden layers.
     /// Non-ready observations have no renderer readout. Scalar output slots keep their public contract.
     pub fn raster_paints(&self) -> Result<Option<ProgramRasterPaints>, ProgramRuntimeErrorV1> {
+        let coverage = self
+            .scene_head
+            .as_ref()
+            .and_then(|(_, _, frame)| frame.as_ref())
+            .map_or(&[][..], |frame| frame.material_coverage.as_slice());
         self.transition
             .snapshot_evidence()
             .current_verified()
-            .map(|verified| self.owner.raster_paints(verified))
+            .map(|verified| self.owner.raster_paints(verified, coverage))
             .transpose()
     }
     /// Исторические данные предложения, не подтверждение его применения.

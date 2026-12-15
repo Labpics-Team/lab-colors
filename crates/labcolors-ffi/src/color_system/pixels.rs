@@ -103,6 +103,7 @@ pub struct ColorPixelScene {
     grid: Arc<core::ProgramPixelGridV1>,
     placements: Vec<ColorPixelPlacement>,
     planes: Planes,
+    pub(super) opacities: HashMap<String, Arc<ColorPixelCoverage>>,
     pub(super) surfaces: HashMap<String, ProgramRgb8>,
 }
 
@@ -171,13 +172,28 @@ impl ColorPixelGrid {
         placements: Vec<ColorPixelPlacement>,
         surfaces: Option<HashMap<String, ProgramRgb8>>,
     ) -> Result<Arc<ColorPixelScene>> {
+        self.scene_with_opacities(planes, placements, HashMap::new(), surfaces)
+    }
+
+    /// Each opacity plane describes the straight material fraction at the same device sites.
+    #[uniffi::method(default(surfaces = None))]
+    pub fn scene_with_opacities(
+        &self,
+        planes: HashMap<String, Arc<ColorPixelPlane>>,
+        placements: Vec<ColorPixelPlacement>,
+        opacities: HashMap<String, Arc<ColorPixelCoverage>>,
+        surfaces: Option<HashMap<String, ProgramRgb8>>,
+    ) -> Result<Arc<ColorPixelScene>> {
         let mut seen = HashSet::new();
-        if placements.is_empty() && planes.is_empty()
+        if placements.is_empty() && planes.is_empty() && opacities.is_empty()
             || placements.iter().any(|p| {
                 !std::ptr::eq(p.area.area.grid(), self.grid.as_ref())
                     || !seen.insert((Arc::as_ptr(&p.application.identity), p.application.node))
             })
             || planes
+                .values()
+                .any(|p| !std::ptr::eq(p.plane.grid(), self.grid.as_ref()))
+            || opacities
                 .values()
                 .any(|p| !std::ptr::eq(p.plane.grid(), self.grid.as_ref()))
         {
@@ -187,6 +203,7 @@ impl ColorPixelGrid {
             grid: self.grid.clone(),
             planes,
             placements,
+            opacities,
             surfaces: surfaces.unwrap_or_default(),
         }))
     }
@@ -380,6 +397,12 @@ impl<'a> PixelContext<'a> {
     pub(super) fn placed_scene(self) -> Option<&'a ColorPixelScene> {
         match self {
             Self::Scene(s) if !s.placements.is_empty() => Some(s),
+            _ => None,
+        }
+    }
+    pub(super) fn opacity_planes(self) -> Option<&'a HashMap<String, Arc<ColorPixelCoverage>>> {
+        match self {
+            Self::Scene(scene) if !scene.opacities.is_empty() => Some(&scene.opacities),
             _ => None,
         }
     }

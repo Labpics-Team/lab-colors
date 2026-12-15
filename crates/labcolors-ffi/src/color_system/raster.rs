@@ -79,23 +79,25 @@ impl ColorMaterialRenderInput {
     }
 
     pub fn paint(&self, application: Arc<ColorUse>) -> Result<ColorPaint> {
-        let occurrence = self
-            .render
-            .frame
-            .applications
-            .occurrence(&application, self.render.operation)?;
-        let (rgb, opacity) = self
-            .render
-            .paints
-            .as_ref()
-            .and_then(|p| p.paint(occurrence, self.byte))
-            .ok_or_else(|| {
-                LabColorsError::new("program_internal_invariant", self.render.operation)
-            })?;
-        Ok(ColorPaint {
-            rgb: rgb.into(),
-            opacity,
-        })
+        self.sample_paint(&application, None)
+    }
+
+    /// Resolve the local straight opacity of this paint at an absolute device pixel.
+    pub fn paint_at(&self, application: Arc<ColorUse>, x: i32, y: i32) -> Result<ColorPaint> {
+        self.sample_paint(&application, Some((x, y)))
+    }
+
+    /// Read the renderer-owned registered coverage, in the original grid and phase.
+    pub fn pixel_opacity(&self, name: String) -> Option<Arc<ColorPixelCoverage>> {
+        self.render.scene.as_ref()?.opacities.get(&name).cloned()
+    }
+
+    pub fn opacity(&self, handle: Arc<ColorOpacity>) -> Result<f64> {
+        self.sample_opacity(&handle, None)
+    }
+
+    pub fn opacity_at(&self, handle: Arc<ColorOpacity>, x: i32, y: i32) -> Result<f64> {
+        self.sample_opacity(&handle, Some((x, y)))
     }
 
     pub fn surface(&self, name: String) -> Option<ProgramRgb8> {
@@ -113,8 +115,32 @@ impl ColorMaterialRenderInput {
             .get(&name)
             .cloned()
     }
+}
 
-    pub fn opacity(&self, handle: Arc<ColorOpacity>) -> Result<f64> {
+impl ColorMaterialRenderInput {
+    fn sample_paint(
+        &self,
+        application: &ColorUse,
+        pixel: Option<(i32, i32)>,
+    ) -> Result<ColorPaint> {
+        let op = self.render.operation;
+        let occurrence = self.render.frame.applications.occurrence(application, op)?;
+        let (rgb, opacity) = self
+            .render
+            .paints
+            .as_ref()
+            .and_then(|p| match pixel {
+                Some((x, y)) => p.paint_at(occurrence, self.byte, x, y),
+                None => p.paint(occurrence, self.byte),
+            })
+            .ok_or_else(|| LabColorsError::new("color_unsupported_context", op))?;
+        Ok(ColorPaint {
+            rgb: rgb.into(),
+            opacity,
+        })
+    }
+
+    fn sample_opacity(&self, handle: &ColorOpacity, pixel: Option<(i32, i32)>) -> Result<f64> {
         let operation = self.render.operation;
         if !Arc::ptr_eq(&self.render.frame.applications.identity, &handle.identity) {
             return Err(LabColorsError::new("color_foreign_reference", operation));
@@ -129,8 +155,11 @@ impl ColorMaterialRenderInput {
         self.render
             .paints
             .as_ref()
-            .and_then(|p| p.opacity(*id, self.byte))
-            .ok_or_else(|| LabColorsError::new("program_internal_invariant", operation))
+            .and_then(|p| match pixel {
+                Some((x, y)) => p.opacity_at(*id, self.byte, x, y),
+                None => p.opacity(*id, self.byte),
+            })
+            .ok_or_else(|| LabColorsError::new("color_unsupported_context", operation))
     }
 }
 

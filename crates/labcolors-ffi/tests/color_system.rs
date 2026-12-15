@@ -5,6 +5,133 @@ use std::sync::{Arc, Mutex};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn named_coverage_uses_device_sites_while_an_independent_opacity_stays_scalar() -> TestResult {
+    let system = colors(None);
+    let paper = system.clone().surface("paper".into())?;
+    let coating = declare_color_opacity(system.clone(), "coating".into(), 0.0)?;
+    let ink_alpha = declare_color_opacity(system.clone(), "ink".into(), 1.0)?;
+    let film = apply_color_with_opacity(
+        system.clone().fixed("film".into(), gray(255))?,
+        paper,
+        coating.clone(),
+        None,
+        None,
+    )?;
+    let letters = apply_color_with_opacity(
+        system.clone().fixed("letters".into(), gray(0))?,
+        film.surface(),
+        ink_alpha.clone(),
+        Some(Wcag22Criterion::Sc143TextDefault),
+        None,
+    )?;
+    let program = system.compile(vec![letters.clone()])?;
+    let grid = ColorPixelGrid::new(-2, 3, 2, 1)?;
+    let scene = |coverage: Arc<ColorPixelCoverage>, placements: Vec<ColorPixelPlacement>| {
+        grid.scene_with_opacities(
+            HashMap::new(),
+            placements,
+            HashMap::from([("coating".into(), coverage)]),
+            Some(HashMap::from([("paper".into(), gray(0))])),
+        )
+    };
+    let mask = || -> Result<Vec<ColorPixelPlacement>, LabColorsError> {
+        Ok(vec![letters.clone().at(grid.rectangle(-2, 3, 1, 1)?)])
+    };
+    let alpha = grid.alpha8(vec![255, 0])?;
+    let current = scene(alpha.clone(), mask()?)?;
+    let scalar = || HashMap::from([("ink".into(), 1.)]);
+    let resolve = |scene| resolve_scene_opacities(program.clone(), scene, scalar());
+    assert_eq!(
+        resolve(current.clone())?
+            .paint(letters.clone())?
+            .unwrap()
+            .opacity,
+        1.
+    );
+    assert_eq!(
+        resolve(scene(alpha.clone(), vec![])?)?.state(),
+        "unsatisfied"
+    );
+    let changed = alpha.patch_alpha8(-2, 3, 1, 1, vec![0])?;
+    assert_eq!(resolve(scene(changed, mask()?)?)?.state(), "unsatisfied");
+    let proposed = resolve_scene_opacities_with(
+        program.clone(),
+        scene(grid.alpha8(vec![240, 40])?, mask()?)?,
+        scalar(),
+        Box::new(Reject(Arc::new(Mutex::new(None)))),
+    )?;
+    assert!(!proposed.accepted);
+    assert_eq!(proposed.frame.state(), "ready");
+    assert_eq!(resolve(current.clone())?.state(), "ready");
+    assert!(
+        resolve_scene_opacities(
+            program.clone(),
+            current.clone(),
+            HashMap::from([("coating".into(), 1.), ("ink".into(), 1.)])
+        )
+        .is_err()
+    );
+    assert_eq!(
+        program.resolve_scene(current.clone())?.missing_inputs(),
+        vec!["ink"]
+    );
+    let wrong_grid = ColorPixelGrid::new(-2, 3, 2, 1)?;
+    assert!(scene(wrong_grid.alpha8(vec![255, 0])?, mask()?).is_err());
+
+    struct Draw {
+        film: Arc<ColorUse>,
+        letters: Arc<ColorUse>,
+        coat: Arc<ColorOpacity>,
+        ink: Arc<ColorOpacity>,
+    }
+    impl ColorFieldRenderer for Draw {
+        fn draw(
+            &self,
+            input: Arc<ColorMaterialRenderInput>,
+        ) -> Result<MaterialRasterImage, LabColorsError> {
+            assert!(input.paint(self.film.clone()).is_err());
+            assert!(input.opacity(self.coat.clone()).is_err());
+            assert!(input.paint_at(self.film.clone(), -3, 3).is_err());
+            let plane = input.pixel_opacity("coating".into()).unwrap();
+            assert_eq!(plane.copy_alpha8()?, [255, 0]);
+            let mut rgba = Vec::new();
+            for (x, expected) in [(-2, 1.), (-1, 0.)] {
+                let film = input.paint_at(self.film.clone(), x, 3)?;
+                assert_eq!(film.rgb, gray(255));
+                assert_eq!(film.opacity, expected);
+                assert_eq!(input.opacity_at(self.coat.clone(), x, 3)?, film.opacity);
+                let fill = (255. * film.opacity) as u8;
+                let output = if x == -2 {
+                    input.paint(self.letters.clone())?.rgb.red
+                } else {
+                    fill
+                };
+                rgba.extend([output, output, output, 255]);
+            }
+            assert_eq!(input.opacity(self.ink.clone())?, 1.);
+            Ok(MaterialRasterImage {
+                width: 2,
+                height: 1,
+                rgba,
+            })
+        }
+    }
+    let choice = program.prefer_cleaner_scene(
+        current,
+        scalar(),
+        ColorFieldPresentation::Scene,
+        Box::new(Draw {
+            film,
+            letters,
+            coat: coating,
+            ink: ink_alpha,
+        }),
+    )?;
+    assert_eq!(choice.image.unwrap().rgba, [0, 0, 0, 255, 0, 0, 0, 255]);
+    Ok(())
+}
+
+#[test]
 fn independent_requirements_only_report_the_coordinate_they_read() -> TestResult {
     let c = colors(None);
     let fade = declare_color_opacity(c.clone(), "fade".into(), 0.0)?;

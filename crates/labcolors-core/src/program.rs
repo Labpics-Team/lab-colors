@@ -2186,9 +2186,10 @@ impl OwnerV1 {
     pub(crate) fn raster_paints(
         &self,
         verified: VerifiedOutputV1<'_>,
+        coverage: &[(u32, crate::program_wire::ProgramPixelCoverageV1)],
     ) -> Result<crate::program_wire::ProgramRasterPaints, crate::program_wire::ProgramRuntimeErrorV1>
     {
-        self.compiled.raster_paints(verified.inner)
+        self.compiled.raster_paints(verified.inner, coverage)
     }
 
     pub(crate) fn raster_adjustable_uses(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
