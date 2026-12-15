@@ -11,6 +11,7 @@ import { borrowForAcceptance, checkSnapshotFree, programIngressError, withRuntim
 import initWasm, {
   initSync as initWasmSync,
   compileProgramWire as compileProgramWireWasm,
+  compileColorProgram as compileColorProgramWasm,
   attachProgramWire as attachProgramWireWasm,
   decodeCertificateEnvelope as decodeCertificateEnvelopeWasm,
   issueSourceCertificateEnvelope as issueSourceCertificateEnvelopeWasm,
@@ -241,6 +242,12 @@ export function compileProgramWire(bytes, streamId) {
   ), streamId);
 }
 
+export function compileColorProgram(bytes, streamId) {
+  return compileColorProgramWasm(copyProgramInput(
+    bytes, byteStorage, "compileProgramWire", "program_wire",
+  ), streamId);
+}
+
 const independentGradientBuffers = [byteStorage, scenarioStorage, scenarioStorage, positionStorage, byteStorage];
 const coordinateGradientBuffers = [byteStorage, scenarioStorage, scenarioStorage, scenarioStorage, positionStorage, byteStorage];
 const pixelBuffers = [positionStorage, byteStorage, scenarioStorage, byteStorage];
@@ -299,7 +306,7 @@ for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredFie
 // renderer calls back. Both can grow WASM and detach the caller's three views.
 for (const method of ["preferReferenceComposition", "preferReferenceCompositionAsync"]) {
   const choose = ProgramRuntime.prototype[method];
-  ProgramRuntime.prototype[method] = function(reference, ordinary, observed, prepare, draw, rows) {
+  ProgramRuntime.prototype[method] = function(reference, ordinary, observed, prepare, draw, rows, ...output) {
     if (rows != null) {
       const operation = "opacityTrial";
       if (!Array.isArray(rows) || rows.length !== 3) throw programIngressError(operation, "program_update");
@@ -309,7 +316,7 @@ for (const method of ["preferReferenceComposition", "preferReferenceCompositionA
         copyProgramInput(rows[2], positionStorage, operation, "program_update"),
       ];
     }
-    return choose.call(this, reference, ordinary, observed, prepare, draw, rows);
+    return choose.call(this, reference, ordinary, observed, prepare, draw, rows, ...output);
   };
 }
 

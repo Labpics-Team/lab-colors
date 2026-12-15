@@ -1,5 +1,7 @@
 //! Compare complete renders when the declaration admits unordered source pigments.
+use super::super::raster_reference::RasterAction;
 use super::*;
+use crate::program_wire::ProgramRasterProposals;
 use std::sync::Arc;
 
 /// Sources of physically testable changes in an admitted graph. Each proposed
@@ -13,6 +15,20 @@ pub struct RasterPigmentTrials<'a> {
     /// Sources that differ between two ready renders of the same program. Used
     /// only when the author asks to approach that registered reference.
     pub reference_pigments: &'a [(u32, Srgb8)],
+}
+
+/// Hard conditions to apply to one candidate at the supplied physical opacity tuple.
+#[derive(Clone, Copy)]
+pub enum CompositionProposal<'a> {
+    /// Intrinsic target colours and an optional nominal at one visible occurrence.
+    Pigments {
+        /// Physical target IDs and the intrinsic pigments to require.
+        pins: &'a [(u32, Srgb8)],
+        /// When present, require this complete visible emission at the occurrence.
+        visible: Option<(u32, Srgb8)>,
+    },
+    /// Joint source or visible conditions derived from the two ready reports.
+    Restore(RasterAction),
 }
 
 /// The common preference of all improving renders so far. For registered fidelity
@@ -122,33 +138,141 @@ impl SwatchRaster {
             &[(u32, Srgb8)],
             Option<(u32, Srgb8)>,
         ) -> Result<RasterPreparation<F>, E>,
+        draw: impl AsyncFnMut(&F, &Self) -> Result<Option<Self>, E>,
+    ) -> Result<SwatchSelection<F>, E> {
+        self.select_composition_with_restoration_async(
+            preference,
+            ordinary,
+            opacities,
+            trials,
+            None,
+            async |trial, proposal| {
+                let CompositionProposal::Pigments { pins, visible } = proposal else {
+                    unreachable!("a restoration proposal requires two registered reports")
+                };
+                prepare(trial, pins, visible).await
+            },
+            draw,
+        )
+        .await
+    }
+
+    /// Include the joint proposals from the registered ready frames in the authored
+    /// comparison. Each must pass the hard graph and reproduce the entire reference.
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_composition_with_restoration<'a, F: PartialEq, E>(
+        self,
+        preference: impl Into<MaterialFieldPreference<'a>>,
+        ordinary: F,
+        opacities: RasterOpacityDomains,
+        trials: RasterPigmentTrials<'_>,
+        restoration: Option<&ProgramRasterProposals>,
+        mut prepare: impl FnMut(
+            MaterialOpacityTrial<'_>,
+            CompositionProposal<'_>,
+        ) -> Result<RasterPreparation<F>, E>,
+        mut draw: impl FnMut(&F, &Self) -> Result<Option<Self>, E>,
+    ) -> Result<SwatchSelection<F>, E> {
+        synchronous(self.select_composition_with_restoration_async(
+            preference,
+            ordinary,
+            opacities,
+            trials,
+            restoration,
+            async |trial, proposal| prepare(trial, proposal),
+            async |frame, raster| draw(frame, raster),
+        ))
+    }
+
+    /// Same selection for a renderer whose readback or preparation can suspend.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn select_composition_with_restoration_async<'a, F: PartialEq, E>(
+        self,
+        preference: impl Into<MaterialFieldPreference<'a>>,
+        ordinary: F,
+        opacities: RasterOpacityDomains,
+        trials: RasterPigmentTrials<'_>,
+        restoration: Option<&ProgramRasterProposals>,
+        mut prepare: impl AsyncFnMut(
+            MaterialOpacityTrial<'_>,
+            CompositionProposal<'_>,
+        ) -> Result<RasterPreparation<F>, E>,
         mut draw: impl AsyncFnMut(&F, &Self) -> Result<Option<Self>, E>,
     ) -> Result<SwatchSelection<F>, E> {
         let preference = preference.into();
+        let baseline = preference.baseline(&self);
+        let reference = match &baseline {
+            Ok(Baseline::Field(reference)) => Some(*reference),
+            _ => None,
+        };
+        let mut winner = None;
+        if let Some((reference, plan)) = reference.zip(restoration) {
+            // Both preparations serve the same requested visible field. The
+            // original graph's preferred physical assignment has first choice.
+            for action in plan.restoration_attempts() {
+                let RasterPreparation::Ready(frame) =
+                    prepare(opacities.requested(), CompositionProposal::Restore(action)).await?
+                else {
+                    continue;
+                };
+                if frame == ordinary {
+                    continue;
+                }
+                let Some(candidate) = draw(&frame, &self).await? else {
+                    continue;
+                };
+                if candidate.matches(reference) {
+                    winner = Some(SwatchSelection {
+                        decision: SwatchDecision::Restored,
+                        frame,
+                        image: candidate,
+                        ordinary_rgb: None,
+                        selected_rgb: None,
+                    });
+                    break;
+                }
+            }
+        }
+        let mut unique = true;
+        let restored_at_requested_material = winner.is_some();
         let pigments = trials.palettes;
         let occurrences = trials.visible_occurrences;
         let original = match preference {
             MaterialFieldPreference::TowardReference(_) => trials.reference_pigments,
             _ => &[],
         };
-        let nominees: Vec<_> = match preference {
-            MaterialFieldPreference::Presentation(presentation) if !occurrences.is_empty() => {
-                self.strict_swatch_candidates(presentation).collect()
+        let nominees: Vec<_> = match &baseline {
+            Ok(Baseline::Swatch(swatch)) if !occurrences.is_empty() => {
+                swatch.successors().collect()
             }
             _ => Vec::new(),
         };
-        if pigments.is_empty() && nominees.is_empty() && original.is_empty() {
-            return self
+        if !restored_at_requested_material
+            && pigments.is_empty()
+            && nominees.is_empty()
+            && original.is_empty()
+        {
+            let mut result = self
                 .select_material_async(
-                    preference,
+                    baseline,
                     ordinary,
                     opacities,
-                    async |t| prepare(t, &[], None).await,
+                    async |t| {
+                        prepare(
+                            t,
+                            CompositionProposal::Pigments {
+                                pins: &[],
+                                visible: None,
+                            },
+                        )
+                        .await
+                    },
                     draw,
                 )
-                .await;
+                .await?;
+            result.recognize_restoration(reference.filter(|_| restoration.is_some()));
+            return Ok(result);
         }
-        let baseline = preference.baseline(&self);
         let rgb = baseline.as_ref().ok().and_then(Baseline::rgb);
         let mut retained = SwatchSelection {
             decision: baseline
@@ -167,7 +291,13 @@ impl SwatchRaster {
         let counts: Vec<_> = opacities
             .inputs()
             .iter()
-            .map(RasterOpacityDomains::count)
+            .map(|input| {
+                if restored_at_requested_material {
+                    1
+                } else {
+                    RasterOpacityDomains::count(input)
+                }
+            })
             .chain(pigments.iter().map(|(_, colors)| colors.len()))
             .chain(original.iter().map(|_| 2))
             .collect();
@@ -188,9 +318,8 @@ impl SwatchRaster {
         let mut lowest = vec![usize::MAX; port_count];
         let mut pins = Vec::with_capacity(pigments.len());
         let mut observed = ObservedBest::new(&baseline);
-        let mut winner: Option<SwatchSelection<F>> = None;
-        let mut unique = true;
-        let mut improved = false;
+        let mut improved = restored_at_requested_material;
+        let mut refine_authored = false;
         for ordinal in 0..total {
             let mut tuple = ordinal;
             for (rank, &count) in ranks.iter_mut().zip(&counts) {
@@ -221,9 +350,23 @@ impl SwatchRaster {
                     nominees[index % nominees.len()],
                 )
             });
-            let frame = match prepare(opacities.trial(ports), &pins, visible).await? {
+            let authored_endpoint = !original.is_empty()
+                && ports.iter().all(|&rank| rank == 0)
+                && restore.iter().all(|&take| take == 1);
+            let frame = match prepare(
+                opacities.trial(ports),
+                CompositionProposal::Pigments {
+                    pins: &pins,
+                    visible,
+                },
+            )
+            .await?
+            {
                 RasterPreparation::Ready(frame) => frame,
-                RasterPreparation::NotReady => continue,
+                RasterPreparation::NotReady => {
+                    refine_authored |= authored_endpoint;
+                    continue;
+                }
                 RasterPreparation::SearchLimit => {
                     retained.decision = SwatchDecision::SearchLimit;
                     return Ok(retained);
@@ -233,7 +376,10 @@ impl SwatchRaster {
                     return Ok(retained);
                 }
             };
-            if frame == retained.frame {
+            if frame == retained.frame
+                || (restored_at_requested_material
+                    && winner.as_ref().is_some_and(|best| frame == best.frame))
+            {
                 continue;
             }
             let Some(image) = draw(&frame, &retained.image).await? else {
@@ -242,7 +388,16 @@ impl SwatchRaster {
                     .observe_without_improvement(SwatchDecision::OutsideModel);
                 continue;
             };
+            if restored_at_requested_material {
+                if reference.is_some_and(|goal| image.matches(goal)) {
+                    unique = false; // separate physical assignment, same exact field at the same rank
+                }
+                continue;
+            }
             let (decision, selected_rgb) = baseline.compare(&retained.image, &image);
+            if decision == SwatchDecision::Incomparable && authored_endpoint {
+                refine_authored = true;
+            }
             if !matches!(
                 decision,
                 SwatchDecision::Improved | SwatchDecision::TowardReference
@@ -272,8 +427,46 @@ impl SwatchRaster {
         }
         if improved {
             retained.decision = SwatchDecision::AmbiguousComposition;
+        } else if let Some(plan) = restoration.filter(|_| refine_authored) {
+            // An inadmissible endpoint or a spill in its readback says nothing
+            // about nearer pigments. Each still needs admission and a full draw.
+            for shift in 1..u8::BITS {
+                if !plan.source_step(original, shift, &mut pins) {
+                    break;
+                }
+                let proposal = CompositionProposal::Pigments {
+                    pins: &pins,
+                    visible: None,
+                };
+                let frame = match prepare(opacities.requested(), proposal).await? {
+                    RasterPreparation::Ready(frame) => frame,
+                    RasterPreparation::NotReady => continue,
+                    RasterPreparation::SearchLimit => {
+                        retained.decision = SwatchDecision::SearchLimit;
+                        break;
+                    }
+                    RasterPreparation::ProposalLimit => {
+                        retained.decision = SwatchDecision::ProposalLimit;
+                        break;
+                    }
+                };
+                if frame == retained.frame {
+                    continue;
+                }
+                if let Some(image) = draw(&frame, &retained.image).await? {
+                    let (decision, _) = baseline.compare(&retained.image, &image);
+                    if decision == SwatchDecision::TowardReference {
+                        retained.frame = frame;
+                        retained.image = image;
+                        retained.decision = decision;
+                        break;
+                    }
+                }
+            }
         }
-        Ok(winner.filter(|_| unique).unwrap_or(retained))
+        let mut selected = winner.filter(|_| unique).unwrap_or(retained);
+        selected.recognize_restoration(reference.filter(|_| restoration.is_some()));
+        Ok(selected)
     }
 }
 

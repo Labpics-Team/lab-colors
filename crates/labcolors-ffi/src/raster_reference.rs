@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use labcolors_core::program_wire::{
-    OpaqueRasterReference, RasterOpacityDomains, RasterPreparation, RasterSelection, RasterTrial,
-    SwatchRaster, raster_paint_proposal,
+    OpaqueRasterReference, ProgramRasterProposals, RasterOpacityDomains, RasterPreparation,
+    RasterSelection, RasterTrial, SwatchRaster, raster_paint_proposal,
 };
 
 /// A renderer input prepared by the graph, or an explicit inability to prepare it.
@@ -97,6 +97,16 @@ pub trait ProgramFieldCompositionPreparer: Send + Sync {
 }
 
 #[uniffi::export(callback_interface)]
+pub trait ProgramRestorationPreparer: Send + Sync {
+    /// Resolve the independently pinned graph on the current physical inputs.
+    fn prepare(
+        &self,
+        runtime: Arc<crate::ProgramRuntime>,
+        opacities: HashMap<u32, f64>,
+    ) -> Result<MaterialRasterPreparation, crate::LabColorsError>;
+}
+
+#[uniffi::export(callback_interface)]
 pub trait ProgramFieldRenderer: Send + Sync {
     /// Draw the complete prepared field registered by this key.
     fn draw(&self, input: u32) -> Result<MaterialRasterImage, crate::LabColorsError>;
@@ -174,6 +184,13 @@ pub(crate) fn compare_material(
 pub struct RasterReference {
     pub(crate) bitmap: OpaqueRasterReference,
     opacities: RasterOpacityDomains,
+    pub(crate) restoration: Option<RegisteredRestoration>,
+}
+
+pub(crate) struct RegisteredRestoration {
+    pub(crate) plan: ProgramRasterProposals,
+    pub(crate) prepare: Box<dyn ProgramRestorationPreparer>,
+    pub(crate) same_viewing_context: bool,
 }
 
 impl RasterReference {
@@ -186,7 +203,20 @@ impl RasterReference {
         Some(Arc::new(Self {
             bitmap: OpaqueRasterReference::capture(width, height, rgba).ok()?,
             opacities,
+            restoration: None,
         }))
+    }
+
+    pub(crate) fn registered(
+        bitmap: OpaqueRasterReference,
+        opacities: RasterOpacityDomains,
+        restoration: RegisteredRestoration,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            bitmap,
+            opacities,
+            restoration: Some(restoration),
+        })
     }
 }
 
@@ -202,6 +232,21 @@ pub fn capture_raster_reference(
 
 #[uniffi::export]
 impl RasterReference {
+    /// Compare the returned field with the original viewing conditions of this capture.
+    pub fn field_relation(&self, image: MaterialRasterImage) -> String {
+        self.bitmap
+            .field_relation(
+                image.width,
+                image.height,
+                &image.rgba,
+                self.restoration
+                    .as_ref()
+                    .is_some_and(|capture| capture.same_viewing_context),
+            )
+            .as_str()
+            .into()
+    }
+
     /// Compare the ordinary frame and retain this reference for every subsequent trial.
     pub fn start(
         self: Arc<Self>,

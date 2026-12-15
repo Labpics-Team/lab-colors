@@ -2085,14 +2085,24 @@ impl DraftV1 {
 
     pub(crate) fn raster_conditions(
         &self,
-        reference: &[crate::program_wire::ProgramReferenceSelectionV1],
-        ordinary: &[crate::program_wire::ProgramReferenceSelectionV1],
+        reference: &crate::program_wire::ProgramSnapshotV1,
+        ordinary: &crate::program_wire::ProgramSnapshotV1,
         observed: &[(u32, f64)],
     ) -> Result<
         crate::program_session::raster_proposals::RasterPaintConditions,
         crate::program_wire::ProgramRuntimeErrorV1,
     > {
         self.inner.raster_conditions(reference, ordinary, observed)
+    }
+
+    pub(crate) fn require_raster_pigment(
+        &mut self,
+        id: ConstraintIdV1,
+        target: TargetIdV1,
+        rgb: Srgb8,
+    ) {
+        self.inner.restrict_raster_pigment(target.into_core(), rgb);
+        self.push_exact_intrinsic_unary_hard(id, target, rgb);
     }
 
     pub(crate) fn observe_selected_opacities(&mut self) {

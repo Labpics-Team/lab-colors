@@ -694,3 +694,140 @@ fn authored_field_retries_the_verified_source_instead_of_the_declared_anchor()
     );
     Ok(())
 }
+
+#[test]
+fn one_registered_coating_restores_two_pigments_under_the_same_viewing_conditions()
+-> Result<(), LabColorsError> {
+    struct CoatedPanel {
+        film: Arc<ColorUse>,
+        stamp: Arc<ColorUse>,
+        coating: Arc<ColorOpacity>,
+        neighbor_changed: bool,
+    }
+    impl ColorFieldRenderer for CoatedPanel {
+        fn draw(
+            &self,
+            input: Arc<ColorMaterialRenderInput>,
+        ) -> Result<MaterialRasterImage, LabColorsError> {
+            let base = input.surface("paper".into()).expect("registered paper");
+            assert_eq!(input.opacity(self.coating.clone())?, 0.5);
+            let pixel = |application: &Arc<ColorUse>| -> Result<[u8; 4], LabColorsError> {
+                let paint = input.paint(application.clone())?;
+                assert_eq!(paint.opacity, 0.5);
+                let over = |source: u8, ground: u8| {
+                    (f64::from(source) * paint.opacity + f64::from(ground) * (1. - paint.opacity))
+                        .round() as u8
+                };
+                Ok([
+                    over(paint.rgb.red, base.red),
+                    over(paint.rgb.green, base.green),
+                    over(paint.rgb.blue, base.blue),
+                    255,
+                ])
+            };
+            let panel = pixel(&self.film)?;
+            let stamped = pixel(&self.stamp)?;
+            let mut rgba = [230, 230, 230, 255].repeat(64 * 40);
+            for y in 6..29 {
+                for x in 5..53 {
+                    let offset = 4 * (64 * y + x);
+                    let fill = if (8..12).contains(&x) && (9..13).contains(&y) {
+                        stamped
+                    } else {
+                        panel
+                    };
+                    rgba[offset..offset + 4].copy_from_slice(&fill);
+                }
+            }
+            if self.neighbor_changed && base.red == 140 {
+                rgba[0] = 229;
+            }
+            Ok(MaterialRasterImage {
+                width: 64,
+                height: 40,
+                rgba,
+            })
+        }
+    }
+    let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
+    let paper = rgb(160, 160, 160);
+    let mark = rgb(62, 83, 119);
+    for protected in [false, true] {
+        let c = colors(Some(context(paper).surfaces));
+        let base = c.clone().surface("paper".into())?;
+        let coat = declare_color_opacity(c.clone(), "coat".into(), 0.5)?;
+        let film = c.clone().role_with_options(
+            "film".into(),
+            rgb(80, 80, 80),
+            ColorRoleOptions {
+                neutral: true,
+                max_change: Some(0.25),
+                prefer: Some(ColorRolePreference::HueAndChroma),
+                ..Default::default()
+            },
+        )?;
+        let stamp = if protected {
+            c.clone().fixed("stamp".into(), mark)?
+        } else {
+            c.clone().role_with_options(
+                "stamp".into(),
+                mark,
+                ColorRoleOptions {
+                    max_hue_deviation: Some(180.),
+                    chroma: Some(ColorRange {
+                        minimum: 0.,
+                        maximum: 1.,
+                    }),
+                    max_change: Some(0.30),
+                    prefer: Some(ColorRolePreference::HueAndChroma),
+                    ..Default::default()
+                },
+            )?
+        };
+        let on_coat =
+            |source| apply_color_with_opacity(source, base.clone(), coat.clone(), None, None);
+        let film = on_coat(film)?;
+        let stamp = on_coat(stamp)?;
+        let program = c.compile(vec![film.clone(), stamp.clone()])?;
+        let draw = |neighbor_changed| {
+            Box::new(CoatedPanel {
+                film: film.clone(),
+                stamp: stamp.clone(),
+                coating: coat.clone(),
+                neighbor_changed,
+            })
+        };
+        let observation = |base| ColorCompositionContext {
+            opacities: HashMap::from([("coat".into(), 0.5)]),
+            ..context(base)
+        };
+        let original = program.prefer_authored_field(observation(paper), draw(false))?;
+        assert_eq!(original.decision, "at-reference");
+        let expected = original.image.expect("authored field").rgba;
+        let changed = rgb(140, 140, 140);
+        let result = program.prefer_authored_field(observation(changed), draw(false))?;
+        let selected = result.rendering.expect("selected rendering");
+        assert_eq!(selected.field_relation(false), "unavailable");
+        if protected {
+            assert_ne!(result.decision, "restored");
+            assert_eq!(selected.paint(stamp)?.rgb, mark);
+            assert_eq!(selected.field_relation(true), "incomparable");
+        } else {
+            assert_eq!(result.decision, "restored");
+            assert_eq!(selected.field_relation(true), "not-dirtier");
+            assert_eq!(result.image.expect("selected field").rgba, expected);
+            assert_eq!(draw(false).draw(selected)?.rgba, expected);
+            let neighbor = program.prefer_authored_field(observation(changed), draw(true))?;
+            assert_ne!(neighbor.decision, "restored");
+            assert_eq!(
+                neighbor
+                    .rendering
+                    .expect("selected rendering")
+                    .field_relation(true),
+                "incomparable"
+            );
+            assert_eq!(neighbor.image.expect("whole field").rgba[0], 229);
+        }
+    }
+    Ok(())
+}

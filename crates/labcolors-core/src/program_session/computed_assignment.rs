@@ -329,6 +329,15 @@ impl ComputedTargetV1 {
         self.domain.as_view()
     }
 
+    pub(super) fn restrict_to_authored_source(&mut self, rgb: Srgb8) {
+        if self.source_domain().contains(rgb) {
+            self.domain = SourceDomainV1::Cube {
+                lower: rgb.bytes(),
+                upper: rgb.bytes(),
+            };
+        }
+    }
+
     pub(crate) fn ordered_identity_bytes(&self) -> Result<Vec<u8>, ProgramCompileError> {
         self.identity_bytes_for(identity::CanonicalPreferenceV1::Ordered(self.preference))
     }
@@ -2464,10 +2473,15 @@ pub(crate) enum ComputedOptimalityV1 {
 
 pub(super) fn prepare_point_anchors<E: ProgramConstraintEvaluatorSetV1>(
     epoch: &mut ProgramEpochV1<E>,
-    previous: Option<(&ProgramEpochV1<E>, Option<&ComputedVerifiedV1<E>>)>,
+    previous: Option<(
+        PriorCompilationV1<'_, E>,
+        crate::appearance::ChangedAppearanceInputsV1,
+    )>,
 ) -> Result<(), ProgramCompileError> {
     let (points, prior_components) = match previous {
-        Some((old, verified)) => components::unchanged_anchors(old, epoch, verified)?,
+        Some(((old, verified), changed)) => {
+            components::unchanged_anchors(old, epoch, verified, &changed)?
+        }
         None => Default::default(),
     };
     let needed = matches!(&epoch.target_selection, CompiledTargetSelectionV1::Computed(selection) if selection.components.iter().any(|component| matches!(component.mode, ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1)));

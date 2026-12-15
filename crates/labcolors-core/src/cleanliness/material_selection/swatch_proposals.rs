@@ -1,4 +1,4 @@
-use super::{CleanlinessPresentation, SwatchRaster, data};
+use super::{CleanlinessPresentation, Swatch, SwatchRaster, data};
 use crate::Srgb8;
 
 impl SwatchRaster {
@@ -13,9 +13,15 @@ impl SwatchRaster {
             CleanlinessPresentation::IsolatedSwatch => self.measured_swatch(),
             CleanlinessPresentation::Scene => None,
         };
+        source.into_iter().flat_map(Swatch::successors)
+    }
+}
+
+impl Swatch {
+    pub(super) fn successors(&'static self) -> impl Iterator<Item = Srgb8> {
         data::SWATCHES
             .iter()
-            .filter(move |proposed| source.is_some_and(|ordinary| proposed.dominates(ordinary)))
+            .filter(|proposed| proposed.dominates(self))
             .map(|proposed| Srgb8::new(proposed.rgb))
     }
 }

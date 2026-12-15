@@ -124,6 +124,15 @@ test("wire composition readback carries intrinsic pigment pins independently of 
         assert.deepEqual(seen, new Set([0xb97a57, 0xffffff]));
         assert.deepEqual([...selected[6]], [255,255,255,255]);
       }
+      for (const [choose, args] of [
+        [palette.preferCleanerCompositionAsync, ["isolated-swatch", ordinary, undefined, prepare, render]],
+        [palette.preferReferenceCompositionAsync, [reference, ordinary, undefined, prepare, render, undefined]],
+      ]) {
+        const full = await choose.call(palette, ...args);
+        const frame = await choose.call(palette, ...args, false);
+        assert.deepEqual(frame, full.slice(0, 4));
+        assert.deepEqual(full.slice(4), [1, 1, Uint8ClampedArray.of(255, 255, 255, 255)]);
+      }
       const failure = new Error("observation cancelled");
       await assert.rejects(palette.preferCleanerCompositionAsync("isolated-swatch", ordinary, undefined, prepare,
         suspended(frame => { if (frame === alternative) throw failure; return render(frame); })), error => error === failure);
@@ -165,6 +174,40 @@ test("authored source paints survive WASM memory growth during renderer readback
     assert.equal(selected[0],authored);
     assert.equal(selected[1],"toward-reference");
   } finally { reference.free(); program.free(); }
+});
+
+test("capturing a ready composition preserves aliased pixels and material ports across heap growth", async () => {
+  const {readFileSync} = await import("node:fs");
+  const {default:init, compileColorProgram} = await import("../index.js");
+  const {default:wasm} = await import("../pkg/labcolors.js");
+  const {ProgramWireBuilderV3} = await import("../program-wire/abi-v3.js");
+  await init({module_or_path:readFileSync(new URL("../pkg/labcolors_bg.wasm",import.meta.url))});
+  const {memory} = await wasm();
+  const wire = new ProgramWireBuilderV3().colorTarget(12,[96,96,96],{appearance:62})
+    .surfaceInputPort(31).solidPaint(42,12).inputSurface(51,31).pointOccurrence(62,42,51)
+    .output(92,42).compose([12]).finish();
+  const program = compileColorProgram(wire,1);
+  const snapshot = program.updateObserved(1n,Uint32Array.of(1),Uint8Array.of(245,245,245),1);
+  const capture = (pixels, ports) => program.captureCompositionReference(pixels.length/4, 1, pixels,
+    snapshot, snapshot, ports, true, () => assert.fail("capturing a reference does not request a trial"));
+  try {
+    // Grow beyond the previous heap; the appended pages have no live allocations.
+    // The deliberately invalid opacity must still be read after copying the image.
+    const pages = memory.buffer.byteLength / 65536 + 1;
+    const start = memory.grow(pages)*65536;
+    const ports = new Float64Array(memory.buffer, start, 2);
+    ports.set([13, 2]);
+    const rgba = new Uint8ClampedArray(memory.buffer, start+16, pages*65536-16);
+    rgba.fill(255);
+    assert.throws(() => capture(rgba, ports), error => error.code === "program_update");
+    assert.equal(ports.byteLength, 0);
+    assert.equal(rgba.byteLength, 0);
+    for (const bytes of [Uint8Array, Uint8ClampedArray]) {
+      const reference = capture(bytes.of(96,96,96,255), undefined);
+      assert.ok(reference);
+      reference.free();
+    }
+  } finally { snapshot.free(); program.free(); }
 });
 
 test("a suspended reference comparison owns its source projection and releases the live program", async () => {

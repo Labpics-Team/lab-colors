@@ -245,14 +245,14 @@ fn native_surface_covers_every_exported_wasm_operation() {
         Some(&5)
     );
     // DOM readback can cross worker threads. Native renderers call these same
-    // operations directly, with identical inputs and callback arity.
+    // operations directly. Only the browser bridge has a trailing image-copy option.
     for name in ["prefer_cleaner_composition", "prefer_reference_composition"] {
         let direct = format!("ProgramRuntime::{name}");
         let asynchronous = portable
             .remove(&format!("{direct}_async"))
             .expect("browser renderer bridge");
-        assert_eq!(Some(&asynchronous), portable.get(&direct));
-        assert_eq!(Some(&asynchronous), native.get(&direct));
+        assert_eq!(portable.get(&direct), Some(&(asynchronous - 1)));
+        assert_eq!(native.get(&direct), portable.get(&direct));
     }
     let missing = missing_operations(&portable, &native);
     assert!(

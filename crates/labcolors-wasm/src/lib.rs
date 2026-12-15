@@ -343,11 +343,19 @@ const pixelBuffer = pixelGetter("buffer");
 const pixelOffset = pixelGetter("byteOffset");
 const pixelLength = pixelGetter("length");
 
-export function rendererPixels(value) {
+export function rendererPixels(value, allowBytes) {
   // Validate the storage brand across realms. The local view also ignores
   // subclass overrides and own properties on the host's array.
-  if (pixelType.call(value) !== "Uint8ClampedArray") throw new TypeError("expected RGBA8 pixels");
+  const tag = pixelType.call(value);
+  if (tag !== "Uint8ClampedArray" && !(allowBytes && tag === "Uint8Array")) throw new TypeError("expected RGBA8 pixels");
   return new ClampedPixels(pixelBuffer.call(value), pixelOffset.call(value), pixelLength.call(value));
+}
+
+export function captureMaterialPorts(value, memory) {
+  if (pixelType.call(value) !== "Float64Array") throw new TypeError("expected material ports");
+  const buffer = pixelBuffer.call(value);
+  const ports = new OutputTableArray(buffer, pixelOffset.call(value), pixelLength.call(value));
+  return buffer === memory ? new OutputTableArray(ports) : ports;
 }
 
 export function snapshotRendererPixels(pixels) {
@@ -589,7 +597,16 @@ extern "C" {
     fn copy_output_rgb(red: u8, green: u8, blue: u8) -> Result<js_sys::Uint8Array, JsValue>;
 
     #[wasm_bindgen(catch, js_name = rendererPixels)]
-    fn renderer_pixels(value: &JsValue) -> Result<js_sys::Uint8ClampedArray, JsValue>;
+    fn renderer_pixels(
+        value: &JsValue,
+        allow_bytes: bool,
+    ) -> Result<js_sys::Uint8ClampedArray, JsValue>;
+
+    #[wasm_bindgen(catch, js_name = captureMaterialPorts)]
+    fn capture_material_ports(
+        value: &js_sys::Float64Array,
+        memory: &JsValue,
+    ) -> Result<js_sys::Float64Array, JsValue>;
 
     #[wasm_bindgen(catch, js_name = snapshotRendererPixels)]
     fn snapshot_renderer_pixels(

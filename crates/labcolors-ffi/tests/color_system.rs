@@ -265,6 +265,67 @@ fn role_character_applies_on_each_surface_without_a_text_requirement() -> TestRe
 }
 
 #[test]
+fn separate_anchor_edits_and_resets_keep_accepted_shared_native_pigments() -> TestResult {
+    let paper = || HashMap::from([("paper".into(), gray(255))]);
+    let system = colors(Some(paper()));
+    let page = system.clone().surface("paper".into())?;
+    let wash =
+        system
+            .clone()
+            .fixed("wash".into(), gray(160))?
+            .on(page.clone(), 0.25, None, None)?;
+    let text = Some(Wcag22Criterion::Sc143TextDefault);
+    let mut outputs = vec![];
+    for (name, value) in [("story", 70), ("author", 100)] {
+        let ink = system.clone().role(name.into(), gray(value), true)?;
+        let plain = ink.on(page.clone(), 1.0, text, None)?;
+        outputs.push(reapply_color(
+            system.clone(),
+            plain,
+            wash.surface(),
+            None,
+            text,
+        )?);
+    }
+    let runtime = system.compile(outputs.clone())?;
+    let mut applied = HashMap::new();
+    assert_eq!(runtime.resolve(paper())?.state(), "ready");
+    for (name, value) in [
+        ("story", 80),
+        ("author", 90),
+        ("wash", 32),
+        ("story", 70),
+        ("author", 100),
+    ] {
+        let delta = HashMap::from([(name.to_string(), gray(value))]);
+        applied.extend(delta.clone());
+        let expected = system.compile(outputs.clone())?.resolve_anchors(
+            paper(),
+            applied.clone(),
+            None,
+            None,
+        )?;
+        let frame = runtime.resolve_anchors(paper(), delta, None, None)?;
+        assert_eq!(frame.state(), "ready");
+        for output in &outputs {
+            assert_eq!(
+                frame.paint(output.clone())?,
+                expected.paint(output.clone())?
+            );
+        }
+        let refused = runtime.resolve_anchors_with(
+            paper(),
+            HashMap::from([("author".into(), gray(12))]),
+            Box::new(Reject(Arc::new(Mutex::new(None)))),
+            None,
+            None,
+        )?;
+        assert!(!refused.accepted);
+    }
+    Ok(())
+}
+
+#[test]
 fn reference_tone_preserves_the_visible_translucent_sample() -> TestResult {
     let c = colors(Some(HashMap::from([("paper".into(), gray(255))])));
     let root = c.clone().surface("paper".into())?;

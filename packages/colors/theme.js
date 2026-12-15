@@ -341,7 +341,7 @@ export async function createColors(definition) {
 
   function attach(element, changes, options, preview = false) {
     return operation(() => attachThemeScope({element, options, graph: colorProgramSource(program).graph,
-      scopes, defaults, initial: proposal(defaults, changes), proposal, outcome, operation, preview}));
+      roles, scopes, defaults, initial: proposal(defaults, changes), proposal, outcome, operation, preview}));
   }
   return Object.freeze({
     resolve, attach: (element, changes, options) => attach(element, changes, options),

@@ -17,6 +17,59 @@ impl CompiledAppearanceConeV1 {
     }
 }
 
+/// A visible unary predicate can read the final pixel and its immediate ground.
+#[derive(Clone, Copy, Default)]
+struct ChangedOccurrence {
+    visible: bool,
+    backdrop: bool,
+}
+
+pub(crate) struct ChangedAppearanceInputsV1(Vec<ChangedOccurrence>);
+
+impl ChangedAppearanceInputsV1 {
+    pub(crate) fn new(
+        graph: &CompiledAppearanceGraph,
+        before: &AdmittedAppearanceBindings,
+        after: &AdmittedAppearanceBindings,
+        layers: impl Fn(usize) -> (OccurrenceId, bool, bool),
+    ) -> Result<Self, BindingError> {
+        let mut changed = slots(graph.occurrences.len(), ChangedOccurrence::default())?;
+        for node in &graph.render_topo {
+            let RenderNode::Occurrence(index) = *node else {
+                continue;
+            };
+            let point = &graph.occurrences[index];
+            let source = graph
+                .bind_paint_input(point.source_input)
+                .ok_or(BindingError::IncompatibleEvaluationCone)?;
+            let (occurrence, reads_source, transmits_backdrop) = layers(index);
+            if occurrence != point.id {
+                return Err(BindingError::IncompatibleEvaluationCone);
+            }
+            let backdrop = match graph.surfaces[point.against] {
+                CompiledSurfaceSpec::Input { .. } => false,
+                CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => {
+                    changed[occurrence].visible
+                }
+            };
+            changed[index] = ChangedOccurrence {
+                visible: reads_source
+                    && before.paint_input_at(source) != after.paint_input_at(source)
+                    || transmits_backdrop && backdrop,
+                backdrop,
+            };
+        }
+        Ok(Self(changed))
+    }
+
+    pub(crate) fn affects(&self, cone: &CompiledAppearanceConeV1) -> bool {
+        cone.roots.iter().any(|slot| {
+            let point = self.0[slot.index];
+            point.visible || point.backdrop
+        })
+    }
+}
+
 pub(crate) struct AppearanceConeCompilerV1<'graph> {
     graph: &'graph CompiledAppearanceGraph,
     seen: Vec<bool>,

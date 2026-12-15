@@ -33,7 +33,9 @@ mod certified;
 mod continuous;
 mod execution_cone;
 mod numeric_kernel;
-pub(crate) use execution_cone::{AppearanceConeCompilerV1, CompiledAppearanceConeV1};
+pub(crate) use execution_cone::{
+    AppearanceConeCompilerV1, ChangedAppearanceInputsV1, CompiledAppearanceConeV1,
+};
 use execution_cone::{AppearanceConeWorkspaceV1, AppearanceExecutionOrderV1};
 use numeric_kernel::{AppearanceNumericKernel, ByteAppearanceKernel};
 pub(crate) use numeric_kernel::{
