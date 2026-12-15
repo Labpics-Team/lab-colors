@@ -11,8 +11,8 @@
 use crate::Srgb8;
 pub use crate::appearance::raster_paints::ProgramRasterPaints;
 pub use crate::cleanliness::material_selection::{
-    CleanlinessPresentation, MaterialFieldPreference, ORDINAL_SWATCH_MODEL, RasterPigmentTrials,
-    SwatchDecision, SwatchRaster, SwatchSelection, prefer_cleaner,
+    CleanlinessPresentation, CompositionProposal, MaterialFieldPreference, ORDINAL_SWATCH_MODEL,
+    RasterPigmentTrials, SwatchDecision, SwatchRaster, SwatchSelection, prefer_cleaner,
 };
 pub use crate::constraints::{
     ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,

@@ -59,6 +59,25 @@ impl OpaqueRasterReference {
             .then_some(false)
     }
 
+    /// Compare the complete selected field in the same observation and viewing context.
+    #[must_use]
+    pub fn field_relation(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        same_viewing_context: bool,
+    ) -> RasterFieldRelation {
+        if !same_viewing_context {
+            return RasterFieldRelation::Unavailable;
+        }
+        match self.same_field(width, height, rgba) {
+            Some(true) => RasterFieldRelation::NotDirtier,
+            Some(false) => RasterFieldRelation::Incomparable,
+            None => RasterFieldRelation::Unavailable,
+        }
+    }
+
     /// Compare an ordinary readback to this retained field. A partial readback
     /// leaves the reference available for fully rendered alternatives.
     #[must_use]

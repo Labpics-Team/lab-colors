@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 
 mod pigment_choice;
 mod swatch_proposals;
-pub use pigment_choice::RasterPigmentTrials;
+pub use pigment_choice::{CompositionProposal, RasterPigmentTrials};
 
 /// Identifies the measured quantity, stimulus set and interpretation of the published bounds.
 pub const ORDINAL_SWATCH_MODEL: &str = "skilters-2023-ordinal-srgb8-v1";
@@ -260,6 +260,8 @@ pub enum SwatchDecision {
     Improved,
     /// Strict non-overshooting progress toward the authored render, not an empirical judgement.
     TowardReference,
+    /// A newly selected complete opaque image exactly matches the registered reference.
+    Restored,
     /// The ordinary image already equals the registered target.
     AtReference,
     /// The model favors NoMove over the comparable changes.
@@ -288,6 +290,7 @@ impl SwatchDecision {
         match self {
             Self::Improved => "improved",
             Self::TowardReference => "toward-reference",
+            Self::Restored => "restored",
             Self::AtReference => "at-reference",
             Self::OrdinaryPreferred => "ordinary-preferred",
             Self::Identical => "identical",
@@ -325,6 +328,23 @@ pub struct SwatchSelection<F> {
     pub ordinary_rgb: Option<Srgb8>,
     /// Observed RGB of the selected readback, when in scope.
     pub selected_rgb: Option<Srgb8>,
+}
+
+impl<F> SwatchSelection<F> {
+    /// Whole-field identity under the same viewing conditions. The selected
+    /// image is the actual readback, including any fallback to the ordinary frame.
+    pub fn field_relation(
+        &self,
+        reference: &OpaqueRasterReference,
+        same_viewing_context: bool,
+    ) -> super::raster_reference::RasterFieldRelation {
+        reference.field_relation(
+            self.image.width,
+            self.image.height,
+            &self.image.rgba,
+            same_viewing_context,
+        )
+    }
 }
 
 /// Compare ready alternatives with NoMove under one declared field preference.
@@ -366,8 +386,9 @@ impl SwatchRaster {
         mut prepare: impl FnMut(MaterialOpacityTrial<'_>) -> Result<RasterPreparation<F>, E>,
         mut draw: impl FnMut(&F, &Self) -> Result<Option<Self>, E>,
     ) -> Result<SwatchSelection<F>, E> {
+        let baseline = preference.into().baseline(&self);
         synchronous(self.select_material_async(
-            preference,
+            baseline,
             ordinary,
             domains,
             async |trial| prepare(trial),
@@ -377,14 +398,13 @@ impl SwatchRaster {
 
     async fn select_material_async<'a, F: PartialEq, E>(
         self,
-        preference: impl Into<MaterialFieldPreference<'a>>,
+        baseline: Result<Baseline<'a>, SwatchDecision>,
         ordinary: F,
         domains: RasterOpacityDomains,
         mut prepare: impl AsyncFnMut(MaterialOpacityTrial<'_>) -> Result<RasterPreparation<F>, E>,
         mut draw: impl AsyncFnMut(&F, &Self) -> Result<Option<Self>, E>,
     ) -> Result<SwatchSelection<F>, E> {
         use SwatchDecision::*;
-        let baseline = preference.into().baseline(&self);
         let rgb = baseline.as_ref().ok().and_then(Baseline::rgb);
         let mut retained = SwatchSelection {
             decision: baseline.as_ref().err().copied().unwrap_or(NoAlternative),

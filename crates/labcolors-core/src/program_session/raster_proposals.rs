@@ -23,7 +23,12 @@ impl CoreProgramDraftV1 {
         let program = &self.program;
         let expected: HashMap<_, _> = reference
             .iter()
-            .filter_map(|s| Some((s.target_id(), s.cases().first()?.actual_visible())))
+            .filter_map(|s| {
+                Some((
+                    (s.target_id(), s.occurrence_id()),
+                    s.cases().first()?.actual_visible(),
+                ))
+            })
             .collect();
         let occurrences: HashMap<_, _> = program
             .occurrences
@@ -52,7 +57,8 @@ impl CoreProgramDraftV1 {
             .collect();
         let mut constraints = RasterPaintConditions::default();
         for selection in ordinary {
-            let Some(&desired) = expected.get(&selection.target_id()) else {
+            let Some(&desired) = expected.get(&(selection.target_id(), selection.occurrence_id()))
+            else {
                 continue;
             };
             let occurrence = occurrences
