@@ -520,6 +520,11 @@ async function verifyJointAuthoredRestoration(api, host) {
           film.rgb.join() !== restored.frame.values.film.rgb.join() ||
           stamp.rgb.join() !== restored.frame.values.stamp.rgb.join()) return false;
     }
+    const installed = getComputedStyle(element);
+    const values = Object.fromEntries(["film","stamp"].map(name =>
+      [name, {css: installed.getPropertyValue("--" + name).trim()}]));
+    if (Object.values(values).some(paint => !paint.css) ||
+        !equal(draw({context: scope.current.frame.context, values}))) return false;
     if (ui.preferCleaner({surfaces}, {reference:"authored", draw}).fieldRelation !== "unavailable") return false;
     changedNeighbor = true;
     await scope.update();
