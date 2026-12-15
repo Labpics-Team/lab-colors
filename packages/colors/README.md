@@ -68,7 +68,7 @@ export const ui = await createColors({
   #project a { color: var(--link); }
 </style>
 <section id="project">
-  <button type="button" disabled>Сменить фон</button>
+  <button type="button" aria-pressed="false" disabled>Тёмный фон</button>
   <a href="#project-details">Все материалы</a>
   <p id="project-details">Документы и решения команды.</p>
 </section>
@@ -78,19 +78,24 @@ export const ui = await createColors({
   const project = document.querySelector("#project");
   const view = await ui.attach(project);
   const button = project.querySelector("button");
-  let isDark = false;
+  let wantDark = false;
 
   button.disabled = false;
   button.onclick = async () => {
-    button.disabled = true;
+    wantDark = !wantDark;
+    const canvas = wantDark ? dark : light;
     try {
-      const canvas = isDark ? light : dark;
       const result = await view.update({ surfaces: { canvas } });
-      if (result.ok) isDark = !isDark;
-      else console.warn(result.frame.diagnostics);
-    } finally {
-      button.disabled = false;
+      if (result.ok) {
+        button.ariaPressed = String(canvas === dark);
+        return;
+      }
+      console.warn(result.frame.diagnostics);
+    } catch (error) {
+      if (error.name === "AbortError") return;
+      console.error(error);
     }
+    wantDark = button.ariaPressed === "true";
   };
 </script>
 </html>
@@ -98,7 +103,8 @@ export const ui = await createColors({
 
 Запустите сервер разработки проекта. Если начали с пустой папки, используйте
 [`npx vite`](https://vite.dev/guide/) с Node.js 22.12+. Откройте адрес
-из терминала и нажмите «Сменить фон».
+из терминала и нажмите «Тёмный фон». При быстрых нажатиях `update` отменяет
+предыдущий расчёт с `AbortError`. Кнопка показывает уже применённую тему.
 
 Вызывайте `view.dispose()` при удалении карточки. Когда тема больше не
 нужна, `ui.dispose()` снимает стили со всех её элементов.
