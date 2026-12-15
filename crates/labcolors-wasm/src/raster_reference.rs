@@ -1,8 +1,8 @@
-use super::ProgramRuntime;
+use super::{ProgramRuntime, ProgramSnapshot};
 use labcolors_core::program_wire::{
-    CleanlinessPresentation, MaterialFieldPreference, OpaqueRasterReference, ProgramRuntimeErrorV1,
-    RasterOpacityDomains, RasterPreparation, RasterSelection, RasterTrial, SwatchRaster,
-    raster_paint_proposal, select_material_rasters,
+    CleanlinessPresentation, CompositionProposal, MaterialFieldPreference, OpaqueRasterReference,
+    ProgramRasterProposals, ProgramRuntimeErrorV1, RasterOpacityDomains, RasterPreparation,
+    RasterSelection, RasterTrial, SwatchRaster, raster_paint_proposal, select_material_rasters,
 };
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
@@ -24,6 +24,13 @@ pub fn presentation_model(value: &str) -> Result<Option<String>, JsValue> {
 pub struct RasterReference {
     bitmap: Rc<OpaqueRasterReference>,
     opacities: RasterOpacityDomains,
+    restoration: Option<Rc<Restoration>>,
+}
+
+struct Restoration {
+    plan: ProgramRasterProposals,
+    prepare: js_sys::Function,
+    same_viewing_context: bool,
 }
 
 fn extent(width: JsValue, height: JsValue) -> Option<(u32, u32)> {
@@ -128,6 +135,7 @@ pub fn capture_raster_reference(
     Some(RasterReference {
         bitmap: Rc::new(OpaqueRasterReference::capture(w, h, rgba).ok()?),
         opacities: Default::default(),
+        restoration: None,
     })
 }
 
@@ -145,7 +153,7 @@ impl ProgramRuntime {
         draw: &js_sys::Function,
     ) -> Result<js_sys::Array, JsValue> {
         self.choose_rendered_field(
-            presentation(field)?.into(),
+            ObservedPreference::Presentation(presentation(field)?),
             false,
             ordinary,
             observed,
@@ -165,7 +173,7 @@ impl ProgramRuntime {
         draw: &js_sys::Function,
     ) -> Result<js_sys::Array, JsValue> {
         self.choose_rendered_field(
-            MaterialFieldPreference::TowardReference(&reference.bitmap),
+            ObservedPreference::Reference(Rc::clone(&reference.bitmap), None),
             false,
             ordinary,
             observed,
@@ -189,7 +197,7 @@ impl ProgramRuntime {
         draw: &js_sys::Function,
     ) -> Result<js_sys::Array, JsValue> {
         self.choose_rendered_field(
-            presentation(field)?.into(),
+            ObservedPreference::Presentation(presentation(field)?),
             true,
             ordinary,
             observed,
@@ -210,7 +218,7 @@ impl ProgramRuntime {
         reference_paints: Option<js_sys::Array>,
     ) -> Result<js_sys::Array, JsValue> {
         self.choose_rendered_field(
-            MaterialFieldPreference::TowardReference(&reference.bitmap),
+            ObservedPreference::from(reference),
             true,
             ordinary,
             observed,
@@ -257,7 +265,7 @@ impl ProgramRuntime {
         include_image: Option<bool>,
     ) -> Result<js_sys::Promise, JsValue> {
         self.observed_composition(
-            ObservedPreference::Reference(Rc::clone(&reference.bitmap)),
+            ObservedPreference::from(reference),
             ordinary,
             observed,
             prepare,
@@ -374,7 +382,49 @@ impl RenderedFrame {
 
 enum ObservedPreference {
     Presentation(CleanlinessPresentation),
-    Reference(Rc<OpaqueRasterReference>),
+    Reference(Rc<OpaqueRasterReference>, Option<Rc<Restoration>>),
+}
+
+impl From<&RasterReference> for ObservedPreference {
+    fn from(reference: &RasterReference) -> Self {
+        Self::Reference(Rc::clone(&reference.bitmap), reference.restoration.clone())
+    }
+}
+
+impl ObservedPreference {
+    fn field(&self) -> MaterialFieldPreference<'_> {
+        match self {
+            Self::Presentation(p) => (*p).into(),
+            Self::Reference(bitmap, _) => MaterialFieldPreference::TowardReference(bitmap),
+        }
+    }
+
+    fn restoration(
+        &self,
+        runtime: &ProgramRuntime,
+        observed: &[(u32, f64)],
+    ) -> Option<Rc<Restoration>> {
+        match self {
+            Self::Reference(_, Some(r)) if r.plan.applies_to(&runtime.inner, observed) => {
+                Some(Rc::clone(r))
+            }
+            _ => None,
+        }
+    }
+
+    fn relation(
+        &self,
+        selected: &labcolors_core::program_wire::SwatchSelection<RenderedFrame>,
+    ) -> Option<&'static str> {
+        match self {
+            Self::Reference(bitmap, Some(r)) => Some(
+                selected
+                    .field_relation(bitmap, r.same_viewing_context)
+                    .as_str(),
+            ),
+            _ => None,
+        }
+    }
 }
 
 struct CompositionSources {
@@ -428,11 +478,31 @@ fn call_preparer(
     prepare: &js_sys::Function,
     trial: labcolors_core::program_wire::MaterialOpacityTrial<'_>,
     observed: &[(u32, f64)],
-    pins: &[(u32, labcolors_core::Srgb8)],
-    visible: Option<(u32, labcolors_core::Srgb8)>,
+    proposal: CompositionProposal<'_>,
+    restoration: Option<&Restoration>,
     composition: bool,
 ) -> Result<JsValue, JsValue> {
     let ports = super::composition_input::ports(trial, observed)?;
+    let (pins, visible) = match proposal {
+        CompositionProposal::Pigments { pins, visible } => (pins, visible),
+        CompositionProposal::Restore(action) => {
+            let restoration =
+                restoration.ok_or_else(|| JsValue::from_str("missing restoration plan"))?;
+            let trial = restoration.plan.program_at_opacities(action).map_err(|e| {
+                super::to_program_js_error(e, super::ProgramOperation::OpacityTrial)
+            })?;
+            return match trial {
+                RasterPreparation::Ready(inner) => restoration.prepare.call2(
+                    &JsValue::UNDEFINED,
+                    &ProgramRuntime { inner }.into(),
+                    &ports,
+                ),
+                RasterPreparation::NotReady => Ok("not-ready".into()),
+                RasterPreparation::SearchLimit => Ok("search-limit".into()),
+                RasterPreparation::ProposalLimit => Ok("proposal-limit".into()),
+            };
+        }
+    };
     if composition {
         let visible = visible.as_ref().map_or(JsValue::UNDEFINED, |pin| {
             super::composition_input::pigment_pins(std::slice::from_ref(pin)).into()
@@ -468,6 +538,7 @@ fn read_prepared(
 fn selected_field(
     selected: labcolors_core::program_wire::SwatchSelection<RenderedFrame>,
     include_image: bool,
+    relation: Option<&str>,
 ) -> js_sys::Array {
     let result = js_sys::Array::new();
     let rgb = |value: Option<labcolors_core::Srgb8>| {
@@ -485,6 +556,9 @@ fn selected_field(
         result.push(&js_sys::Uint8ClampedArray::from(
             selected.image.into_rgba().as_slice(),
         ));
+    }
+    if let Some(relation) = relation {
+        result.push(&relation.into());
     }
     result
 }
@@ -514,39 +588,44 @@ impl ProgramRuntime {
         let ordinary = RenderedFrame::read(ordinary, Some(&marker))?;
         // No borrowed runtime or JS reference handle survives an asynchronous renderer.
         let sources = CompositionSources::capture(self, true, reference_paints)?;
+        let restoration = preference.restoration(self, &observed);
         Ok(js_sys::futures::future_to_promise(async move {
-            let preference = match &preference {
-                ObservedPreference::Presentation(field) => (*field).into(),
-                ObservedPreference::Reference(bitmap) => {
-                    MaterialFieldPreference::TowardReference(bitmap)
-                }
-            };
+            let field = preference.field();
             let image = observed_readback(&draw, &ordinary).await?.complete()?;
             let selected = image
-                .select_composition_async(
-                    preference,
+                .select_composition_with_restoration_async(
+                    field,
                     ordinary,
                     sources.opacities.clone(),
                     sources.trials(),
-                    async |trial, pins, visible| {
-                        let value = call_preparer(&prepare, trial, &observed, pins, visible, true)?;
+                    restoration.as_ref().map(|r| &r.plan),
+                    async |trial, proposal| {
+                        let value = call_preparer(
+                            &prepare,
+                            trial,
+                            &observed,
+                            proposal,
+                            restoration.as_deref(),
+                            true,
+                        )?;
                         read_prepared(js_sys::Promise::resolve(&value).await?, Some(&marker))
                     },
                     async |frame, baseline| {
                         observed_readback(&draw, frame)
                             .await?
-                            .trial(baseline, preference)
+                            .trial(baseline, field)
                     },
                 )
                 .await?;
-            Ok(selected_field(selected, include_image).into())
+            let relation = preference.relation(&selected);
+            Ok(selected_field(selected, include_image, relation).into())
         }))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn choose_rendered_field(
         &self,
-        preference: MaterialFieldPreference<'_>,
+        preference: ObservedPreference,
         composition: bool,
         ordinary: JsValue,
         observed: Option<Vec<f64>>,
@@ -561,20 +640,31 @@ impl ProgramRuntime {
         let ordinary = RenderedFrame::read(ordinary, marker.as_ref())?;
         let sources = CompositionSources::capture(self, composition, reference_paints)?;
         let image = FieldReadback::draw(draw, &ordinary.token)?.complete()?;
-        let selected = image.select_composition(
-            preference,
+        let restoration = preference.restoration(self, &observed);
+        let field = preference.field();
+        let selected = image.select_composition_with_restoration(
+            field,
             ordinary,
             sources.opacities.clone(),
             sources.trials(),
-            |trial, pins, visible| {
-                let value = call_preparer(prepare, trial, &observed, pins, visible, composition)?;
+            restoration.as_ref().map(|r| &r.plan),
+            |trial, proposal| {
+                let value = call_preparer(
+                    prepare,
+                    trial,
+                    &observed,
+                    proposal,
+                    restoration.as_deref(),
+                    composition,
+                )?;
                 read_prepared(value, marker.as_ref())
             },
             |frame, ordinary_image| {
-                FieldReadback::draw(draw, &frame.token)?.trial(ordinary_image, preference)
+                FieldReadback::draw(draw, &frame.token)?.trial(ordinary_image, field)
             },
         )?;
-        Ok(selected_field(selected, true))
+        let relation = preference.relation(&selected);
+        Ok(selected_field(selected, true, relation))
     }
 }
 
@@ -633,6 +723,44 @@ impl ProgramRuntime {
         let mut field = capture_raster_reference(width, height, rgba)?;
         field.opacities = self.inner.raster_opacities();
         Some(field)
+    }
+
+    /// Keep the opaque reference and the joint paint proposals from both ready reports.
+    /// prepare receives an owned, constrained ProgramRuntime and the current opacity ports.
+    #[wasm_bindgen(js_name = captureCompositionReference)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn capture_composition_reference(
+        &self,
+        width: JsValue,
+        height: JsValue,
+        rgba: Vec<u8>,
+        authored: &ProgramSnapshot,
+        ordinary: &ProgramSnapshot,
+        observed: Option<Vec<f64>>,
+        same_viewing_context: bool,
+        prepare: js_sys::Function,
+    ) -> Result<Option<RasterReference>, JsValue> {
+        if [authored.inner.state(), ordinary.inner.state()]
+            != [labcolors_core::program_wire::ProgramSnapshotStateV1::Ready; 2]
+        {
+            return Ok(None);
+        }
+        let Some(mut reference) = self.capture_raster(width, height, rgba) else {
+            return Ok(None);
+        };
+        let op = super::ProgramOperation::OpacityTrial;
+        let observed = super::material_inputs(observed, op)?;
+        let plan = self
+            .inner
+            .raster_definition()
+            .and_then(|d| d.raster_proposals(&authored.inner, &ordinary.inner, &observed))
+            .map_err(|e| super::to_program_js_error(e, op))?;
+        reference.restoration = Some(Rc::new(Restoration {
+            plan,
+            prepare,
+            same_viewing_context,
+        }));
+        Ok(Some(reference))
     }
 
     /// Stream one author's readback and all still-possible frames at the same byte.

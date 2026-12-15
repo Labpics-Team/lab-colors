@@ -244,7 +244,7 @@ function rasterRendering({uses, phases}, rows, values, {context, opacities}) {
   });
 }
 
-function rasterFrame(runtime, graph, registration, context, revision, commit, environment, readyOnly = false) {
+function rasterFrame(runtime, graph, registration, context, revision, commit, environment, readyOnly = false, retainSnapshot = false) {
   let snapshot, frame, rows, failure;
   try {
     const accept = acceptWithRasterRows(registration.rows, (proposal, physical) => {
@@ -266,19 +266,27 @@ function rasterFrame(runtime, graph, registration, context, revision, commit, en
     }
     if (frame.state !== "ready" && frame.state !== "modeled") return {frame};
     if (!rows) authoringError("raster.paint", "Core omitted the verified physical paints", "color_core_contract");
-    return {frame, rows, rendering: rasterRendering(registration, rows, frame.values, environment ?? frame)};
+    const result = {frame, rows, rendering: rasterRendering(registration, rows, frame.values, environment ?? frame)};
+    if (retainSnapshot) {
+      result.snapshot = snapshot;
+      snapshot = undefined;
+    }
+    return result;
   } finally { snapshot?.free(); }
 }
 
 export const physicalPaintRows = Symbol.for("@labpics/colors.physical-paint-rows.v1");
 
 export function fieldObservation(observation) {
-  const {presentation = "scene", draw, reference} = observation ?? {};
+  const {presentation = "scene", draw, reference, sameViewingContext = false} = observation ?? {};
   if (typeof draw !== "function" || typeof presentation !== "string") {
     authoringError("preferCleaner", "expected a renderer and a registered presentation", "color_invalid_context");
   }
   if (reference !== undefined && (reference !== "authored" || presentation !== "scene")) {
     authoringError("preferCleaner.reference", "expected an authored reference for the complete scene", "color_invalid_context");
+  }
+  if (typeof sameViewingContext !== "boolean" || (sameViewingContext && !reference)) {
+    authoringError("preferCleaner.sameViewingContext", "expected a boolean for an authored field", "color_invalid_context");
   }
   let model;
   try { model = cleanlinessPresentationModel(presentation) ?? null; }
@@ -286,7 +294,7 @@ export function fieldObservation(observation) {
     if (error !== "unknown field presentation") throw error;
     authoringError("preferCleaner", error, "color_invalid_context");
   }
-  return {presentation, draw, reference, model};
+  return {presentation, draw, reference, sameViewingContext, model};
 }
 
 export function fieldRenderInput(registration, rows, values, environment) {
@@ -310,20 +318,24 @@ export function compositionTrials(runtime, evaluate) {
       }
       return evaluate(session.runtime, ports);
     },
+    restore(trial, ports) {
+      try { return evaluate(trial, ports); }
+      finally { trial.free(); }
+    },
     dispose() { session?.runtime.free(); },
   };
 }
 
 export function preferCleaner(values, observation, graph, runtime, authoredReference) {
-  const {presentation, draw, reference, model} = fieldObservation(observation);
+  const {presentation, draw, reference, model, sameViewingContext} = fieldObservation(observation);
   const registration = rasterLayout(graph), current = parseColorContext(graph, values);
   const originalContext = reference === "authored" ? authoredContext(authoredReference, graph) : null;
   // Include raw material ports in physical equality: a shared port can be
   // hidden in every occurrence while remaining a distinct material choice.
   registration.includeOpacities = true;
-  const ordinary = rasterFrame(runtime, graph, registration, current, 1n, true);
+  const ordinary = rasterFrame(runtime, graph, registration, current, 1n, true, undefined, false, !!originalContext);
   if (!ordinary.rendering) {
-    return Object.freeze({state:"unavailable", decision:"unavailable", model, frame:ordinary.frame,
+    return Object.freeze({state:"unavailable", decision:"unavailable", model, fieldRelation:"unavailable", frame:ordinary.frame,
       ordinaryRgb:null, selectedRgb:null, image:null, rendering:null});
   }
   ordinary[physicalPaintRows] = ordinary.rows;
@@ -343,24 +355,27 @@ export function preferCleaner(values, observation, graph, runtime, authoredRefer
   let referenceField, referencePaints;
   try {
     if (originalContext) {
-      const original = rasterFrame(runtime, graph, registration, originalContext, 2n, false);
-      if (original.rendering) {
-        referenceField = runtime.captureRasterReference(...render(original));
-        referencePaints = [registration.rows, original.rows, ordinary.rows];
-      }
+      const original = rasterFrame(runtime, graph, registration, originalContext, 2n, false, undefined, false, true);
+      try {
+        if (original.rendering) {
+          referenceField = runtime.captureCompositionReference(...render(original), original.snapshot, ordinary.snapshot,
+            current.opacities, sameViewingContext, trials.restore);
+          referencePaints = [registration.rows, original.rows, ordinary.rows];
+        }
+      } finally { original.snapshot?.free(); }
       if (!referenceField) {
         const [width, height, data] = render(ordinary);
-        return Object.freeze({state:"ready", model, decision:"reference-unavailable", frame:ordinary.frame,
+        return Object.freeze({state:"ready", model, decision:"reference-unavailable", fieldRelation:"unavailable", frame:ordinary.frame,
           rendering:ordinary.input, ordinaryRgb:null, selectedRgb:null, image:retain({width, height, data})});
       }
     }
-    const [selected,decision,original,chosen,width,height,data] = referenceField
+    const [selected,decision,original,chosen,width,height,data,fieldRelation = "unavailable"] = referenceField
       ? runtime.preferReferenceComposition(referenceField, ordinary, current.opacities, trials.prepare, render, referencePaints)
       : runtime.preferCleanerComposition(presentation, ordinary, current.opacities, trials.prepare, render);
     const rgb = value => value === null ? null : Object.freeze(Array.from(value));
-    return Object.freeze({state:"ready", model, decision, frame:selected.frame, rendering:selected.input,
+    return Object.freeze({state:"ready", model, decision, fieldRelation, frame:selected.frame, rendering:selected.input,
       ordinaryRgb:rgb(original), selectedRgb:rgb(chosen), image:new ImageData(data,width,height,{colorSpace:"srgb"})});
-  } finally { referenceField?.free(); trials.dispose(); }
+  } finally { ordinary.snapshot?.free(); referenceField?.free(); trials.dispose(); }
 }
 
 /** Compare the two renderer inputs now, at each common physical material byte. */

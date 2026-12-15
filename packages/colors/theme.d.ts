@@ -104,7 +104,7 @@ export interface ColorThemeChanges<Surface extends string, Palette extends strin
 }
 
 type DisplayableState = "ready" | "modeled";
-type FieldChoice = Pick<Extract<ColorCleanlinessChoice, {state:"ready"}>, "model" | "decision" | "ordinaryRgb" | "selectedRgb">;
+type FieldChoice = Pick<Extract<ColorCleanlinessChoice, {state:"ready"}>, "model" | "decision" | "fieldRelation" | "ordinaryRgb" | "selectedRgb">;
 type ThemeAttachOptions<Token extends string> = ColorAttachOptions & {
   readonly signal?: AbortSignal;
   readonly preferCleaner?: ColorFieldPreference & {

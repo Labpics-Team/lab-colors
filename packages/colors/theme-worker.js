@@ -32,7 +32,7 @@ function snapshotReport(snapshot, fieldCount, pixels) {
 
 // This worker uses the raw WASM entry, whose optional second/third callback
 // slots request physical paints and material ports for a renderer.
-function evaluate(runtime, context, pixels, revision, priority, commit, registration) {
+function evaluate(runtime, context, pixels, revision, priority, commit, registration, retainSnapshot = false) {
   let snapshot, result;
   const accept = (candidate, rows) => {
     snapshot = candidate;
@@ -45,6 +45,10 @@ function evaluate(runtime, context, pixels, revision, priority, commit, registra
     if (pixels) pixels.update(runtime, revision, callback, context.opacities, priority);
     else if (context.fields.length) updateColorField(runtime, revision, context, callback, priority);
     else runtime.updateObservedWith(revision, scenario, context.rgb, context.rgb.length / 3, callback, context.opacities, priority);
+    if (retainSnapshot && result.report.state === "ready") {
+      result.snapshot = snapshot;
+      snapshot = undefined;
+    }
     return result;
   } finally { snapshot?.free(); }
 }
@@ -67,19 +71,22 @@ async function observe(runtime, data, pixels, ordinary) {
   let field, referencePaints;
   try {
     if (authored) {
-      const original = evaluate(runtime, authored, undefined, revision + 1n, "quality", false, rows);
-      if (original.report.state === "ready") {
-        field = runtime.captureRasterReference(...await readField(original, true));
-        referencePaints = [rows, original.rows, ordinary.rows];
-      }
-      if (!field) return {report: ordinary.report, observation: {decision: "reference-unavailable",
+      const original = evaluate(runtime, authored, undefined, revision + 1n, "quality", false, rows, true);
+      try {
+        if (original.snapshot) {
+          field = runtime.captureCompositionReference(...await readField(original, true), original.snapshot, ordinary.snapshot,
+            data.opacities, observation.sameViewingContext, trials.restore);
+          referencePaints = [rows, original.rows, ordinary.rows];
+        }
+      } finally { original.snapshot?.free(); }
+      if (!field) return {report: ordinary.report, observation: {decision: "reference-unavailable", fieldRelation: "unavailable",
         ordinaryRgb: null, selectedRgb: null}, done: true};
     }
     const draw = candidate => readField(candidate);
-    const [selected, decision, ordinaryRgb, selectedRgb] = field
+    const [selected, decision, ordinaryRgb, selectedRgb, fieldRelation = "unavailable"] = field
       ? await runtime.preferReferenceCompositionAsync(field, ordinary, data.opacities, trials.prepare, draw, referencePaints, false)
       : await runtime.preferCleanerCompositionAsync(presentation, ordinary, data.opacities, trials.prepare, draw, false);
-    return {report: selected.report, observation: {decision, ordinaryRgb, selectedRgb}, done: true};
+    return {report: selected.report, observation: {decision, ordinaryRgb, selectedRgb, fieldRelation}, done: true};
   } finally { field?.free(); trials.dispose(); }
 }
 
@@ -92,7 +99,7 @@ self.onmessage = async ({data}) => {
     resolve?.(data.image);
     return;
   }
-  let pixels, proposed;
+  let pixels, proposed, result;
   try {
     if (data.wire) {
       initSync({module: data.module});
@@ -106,7 +113,8 @@ self.onmessage = async ({data}) => {
     const accepts = state => state === "ready" && (!data.fields.length || data.preview);
     pixels = receivePixels(data.pixels, data.rgb);
     const resolve = (revision, priority) => {
-      const result = evaluate(proposed, data, pixels, revision, priority, !data.fields.length || data.preview, observation?.rows);
+      const result = evaluate(proposed, data, pixels, revision, priority, !data.fields.length || data.preview,
+        observation?.rows, !!observation?.authored);
       // Preserve the last accepted palette and material assignment across a refusal.
       if (accepts(result.report.state) && !sameAnchors) {
         if (runtime && runtime !== base && runtime !== proposed) runtime.free();
@@ -116,12 +124,14 @@ self.onmessage = async ({data}) => {
       }
       return result;
     };
-    let result = resolve(data.revision, "first-frame");
+    result = resolve(data.revision, "first-frame");
     const refine = accepts(result.report.state) && result.report.optimality === "unfinished";
     if (result.report.state !== "incomplete") {
       self.postMessage({report: result.report, done: !refine && !(observation && accepts(result.report.state))});
     }
     if (refine || result.report.state === "incomplete") {
+      result.snapshot?.free();
+      result = undefined;
       result = resolve(data.revision + 1n, "quality");
       self.postMessage({report: result.report, done: !(observation && accepts(result.report.state))});
     }
@@ -132,6 +142,7 @@ self.onmessage = async ({data}) => {
     if (data.pixels) error = pixelUpdateError(error);
     self.postMessage({error: {message: error?.message ?? String(error), code: error?.code}});
   } finally {
+    result?.snapshot?.free();
     pixels?.free();
     if (proposed && proposed !== base && proposed !== runtime) proposed.free();
   }

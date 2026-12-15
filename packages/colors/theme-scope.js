@@ -100,9 +100,9 @@ export async function attachThemeScope({element, options, graph, scopes, default
       if (task.reread && result.ok && !done) return;
       if (result.ok) {
         if (message.observation) {
-          const {decision, ordinaryRgb, selectedRgb} = message.observation;
+          const {decision, ordinaryRgb, selectedRgb, fieldRelation} = message.observation;
           const rgb = value => value && Object.freeze(Array.from(value));
-          result = Object.freeze({...result, observation: Object.freeze({decision, model: observation.model,
+          result = Object.freeze({...result, observation: Object.freeze({decision, fieldRelation, model: observation.model,
             ordinaryRgb: rgb(ordinaryRgb), selectedRgb: rgb(selectedRgb)})});
         }
         operation(() => sink.install(sink.prepare(task.context, frame)));
@@ -135,7 +135,7 @@ export async function attachThemeScope({element, options, graph, scopes, default
         worker = new Worker(new URL("./theme-worker.js", import.meta.url), {type: "module"});
         sendPixels = pixelSender();
         initialize = {wire: graph.wire, module: compiledColorModule(),
-          observation: observation && {rows: registration.rows, presentation: observation.presentation,
+          observation: observation && {rows: registration.rows, presentation: observation.presentation, sameViewingContext: observation.sameViewingContext,
             authored: authored && {rgb: authored.rgb, opacities: authored.opacities, fields: []}}};
       }
       worker.onmessage = ({data}) => receive(task, data);
