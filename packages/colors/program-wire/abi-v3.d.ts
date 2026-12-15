@@ -12,7 +12,9 @@ export type ProgramWireDomainV3 =
   | Readonly<{ kind: "palette"; colors: readonly ProgramWireRgbV1[] }>;
 
 export interface ProgramWireColorOptionsV3 {
-  readonly character?: Readonly<{strength: number; at?: ProgramWireRgbV1}>;
+  readonly character?:
+    | Readonly<{strength: number; at?: ProgramWireRgbV1; sample?: never; from?: never}>
+    | Readonly<{sample: ProgramWireRgbV1; from?: ProgramWireRgbV1; strength?: never; at?: never}>;
   /** После обязательных условий и явной tone предпочитает Oklab a/b исходной краски до наложения. */
   readonly prefer?: "hue-and-chroma";
   readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly ProgramWireRgbV1[]}>;

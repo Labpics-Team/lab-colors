@@ -212,9 +212,12 @@ impl AuthoredOpacityChoice {
 
 /// Хроматический вклад опоры в одном применении, независимо от его светлоты.
 #[derive(Debug, Clone, Copy)]
-pub struct AuthoredColorCharacter {
-    pub(crate) strength: f64,
-    pub(crate) at: Option<Srgb8>,
+pub struct AuthoredColorCharacter(pub(crate) AuthoredCharacterKind);
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AuthoredCharacterKind {
+    Fraction { strength: f64, at: Option<Srgb8> },
+    Sample { sample: Srgb8, from: Option<Srgb8> },
 }
 
 impl AuthoredColorCharacter {
@@ -223,10 +226,16 @@ impl AuthoredColorCharacter {
         if !(0.0..=1.0).contains(&strength) {
             return Err(ProgramRuntimeErrorV1::Compile);
         }
-        Ok(Self {
+        Ok(Self(AuthoredCharacterKind::Fraction {
             strength: if strength == 0.0 { 0.0 } else { strength },
             at,
-        })
+        }))
+    }
+
+    /// Transfer the original physical sample from the reference pigment to this role.
+    /// Without an explicit reference, the role's original pigment supplies it.
+    pub fn from_sample(sample: Srgb8, from: Option<Srgb8>) -> Self {
+        Self(AuthoredCharacterKind::Sample { sample, from })
     }
 }
 
@@ -370,5 +379,116 @@ impl AuthoredColorGraph {
             Some(options),
             true,
         )
+    }
+}
+
+#[cfg(test)]
+mod sampled_family_tests {
+    use super::*;
+    use crate::program_wire::{
+        ProgramScenarioV1, ProgramSessionV1, ProgramSnapshotStateV1, compile_color_program,
+    };
+
+    #[test]
+    fn rebinding_a_family_keeps_its_original_example_and_fixed_paints() -> Result<(), String> {
+        let blue = Srgb8::new([0, 144, 255]);
+        let plum = Srgb8::new([125, 70, 126]);
+        let green = Srgb8::new([48, 164, 108]);
+        let light_blue = Srgb8::new([197, 228, 255]);
+        let fixed = Srgb8::new([5, 35, 33]);
+        let paper = Srgb8::new([255; 3]);
+        let ready = |s: &mut ProgramSessionV1| -> Result<Vec<Srgb8>, String> {
+            let f = s
+                .update_observed(1, &[ProgramScenarioV1::new(1, vec![paper])])
+                .map_err(|e| format!("{e:?}"))?;
+            if f.state() != ProgramSnapshotStateV1::Ready {
+                return Err(format!("{:?}", f.state()));
+            }
+            Ok(f.outputs().iter().map(|row| row.source()).collect())
+        };
+        let mut graph = AuthoredColorGraph {
+            roles: vec![
+                AuthoredColorRole {
+                    name: "palette".into(),
+                    anchor: plum,
+                    fixed: false,
+                    neutral: false,
+                },
+                AuthoredColorRole {
+                    name: "outline".into(),
+                    anchor: fixed,
+                    fixed: true,
+                    neutral: false,
+                },
+            ],
+            nodes: vec![AuthoredColorNode::Input {
+                name: "paper".into(),
+                reference: Some(paper),
+            }],
+            relations: vec![],
+        };
+        for role in [0, 0, 1] {
+            graph.nodes.push(AuthoredColorNode::Use {
+                role,
+                backdrop: 0,
+                opacity: 1.0,
+                contrast: None,
+                tone: None,
+            });
+        }
+        let mut options = AuthoredColorOptions::default();
+        options.characters.insert(
+            1,
+            AuthoredColorCharacter::from_sample(light_blue, Some(blue)),
+        );
+        options
+            .characters
+            .insert(2, AuthoredColorCharacter::from_sample(plum, None));
+        let encode = |graph: &AuthoredColorGraph| {
+            graph
+                .encode_with_options(&[1, 2, 3], true, &options)
+                .map_err(|e| format!("{e:?}"))
+        };
+        let encoded = encode(&graph)?;
+        let mut session = compile_color_program(&encoded.composition.bytes)
+            .and_then(|c| c.instantiate(1))
+            .map_err(|e| format!("{e:?}"))?;
+        let expected_sample = |pigment| {
+            crate::color_intent::DerivedCharacterV1::from_sample(pigment, blue, light_blue)
+                .map(|s| s.anchor())
+                .map_err(|e| format!("{e:?}"))
+        };
+        assert_eq!(ready(&mut session)?, [expected_sample(plum)?, plum, fixed]);
+        for pigment in [green, blue, plum] {
+            let edits: Vec<_> = encoded
+                .anchor_targets
+                .iter()
+                .filter(|(role, _)| *role == 0)
+                .map(|&(_, target)| (target, pigment))
+                .collect();
+            session = session
+                .with_anchors(&edits)
+                .map_err(|e| format!("{e:?}"))?
+                .ok_or("color change should open an edited session")?;
+            assert_eq!(
+                ready(&mut session)?,
+                [expected_sample(pigment)?, pigment, fixed]
+            );
+        }
+
+        options
+            .characters
+            .insert(1, AuthoredColorCharacter::from_sample(blue, Some(paper)));
+        assert!(graph.encode_with_options(&[1], true, &options).is_err());
+        // A malformed producer bypassing the native writer must also get a decode error.
+        let mut bad = encoded.composition.bytes;
+        let registered = [6, 125, 70, 126, 0, 144, 255, 197, 228, 255];
+        let start = bad
+            .windows(registered.len())
+            .position(|w| w == registered)
+            .ok_or("missing V3 sampled target")?;
+        bad[start + 4..start + 7].copy_from_slice(&paper.bytes());
+        assert!(compile_color_program(&bad).is_err());
+        Ok(())
     }
 }

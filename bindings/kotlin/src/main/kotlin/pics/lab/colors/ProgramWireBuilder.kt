@@ -32,6 +32,8 @@ sealed interface ProgramWireToneCoordinateV3 {
     class Swatch(val rgb: ByteArray) : ProgramWireToneCoordinateV3
 }
 data class ProgramWireColorCharacterV3(val strength: Double, val at: ByteArray? = null)
+/** An accepted pigment sample, optionally measured against a different original anchor. */
+data class ProgramWireCharacterSampleV3(val sample: ByteArray, val from: ByteArray? = null)
 
 data class ProgramWireColorOptionsV3(
     val domain: ProgramWireColorDomainV3 = ProgramWireColorDomainV3.SRGB,
@@ -336,21 +338,36 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
                                tone: ColorTone, prefer: ProgramWireColorPreferenceV3?) =
         appendColorTarget(id, anchor, options, null, null, null, prefer, tone)
 
+    internal fun sampledColorTargetV3(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                                      character: ProgramWireCharacterSampleV3, tone: ColorTone?,
+                                      coordinates: List<Pair<ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3>>? = null,
+                                      from: UInt? = null) =
+        appendColorTarget(id, anchor, options, null, coordinates, from, ProgramWireColorPreferenceV3.HUE_AND_CHROMA, tone, character)
+
     private fun appendColorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
                                   backdropTone: List<Pair<Double, Double>>?,
                                   coordinates: List<Pair<ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3>>?,
-                                  from: UInt?, prefer: ProgramWireColorPreferenceV3?, toneMode: ColorTone?) = v3Entry(1) { out ->
+                                  from: UInt?, prefer: ProgramWireColorPreferenceV3?, toneMode: ColorTone?,
+                                  sampled: ProgramWireCharacterSampleV3? = null) = v3Entry(1) { out ->
         val identity = options.identity
         val hue = identity?.maxHueDeviation
         val chroma = identity?.chroma
         val lightness = identity?.lightness
         val character = options.character
-        out.u32(id); out.u8(if (character == null) 4 else 5); out.rgb(anchor)
-        if (character != null) {
+        if (sampled != null && character != null) {
+            throw ProgramWireException.InvalidDeclaration("a character sample supplies its own chroma and tone")
+        }
+        out.u32(id); out.u8(if (sampled != null) 6 else if (character != null) 5 else 4); out.rgb(anchor)
+        if (character != null || sampled != null) {
             if (prefer != ProgramWireColorPreferenceV3.HUE_AND_CHROMA ||
                 (options.appearance == null && options.referenceAppearance == null)) {
                 throw ProgramWireException.InvalidDeclaration("derived character requires a hue-and-chroma preference and occurrence")
             }
+        }
+        if (sampled != null) {
+            out.rgb(sampled.from ?: anchor)
+            out.rgb(sampled.sample)
+        } else if (character != null) {
             out.f64(bounded(character.strength, 1.0, "character strength"))
             out.u8(if (character.at == null) 0 else 1)
             character.at?.let(out::rgb)
@@ -605,6 +622,20 @@ class ProgramWireBuilderV2 : ProgramWireBuilderV1(2) {
 
 /** LCPW v3 передаёт Core характер цвета и контекст; выбор и композиция принадлежат Core. */
 class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
+    fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                    character: ProgramWireCharacterSampleV3, tone: ColorTone? = null): ProgramWireBuilderV3 {
+        sampledColorTargetV3(id, anchor, options, character, tone)
+        return this
+    }
+
+    fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                    character: ProgramWireCharacterSampleV3,
+                    tone: List<Pair<ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3>>,
+                    from: UInt? = null): ProgramWireBuilderV3 {
+        sampledColorTargetV3(id, anchor, options, character, null, tone, from)
+        return this
+    }
+
     fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
                     tone: ColorTone, prefer: ProgramWireColorPreferenceV3? = null): ProgramWireBuilderV3 {
         colorTargetV3(id, anchor, options, tone, prefer)

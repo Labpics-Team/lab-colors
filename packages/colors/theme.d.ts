@@ -1,5 +1,5 @@
 import type {
-  AuthoredColor, ColorAttachOptions, ColorIdentity, ColorOpacityDomain, ColorCharacter, ColorSeparation,
+  AuthoredColor, ColorAttachOptions, ColorIdentity, ColorOpacityDomain, ColorUsePolicy, ColorSeparation,
   ColorCleanlinessChoice, ColorFieldObservation, ColorResolution, ColorTonePolicy, EncodedColorSystem, ResolvedColor,
   UnresolvedColorFrame, ModeledColorFrame, ColorAffineSrgb8Field, ColorLinearSrgb8Field, ColorPixelSurface, ColorPixelArea,
 } from "./authoring.js";
@@ -28,7 +28,7 @@ type CommonToken<Surface extends string, Material extends string> = Readonly<{
 export type ThemeToken<Palette extends string, Surface extends string, Token extends string, Material extends string> =
   | Token
   | (CommonToken<Surface | Token, Material> & Readonly<{
-      color: Palette; paint?: never; as: ColorUsage; character?: ColorCharacter;
+      color: Palette; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"];
       tone?: "reference" | (Omit<ColorTonePolicy,"from"> & {readonly from?: Surface});
     }>)
   | (CommonToken<Surface | Token, Material> & Readonly<{paint: Token; color?: never; tone?: never; character?: never}>);
@@ -40,7 +40,7 @@ type Key<T extends string> = [T][T extends string ? 0 : never];
 /** One reusable token recipe. Patterns have one * for the member name. */
 export type ColorFamilyVariant = string
   | (CommonToken<string, string> & Readonly<{
-      color?: string; paint?: never; as: ColorUsage; character?: ColorCharacter;
+      color?: string; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"];
       tone?: "reference" | (Omit<ColorTonePolicy,"from"> & {readonly from?: string});
     }>)
   | (CommonToken<string, string> & Readonly<{paint: string; color?: never; tone?: never; character?: never}>);

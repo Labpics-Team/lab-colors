@@ -50,16 +50,26 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     }
     const tone = inputProperty(options, "tone", "color options");
     const character = inputProperty(options, "character", "color options");
+    const sample = character === undefined ? undefined : inputProperty(character, "sample", "character");
     const payload = new ByteSink();
     payload.u32(checkedId);
-    payload.u8(character === undefined ? 4 : 5);
+    payload.u8(character === undefined ? 4 : sample === undefined ? 5 : 6);
     payload.rgb24(checkedAnchor);
     if (character !== undefined) {
       if (prefer !== "hue-and-chroma" || visible === undefined) invalid("derived character requires a hue-and-chroma preference and occurrence");
-      payload.f64Bits(bounded(inputProperty(character, "strength", "character"), 1, "character strength"));
+      const strength = inputProperty(character, "strength", "character");
       const at = inputProperty(character, "at", "character");
-      payload.u8(at === undefined ? 0 : 1);
-      if (at !== undefined) payload.rgb24(rgb24(at, "character tone"));
+      const from = inputProperty(character, "from", "character");
+      if (sample === undefined) {
+        if (from !== undefined) invalid("an original pigment requires a character sample");
+        payload.f64Bits(bounded(strength, 1, "character strength"));
+        payload.u8(at === undefined ? 0 : 1);
+        if (at !== undefined) payload.rgb24(rgb24(at, "character tone"));
+      } else {
+        if (strength !== undefined || at !== undefined) invalid("a character sample supplies its own chroma and tone");
+        payload.rgb24(from === undefined ? checkedAnchor : rgb24(from, "original pigment"));
+        payload.rgb24(rgb24(sample, "character sample"));
+      }
     }
     payload.u8(palette !== undefined ? 2 : domain === "neutral" ? 1 : 0);
     if (palette !== undefined) writePalette(payload, palette);

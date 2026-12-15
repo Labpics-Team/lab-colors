@@ -245,12 +245,23 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference) {
   const character = read(value, "character", path);
   let copiedCharacter;
   if (character !== undefined) {
-    allowedKeys(character, ["strength", "at"], path + ".character");
-    const at = read(character, "at", path + ".character");
-    copiedCharacter = Object.freeze({
-      strength: number(read(character, "strength", path + ".character"), path + ".character.strength", 0, 1),
-      at: at === undefined ? undefined : authoredRgb(at, path + ".character.at"),
-    });
+    const characterPath = path + ".character";
+    const sample = read(character, "sample", characterPath);
+    if (sample !== undefined) {
+      allowedKeys(character, ["sample", "from"], characterPath);
+      const from = read(character, "from", characterPath);
+      copiedCharacter = Object.freeze({
+        sample: authoredRgb(sample, characterPath + ".sample"),
+        from: from === undefined ? undefined : authoredRgb(from, characterPath + ".from"),
+      });
+    } else {
+      allowedKeys(character, ["strength", "at"], characterPath);
+      const at = read(character, "at", characterPath);
+      copiedCharacter = Object.freeze({
+        strength: number(read(character, "strength", characterPath), characterPath + ".strength", 0, 1),
+        at: at === undefined ? undefined : authoredRgb(at, characterPath + ".at"),
+      });
+    }
   }
   let copiedTone;
   if (tone === "reference") {
@@ -398,10 +409,10 @@ export function createAuthoringGraph(options, stableReference) {
     return nodes;
   }
 
-  function declareUse(role, against, parent, policy, source) {
+  function declareUse(role, against, parent, policy, source, companions) {
     const use = Object.freeze({ role, against });
     uses.set(use, Object.freeze({ kind: "use", owner, ordinal: nextOrdinal++, handle: use,
-      role: roles.get(role), against: parent, policy, source }));
+      role: roles.get(role), against: parent, policy, source, companions }));
     return use;
   }
 
@@ -415,13 +426,29 @@ export function createAuthoringGraph(options, stableReference) {
       id: checkedId,
       anchor: copiedAnchor,
       on(against, policy) {
-        const parent = surface(against, owner, "role.on.surface");
+        const grouped = Array.isArray(against);
+        const grounds = grouped ? array(against, "role.on.surfaces", 1, MAX_SECTION_ENTRIES_V1) : [against];
+        const parents = grounds.map((ground, index) => surface(ground, owner,
+          grouped ? `role.on.surfaces[${index}]` : "role.on.surface"));
         const copiedPolicy = usePolicy(policy, owner, "role.on.policy", 1, reference !== undefined);
         if (!adaptive && copiedPolicy.character === undefined && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
         if (copiedPolicy.tone === "reference" && reference === undefined) {
           authoringError("role.on.policy.tone", "reference tone requires an authored reference context");
         }
-        return declareUse(handle, against, parent, copiedPolicy);
+        if (!grouped) return declareUse(handle, against, parents[0], copiedPolicy);
+        const companions = [];
+        const first = declareUse(handle, grounds[0], parents[0], copiedPolicy, undefined, companions);
+        const source = uses.get(first);
+        const { opacity, contrast, separation } = copiedPolicy;
+        const sharedPolicy = Object.freeze({ opacity, contrast, separation });
+        const applications = [first];
+        for (let index = 1; index < grounds.length; index++) {
+          const use = declareUse(handle, grounds[index], parents[index], sharedPolicy, source);
+          companions.push(uses.get(use));
+          applications.push(use);
+        }
+        Object.freeze(companions);
+        return Object.freeze(applications);
       },
     });
     roles.set(handle, Object.freeze({ kind: "role", owner, id: checkedId, anchor: copiedAnchor, adaptive, options: copiedOptions }));

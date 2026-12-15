@@ -111,6 +111,38 @@ impl LcsCoordinates {
         Self { jp, ..self }
     }
 
+    /// Retain tone position on either side of the reference and map its centred
+    /// chromatic vector to the edited pigment by a similarity in the LCS plane.
+    pub(crate) fn transferred_sample(reference: Srgb8, edited: Srgb8, sample: Srgb8) -> Self {
+        let vc = ViewingConditions::srgb();
+        let from = Self::from_srgb8(reference, &vc);
+        let to = Self::from_srgb8(edited, &vc);
+        let sample = Self::from_srgb8(sample, &vc);
+        let jp = if sample.jp < from.jp {
+            (sample.jp / from.jp) * to.jp
+        } else if sample.jp > from.jp {
+            to.jp + ((sample.jp - from.jp) / (100.0 - from.jp)) * (100.0 - to.jp)
+        } else {
+            to.jp
+        };
+        let uv = if sample.uv == [0.0; 2] || to.uv == [0.0; 2] {
+            [0.0; 2]
+        } else {
+            let [a, b] = from.uv;
+            let [x, y] = sample.uv;
+            let norm_squared = a * a + b * b;
+            // Admission rejects a chromatic sample relative to an achromatic pigment.
+            debug_assert!(norm_squared > 0.0);
+            let real = (x * a + y * b) / norm_squared;
+            let imag = (y * a - x * b) / norm_squared;
+            [
+                to.uv[0] * real - to.uv[1] * imag,
+                to.uv[1] * real + to.uv[0] * imag,
+            ]
+        };
+        Self { jp, uv, vc }
+    }
+
     /// Scale the centred vector by an already admitted fraction in [0, 1].
     pub(crate) fn attenuate(self, strength: f64) -> Self {
         debug_assert!((0.0..=1.0).contains(&strength));

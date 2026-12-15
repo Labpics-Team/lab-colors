@@ -35,6 +35,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     if (node.kind === "use") {
       pending.push(node.against);
       if (node.source !== undefined) pending.push(node.source);
+      if (node.companions) for (const companion of node.companions) pending.push(companion);
       if (typeof node.policy.tone === "object" && node.policy.tone.from !== undefined) pending.push(node.policy.tone.from);
       for (const relation of options.relationsByUse?.get(node) ?? []) {
         if (relation.ordinal >= options.beforeOrdinal) break;
@@ -91,9 +92,11 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       basePaint = id();
       occurrence = id();
       if (role.adaptive || policy.character !== undefined) {
+        const character = policy.character?.sample === undefined
+          ? policy.character : {...policy.character, from: policy.character.from ?? role.anchor};
         builder.colorTarget(target, anchor, {
           ...role.options,
-          ...(policy.character === undefined ? {} : {character: policy.character, prefer: "hue-and-chroma"}),
+          ...(character === undefined ? {} : {character, prefer: "hue-and-chroma"}),
           ...(options.reference === undefined ? { appearance: occurrence } : { referenceAppearance: occurrence }),
           tone: typeof policy.tone === "object"
             ? {

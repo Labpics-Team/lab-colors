@@ -963,7 +963,20 @@ private fun verifyDerivedCharacterWire(fixtures: Map<String, String>) {
     val referenceTone = graph(ProgramWireBuilderV3().colorTarget(21u, pigment,
         ProgramWireColorOptionsV3(referenceAppearance = 61u, character = ProgramWireColorCharacterV3(0.7)),
         tone = ColorTone.REFERENCE, prefer = prefer), contrast = false).composeReference(listOf(21u), reference).finish()
-    for ((name, wire) in listOf("derivedCharacter" to ordinary, "derivedCharacterReferenceTone" to referenceTone)) {
+    val sample = rgb(247, 204, 200)
+    fun sampled(current: ByteArray, original: ByteArray? = null) = graph(ProgramWireBuilderV3().colorTarget(
+        21u, current, ProgramWireColorOptionsV3(appearance = 61u), ProgramWireCharacterSampleV3(sample, original)),
+        contrast = false).compose(listOf(21u)).finish()
+    val moved = sampled(rgb(36, 101, 169), pigment)
+    val original = sampled(pigment)
+    bytesEqual(original, sampled(pigment, pigment))
+    compileProgramWire(original, 1u).use { runtime ->
+        runtime.updateObserved(1uL, listOf(1u), reference.single().rgb, 1u).use { frame ->
+            bytesEqual(sample, frame.outputRgb(0u))
+        }
+    }
+    for ((name, wire) in listOf("derivedCharacter" to ordinary, "derivedCharacterReferenceTone" to referenceTone,
+                                "sampledCharacter" to moved)) {
         bytesEqual(requireNotNull(fixtures[name]).wireBytes(), wire)
         compileProgramWire(wire, 1u).use { runtime ->
             runtime.updateObserved(1uL, listOf(1u), reference.single().rgb, 1u).use { check(it.state() == "ready") }
