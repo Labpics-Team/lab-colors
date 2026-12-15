@@ -612,7 +612,14 @@ fn authored_field_retries_the_verified_source_instead_of_the_declared_anchor()
             input: Arc<ColorMaterialRenderInput>,
         ) -> Result<MaterialRasterImage, LabColorsError> {
             let paint = input.paint(self.0.clone())?;
-            let paper = input.surface("paper".into()).expect("backdrop");
+            let paper = input
+                .surface("paper".into())
+                .or_else(|| {
+                    input
+                        .gradient("paper".into())
+                        .map(|field| field.stops[0].color)
+                })
+                .expect("backdrop");
             Ok(MaterialRasterImage {
                 width: 2,
                 height: 1,
@@ -652,12 +659,38 @@ fn authored_field_retries_the_verified_source_instead_of_the_declared_anchor()
         program.prefer_authored_field(context(changed), Box::new(DrawCaption(ink.clone())))?;
     assert_eq!(selected.decision, "toward-reference");
     assert_eq!(
-        selected.frame.paint(ink)?.expect("selected").rgb,
+        selected.frame.paint(ink.clone())?.expect("selected").rgb,
         rgb(96, 96, 96)
     );
     assert_eq!(
         selected.image.expect("complete field").rgba,
         [96, 96, 96, 255, 215, 223, 230, 255]
+    );
+    let gradient = ColorGradient {
+        stops: vec![
+            ProgramGradientStop {
+                at: 0.0,
+                color: changed,
+            },
+            ProgramGradientStop {
+                at: 1.0,
+                color: rgb(217, 223, 230),
+            },
+        ],
+        coordinate: None,
+    };
+    let modeled = program.prefer_authored_field(
+        ColorCompositionContext {
+            gradients: HashMap::from([("paper".into(), gradient)]),
+            ..Default::default()
+        },
+        Box::new(DrawCaption(ink.clone())),
+    )?;
+    assert_eq!(modeled.frame.state(), "modeled");
+    assert_eq!(modeled.decision, "toward-reference");
+    assert_eq!(
+        modeled.frame.paint(ink)?.expect("selected").rgb,
+        rgb(96, 96, 96)
     );
     Ok(())
 }

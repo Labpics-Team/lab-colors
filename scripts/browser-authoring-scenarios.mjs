@@ -383,9 +383,51 @@ async function verifyObservedTheme(api, host) {
     obsolete.resolve();
     await latest;
     const chosen = await scope.settled;
-    return aborted && chosen === scope.current && chosen.values.fill.rgb.join() === "0,0,0"
-      && getComputedStyle(element).backgroundColor === black;
+    if (!aborted || chosen !== scope.current || chosen.values.fill.rgb.join() !== "0,0,0"
+      || getComputedStyle(element).backgroundColor !== black) return false;
   } finally { held?.resolve(); scope?.dispose(); ui.dispose(); element.remove(); }
+
+  const previewRoot = host.appendChild(document.createElement("div"));
+  const caption = await api.createColors({surfaces:{paper:"#d4dbe4"}, palette:{ink:"#969696"},
+    tokens:{caption:{color:"ink",on:"paper",as:"text"}}});
+  const changes = {surfaces:{paper:{kind:"affine-srgb8",from:"#d7dfe6",to:"#d9dfe6"}}};
+  try {
+    let transparentReference = false;
+    const renderCaption = ({context, values}) => {
+      const original = Array.isArray(context.paper);
+      ctx.clearRect(0,0,2,2);
+      if (!original || !transparentReference) {
+        const toCss = rgb => "rgb(" + rgb.join(" ") + ")";
+        if (original) ctx.fillStyle = toCss(context.paper);
+        else {
+          const gradient = ctx.createLinearGradient(0,0,2,0);
+          gradient.addColorStop(0,toCss(context.paper.from));
+          gradient.addColorStop(1,toCss(context.paper.to));
+          ctx.fillStyle = gradient;
+        }
+        ctx.fillRect(0,0,2,2);
+      }
+      ctx.fillStyle = values.caption.css;
+      ctx.fillRect(0,0,1,2);
+      return ctx.getImageData(0,0,2,2);
+    };
+    const observation = {reference:"authored",draw:renderCaption};
+    const compare = caption.preferCleaner(changes, observation);
+    if (compare.decision !== "toward-reference" || compare.frame.state !== "modeled" ||
+        compare.frame.values.caption.rgb.join() !== "96,96,96") return false;
+    const preview = await caption.preview(previewRoot, changes, {preferCleaner:observation});
+    const accepted = await preview.settled;
+    if (accepted.frame.state !== "modeled" || accepted.frame.coverage.rendering !== "unknown" ||
+        accepted.observation?.decision !== compare.decision ||
+        getComputedStyle(previewRoot).getPropertyValue("--caption").trim() !== compare.frame.values.caption.css) return false;
+    transparentReference = true;
+    await preview.update({});
+    const unavailable = await preview.settled;
+    const ordinary = caption.resolve(changes).frame;
+    return unavailable.observation?.decision === "reference-unavailable" &&
+      caption.preferCleaner(changes, observation).decision === "reference-unavailable" &&
+      unavailable.values.caption.css === ordinary.values.caption.css;
+  } finally { caption.dispose(); previewRoot.remove(); }
 }
 
 async function verifyThemeFieldRollback(api, host) {

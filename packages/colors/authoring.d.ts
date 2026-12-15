@@ -571,7 +571,7 @@ export type ColorFieldPresentation = "scene" | "isolated-swatch";
 export type ColorCleanlinessChoice<Name extends string = string> =
   | Readonly<{state:"ready"; model:string | null;
       decision:"improved" | "toward-reference" | "at-reference" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
-        "no-alternative" | "ambiguous-material" | "ambiguous-composition" | "search-limit" | "proposal-limit";
+        "no-alternative" | "ambiguous-material" | "ambiguous-composition" | "search-limit" | "proposal-limit" | "reference-unavailable";
       frame:Extract<ColorResolution<Name>, {state:"ready" | "modeled"}>; image:ImageData;
       rendering:ColorFieldRenderInput<Name>;
       ordinaryRgb:readonly [number,number,number] | null; selectedRgb:readonly [number,number,number] | null}>

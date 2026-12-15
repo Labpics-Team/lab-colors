@@ -331,7 +331,6 @@ export function preferCleaner(values, observation, graph, runtime, authoredRefer
     const trial = rasterFrame(trialRuntime, graph, registration,
       {...current, opacities:ports}, 1n, false, ordinary.rendering, true);
     if (!trial.rendering) return trial.failure ?? "not-ready";
-    if (originalContext && trial.frame.state !== "ready") return "not-ready";
     // Every physical paint the draw callback can read is present in these rows.
     trial[physicalPaintRows] = trial.rows;
     return trial;
@@ -343,11 +342,16 @@ export function preferCleaner(values, observation, graph, runtime, authoredRefer
   };
   let referenceField, referencePaints;
   try {
-    if (originalContext && ordinary.frame.state === "ready") {
+    if (originalContext) {
       const original = rasterFrame(runtime, graph, registration, originalContext, 2n, false);
-      if (original.frame.state === "ready") {
+      if (original.rendering) {
         referenceField = runtime.captureRasterReference(...render(original));
         referencePaints = [registration.rows, original.rows, ordinary.rows];
+      }
+      if (!referenceField) {
+        const [width, height, data] = render(ordinary);
+        return Object.freeze({state:"ready", model, decision:"reference-unavailable", frame:ordinary.frame,
+          rendering:ordinary.input, ordinaryRgb:null, selectedRgb:null, image:retain({width, height, data})});
       }
     }
     const [selected,decision,original,chosen,width,height,data] = referenceField

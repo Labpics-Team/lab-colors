@@ -66,12 +66,14 @@ async function observe(runtime, data, pixels, ordinary) {
   });
   let field, referencePaints;
   try {
-    if (authored && !data.fields.length) {
+    if (authored) {
       const original = evaluate(runtime, authored, undefined, revision + 1n, "quality", false, rows);
       if (original.report.state === "ready") {
         field = runtime.captureRasterReference(...await readField(original, true));
         referencePaints = [rows, original.rows, ordinary.rows];
       }
+      if (!field) return {report: ordinary.report, observation: {decision: "reference-unavailable",
+        ordinaryRgb: null, selectedRgb: null}, done: true};
     }
     const draw = candidate => readField(candidate);
     const [selected, decision, ordinaryRgb, selectedRgb] = field

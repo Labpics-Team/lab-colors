@@ -153,20 +153,16 @@ impl ColorProgram {
         let occurrences = session.0.raster_visible_occurrences();
         let definition = session.0.raster_definition().map_err(error)?;
         let original = source
-            .filter(|_| ordinary.frame.state() == "ready")
             .map(|context| self.render_frame(&mut session, context, None, OP))
             .transpose()?;
-        let reference_pigments = original
-            .as_ref()
-            .filter(|input| input.frame.state() == "ready")
-            .map_or_else(Vec::new, |authored| {
-                session.0.raster_reference_pigments(|id| {
-                    Some((
-                        authored.paints.as_ref()?.paint(id, 0)?.0,
-                        ordinary.paints.as_ref()?.paint(id, 0)?.0,
-                    ))
-                })
-            });
+        let reference_pigments = original.as_ref().map_or_else(Vec::new, |authored| {
+            session.0.raster_reference_pigments(|id| {
+                Some((
+                    authored.paints.as_ref()?.paint(id, 0)?.0,
+                    ordinary.paints.as_ref()?.paint(id, 0)?.0,
+                ))
+            })
+        });
         let revision = session.1;
         drop(session);
 
@@ -185,10 +181,21 @@ impl ColorProgram {
             image.into_field(DRAW)
         };
         let reference = original
-            .filter(|input| input.frame.state() == "ready")
+            .filter(|input| input.paints.is_some())
             .map(|input| draw(&input))
             .transpose()?
             .and_then(core::SwatchRaster::into_reference);
+        if source.is_some() && reference.is_none() {
+            return Ok(ColorCleanlinessChoice {
+                decision: "reference-unavailable".into(),
+                model,
+                frame: ordinary.frame.clone(),
+                image: Some(draw(&ordinary)?.into()),
+                rendering: Some(ordinary.sample(0)),
+                ordinary_rgb: None,
+                selected_rgb: None,
+            });
+        }
         let preference = reference.as_ref().map_or_else(
             || core::CleanlinessPresentation::from(presentation).into(),
             core::MaterialFieldPreference::TowardReference,
@@ -226,16 +233,13 @@ impl ColorProgram {
                     Some(&ports),
                     OP,
                 )?;
-                Ok(
-                    if next.paints.is_some() && (source.is_none() || next.frame.state() == "ready")
-                    {
-                        RasterPreparation::Ready(next)
-                    } else if next.frame.snapshot.inner.reason() == Some("limit") {
-                        RasterPreparation::SearchLimit
-                    } else {
-                        RasterPreparation::NotReady
-                    },
-                )
+                Ok(if next.paints.is_some() {
+                    RasterPreparation::Ready(next)
+                } else if next.frame.snapshot.inner.reason() == Some("limit") {
+                    RasterPreparation::SearchLimit
+                } else {
+                    RasterPreparation::NotReady
+                })
             },
             |input, _| draw(input).map(Some),
         )?;
