@@ -33,10 +33,17 @@ pub fn compile_material_colors(
     outputs: Vec<Arc<ColorUse>>,
     material_field: ColorMaterialField,
 ) -> Result<Arc<ColorProgram>> {
-    let ranges = [(material_field.direct, 0.0, 1.0), (material_field.complement, 1.0, 0.0)]
-        .into_iter()
-        .flat_map(|(ports, from, to)| ports.into_iter().map(move |opacity| ColorOpacityRange { opacity, from, to }))
-        .collect();
+    let ranges = [
+        (material_field.direct, 0.0, 1.0),
+        (material_field.complement, 1.0, 0.0),
+    ]
+    .into_iter()
+    .flat_map(|(ports, from, to)| {
+        ports
+            .into_iter()
+            .map(move |opacity| ColorOpacityRange { opacity, from, to })
+    })
+    .collect();
     compile_color_opacity_ranges(system, outputs, material_field.coordinate, ranges)
 }
 
