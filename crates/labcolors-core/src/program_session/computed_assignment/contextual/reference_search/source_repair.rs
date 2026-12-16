@@ -189,7 +189,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             Condition::Intent(i) => {
                 let target = &self.context.targets[i];
                 let visible = Srgb8::new(point.visible());
-                (target.admits_displacement(lab(visible))
+                (target.admits_displacement(lab(target.declaration.operand(source, visible)))
                     && target.effective_intent().is_none_or(|intent| {
                         intent
                             .identity

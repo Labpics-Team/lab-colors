@@ -827,7 +827,8 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             let evaluation = paints.evaluate_physical_case(inputs);
             for target in context.targets.iter() {
                 constants.push(
-                    target.independent_backdrop
+                    !target.declaration.measures_source()
+                        && target.independent_backdrop
                         && target
                             .appearance
                             .and_then(|slot| evaluation.occurrence_at(slot))
@@ -949,7 +950,8 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                             if state.evidence.visited >= origin_limit {
                                 break;
                             }
-                            let value = if alpha == 0.0 || target.declaration.reference_appearance {
+                            let value = if alpha == 0.0 || target.declaration.reference_appearance()
+                            {
                                 color_at_lightness(
                                     target.declaration.anchor,
                                     f64::from(step) / 255.0,

@@ -575,7 +575,13 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     },
                 )
             });
-            (hue_chroma, squared_distance(visible_lab, preferred))
+            (
+                hue_chroma,
+                squared_distance(
+                    lab(compiled.declaration.operand(source, visible)),
+                    preferred,
+                ),
+            )
         };
         let mut best = anchor;
         let mut distance = distance_to(anchor);
@@ -1094,7 +1100,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         } else {
             self.context.preferred_rgb[case * self.context.targets.len() + target]
         };
-        inverse_hint(desired, backdrop.bytes(), alpha)
+        if compiled.declaration.measures_source() {
+            desired
+        } else {
+            inverse_hint(desired, backdrop.bytes(), alpha)
+        }
     }
 
     fn reserve_projection(
@@ -2186,7 +2196,7 @@ fn reports(
             } else {
                 ProgramReferencePreferenceV1::ExplicitTone
             },
-            prefer_hue_chroma: compiled.declaration.prefer_hue_chroma,
+            prefer_hue_chroma: compiled.declaration.prefer_hue_chroma(),
             capacity,
             cases: cases.into(),
         });

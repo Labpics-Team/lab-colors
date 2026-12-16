@@ -588,8 +588,8 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         if own == occurrence
             || !visible.layers[own].backdrop
             || target.shared_paint == SharedPaintExposureV1::Always
-            || target.declaration.reference_appearance
-            || target.declaration.prefer_hue_chroma
+            || target.declaration.reference_appearance()
+            || target.declaration.prefer_hue_chroma()
         {
             continue;
         }
@@ -844,7 +844,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
             ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1
         ) && group.targets.iter().any(|&index| {
             let target = &selection.targets[index].declaration;
-            target.prefer_hue_chroma
+            target.prefer_hue_chroma()
                 || target
                     .intent
                     .as_ref()
@@ -1206,7 +1206,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
             let reference = component
                 .targets
                 .iter()
-                .any(|&target| selection.targets[target].declaration.reference_appearance);
+                .any(|&target| selection.targets[target].declaration.reference_appearance());
             let units = if component.mode != ProgramSelectionModeV1::JointPointV1
                 && !reference
                 && contextual
@@ -1371,7 +1371,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     if selection
         .targets
         .iter()
-        .any(|target| target.declaration.prefer_hue_chroma)
+        .any(|target| target.declaration.prefer_hue_chroma())
     {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
@@ -2051,7 +2051,7 @@ fn search_colors<E: ProgramConstraintEvaluatorSetV1>(
                 if !component
                     .targets
                     .iter()
-                    .any(|&index| selection.targets[index].declaration.prefer_hue_chroma) =>
+                    .any(|&index| selection.targets[index].declaration.prefer_hue_chroma()) =>
             {
                 contextual::point_search::select_component(
                     selection,

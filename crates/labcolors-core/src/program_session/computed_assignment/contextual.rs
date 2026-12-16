@@ -467,7 +467,7 @@ impl<'a> ContextV1<'a> {
         let mut changed = false;
         for (index, (value, target)) in values.iter_mut().zip(self.targets.iter()).enumerate() {
             if !self.represents_target(index)
-                || !(target.opaque || target.declaration.reference_appearance)
+                || !(target.opaque || target.declaration.source_identity())
             {
                 continue;
             }
@@ -576,7 +576,7 @@ impl<'a> ContextV1<'a> {
                     if let (Some(curve), Some(ToneSourceV1::Input(input))) =
                         (&intent.tone, target.tone_input)
                     {
-                        let source = if !target.declaration.reference_appearance
+                        let source = if !target.declaration.reference_appearance()
                             && intent.identity.neutral()
                         {
                             Srgb8::new([128; 3])
@@ -853,7 +853,9 @@ impl ProgramPhysicalCaseObserverV1 for IntentScoreCollectorV1<'_, '_> {
             } else {
                 self.values[index]
             };
-            // Only the actual visible RGB8 determines this exact conversion.
+            let visible = rgb;
+            let rgb = target.declaration.operand(self.values[index], visible);
+            // The objective operand determines this exact conversion.
             // Other case data and all case accounting still follow below.
             let entry = &mut self.visible_labs[index];
             let point_lab = match *entry {
@@ -882,9 +884,13 @@ impl ProgramPhysicalCaseObserverV1 for IntentScoreCollectorV1<'_, '_> {
                     rgb
                 };
                 points[case * count + index] = AppearancePointV1 {
-                    visible: rgb,
+                    visible,
                     backdrop,
-                    lab: point_lab,
+                    lab: if visible == rgb {
+                        point_lab
+                    } else {
+                        lab(visible)
+                    },
                     alpha: if let Some(slot) = target.appearance {
                         evaluation
                             .occurrence_at(slot)
@@ -1187,7 +1193,7 @@ fn tonal_hint(
     backdrop: [u8; 3],
     alpha: f64,
 ) -> Srgb8 {
-    debug_assert!(!target.declaration.reference_appearance);
+    debug_assert!(!target.declaration.reference_appearance());
     let source = if intent.identity.neutral() {
         Srgb8::new([128; 3])
     } else {
@@ -1219,7 +1225,9 @@ fn physical_context<E: ProgramConstraintEvaluatorSetV1>(
     )
     .map_err(map_program_execution_binding_error)?;
     let evaluation = paints.evaluate_physical_case(inputs);
-    context_of(target, &evaluation).ok_or(ProgramSessionEvaluationError::InternalInvariant)
+    let (backdrop, alpha) =
+        context_of(target, &evaluation).ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+    Ok((backdrop, target.declaration.operand(1.0, alpha)))
 }
 
 fn context_of(
@@ -1395,36 +1403,27 @@ impl BoundsV1 {
                     }
                 }
                 for (index, target) in context.targets.iter().enumerate() {
-                    let rgb = if let Some(slot) = target.appearance {
-                        evaluation
+                    let (lo, hi) = domain_at(index).bounds();
+                    let source = if high { hi } else { lo };
+                    let (visible, backdrop) = if let Some(slot) = target.appearance {
+                        let point = evaluation
                             .occurrence_at(slot)
-                            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?
-                            .visible()
+                            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                        (point.visible(), point.certificate().backdrop_rgb())
                     } else {
-                        let (lo, hi) = domain_at(index).bounds();
-                        if high { hi } else { lo }
+                        (source, source)
                     };
                     if let Some(points) = &mut self.appearance {
-                        let backdrop = if let Some(slot) = target.appearance {
-                            evaluation
-                                .occurrence_at(slot)
-                                .ok_or(ProgramSessionEvaluationError::InternalInvariant)?
-                                .certificate()
-                                .backdrop_rgb()
-                        } else {
-                            rgb
-                        };
-                        points[case * count + index][usize::from(high)] = RegionPointV1 {
-                            visible: rgb,
-                            backdrop,
-                        };
+                        points[case * count + index][usize::from(high)] =
+                            RegionPointV1 { visible, backdrop };
                     }
+                    let rgb = target.declaration.operand(source, visible);
                     if !high {
                         self.lower[index] = rgb;
                         continue;
                     }
                     let lower = self.lower[index];
-                    let identity_box = if target.declaration.reference_appearance {
+                    let identity_box = if target.declaration.source_identity() {
                         domain_at(index).bounds()
                     } else {
                         (lower, rgb)
@@ -1466,7 +1465,7 @@ pub(super) fn select_component<E: ProgramConstraintEvaluatorSetV1>(
         .component
         .targets
         .iter()
-        .any(|&index| selection.targets[index].declaration.reference_appearance)
+        .any(|&index| selection.targets[index].declaration.reference_appearance())
     {
         return reference_search::select_component(
             selection,

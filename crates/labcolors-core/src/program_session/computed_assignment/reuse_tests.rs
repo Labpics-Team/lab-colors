@@ -351,7 +351,7 @@ fn reference_reuse_projects_current_cases_and_preserves_unfinished_capacity() {
                 tone: None,
             },
         );
-        declaration.reference_appearance = true;
+        declaration.appearance = Some(ColorAppearanceV1::Reference);
         declaration.preference = index as u64;
         target.intent = TargetIntentV1::Computed(declaration);
     }

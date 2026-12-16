@@ -437,7 +437,7 @@ fn explicit_reference_point_preserves_ordinary_reference_reports() -> Result<(),
         Wcag22Srgb8V1,
     );
     if let TargetIntentV1::Computed(target) = &mut p.targets[0].intent {
-        target.reference_appearance = true;
+        target.appearance = Some(ColorAppearanceV1::Reference);
         target.intent = Some(ColorUseIntentV1 {
             identity: ColorIdentityDomainV1::new(
                 Srgb8::new([100; 3]),
@@ -825,6 +825,38 @@ fn small_alpha_program() -> Program<Wcag22Srgb8V1> {
         });
     }
     p
+}
+
+#[test]
+fn physical_pigment_tone_follows_backdrop_even_at_zero_coverage() -> Result<(), String> {
+    let mut program = small_alpha_program();
+    program.opacities[0] = OpacityInput::new(OpacityInputId::new(1), 0.0);
+    let TargetIntentV1::Computed(target) = &mut program.targets[0].intent else {
+        unreachable!()
+    };
+    target.appearance = Some(ColorAppearanceV1::PhysicalHueChroma);
+    target.max_delta_bits = 0.1f64.to_bits();
+    target.intent.as_mut().unwrap().tone = Some(ToneIntentV1::Curve(
+        ToneCurveV1::with_source(
+            ToneSourceV1::Backdrop,
+            vec![
+                [0.0, lab(Srgb8::new([120; 3]))[0]],
+                [1.0, lab(Srgb8::new([80; 3]))[0]],
+            ],
+        )
+        .map_err(fixture_error)?,
+    ));
+    let owner = compile(program, 256, false);
+    let mut session = owner
+        .instantiate(ObservationStreamId::new(8))
+        .map_err(fixture_error)?;
+    for (revision, backdrop, expected) in [(1, 0, 120), (2, 255, 80)] {
+        session
+            .commit(update(revision, backdrop))
+            .map_err(fixture_error)?;
+        assert_eq!(rgb(&session), Srgb8::new([expected; 3]));
+    }
+    Ok(())
 }
 
 #[test]
