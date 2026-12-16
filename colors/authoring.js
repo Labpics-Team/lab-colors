@@ -1,0 +1,629 @@
+import { MAX_SECTION_ENTRIES_V1 } from "./program-wire/encoding.js";
+import { lowerColorSystem } from "./authoring-graph.js";
+export { pixelGrid } from "./authoring-pixels.js";
+
+const surfaces = new WeakMap();
+const opacities = new WeakMap();
+const roles = new WeakMap();
+const uses = new WeakMap();
+// String keys on a captured context belong to the consumer's surfaces. Keep the
+// same immutable opacity map through replay and object spread without reserving a name.
+export const snapshotOpacities = Symbol.for("@labpics/colors.snapshot-opacities.v1");
+
+export function observationInputs(values) {
+  return Object.hasOwn(values, snapshotOpacities)
+    ? { ...values[snapshotOpacities], ...values }
+    : values;
+}
+
+const contrastCriteria = new Set([
+  "wcag22-text", "wcag22-large-text", "wcag22-ui", "wcag22-graphic",
+  "wcag22-enhanced-text", "wcag22-enhanced-large-text",
+]);
+
+export class ColorAuthoringError extends Error {
+  constructor(code, path, message, options) {
+    super(`${path}: ${message}`, options);
+    this.name = "ColorAuthoringError";
+    this.code = code;
+    this.path = path;
+  }
+}
+
+export function authoringError(path, message, code = "color_invalid_definition") {
+  throw new ColorAuthoringError(code, path, message);
+}
+
+function read(value, key, path) {
+  try { return value[key]; }
+  catch { authoringError(path, "property could not be read"); }
+}
+
+function record(value, path) {
+  if (value === null || typeof value !== "object") authoringError(path, "expected an object");
+  return value;
+}
+
+function keys(value, path) {
+  record(value, path);
+  try { return Object.keys(value); }
+  catch { authoringError(path, "properties could not be read"); }
+}
+
+function allowedKeys(value, allowed, path) {
+  for (const key of keys(value, path)) {
+    if (!allowed.includes(key)) authoringError(`${path}.${key}`, "unknown option");
+  }
+}
+
+export function resolutionPriority(options, operation, allowAnchors = false) {
+  if (options === undefined) return undefined;
+  const path = operation + ".options";
+  if (Array.isArray(options)) authoringError(path, "expected an options object");
+  allowedKeys(options, allowAnchors ? ["priority", "anchors"] : ["priority"], path);
+  const priority = read(options, "priority", path + ".priority");
+  if (priority !== undefined && priority !== "quality" && priority !== "first-frame") {
+    authoringError(path + ".priority", "expected quality or first-frame");
+  }
+  return priority;
+}
+
+const roleTargetIndex = new WeakMap();
+const runtimeAnchors = new WeakMap();
+export function acceptedAnchors(runtime) { return runtimeAnchors.get(runtime); }
+
+export function prepareAnchorRuntime(runtime, graph, options, operation) {
+  if (options === undefined) return undefined;
+  const path = operation + ".options.anchors";
+  const changes = read(options, "anchors", path);
+  if (changes === undefined) return undefined;
+  if (Array.isArray(changes)) authoringError(path, "expected role names and colors");
+  const { targets, colors, edits } = colorAnchorEdits(graph, changes, path);
+  const changed = targets.length ? runtime.withAnchors(targets, colors) : undefined;
+  if (changed) runtimeAnchors.set(changed, new Map([...(acceptedAnchors(runtime) ?? []), ...edits]));
+  return changed;
+}
+
+function roleTargets(graph) {
+  let byRole = roleTargetIndex.get(graph);
+  if (byRole === undefined) {
+    byRole = new Map();
+    for (const [target, {role}] of graph.targets) {
+      if (!byRole.has(role.id)) byRole.set(role.id, []);
+      byRole.get(role.id).push(target);
+    }
+    roleTargetIndex.set(graph, byRole);
+  }
+  return byRole;
+}
+
+export function colorAnchorEdits(graph, changes, path) {
+  const byRole = roleTargets(graph);
+  const targets = [], colors = [], edits = [];
+  for (const name of keys(changes, path)) {
+    const slots = byRole.get(name), at = path + "." + name;
+    if (slots === undefined) authoringError(at, "unknown or unreachable role", "color_invalid_context");
+    const rgb = authoredRgb(read(changes, name, at), at);
+    edits.push([name, rgb]);
+    for (const target of slots) {
+      targets.push(target);
+      colors.push(...rgb);
+    }
+  }
+  return {targets: Uint32Array.from(targets), colors: Uint8Array.from(colors), edits};
+}
+
+function name(value, path) {
+  if (typeof value !== "string" || !/^[A-Za-z_][A-Za-z0-9_-]*$/u.test(value)) {
+    authoringError(path, "expected a non-empty ASCII identifier");
+  }
+  return value;
+}
+
+function roleId(value) {
+  if (typeof value !== "string" || value.length === 0) authoringError("role.id", "expected a non-empty opaque string");
+  return value;
+}
+
+function number(value, path, min, max) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+    authoringError(path, "number is outside the declared domain");
+  }
+  return value === 0 ? 0 : value;
+}
+
+function array(value, path, minLength, maxLength) {
+  let valid;
+  try { valid = Array.isArray(value); }
+  catch { valid = false; }
+  if (!valid) authoringError(path, "expected an array");
+  const length = read(value, "length", path);
+  if (!Number.isInteger(length) || length < minLength || length > maxLength) {
+    authoringError(path, "array length is outside the declared domain");
+  }
+  return Array.from({ length }, (_, i) => read(value, i, `${path}[${i}]`));
+}
+
+/** Parsing/encoding only: this layer never computes a color-space value. */
+export function authoredRgb(value, path) {
+  if (typeof value === "string") {
+    if (!/^#[\da-f]{6}$/iu.test(value)) authoringError(path, "expected #RRGGBB without alpha");
+    return Object.freeze([1, 3, 5].map((offset) => Number.parseInt(value.slice(offset, offset + 2), 16)));
+  }
+  const channels = array(value, path, 3, 3);
+  for (let i = 0; i < channels.length; i++) {
+    if (!Number.isInteger(channels[i]) || channels[i] < 0 || channels[i] > 255) {
+      authoringError(`${path}[${i}]`, "expected an integer sRGB8 channel");
+    }
+  }
+  return Object.freeze(channels);
+}
+
+function range(value, path, min, max) {
+  const bounds = array(value, path, 2, 2).map((item, i) => number(item, `${path}[${i}]`, min, max));
+  if (bounds[0] > bounds[1]) authoringError(path, "lower bound must not exceed upper bound");
+  return Object.freeze(bounds);
+}
+
+function roleOptions(value = {}) {
+  const path = "role.options";
+  allowedKeys(value, ["domain", "identity", "maxChange", "prefer"], path);
+  const prefer = read(value, "prefer", path);
+  if (prefer !== undefined && prefer !== "hue-and-chroma") authoringError(`${path}.prefer`, "expected hue-and-chroma");
+  let domain = read(value, "domain", path) ?? "srgb";
+  if (domain !== "srgb" && domain !== "neutral") {
+    const at = `${path}.domain`;
+    allowedKeys(domain, ["palette"], at);
+    const palette = array(read(domain, "palette", at), at + ".palette", 1, MAX_SECTION_ENTRIES_V1)
+      .map((color, index) => authoredRgb(color, `${at}.palette[${index}]`));
+    if (new Set(palette.map((color) => color.join(","))).size !== palette.length) authoringError(at, "palette members must be distinct");
+    domain = Object.freeze({ palette: Object.freeze(palette) });
+  }
+  const identity = read(value, "identity", path);
+  let copiedIdentity;
+  if (identity !== undefined) {
+    allowedKeys(identity, ["maxHueDeviation", "chroma", "lightness"], `${path}.identity`);
+    const maxHueDeviation = read(identity, "maxHueDeviation", path);
+    const chroma = read(identity, "chroma", path);
+    const lightness = read(identity, "lightness", path);
+    copiedIdentity = Object.freeze({
+      ...(maxHueDeviation === undefined ? {} : { maxHueDeviation: number(maxHueDeviation, `${path}.identity.maxHueDeviation`, 0, 180) }),
+      ...(chroma === undefined ? {} : { chroma: range(chroma, `${path}.identity.chroma`, 0, 1) }),
+      ...(lightness === undefined ? {} : { lightness: range(lightness, `${path}.identity.lightness`, 0, 1) }),
+    });
+  }
+  const maxChange = read(value, "maxChange", path);
+  const checkedMaxChange = maxChange === undefined ? undefined : number(maxChange, `${path}.maxChange`, 0, 2);
+  return Object.freeze({ domain, identity: copiedIdentity, maxChange: checkedMaxChange, prefer });
+}
+
+function inputSurface(value, owner, path) {
+  const node = surfaces.get(value);
+  if (node === undefined || node.owner !== owner) authoringError(path, "surface belongs to another declaration", "color_foreign_reference");
+  return node;
+}
+
+function surface(value, owner, path) {
+  const node = surfaces.get(value) ?? uses.get(value);
+  if (node === undefined || node.owner !== owner) authoringError(path, "surface belongs to another declaration", "color_foreign_reference");
+  return node;
+}
+
+function localUse(value, owner, path) {
+  const node = uses.get(value);
+  if (node === undefined || node.owner !== owner) authoringError(path, "expected a local use", "color_foreign_reference");
+  return node;
+}
+
+function separationPolicy(value, path, hasReference) {
+  if (value === undefined) return undefined;
+  if (Array.isArray(value)) return range(value, path, 0, 2);
+  allowedKeys(value, ["reference"], path);
+  if (!hasReference) authoringError(path, "reference separation requires an authored reference context");
+  const at = path + ".reference";
+  const [minimum, maximum] = array(read(value, "reference", path), at, 2, 2);
+  return Object.freeze({ reference: Object.freeze([
+    number(minimum, at + "[0]", 0, 1), number(maximum, at + "[1]", 1, Number.MAX_VALUE),
+  ]) });
+}
+
+function usePolicy(value, owner, path, defaultOpacity, hasReference) {
+  if (value === undefined) value = {};
+  allowedKeys(value, ["contrast", "opacity", "tone", "separation", "character"], path);
+  const contrast = read(value, "contrast", path);
+  if (contrast !== undefined && !contrastCriteria.has(contrast)) authoringError(`${path}.contrast`, "unknown contrast criterion");
+  const authoredOpacity = read(value, "opacity", path);
+  let opacity = defaultOpacity;
+  if (authoredOpacity !== undefined) {
+    const at = path + ".opacity";
+    const factor = (value, location) => {
+      if (typeof value !== "object" || value === null) return number(value, location, 0, 1);
+      const material = opacities.get(value);
+      if (material?.owner !== owner) authoringError(location, "expected an opacity input of this declaration", "color_foreign_reference");
+      return material;
+    };
+    if (Array.isArray(authoredOpacity)) {
+      const factors = array(authoredOpacity, at, 1, MAX_SECTION_ENTRIES_V1)
+        .map((value, i) => factor(value, at + "[" + i + "]"));
+      opacity = factors.length === 1 ? factors[0] : Object.freeze(factors);
+    } else opacity = factor(authoredOpacity, at);
+  }
+  const tone = read(value, "tone", path);
+  const separation = read(value, "separation", path);
+  const character = read(value, "character", path);
+  let copiedCharacter;
+  if (character !== undefined) {
+    const characterPath = path + ".character";
+    const sample = read(character, "sample", characterPath);
+    if (sample !== undefined) {
+      allowedKeys(character, ["sample", "from"], characterPath);
+      const from = read(character, "from", characterPath);
+      copiedCharacter = Object.freeze({
+        sample: authoredRgb(sample, characterPath + ".sample"),
+        from: from === undefined ? undefined : authoredRgb(from, characterPath + ".from"),
+      });
+    } else {
+      allowedKeys(character, ["strength", "at"], characterPath);
+      const at = read(character, "at", characterPath);
+      copiedCharacter = Object.freeze({
+        strength: number(read(character, "strength", characterPath), characterPath + ".strength", 0, 1),
+        at: at === undefined ? undefined : authoredRgb(at, characterPath + ".at"),
+      });
+    }
+  }
+  let copiedTone;
+  if (tone === "reference") {
+    copiedTone = tone;
+  } else if (tone !== undefined) {
+    allowedKeys(tone, ["from", "curve"], `${path}.tone`);
+    const input = read(tone, "from", `${path}.tone.from`);
+    const from = input === undefined ? undefined : inputSurface(input, owner, `${path}.tone.from`);
+    const curve = array(read(tone, "curve", path), `${path}.tone.curve`, 2, MAX_SECTION_ENTRIES_V1)
+      .map((point, i) => Object.freeze(array(point, `${path}.tone.curve[${i}]`, 2, 2)
+        .map((coordinate, j) => {
+          const coordinatePath = `${path}.tone.curve[${i}][${j}]`;
+          return typeof coordinate === "number"
+            ? number(coordinate, coordinatePath, 0, 1)
+            : authoredRgb(coordinate, coordinatePath);
+        })));
+    // Black and white are exact endpoints. Only the ordering of interior
+    // swatches requires their projection in Core.
+    const endpoint = (input, end) => typeof input === "number"
+      ? input === end : input.every(channel => channel === 255 * end);
+    if (!endpoint(curve[0][0], 0) || !endpoint(curve.at(-1)[0], 1)) {
+      authoringError(`${path}.tone.curve`, "the first input must be 0 or black; the last must be 1 or white");
+    }
+    if (curve.every(([input]) => typeof input === "number")) {
+      for (let i = 1; i < curve.length; i++) {
+        if (curve[i - 1][0] >= curve[i][0]) authoringError(`${path}.tone.curve`, "input coordinates must strictly increase");
+      }
+    }
+    copiedTone = Object.freeze({ from, curve: Object.freeze(curve) });
+  }
+  return Object.freeze({ contrast, opacity, tone: copiedTone, character: copiedCharacter,
+    separation: separationPolicy(separation, `${path}.separation`, hasReference) });
+}
+
+function selectedOpacity(domain, owner) {
+  const path = "opacity.domain";
+  let reference, choices;
+  if (keys(domain, path).includes("fromByte")) {
+    allowedKeys(domain, ["fromByte", "throughByte"], path);
+    const byte = key => {
+      const value = number(read(domain, key, path), path + "." + key, 0, 255);
+      if (!Number.isInteger(value)) authoringError(path + "." + key, "expected a byte");
+      return value;
+    };
+    const from = byte("fromByte"), throughByte = byte("throughByte");
+    if (from === throughByte) authoringError(path, "expected a distinct alternative");
+    reference = from / 255;
+    choices = Object.freeze({ throughByte });
+  } else {
+    allowedKeys(domain, ["preferred", "alternatives"], path);
+    reference = number(read(domain, "preferred", path), path + ".preferred", 0, 1);
+    const alternatives = array(read(domain, "alternatives", path), path + ".alternatives", 1, MAX_SECTION_ENTRIES_V1)
+      .map((value, index) => number(value, path + ".alternatives[" + index + "]", 0, 1));
+    if (new Set([reference, ...alternatives]).size !== 1 + alternatives.length) {
+      authoringError(path, "opacity preferences must be distinct");
+    }
+    choices = Object.freeze({ alternatives: Object.freeze(alternatives) });
+  }
+  const handle = Object.freeze({ reference });
+  opacities.set(handle, Object.freeze({ owner, reference, choices }));
+  return handle;
+}
+
+export function colors(options = {}) {
+  return createAuthoringGraph(options, false);
+}
+
+function selectedMaterialUses(entries, namedUses, relationsByUse) {
+  if (!entries.length) return;
+  // Only shared decisions couple consumers. A fixed backdrop or an observed
+  // opacity can serve independent branches in the same declaration.
+  const neighbors = new Map(), sources = new Map(), variables = new Set();
+  function connect(left, right) {
+    if (!neighbors.has(left)) neighbors.set(left, []);
+    if (!neighbors.has(right)) neighbors.set(right, []);
+    neighbors.get(left).push(right);
+    neighbors.get(right).push(left);
+  }
+  const occurrences = new Set(Array.from(namedUses.values(), ({use}) => uses.get(use)));
+  for (const node of occurrences) {
+    const source = sources.get(node.source) ?? node;
+    sources.set(node, source);
+    if (source.role.adaptive || source.policy.character !== undefined) {
+      variables.add(node);
+      if (source !== node) connect(source, node);
+    }
+    for (const factor of Array.isArray(node.policy.opacity) ? node.policy.opacity : [node.policy.opacity]) {
+      if (factor?.choices !== undefined) {
+        connect(factor, node);
+        variables.add(node);
+      }
+    }
+    if (variables.has(node.against)) {
+      connect(node.against, node);
+      variables.add(node);
+    }
+    for (const relation of relationsByUse.get(node) ?? []) connect(node, relation);
+  }
+  const pending = entries.map(({material}) => material), visited = new Set(), result = [];
+  while (pending.length) {
+    const next = pending.pop();
+    if (visited.has(next)) continue;
+    visited.add(next);
+    if (occurrences.has(next)) result.push(next);
+    for (const other of neighbors.get(next) ?? []) pending.push(other);
+  }
+  return result;
+}
+
+// The ordinary API separates a palette edit from a change of declared intent.
+export function createAuthoringGraph(options, stableReference, namedUses) {
+  allowedKeys(options, ["cleanliness", "reference"], "colors.options");
+  const cleanliness = read(options, "cleanliness", "colors.options.cleanliness");
+  if (cleanliness !== undefined && cleanliness !== "nominal-srgb8-v2") {
+    authoringError("colors.options.cleanliness", "unknown cleanliness profile");
+  }
+  const referenceInput = read(options, "reference", "colors.options.reference");
+  const reference = referenceInput === undefined ? undefined : new Map(
+    keys(referenceInput, "colors.options.reference").map((key) => [
+      name(key, "colors.options.reference.input"),
+      authoredRgb(read(referenceInput, key, `colors.options.reference.${key}`), `colors.options.reference.${key}`),
+    ]),
+  );
+  const systemOptions = Object.freeze({ cleanliness, reference, stableReference });
+  const owner = {};
+  const roleAnchors = new Map();
+  const surfaceNames = new Set();
+  const opacityNames = new Set();
+  const relationsByUse = new WeakMap();
+  let nextOrdinal = 0;
+
+  function declaration(outputs, operation, compileOptions = {}) {
+    allowedKeys(compileOptions, operation === "encode" ? ["materialField", "encoding", "anchors"] : ["materialField"], operation + ".options");
+    const encoding = operation === "encode" ? read(compileOptions, "encoding", "encode.options") : undefined;
+    if (encoding !== undefined && encoding !== "compact") authoringError("encode.options.encoding", "expected compact");
+    const declared = read(compileOptions, "materialField", operation + ".options");
+    if (encoding === "compact" && declared === undefined) authoringError("encode.options.materialField", "compact encoding requires a material field");
+    let materialField;
+    if (declared !== undefined) {
+      allowedKeys(declared, ["kind", "coordinate", "opacities"], "materialField");
+      const kind = read(declared, "kind", "materialField");
+      const coordinate = read(declared, "coordinate", "materialField");
+      if (kind !== "unorm8" || typeof coordinate !== "string" || coordinate.length === 0) {
+        authoringError("materialField", "expected a named unorm8 coordinate");
+      }
+      const members = read(declared, "opacities", "materialField.opacities");
+      const opacities = Object.fromEntries(keys(members, "materialField.opacities").map(id => {
+        const path = "materialField.opacities." + id;
+        const mapping = read(members, id, path);
+        if (mapping === "direct" || mapping === "complement") return [id, mapping];
+        allowedKeys(mapping, ["from", "to"], path);
+        const from = number(read(mapping, "from", path + ".from"), path + ".from", 0, 1);
+        const to = number(read(mapping, "to", path + ".to"), path + ".to", 0, 1);
+        if (from === 0 && to === 1) return [id, "direct"];
+        if (from === 1 && to === 0) return [id, "complement"];
+        return [id, Object.freeze({from, to})];
+      }));
+      if (!Object.keys(opacities).length) authoringError("materialField.opacities", "expected at least one observed opacity");
+      materialField = Object.freeze({kind, coordinate, opacities: Object.freeze(opacities), stateCount: 256});
+    }
+    const path = `${operation}.outputs`;
+    const paintEntries = [], materialEntries = [];
+    const outputKeys = keys(outputs, path);
+    for (const key of outputKeys) {
+      const checkedKey = name(key, `${operation}.output`);
+      const value = read(outputs, key, `${path}.${key}`);
+      const material = namedUses && opacities.get(value);
+      if (material?.owner === owner && material.choices !== undefined) {
+        materialEntries.push({name: checkedKey, material});
+      } else {
+        paintEntries.push(Object.freeze({name: checkedKey, node: localUse(value, owner, `${path}.${key}`)}));
+      }
+    }
+    if (outputKeys.length === 0 || outputKeys.length > MAX_SECTION_ENTRIES_V1) {
+      authoringError(path, "expected a bounded non-empty output map");
+    }
+    for (const key of reference?.keys() ?? []) {
+      if (!surfaceNames.has(key)) authoringError(`colors.options.reference.${key}`, "unknown surface");
+    }
+    // An asynchronous compilation must use exactly the relations declared at the call.
+    const options = Object.freeze({ ...systemOptions, relationsByUse, beforeOrdinal: nextOrdinal, operation, materialField, encoding,
+      materialEntries, materialUses: selectedMaterialUses(materialEntries, namedUses, relationsByUse) });
+    return { entries: Object.freeze(paintEntries), options };
+  }
+
+  function declareRelation(requirement, nodes, details) {
+    const relation = Object.freeze({ requirement, nodes: Object.freeze(nodes), ...details, ordinal: nextOrdinal++ });
+    for (const node of nodes) {
+      const relations = relationsByUse.get(node);
+      if (relations === undefined) relationsByUse.set(node, [relation]);
+      else relations.push(relation);
+    }
+  }
+
+  function orderedUses(members, path) {
+    const nodes = array(members, path, 2, MAX_SECTION_ENTRIES_V1)
+      .map((handle, index) => localUse(handle, owner, `${path}[${index}]`));
+    if (new Set(nodes).size !== nodes.length) authoringError(path, "members must be distinct uses");
+    return nodes;
+  }
+
+  function declareOrder(path, requirement, members, options) {
+    const nodes = orderedUses(members, path);
+    const at = path + ".options";
+    allowedKeys(options, ["ties"], at);
+    const ties = read(options, "ties", at);
+    if (ties !== undefined && ties !== "allow" && ties !== "forbid") {
+      authoringError(at + ".ties", "expected allow or forbid");
+    }
+    declareRelation(requirement, nodes, {ties: ties ?? "forbid"});
+  }
+
+  function declareUse(role, against, parent, policy, source, companions) {
+    const use = Object.freeze({ role, against });
+    uses.set(use, Object.freeze({ kind: "use", owner, ordinal: nextOrdinal++, handle: use,
+      role: roles.get(role), against: parent, policy, source, companions }));
+    return use;
+  }
+
+  const declareRole = (id, anchor, options, adaptive) => {
+    const checkedId = roleId(id);
+    const copiedAnchor = authoredRgb(anchor, "role.anchor");
+    const copiedOptions = roleOptions(options);
+    // All caller-owned reads precede mutation; nested declarations cannot be overwritten.
+    if (roleAnchors.has(checkedId)) authoringError("role.id", "duplicate role id");
+    const handle = Object.freeze({
+      id: checkedId,
+      anchor: copiedAnchor,
+      on(against, policy) {
+        const grouped = Array.isArray(against);
+        const grounds = grouped ? array(against, "role.on.surfaces", 1, MAX_SECTION_ENTRIES_V1) : [against];
+        const parents = grounds.map((ground, index) => surface(ground, owner,
+          grouped ? `role.on.surfaces[${index}]` : "role.on.surface"));
+        const copiedPolicy = usePolicy(policy, owner, "role.on.policy", 1, reference !== undefined);
+        if (!adaptive && copiedPolicy.character === undefined && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
+        if (copiedPolicy.tone === "reference" && reference === undefined) {
+          authoringError("role.on.policy.tone", "reference tone requires an authored reference context");
+        }
+        if (!grouped) return declareUse(handle, against, parents[0], copiedPolicy);
+        const companions = [];
+        const first = declareUse(handle, grounds[0], parents[0], copiedPolicy, undefined, companions);
+        const source = uses.get(first);
+        const { opacity, contrast, separation } = copiedPolicy;
+        const sharedPolicy = Object.freeze({ opacity, contrast, separation });
+        const applications = [first];
+        for (let index = 1; index < grounds.length; index++) {
+          const use = declareUse(handle, grounds[index], parents[index], sharedPolicy, source);
+          companions.push(uses.get(use));
+          applications.push(use);
+        }
+        Object.freeze(companions);
+        return Object.freeze(applications);
+      },
+    });
+    roles.set(handle, Object.freeze({ kind: "role", owner, id: checkedId, anchor: copiedAnchor, adaptive, options: copiedOptions }));
+    roleAnchors.set(checkedId, copiedAnchor);
+    return handle;
+  };
+
+  return Object.freeze({
+    surface(id) {
+      const checkedId = name(id, "surface.id");
+      if (surfaceNames.has(checkedId) || opacityNames.has(checkedId)) authoringError("surface.id", "duplicate input id");
+      const handle = Object.freeze({ id: checkedId });
+      surfaces.set(handle, Object.freeze({ kind: "input", owner, ordinal: nextOrdinal++, id: checkedId }));
+      surfaceNames.add(checkedId);
+      return handle;
+    },
+    opacity(id, reference) {
+      if (typeof id === "object" && reference === undefined) return selectedOpacity(id, owner);
+      const checkedId = name(id, "opacity.id");
+      const checkedReference = number(reference, "opacity.reference", 0, 1);
+      if (surfaceNames.has(checkedId) || opacityNames.has(checkedId)) authoringError("opacity.id", "duplicate input id");
+      const handle = Object.freeze({ id: checkedId, reference: checkedReference });
+      opacities.set(handle, Object.freeze({owner, id: checkedId, reference: checkedReference}));
+      opacityNames.add(checkedId);
+      return handle;
+    },
+    role(id, anchor, options) { return declareRole(id, anchor, options, true); },
+    fixed(id, anchor) { return declareRole(id, anchor, undefined, false); },
+    reapply(application, against, policy) {
+      const source = localUse(application, owner, "reapply.application");
+      const parent = surface(against, owner, "reapply.surface");
+      const copied = usePolicy(policy, owner, "reapply.policy", source.policy.opacity, reference !== undefined);
+      if (copied.tone !== undefined) authoringError("reapply.policy.tone", "tone belongs to the original selection");
+      if (copied.character !== undefined) authoringError("reapply.policy.character", "character belongs to the original selection");
+      return declareUse(application.role, against, parent, copied, source);
+    },
+    separate(left, right, bounds) {
+      const first = localUse(left, owner, "separate.left"), second = localUse(right, owner, "separate.right");
+      if (first === second) authoringError("separate", "members must be distinct uses");
+      if (arguments.length === 2 && reference === undefined) {
+        authoringError("separate.range", "provide a range or an authored reference context");
+      }
+      declareRelation("visible-pair-separation", [first, second], {
+        bounds: arguments.length === 2 ? undefined : range(bounds, "separate.range", 0, 2),
+      });
+    },
+    orderByLightness(members, options = {}) {
+      declareOrder("orderByLightness", "visible-lightness-order", members, options);
+    },
+    orderByContrast(members, options = {}) {
+      declareOrder("orderByContrast", "visible-contrast-order", members, options);
+    },
+    preserveTonalHierarchy(members) {
+      const path = "preserveTonalHierarchy";
+      if (reference === undefined) authoringError(path, "requires an authored reference context");
+      const nodes = orderedUses(members, path);
+      if (nodes.some((node) => node.against !== nodes[0].against)) authoringError(path, "members must share the same surface");
+      // Core derives the visible gaps and validates their direction from the reference composition.
+      declareRelation("tonal-hierarchy", nodes);
+    },
+    encode(outputs, compileOptions) {
+      const { entries, options } = declaration(outputs, "encode", compileOptions);
+      const compact = options.encoding === "compact";
+      const path = "encode.options.anchors";
+      const proposed = compileOptions === undefined ? undefined : read(compileOptions, "anchors", path);
+      if (Array.isArray(proposed)) authoringError(path, "expected role names and colors");
+      const names = proposed === undefined ? [] : keys(proposed, path);
+      const edits = new Map();
+      for (const name of names) {
+        const anchor = roleAnchors.get(name), at = path + "." + name;
+        if (!anchor) authoringError(at, "unknown or unreachable role", "color_invalid_context");
+        const rgb = authoredRgb(read(proposed, name, at), at);
+        if (rgb.some((channel, index) => channel !== anchor[index])) edits.set(name, rgb);
+      }
+      const graph = lowerColorSystem(entries, { ...options, portableMaterialField: !compact,
+        anchors: edits, stableReference: options.stableReference || proposed !== undefined });
+      const targets = roleTargets(graph);
+      for (const name of names) {
+        if (!targets.has(name)) authoringError(path + "." + name, "unknown or unreachable role", "color_invalid_context");
+      }
+      return Object.freeze({
+        bytes: graph.wire,
+        ...(options.materialField ? {materialField: options.materialField} : {}),
+        ...(options.materialField && !compact ? {materialConstraintBytes:
+          Object.freeze([...graph.constraints].flatMap(([id, constraint]) => {
+            const byte = constraint.materialByte;
+            return byte === undefined ? [] : [Object.freeze([id, byte])];
+          }))} : {}),
+        inputs: Object.freeze(graph.inputs.map(({ name, port }) => Object.freeze({ name, port }))),
+        anchors: Object.freeze(Object.fromEntries(Array.from(targets,
+          ([name, targets]) => [name, Object.freeze([...targets])]))),
+        ...(graph.materials.length ? { opacities: Object.freeze(graph.materials.map(({ name, port }) => Object.freeze({ name, port }))) } : {}),
+        ...(graph.materialOutputs.length ? {materialOutputs: graph.materialOutputs} : {}),
+        outputs: Object.freeze(graph.outputs.map(({ name, slot, node }) => Object.freeze(
+          options.materialField ? { name, slot } : { name, slot, occurrence: graph.occurrenceByUse.get(node.handle) }
+        ))),
+      });
+    },
+    async compile(outputs, compileOptions) {
+      const { entries, options } = declaration(outputs, "compile", compileOptions);
+      const { compileColorSystem } = await import("./authoring-program.js");
+      return compileColorSystem(entries, options);
+    },
+  });
+}
