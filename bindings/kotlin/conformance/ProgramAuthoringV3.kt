@@ -343,10 +343,14 @@ private fun verifyLocalColorApplications() {
             tone = ColorToneCurve(listOf(stop(0u, 240u), stop(255u, 32u))))
         c.separate(body, label, minimum = 0.05, maximum = 2.0)
         val tint = c.reapply(body, rail, opacity = 0.03)
-        c.compile(listOf(panel, body, label, label, tint)).use { program ->
+        val outputs = listOf(tint, label, panel, label, body)
+        c.compile(outputs).use { program ->
             program.resolve(day).use { light ->
                 program.resolve(night).use { dark ->
                     check(light.state() == "ready" && dark.state() == "ready")
+                    for (frame in listOf(light, dark)) {
+                        check(frame.copyPaints() == outputs.map { requireNotNull(frame.paint(it)) })
+                    }
                     check(light.paint(panel)?.opacity == 0.5)
                     light.snapshot().use { check(it.outputCount() == 4uL) }
                     val firstBody = requireNotNull(light.paint(body))
@@ -942,6 +946,7 @@ private fun verifyUnavailableColorApplication() {
                     check(lost.state() == "stale" && lost.missingInputs() == listOf("tray"))
                     lost.snapshot().use { actual -> frame.snapshot().use { check(actual.revision() == it.revision()) } }
                     check(first.paint(label) != null && lost.paint(label) == null)
+                    check(lost.copyPaints() == null)
                 }
             }
         }
