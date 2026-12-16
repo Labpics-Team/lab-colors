@@ -36,10 +36,9 @@ use common::source::{ProductionLine, production_records, production_syntax_lines
 // Audit surface — the perceptual modules the detector scans.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const PERCEPTUAL_MODULES: [&str; 6] = [
+const PERCEPTUAL_MODULES: [&str; 5] = [
     "scale.rs",
     "spaces/oklab.rs",
-    "neutral.rs",
     "lpc.rs",
     "lcs.rs",
     "solve.rs",
@@ -54,32 +53,12 @@ const PERCEPTUAL_MODULES: [&str; 6] = [
 // (0.968/0.627/0.461/0.276) and the Separator Lc (8.0) evaded GATE-1 until they
 // were extracted. The const-only detector (GATE-1/2/3) is blind to inline literals.
 //
-// Why a SUBSET: the two modules below are POLICY modules — their magnitudes are
-// tunable perceptual policy (role fractions and neutral thresholds). The remaining
-// modules are STANDARD-MODEL or bounded numeric-search transforms.
-const POLICY_LITERAL_MODULES: &[&str] = &["neutral.rs"];
-
-/// Bare float literal VALUES that are not tunable perceptual policy in the
-/// neutral policy module. The allowlist is deliberately module-scoped: a value
-/// admitted for one policy surface must not become a global escape hatch for a
-/// future numerical/core module.
-const BARE_FLOAT_ALLOWLIST_NEUTRAL: &[&str] = &[
-    "0.0",   // additive identity / origin / degenerate lower clamp bound.
-    "0.5",   // midpoint / half (curve centre t=0.5, half-cosine ease, rounding).
-    "1.0",   // multiplicative identity / unit upper clamp bound / purity ceiling.
-    "2.0",   // doubling / diameter (chord = 2·C·sin(Δh/2), halving denominators).
-    "100.0", // CAM16 J lightness scale (0..100) / percent normalisation.
-    "180.0", // half-turn in degrees (shortest-arc hue wrap: (Δ+180)%360−180).
-    "255.0", // 8-bit sRGB channel quantisation (round·255 / 255).
-    "300.0", // out-of-range Lc PROBE sentinel — deliberately past the ~106 Lc sRGB
-    // ceiling in `max_contrast` to read back the solver's true maximum; not a
-    // perceptual threshold (see semantic.rs `max_contrast`).
-    "360.0", // full-turn in degrees (hue-circle modulus, rem_euclid(360)).
-];
+// LPC combines documented appearance-policy magnitudes with normalised arithmetic.
+const POLICY_LITERAL_MODULES: &[&str] = &["lpc.rs"];
 
 fn bare_float_allowlist(module: &str) -> &'static [&'static str] {
     match module {
-        "neutral.rs" => BARE_FLOAT_ALLOWLIST_NEUTRAL,
+        "lpc.rs" => &["0.0", "0.5", "1.0"],
         other => panic!("bare-float policy scanner has no allowlist for {other}"),
     }
 }
@@ -1261,17 +1240,17 @@ fn gate5_no_untracked_bare_float_literals() {
 // this implementation mutates ONLY an in-memory String, so it is hermetic.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Splice `snippet` at the top of an in-memory copy of `neutral.rs`, run the
+/// Splice `snippet` at the top of an in-memory copy of `lpc.rs`, run the
 /// real scanner, and return the names of all UNMARKED detected sites. The helper
 /// is the single mirror of GATE-1's detection path, so every sub-probe exercises
 /// production behaviour verbatim (INV-4).
 fn unmarked_after_splice(snippet: &str) -> Vec<String> {
-    let original = read_module("neutral.rs");
+    let original = read_module("lpc.rs");
     let mut spliced = String::with_capacity(original.len() + snippet.len() + 2);
     spliced.push_str(snippet);
     spliced.push('\n');
     spliced.push_str(&original);
-    scan_source("neutral.rs", &spliced, NUMERIC_METHOD_ALLOWLIST)
+    scan_source("lpc.rs", &spliced, NUMERIC_METHOD_ALLOWLIST)
         .into_iter()
         .filter(|c| !c.has_marker)
         .map(|c| c.name)
@@ -1279,7 +1258,7 @@ fn unmarked_after_splice(snippet: &str) -> Vec<String> {
 }
 
 /// GATE-5 mirror of `unmarked_after_splice`: prepend `snippet` to an in-memory copy
-/// of `neutral.rs` (a POLICY module) and return the values of every un-allowlisted
+/// of `lpc.rs` (a POLICY module) and return the values of every un-allowlisted
 /// bare float the *same* GATE-5 scanner flags — so the RED-proof exercises the real
 /// bare-literal detection verbatim (INV-4), not a green-from-birth copy.
 fn bare_floats_after_splice_in(module: &str, snippet: &str) -> Vec<String> {
@@ -1295,14 +1274,14 @@ fn bare_floats_after_splice_in(module: &str, snippet: &str) -> Vec<String> {
 }
 
 fn bare_floats_after_splice(snippet: &str) -> Vec<String> {
-    bare_floats_after_splice_in("neutral.rs", snippet)
+    bare_floats_after_splice_in("lpc.rs", snippet)
 }
 
 #[test]
 fn wcag_ratio_literals_do_not_create_policy_module_exemptions() {
     let snippet = "fn _audit_wcag_ratios() -> (f64, f64) { (3.0, 4.5) }";
     assert_eq!(
-        bare_floats_after_splice_in("neutral.rs", snippet),
+        bare_floats_after_splice_in("lpc.rs", snippet),
         ["3.0".to_string(), "4.5".to_string()],
         "WCAG ratio literals must not become a global policy-module escape hatch"
     );

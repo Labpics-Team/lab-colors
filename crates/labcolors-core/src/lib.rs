@@ -47,7 +47,6 @@ pub mod lcs;
 )]
 pub(crate) mod lcs_occurrence;
 pub(crate) mod lpc;
-pub mod neutral;
 #[expect(
     dead_code,
     reason = "the output-profile firewall is intentionally internal to registered profiles"
@@ -92,7 +91,7 @@ pub(crate) mod relation;
     )
 )]
 pub(crate) mod release_registry;
-pub mod scale;
+pub(crate) mod scale;
 pub(crate) mod sha256;
 pub mod solve;
 
@@ -233,11 +232,8 @@ mod lcs_hue_dimensionality_tests;
 #[cfg(test)]
 mod reference_vectors_deep;
 
-// AccentCurve golden snapshots are in-crate because their built-in showcase
-// anchors are `#[cfg(test)]`-only.
-
 pub use alpha::composite_over_encoded;
-pub use curve::{ColorCurve, CurvePosition, CurvePositionError};
+pub use curve::{CurvePosition, CurvePositionError};
 pub use hash::fnv1a_32;
 #[allow(deprecated)]
 // LcsColor re-export retained for solver-curve compatibility during LCS freeze transition

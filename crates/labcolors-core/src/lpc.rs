@@ -5,6 +5,7 @@
 //! outperforms APCA. Readability admission is owned by a versioned evaluator
 //! profile with declared typography, observer and context applicability.
 
+#[cfg(test)]
 use crate::spaces::{cam16, vc::ViewingConditions};
 
 #[cfg(test)]
@@ -13,15 +14,6 @@ use crate::Srgb8;
 use crate::spaces::srgb::{srgb_from_hex, srgb_linear_from_srgb8, srgb_to_xyz};
 #[cfg(test)]
 use crate::srgb8::hex_bytes;
-
-/// CIECAM16 correlates `(J, M, h)` for an XYZ stimulus.
-///
-/// `h` is the CAM16 hue angle in **degrees** `[0, 360)`. Thin re-export of the
-/// shared [`cam16::forward`] pass — the single copy both `lcs` and `lpc` build on
-/// (issue #19).
-pub(crate) fn cam16_jch_from_xyz(xyz: [f64; 3], vc: &ViewingConditions) -> (f64, f64, f64) {
-    cam16::forward(xyz, vc)
-}
 
 /// Chroma exponent in the Hellwig 2022 H-K lightness term
 /// `J_HK = J + f(h) * C^0.587` (source: see [`hk_coeff`]).
@@ -244,7 +236,7 @@ pub(crate) fn contrast_core(y_fg: f64, y_bg: f64) -> f64 {
 /// `J_HK = J + f(h) * C^0.587`, with the chroma correlate `C = M / F_L^0.25`.
 #[cfg(test)]
 pub(crate) fn j_hk_from_xyz(xyz: [f64; 3], vc: &ViewingConditions) -> f64 {
-    let (j, m, h) = cam16_jch_from_xyz(xyz, vc);
+    let (j, m, h) = cam16::forward(xyz, vc);
     j_hk_from_cam16(j, m, h, vc)
 }
 
