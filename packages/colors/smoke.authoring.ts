@@ -392,3 +392,20 @@ async function familyColors() {
   ui.dispose();
 }
 void familyColors;
+
+async function actualSurfaceInputs(element: HTMLElement) {
+  const ui = await createColors({surfaces:["canvas","card"], palette:{ink:"#223344"},
+    tokens:{label:{on:"card",color:"ink",as:"text"},link:{on:"canvas",color:"ink",as:"text"}}});
+  const input = {surfaces:{canvas:"#ffffff",card:"#171717"}};
+  ui.resolve(input);
+  // Subsets are valid for programs that expose only a subset of the declared applications.
+  ui.resolve({surfaces:{card:"#ffffff"}});
+  // @ts-expect-error An empty input contains no actual surface.
+  ui.resolve({surfaces:{}});
+  // @ts-expect-error An unreferenced scene has no default backdrop.
+  await ui.attach(element);
+  // @ts-expect-error A preview needs its actual surfaces too.
+  await ui.preview(element, {});
+  const view = await ui.attach(element, input);
+  await view.update({surfaces:{card:"#ffffff"}});
+}

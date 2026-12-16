@@ -132,11 +132,12 @@ export function colorFamily(members, variants, options = {}) {
 /** Compile a single named declaration; palette colors always mean physical paints. */
 export async function createColors(definition) {
   const d = properties(definition, "createColors", ["surfaces", "palette", "tokens", "families", "materials", "distinct", "hierarchy", "lightness", "contrastOrder", "outputs"]);
-  const reference = Object.fromEntries(entries(d.surfaces, "surfaces")
+  const reference = Array.isArray(d.surfaces) ? undefined : Object.fromEntries(entries(d.surfaces, "surfaces")
     .map(([name, value]) => [name, authoredRgb(value, "surfaces." + name)]));
   const tokens = new Map();
   const graph = createAuthoringGraph({ reference }, true, tokens);
-  const surfaces = new Map(Object.keys(reference).map(name => [name, graph.surface(name)]));
+  const surfaceNames = reference === undefined ? d.surfaces : Object.keys(reference);
+  const surfaces = new Map(Array.from(surfaceNames, name => [name, graph.surface(name)]));
   const palette = new Map(d.palette === undefined ? [] : entries(d.palette, "palette"));
   const declaredTokens = new Map(d.tokens === undefined ? [] : entries(d.tokens, "tokens"));
   const relations = new Map(["distinct", "hierarchy", "lightness", "contrastOrder"].map(kind => {
@@ -269,7 +270,7 @@ export async function createColors(definition) {
   const {contextValue, parseColorContext, resolveColorContext} = await import("./authoring-frame.js");
 
   const defaults = Object.freeze(Object.fromEntries(program.inputs.map(name =>
-    [name, Object.hasOwn(reference, name) ? reference[name] : materialDefaults[name]])));
+    [name, surfaces.has(name) ? reference?.[name] : materialDefaults[name]])));
   const activeRoles = new Set([...colorProgramSource(program).graph.targets.values()].map(({role}) => role.id));
   const scopes = new Set();
   let disposed = false, operations = 0;
@@ -361,8 +362,11 @@ export async function createColors(definition) {
   }
 
   function attach(element, changes, options, preview = false) {
-    return operation(() => attachThemeScope({element, options, graph: colorProgramSource(program).graph,
-      roles, tokens, scopes, defaults, initial: proposal(defaults, changes), proposal, outcome, operation, preview}));
+    return operation(() => {
+      const {graph, reference} = colorProgramSource(program);
+      return attachThemeScope({element, options, graph, reference, roles, tokens, scopes,
+        initial: proposal(defaults, changes), proposal, outcome, operation, preview});
+    });
   }
   return Object.freeze({
     resolve, attach: (element, changes, options) => attach(element, changes, options),

@@ -43,7 +43,7 @@ import { createColors } from "@labpics/colors";
 export const light = "#e6ddd0";
 export const dark = "#283548";
 export const ui = await createColors({
-  surfaces: { canvas: light },
+  surfaces: ["canvas"],
   palette: { accent: { color: "#0067f4", input: true }, ink: "#242424" },
   tokens: {
     fill: { color: "accent", on: "canvas", as: "ui" },
@@ -78,7 +78,7 @@ export const ui = await createColors({
   import { ui, light, dark } from "./theme.js";
 
   const project = document.querySelector("#project");
-  const view = await ui.attach(project);
+  const view = await ui.attach(project, { surfaces: { canvas: light } });
   const button = project.querySelector("button");
   let wantDark = false;
 
@@ -130,7 +130,14 @@ export const ui = await createColors({
 - [Элементы управления и графика](https://www.w3.org/TR/WCAG22/#non-text-contrast): `ui` и `graphic` — 3:1.
 - `surface` и `decorative` сами по себе не требуют контраста.
 
-`await ui.attach(element)` возвращает область с первым пригодным кадром в
+Список `surfaces: ["canvas"]` задаёт вход. Передайте фактический фон при
+`resolve` или первом `attach`. Если есть утверждённая исходная композиция,
+задайте её как `surfaces: { canvas: "#e6ddd0" }`. Тогда цвета этого окружения
+служат опорой при адаптации и начальным фоном по умолчанию. Такая композиция
+нужна для `distinct`, `hierarchy`, `tone: "reference"` и `separation: { reference: … }`.
+Порядок светлоты и контраста сравнивает применения в текущем окружении.
+
+`await ui.attach(element, changes)` возвращает область с первым пригодным кадром в
 `view.current`. Если ядру не удалось подобрать такой кадр, вызов завершается
 ошибкой `color_unavailable` с диагностикой в `error.cause`.
 `await view.update(changes)` применяет изменения к последним принятым опорам

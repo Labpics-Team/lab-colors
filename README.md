@@ -60,7 +60,7 @@ npm install @labpics/colors
 import { createColors } from "@labpics/colors";
 
 const ui = await createColors({
-  surfaces: { canvas: "#f5f3ed" },
+  surfaces: ["canvas"],
   palette: { accent: { color: "#0067f4", input: true }, ink: "#ffffff" },
   tokens: {
     action: { color: "accent", on: "canvas", as: "ui" },
@@ -69,7 +69,7 @@ const ui = await createColors({
   },
 });
 
-const view = await ui.attach(document.querySelector(".app"));
+const view = await ui.attach(document.querySelector(".app"), { surfaces: { canvas: "#f5f3ed" } });
 await view.update({ surfaces: { canvas: "#44515f" } });
 ```
 

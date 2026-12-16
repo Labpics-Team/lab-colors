@@ -1,8 +1,8 @@
 import { authoringError, ColorAuthoringError, colorAnchorEdits } from "./authoring.js";
 import { createCssScope } from "./authoring-css.js";
-import { copyColorFrame, parseColorContext, pixelDiagnosticEndpoints } from "./authoring-frame.js";
+import { copyColorFrame, parseColorContext, pixelDiagnosticEndpoints, unknownColorFrame } from "./authoring-frame.js";
 import { pixelSender } from "./authoring-pixels.js";
-import { fieldObservation, fieldRenderInput, rasterLayout, readBitmap } from "./authoring-raster.js";
+import { authoredContext, fieldObservation, fieldRenderInput, rasterLayout, readBitmap } from "./authoring-raster.js";
 import { compiledColorModule } from "./pkg/labcolors.js";
 
 // Structured clone preserves data, but removes the freeze on Core reports.
@@ -30,7 +30,7 @@ function deferred() {
   return {promise, resolve, reject};
 }
 
-export async function attachThemeScope({element, options, graph, roles, tokens, scopes, defaults, initial, proposal, outcome, operation, preview}) {
+export async function attachThemeScope({element, options, graph, roles, tokens, scopes, reference, initial, proposal, outcome, operation, preview}) {
   let signal, observation, registration, authored;
   if (options && typeof options === "object" && !Array.isArray(options)) {
     const {signal: abort, preferCleaner, ...css} = options;
@@ -40,7 +40,7 @@ export async function attachThemeScope({element, options, graph, roles, tokens, 
       if (graph.materialField) authoringError("attach.preferCleaner", "one bitmap cannot represent a material transition", "color_unsupported_context");
       observation = fieldObservation(preferCleaner);
       registration = rasterLayout(graph, tokens);
-      if (observation.reference) authored = parseColorContext(graph, defaults);
+      if (observation.reference) authored = authoredContext(reference, graph);
     }
     if (signal !== undefined && (typeof signal?.aborted !== "boolean" ||
         typeof signal.addEventListener !== "function" || typeof signal.removeEventListener !== "function")) {
@@ -122,12 +122,13 @@ export async function attachThemeScope({element, options, graph, roles, tokens, 
   function apply(next, reread = false) {
     const context = parseColorContext(graph, next.context);
     abandon(new DOMException("Superseded by a newer color update", "AbortError"));
+    revision += 2n;
+    if (context.unknown.length) return Promise.resolve(outcome(unknownColorFrame(revision, context.unknown, context), context));
     const task = {next, context, reread, first: deferred(), quality: deferred(), controller: observation && new AbortController()};
     // Callers reading only CSS may leave an automatic refinement unobserved.
     task.quality.promise.catch(() => {});
     pending = task;
     if (reread) settled = task.quality.promise;
-    revision += 2n;
     try {
       // A new worker starts at the authored palette; an idle worker owns the
       // last accepted runtime. Send removed overrides as their authored color.
@@ -207,9 +208,9 @@ export async function attachThemeScope({element, options, graph, roles, tokens, 
     if (signal?.aborted) throw abortReason();
     ensureLive();
     if (first.ok) return scope;
-    const reason = first.frame.diagnostics?.find(d => d.kind === "requirement" || d.kind === "relation");
+    const reason = first.frame.diagnostics?.find(d => d.kind === "requirement" || d.kind === "relation" || d.kind === "unknown-input");
     const detail = reason?.kind === "requirement" ? reason.requirement + " for " + (reason.outputs.join(", ") || reason.role)
-      : reason?.requirement ?? first.frame.state;
+      : reason?.kind === "unknown-input" ? "missing input " + reason.input : reason?.requirement ?? first.frame.state;
     throw new ColorAuthoringError("color_unavailable", "attach", "no admissible initial frame: " + detail, {cause: first.frame});
   } catch (error) {
     scope.dispose();
