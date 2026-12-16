@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import init from "@labpics/colors";
-import { brandSources, createReleaseColors, surfaces } from "./theme.js";
+import { createReleaseColors, defaultBrand, materials, surfaces } from "./theme.js";
 import { build, packageAssets, serve } from "./run.mjs";
 
 const { positionals, values: { "source-sha": expectedSource } } = parseArgs({
@@ -95,7 +95,13 @@ const frames = view => view.evaluate("new Promise(resolve => requestAnimationFra
 async function click(view, control, attribute, expected, selector = themeSelector) {
   await page(view, observe, "attr", selector, attribute, expected, true);
   const start = performance.now();
-  await view.click(control, { timeout: 5000 });
+  if (control === "#brand") {
+    await page(view, value => {
+      const input = document.querySelector("#brand");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }, expected);
+  } else await view.click(control, { timeout: 5000 });
   await view.evaluate("window.expectedTransition");
   return Math.round(performance.now() - start);
 }
@@ -120,6 +126,7 @@ function readFrame() {
     canvas: "#release-theme", panel: "#approval-panel", button: "#release-button", panelLink: "#release-link",
     pageLink: "#canvas-link", line: "#release-separator", warning: "#warning-callout", passed: "#passed-callout",
     neutral: "#neutral-control", popover: "#approval-popover", confirm: "#confirm-button",
+    panelHeading: "#approval-panel h2", panelDetail: "#approval-panel p.rt-Text",
   };
   const paints = {};
   function inspect(element, key) {
@@ -260,11 +267,14 @@ async function validatePaints(view, tag, record, state = "rest") {
     hoverText: contrast(rgb(p.button.color), numbers(e["--lc-hover"])),
     linkOnPanel: contrast(rgb(p.panelLink.color), rgb(p.panel.background)),
     linkOnCanvas: contrast(rgb(p.pageLink.color), rgb(p.canvas.background)),
+    panelHeading: contrast(rgb(p.panelHeading.color), rgb(p.panel.background)),
+    panelDetail: contrast(rgb(p.panelDetail.color), rgb(p.panel.background)),
     warnText: contrast(rgb(p.warning.color), record.pixels.points.warning),
     passedText: contrast(rgb(p.passed.color), record.pixels.points.passed),
   };
   for (const [key, value] of Object.entries(record.ratios)) check(`${tag}.${key} WCAG ratio`, value >= (key === "buttonUI" ? 3 : 4.5), value);
-  check(`${tag}.alpha retained`, numbers(p.warning.background)[3] === 0.19 && numbers(p.passed.background)[3] === 0.19 && numbers(p.line.background)[3] === 0.28, p);
+  const opacity = materials[record.settings.material];
+  check(`${tag}.alpha retained`, numbers(p.warning.background)[3] === opacity && numbers(p.passed.background)[3] === opacity && numbers(p.line.background)[3] === 0.28, p);
   check(`${tag}.rest and hover distinct`, e["--lc-solid"] !== e["--lc-hover"], { rest: e["--lc-solid"], hover: e["--lc-hover"] });
 }
 async function pointer(view, operation) {
@@ -303,7 +313,7 @@ try {
   assert.deepEqual(report.browser.assetSha256, assets, "Chrome loaded different CSS or WASM from the installed package");
   const light = await capture(live, "light");
   await validatePaints(live, "light", light);
-  for (let i = 0; i < 5; i++) await live.press("Tab");
+  for (let i = 0; i < 7 && !await live.evaluate("document.activeElement.id === 'release-button'"); i++) await live.press("Tab");
   const focus = await capture(live, "light-focus", false);
   check("keyboard focuses release Button with the aliased --focus-8", focus.paints.button.focusVisible && focus.paints.button.outline === await cssColor(live, light.emitted["--lc-focus"]), focus.paints.button);
   await page(live, () => document.activeElement.blur());
@@ -326,12 +336,17 @@ try {
   await click(live, "#confirm-button", "data-approved", "true");
   await page(live, observe, "removed", "#approval-popover", null, null, false);
 
-  const steps = [["dark", "#toggle-appearance", "data-appearance", "dark", surfaces.dark, "harbor"],
-    ["dark-tint", "#toggle-surface", "data-tinted", "true", { ...surfaces.dark, ...surfaces.tinted }, "harbor"],
-    ["dark-tint-rebrand", "#toggle-brand", "data-brand", "orchard", { ...surfaces.dark, ...surfaces.tinted }, "orchard"],
-    ["dark-rebrand", "#toggle-surface", "data-tinted", "false", surfaces.dark, "orchard"],
-    ["light-rebrand", "#toggle-appearance", "data-appearance", "light", surfaces.light, "orchard"],
-    ["light-roundtrip", "#toggle-brand", "data-brand", "harbor", surfaces.light, "harbor"]];
+  const lightTint = { ...surfaces.light, ...surfaces.tinted }, darkTint = { ...surfaces.dark, ...surfaces.tinted };
+  const steps = [["light-tint", "#toggle-surface", "data-tinted", "true", lightTint],
+    ["dark-tint-from-light", "#toggle-appearance", "data-appearance", "dark", darkTint],
+    ["dark", "#toggle-surface", "data-tinted", "false", surfaces.dark],
+    ["dark-tint", "#toggle-surface", "data-tinted", "true", darkTint],
+    ["dark-tint-rebrand", "#brand", "data-brand", "#ac2966", darkTint],
+    ["light-tint-rebrand", "#toggle-appearance", "data-appearance", "light", lightTint],
+    ["dark-tint-roundtrip", "#toggle-appearance", "data-appearance", "dark", darkTint],
+    ["dark-rebrand", "#toggle-surface", "data-tinted", "false", surfaces.dark],
+    ["light-rebrand", "#toggle-appearance", "data-appearance", "light", surfaces.light],
+    ["light-roundtrip", "#reset-settings", "data-brand", defaultBrand, surfaces.light]];
   console.log("RADIX_STATES begin");
   for (const [key, control, attribute, value, context] of steps) {
     const toCommitted = await click(live, control, attribute, value);
@@ -344,6 +359,13 @@ try {
     info.firstReadback = first.paints.button.background;
     await validatePaints(live, key, info);
     check(`${key} contextual surface actually painted`, Bun.deepEquals(info.pixels.points.panel, swatch(context["lc-panel"])) && Bun.deepEquals(info.pixels.points.canvas, swatch(context["lc-canvas"])), info.pixels.points);
+    await click(live, "#toggle-material", "data-material", "dense");
+    await settled(live);
+    const dense = await capture(live, key + "-dense");
+    await validatePaints(live, key + "-dense", dense);
+    check(`${key} material changes painted status`, !Bun.deepEquals(info.pixels.points.warning, dense.pixels.points.warning), null);
+    await click(live, "#toggle-material", "data-material", "sheer");
+    await settled(live);
     console.log(`RADIX_STATE ${key} ${toCommitted}ms ${info.settings.paint}`);
   }
   const tinted = report.frames["dark-tint"], brand = report.frames["dark-tint-rebrand"];
@@ -351,7 +373,7 @@ try {
   check("rebrand changes button, not panel or independent semantic CSS", tinted.paints.button.background !== brand.paints.button.background && ["canvas", "panel", "passed", "warning", "neutral"].every(key => ["background", "color"].every(prop => tinted.paints[key][prop] === brand.paints[key][prop])), null);
   check("exact emitted frame restored on roundtrip", Bun.deepEquals(light.emitted, report.frames["light-roundtrip"].emitted), null);
   const orchard = report.frames["light-rebrand"];
-  await click(live, "#toggle-brand", "data-brand", "orchard");
+  await click(live, "#brand", "data-brand", "#ac2966");
   await settled(live);
   const fixedPress = await checkPressed(live, "light-rebrand-pressed");
 
@@ -388,7 +410,7 @@ try {
   await click(unfilteredControl, "#release-button", "id", "approval-popover", "#approval-popover");
   await click(unfilteredControl, "#confirm-button", "data-approved", "true");
   await page(unfilteredControl, observe, "removed", "#approval-popover", null, null, false);
-  await click(unfilteredControl, "#toggle-brand", "data-brand", "orchard");
+  await click(unfilteredControl, "#brand", "data-brand", "#ac2966");
   await settled(unfilteredControl);
   await pointer(unfilteredControl, "mouseMoved");
   await pointer(unfilteredControl, "mousePressed");
@@ -406,8 +428,10 @@ try {
   await init({ module_or_path: wasm });
   staticModel = await createReleaseColors();
   report.staticParity = {};
-  for (const [tag, ctx, brandName] of [["light", surfaces.light, "harbor"], ...steps.map(([tag, , , , ctx, brand]) => [tag, ctx, brand])]) {
-    const staticFrame = staticModel.resolve({ surfaces: ctx, ...(brandName === "orchard" && { palette: { brand: brandSources[brandName] } }) });
+  for (const tag of ["light", ...steps.flatMap(([tag]) => [tag, tag + "-dense"])]) {
+    const { appearance, tinted, brand, material } = report.frames[tag].settings;
+    const staticFrame = staticModel.resolve({ surfaces: { ...surfaces[appearance], ...(tinted === "true" && surfaces.tinted) },
+      palette: { brand }, materials: { tint: materials[material] } });
     assert(staticFrame.ok, `static ${tag} was not ready`);
     const liveFrame = report.frames[tag];
     report.staticParity[tag] = { optimality: staticFrame.frame.optimality, same: Bun.deepEquals(staticFrame.css, liveFrame.emitted),

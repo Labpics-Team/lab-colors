@@ -7,6 +7,8 @@
 композиции и заданных ограничений. Не нужно составлять отдельную палитру
 для каждой темы.
 
+[Открыть живой пример](https://raw.githack.com/Labpics-Team/lab-colors/radix-demo/index.html) и выбрать свой фирменный цвет, фон карточки и прозрачность статусов.
+
 <a href="docs/media/theme.mp4">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/theme-still.webp">

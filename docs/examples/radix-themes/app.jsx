@@ -4,11 +4,11 @@ import {
   Box, Button, Callout, Card, Container, Flex, Grid, Heading, Link, Popover,
   Separator, Text, Theme,
 } from "@radix-ui/themes";
-import { brandSources, createReleaseColors, surfaces } from "./theme.js";
+import { createReleaseColors, defaultBrand, materials, surfaces } from "./theme.js";
 
 const query = new URLSearchParams(location.search);
 const stock = query.has("stock");
-const initial = { appearance: "light", tinted: false, brand: "harbor" };
+const initial = { appearance: "light", tinted: false, brand: defaultBrand, material: "sheer" };
 const background = ({ appearance, tinted }) => ({ ...surfaces[appearance], ...(tinted && surfaces.tinted) });
 
 function reportError(error) {
@@ -80,7 +80,8 @@ function ReleaseDesk({ model }) {
     try {
       const result = await view?.update({
         surfaces: background(next),
-        palette: { brand: brandSources[next.brand] },
+        palette: { brand: next.brand },
+        materials: { tint: materials[next.material] },
       });
       if (desired.current !== next || scope.current !== view) return;
       if (result && !result.ok) {
@@ -111,6 +112,7 @@ function ReleaseDesk({ model }) {
       data-appearance={settings.appearance}
       data-brand={settings.brand}
       data-tinted={settings.tinted}
+      data-material={settings.material}
       data-approved={approved}
       data-paint={paint}
       data-status={status}
@@ -118,22 +120,26 @@ function ReleaseDesk({ model }) {
     >
       <Container size="3" px="6" py="8">
         <Flex mb="8" gap="4" direction={{ initial: "column", md: "row" }} justify="between" align={{ initial: "start", md: "center" }}>
-          <Text size="2" weight="bold">FIELDWORK / Operations</Text>
+          <Text size="2" weight="bold">Lab Colors · Radix Themes</Text>
           <Flex gap="2" wrap="wrap" aria-label="Preview settings">
-            <Button id="toggle-appearance" color="gray" variant="outline" disabled={status === "Loading"} onClick={() => change({ appearance: desired.current.appearance === "light" ? "dark" : "light", tinted: false })}>
+            <Button id="toggle-appearance" color="gray" variant="outline" disabled={status === "Loading"} onClick={() => change({ appearance: desired.current.appearance === "light" ? "dark" : "light" })}>
               {settings.appearance === "light" ? "Dark appearance" : "Light appearance"}
             </Button>
-            <Button id="toggle-surface" color="gray" variant="outline" aria-pressed={settings.tinted} disabled={status === "Loading" || settings.appearance !== "dark"} onClick={() => change({ tinted: !desired.current.tinted })}>Tint panel</Button>
-            <Button id="toggle-brand" color="gray" variant="outline" disabled={status === "Loading"} onClick={() => change({ brand: desired.current.brand === "harbor" ? "orchard" : "harbor" })}>
-              Brand: {settings.brand === "harbor" ? "Harbor" : "Orchard"}
+            <Button id="toggle-surface" color="gray" variant="outline" aria-pressed={settings.tinted} disabled={status === "Loading"} onClick={() => change({ tinted: !desired.current.tinted })}>Tint panel</Button>
+            <Flex asChild align="center" gap="2" px="2">
+              <label><Text size="2">Brand</Text><input id="brand" type="color" value={settings.brand}
+                disabled={status === "Loading" || stock} onChange={event => change({ brand: event.target.value })} /></label>
+            </Flex>
+            <Button id="toggle-material" color="gray" variant="outline" disabled={status === "Loading" || stock} onClick={() => change({ material: desired.current.material === "sheer" ? "dense" : "sheer" })}>
+              Status opacity: {Math.round(materials[settings.material] * 100)}%
             </Button>
+            <Button id="reset-settings" color="gray" variant="ghost" disabled={status === "Loading" || Object.keys(initial).every(key => settings[key] === initial[key])} onClick={() => change(initial)}>Reset</Button>
           </Flex>
         </Flex>
 
         <Flex asChild direction="column" gap="6">
           <main>
             <Box>
-              <Text as="p" size="2" color="gray" mb="2">CHECKPOINT 03 / RELEASE OPS</Text>
               <Heading as="h1" size="8" mb="3">Release approvals</Heading>
               <Text as="p" color="gray" size="3">Review the final checks before handing the release to operations.</Text>
               <Box mt="3"><Link id="canvas-link" color="indigo" href="#release-notes" underline="always" size="2">Jump to release notes</Link></Box>

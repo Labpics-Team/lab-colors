@@ -1,4 +1,4 @@
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,6 +23,7 @@ export async function build() {
     target: "browser",
     external: ["@labpics/colors"],
     minify: true,
+    metafile: true,
     define: { "process.env.NODE_ENV": '"production"' },
   });
   if (!result.success) throw new AggregateError(result.logs, "Browser bundle failed");
@@ -34,6 +35,22 @@ export async function build() {
     await mkdir(dirname(target), { recursive: true });
     await copyFile(source, target);
   }));
+  for (const name of ["LICENSE", "NOTICE.md", "LICENSES"]) {
+    await cp(new URL(name, colors), dist(`colors/${name}`), { recursive: true });
+  }
+  const packages = new Set();
+  for (const output of Object.values(result.metafile.outputs)) {
+    for (const path of Object.keys(output.inputs)) {
+      const dir = path.match(/^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//)?.[1];
+      if (dir) packages.add(dir);
+    }
+  }
+  const notices = [];
+  for (const dir of [...packages].sort()) {
+    const files = (await readdir(input(dir))).filter(name => /^(licen[cs]e|notice|copying)/i.test(name));
+    for (const name of files) notices.push(dir + "/" + name + "\n\n" + await readFile(input(dir + "/" + name), "utf8"));
+  }
+  await writeFile(dist("third-party-notices.txt"), notices.join("\n\n"));
   console.log("RADIX_BUILD_OK");
 }
 

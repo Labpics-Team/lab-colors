@@ -1,5 +1,7 @@
 # Страница согласования релиза на Radix Themes
 
+[Открыть страницу в браузере](https://raw.githack.com/Labpics-Team/lab-colors/radix-demo/index.html). Выберите свой фирменный цвет, фон карточки и прозрачность статусов. **Reset** вернёт исходный вид.
+
 Обычное React-приложение с выпущенными Radix Themes 3.3.0 и их оригинальным
 `styles.css`. [Руководство](../../how-to/radix-themes.md) объясняет перенос
 на другой интерфейс. В примере нет зависимости от исходников Color Core или
@@ -11,12 +13,11 @@
 Нужны Node.js 22.11 или новее с npm и Bun 1.4.3 или новее. Для запуска из этого каталога установите зависимости из npm. Локальную сборку можно [проверить из архива](#проверить-архив-до-публикации).
 
 ```sh
-npm install --ignore-scripts
+npm ci --ignore-scripts
 bun run.mjs
 ```
 
-Откройте `http://127.0.0.1:4128`. Переключите **Dark appearance**, **Tint panel**,
-**Brand: Harbor**. **Review release** открывает настоящий Popover Radix;
+Откройте `http://127.0.0.1:4128`. **Review release** открывает настоящий Popover Radix;
 **Confirm approval** закрывает его и меняет состояние кнопки. Верните исходные
 настройки, чтобы восстановить кадр. `?stock` показывает исходные цвета Radix;
 `?unscoped-portal` оставляет Popover под `body`; `?stock-press` возвращает

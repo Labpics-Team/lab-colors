@@ -1,0 +1,47 @@
+name: Publish Radix example
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/examples/radix-themes/**
+      - .github/workflows/radix-demo.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: radix-demo
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: docs/examples/radix-themes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - run: npm ci --ignore-scripts
+      - run: bun run.mjs --build
+      - name: Publish built files on radix-demo
+        run: |
+          git fetch origin '+refs/heads/radix-demo*:refs/remotes/origin/radix-demo*'
+          if git show-ref --verify --quiet refs/remotes/origin/radix-demo; then
+            git worktree add --detach "$RUNNER_TEMP/radix-demo" origin/radix-demo
+          else
+            git worktree add --orphan -b radix-demo "$RUNNER_TEMP/radix-demo"
+          fi
+          rsync -a --delete --exclude=.git dist/ "$RUNNER_TEMP/radix-demo/"
+          cd "$RUNNER_TEMP/radix-demo"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Build Radix example from $(git -C "$GITHUB_WORKSPACE" rev-parse --short HEAD)"
+            git push origin HEAD:refs/heads/radix-demo
+          fi
