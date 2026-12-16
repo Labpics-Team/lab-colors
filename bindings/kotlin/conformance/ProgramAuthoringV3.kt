@@ -696,9 +696,10 @@ private fun verifySelectedMaterial() {
                 }
             }
         }
+        val solid = c.fixed("black", gray(0u))
         val shape = c.opacity("shape", 0.6)
         val strength = c.opacity(preferred = 0.0, alternatives = listOf(1.0))
-        val scaled = ink.on(page, listOf(shape, strength), contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        val scaled = solid.on(page, listOf(shape, strength), contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
         val retained = c.reapply(scaled, card)
         val changed = c.reapply(scaled, page, opacity = listOf(shape, shape))
         c.compile(listOf(scaled, retained, changed)).use { program ->
@@ -708,7 +709,6 @@ private fun verifySelectedMaterial() {
                 check(frame.paint(changed)?.opacity == 0.8 * 0.8)
             }
         }
-        val solid = c.fixed("black", gray(0u))
         val label = solid.on(page, c.opacity(0.1, listOf(0.90123, 1.0)), contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
         val local = c.reapply(label, page, opacity = 0.25)
         c.compile(listOf(label, local)).use { program ->
