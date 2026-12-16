@@ -30,7 +30,7 @@ function deferred() {
   return {promise, resolve, reject};
 }
 
-export async function attachThemeScope({element, options, graph, roles, scopes, defaults, initial, proposal, outcome, operation, preview}) {
+export async function attachThemeScope({element, options, graph, roles, tokens, scopes, defaults, initial, proposal, outcome, operation, preview}) {
   let signal, observation, registration, authored;
   if (options && typeof options === "object" && !Array.isArray(options)) {
     const {signal: abort, preferCleaner, ...css} = options;
@@ -39,7 +39,7 @@ export async function attachThemeScope({element, options, graph, roles, scopes, 
     if (preferCleaner !== undefined) {
       if (graph.materialField) authoringError("attach.preferCleaner", "one bitmap cannot represent a material transition", "color_unsupported_context");
       observation = fieldObservation(preferCleaner);
-      registration = rasterLayout(graph);
+      registration = rasterLayout(graph, tokens);
       if (observation.reference) authored = parseColorContext(graph, defaults);
     }
     if (signal !== undefined && (typeof signal?.aborted !== "boolean" ||

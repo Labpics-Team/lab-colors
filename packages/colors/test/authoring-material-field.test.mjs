@@ -260,6 +260,41 @@ test("compact bytes carry ordered bindings while the caller supplies the indepen
   assert.throws(() => c.encode(outputs, {encoding: "compact"}), {code: "color_invalid_definition"});
 });
 
+test("bounded and constant coatings stay physical across compact and expanded documents", async () => {
+  const c = colors(), paper = c.surface("paper");
+  const film = c.fixed("film", "#ffffff").on(paper, {opacity:c.opacity("height", 1)});
+  const text = c.fixed("text", "#bbbbbb").on(film, {contrast:"wcag22-text"});
+  const field = mapping => ({materialField:{kind:"unorm8", coordinate:"height", opacities:{height:mapping}}});
+  const constant = {from:0.25, to:0.25};
+  const input = {paper:"#000000"};
+  const point = await c.compile({film});
+  const flat = await c.compile({film}, field(constant));
+  try {
+    assert.deepEqual(flat.resolve(input).values, point.resolve({...input,height:0.25}).values);
+    const options = field({from:0.1, to:0});
+    const compact = c.encode({text}, {...options, encoding:"compact"});
+    const header = new DataView(compact.bytes.buffer, compact.bytes.byteOffset);
+    assert.equal(header.getUint32(4, true), 2);
+    assert.equal(header.getFloat64(16, true), 0.1);
+    assert.equal(header.getFloat64(24, true), 0);
+    for (const encoding of ["compact", undefined]) {
+      for (const [outputs, spec, expected] of [[{film},field(constant),"ready"],
+        [{text},options,"ready"], [{text},field("direct"),"unsatisfied"]]) {
+        const runtime = compileProgramWire(c.encode(outputs, {...spec, encoding}).bytes, 1);
+        try {
+          const snapshot = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(0,0,0), 1);
+          try {
+            assert.equal(snapshot.state, expected);
+            if (outputs.film) assert.equal(snapshot.outputOpacity(0), 0.25);
+          } finally { snapshot.free(); }
+        } finally { runtime.free(); }
+      }
+    }
+    assert.deepEqual(c.encode({text},{...field({from:-0,to:1}),encoding:"compact"}).bytes,
+      c.encode({text},{...field("direct"),encoding:"compact"}).bytes);
+  } finally { flat.dispose(); point.dispose(); }
+});
+
 test("an authored reference with a fixed transition opens as a compact material document", async () => {
   const c = colors({reference: {matte: "#101010"}});
   const base = c.fixed("base", "#e0e0e0").on(c.surface("matte"), {opacity: c.opacity("a", 0)});

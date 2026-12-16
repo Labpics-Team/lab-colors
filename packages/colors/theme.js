@@ -347,7 +347,7 @@ export async function createColors(definition) {
 
   function attach(element, changes, options, preview = false) {
     return operation(() => attachThemeScope({element, options, graph: colorProgramSource(program).graph,
-      roles, scopes, defaults, initial: proposal(defaults, changes), proposal, outcome, operation, preview}));
+      roles, tokens, scopes, defaults, initial: proposal(defaults, changes), proposal, outcome, operation, preview}));
   }
   return Object.freeze({
     resolve, attach: (element, changes, options) => attach(element, changes, options),
@@ -355,7 +355,7 @@ export async function createColors(definition) {
     preferCleaner(changes, observation) {
       return operation(() => {
         const {context, anchors} = proposal(defaults, changes);
-        return colorProgramSource(program).chooseCleaner(context, observation, new Map(Object.entries(anchors)));
+        return colorProgramSource(program).chooseCleaner(context, observation, new Map(Object.entries(anchors)), tokens);
       });
     },
     encode() {

@@ -576,18 +576,18 @@ export type ColorCompositionMatch<Name extends string = string> =
       )>;
 
 /** Physical paints of one candidate under the same registered rendering operation. */
-export type ColorFieldRenderInput<Name extends string = string> = MaterialRendererFrame<Name> &
-  Readonly<{paint(use: ColorUse): ResolvedColor; paintAt(use: ColorUse, x: number, y: number): ResolvedColor;
+export type ColorFieldRenderInput<Name extends string = string, Token extends string = never> = MaterialRendererFrame<Name> &
+  Readonly<{paint(use: ColorUse | Token): ResolvedColor; paintAt(use: ColorUse | Token, x: number, y: number): ResolvedColor;
     pixelOpacities?: Readonly<Record<string, ColorPixelCoverage>>}>;
 
 export type ColorFieldPresentation = "scene" | "isolated-swatch";
-export type ColorCleanlinessChoice<Name extends string = string> =
+export type ColorCleanlinessChoice<Name extends string = string, Token extends string = never> =
   | Readonly<{state:"ready"; model:string | null;
       fieldRelation:"not-dirtier" | "incomparable" | "unavailable";
       decision:"restored" | "improved" | "toward-reference" | "at-reference" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
         "no-alternative" | "ambiguous-material" | "ambiguous-composition" | "search-limit" | "proposal-limit" | "reference-unavailable";
       frame:Extract<ColorResolution<Name>, {state:"ready" | "modeled"}>; image:ImageData;
-      rendering:ColorFieldRenderInput<Name>;
+      rendering:ColorFieldRenderInput<Name, Token>;
       ordinaryRgb:readonly [number,number,number] | null; selectedRgb:readonly [number,number,number] | null}>
   | Readonly<{state:"unavailable"; decision:"unavailable"; fieldRelation:"unavailable"; model:string | null; frame:UnresolvedColorFrame;
       image:null; rendering:null; ordinaryRgb:null; selectedRgb:null}>;
@@ -596,8 +596,8 @@ export type ColorFieldPreference =
   | {readonly presentation?: ColorFieldPresentation; readonly reference?: never; readonly sameViewingContext?: never}
   /** Compare co-registered complete renders; not a prediction of human cleanliness. */
   | {readonly presentation?: "scene"; readonly reference: "authored"; readonly sameViewingContext?: boolean};
-export type ColorFieldObservation<Name extends string = string> = ColorFieldPreference & {
-  readonly draw: (input: ColorFieldRenderInput<Name>) => ImageData;
+export type ColorFieldObservation<Name extends string = string, Token extends string = never> = ColorFieldPreference & {
+  readonly draw: (input: ColorFieldRenderInput<Name, Token>) => ImageData;
 };
 
 export interface ColorProgram<Name extends string = string> {

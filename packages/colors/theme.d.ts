@@ -107,10 +107,10 @@ export interface ColorThemeChanges<Surface extends string, Palette extends strin
 
 type DisplayableState = "ready" | "modeled";
 type FieldChoice = Pick<Extract<ColorCleanlinessChoice, {state:"ready"}>, "model" | "decision" | "fieldRelation" | "ordinaryRgb" | "selectedRgb">;
-type ThemeAttachOptions<Token extends string> = ColorAttachOptions & {
+type ThemeAttachOptions<Token extends string, Placement extends string> = ColorAttachOptions & {
   readonly signal?: AbortSignal;
   readonly preferCleaner?: ColorFieldPreference & {
-    readonly draw: (input: ColorFieldRenderInput<Token>, signal: AbortSignal) => ImageData | Promise<ImageData>;
+    readonly draw: (input: ColorFieldRenderInput<Token, Placement>, signal: AbortSignal) => ImageData | Promise<ImageData>;
   };
 };
 type ObservedChanges<Surface extends string, Palette extends string, Material extends string, Token extends string> =
@@ -144,12 +144,12 @@ export interface ColorTheme<Surface extends string, Palette extends string, Toke
   /** Every calculation starts from the original definition. No hidden palette edits. */
   resolve(changes?: ObservedChanges<Surface, Palette, Material, Placement>): ColorThemeResult<Surface, Token>;
   /** Preview feasible materials in this palette and context. Never changes an attached scope. */
-  preferCleaner(changes: ObservedChanges<Surface, Palette, Material, Placement>, observation: ColorFieldObservation<Token>): ColorCleanlinessChoice<Token>;
+  preferCleaner(changes: ObservedChanges<Surface, Palette, Material, Placement>, observation: ColorFieldObservation<Token, Placement>): ColorCleanlinessChoice<Token, Placement>;
   /** Abort the pending attachment with signal. The returned scope has its own dispose(). */
-  attach(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Placement>, options?: ThemeAttachOptions<Token>):
+  attach(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Placement>, options?: ThemeAttachOptions<Token, Placement>):
     Promise<ColorThemeScope<Surface, Palette, Token, Material, "ready", Placement>>;
   /** Also displays a complete nominal gradient model. The frame retains its rendering coverage. */
-  preview(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Placement>, options?: ThemeAttachOptions<Token>):
+  preview(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Placement>, options?: ThemeAttachOptions<Token, Placement>):
     Promise<ColorThemeScope<Surface, Palette, Token, Material, DisplayableState, Placement>>;
   encode(): EncodedPointColorSystem<Token>;
   /** Releases all attached scopes and the compiled program. */

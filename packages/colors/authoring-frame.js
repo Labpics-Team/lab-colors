@@ -151,7 +151,7 @@ export function parseColorContext(graph, values) {
   }
   const materialValues = scalars && Object.freeze({...scalars});
   return { rgb, opacities: packScalarOpacities(graph.materials, materialValues), materialValues,
-    pixelOpacities: coverages && Object.freeze({...coverages}),
+    pixelOpacities: coverages && Object.freeze(coverages),
     colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
 }
 

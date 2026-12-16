@@ -199,7 +199,7 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
 // Each authored use has one physical pigment and at most one local opacity on
 // that pigment. All uses of a phase port share its 256 values. An expanded V3
 // document supplies separate occurrence ids for those same values.
-export function rasterLayout(graph) {
+export function rasterLayout(graph, tokens) {
   const phaseNames = new Map();
   for (const node of graph.materialPhaseUses?.keys() ?? []) phaseNames.set(node.handle, node.policy.opacity.id);
   const uses = new Map(), phases = new Map(), rows = [];
@@ -221,6 +221,10 @@ export function rasterLayout(graph) {
     if (node.materialByte !== undefined && use.phase?.handle === node.handle) {
       rows[use.phase.offset + 2 * node.materialByte] = id;
     }
+  }
+  for (const [name, token] of tokens ?? []) {
+    const row = uses.get(token.use);
+    if (row) uses.set(name, row);
   }
   return {uses, phases, rows: new Uint32Array(rows)};
 }
@@ -334,9 +338,9 @@ export function compositionTrials(runtime, evaluate) {
   };
 }
 
-export function preferCleaner(values, observation, graph, runtime, authoredReference) {
+export function preferCleaner(values, observation, graph, runtime, authoredReference, tokens) {
   const {presentation, draw, reference, model, sameViewingContext} = fieldObservation(observation);
-  const registration = rasterLayout(graph), current = parseColorContext(graph, values);
+  const registration = rasterLayout(graph, tokens), current = parseColorContext(graph, values);
   const originalContext = reference === "authored" ? authoredContext(authoredReference, graph) : null;
   // Include raw material ports in physical equality: a shared port can be
   // hidden in every occurrence while remaining a distinct material choice.

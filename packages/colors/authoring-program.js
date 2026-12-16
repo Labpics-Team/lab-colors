@@ -55,7 +55,7 @@ export async function compileColorSystem(entries, options) {
     const current = definition === lowering ? {graph, runtime: source.createRuntime()} : constrained();
     return {...current, constrained};
   }
-  function chooseCleaner(values, observation, anchors) {
+  function chooseCleaner(values, observation, anchors, tokens) {
     ensureLive();
     if (graph.materialField) authoringError("preferCleaner", "one bitmap cannot represent a material transition", "color_unsupported_context");
     if (busy) authoringError("preferCleaner", "program is already updating", "color_busy");
@@ -63,7 +63,7 @@ export async function compileColorSystem(entries, options) {
     let session;
     try {
       session = rasterSession(anchors);
-      return preferCleaner(values, observation, session.graph, session.runtime, options.reference);
+      return preferCleaner(values, observation, session.graph, session.runtime, options.reference, tokens);
     } finally {
       try { session?.runtime.free(); } finally { busy = false; }
     }
