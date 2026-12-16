@@ -125,10 +125,7 @@ fn a_shared_selected_strength_scales_independent_registered_materials_in_paint_o
         }),
     )?;
     assert_eq!(result.frame.state(), "ready");
-    assert_eq!(
-        result.image.ok_or("render missing")?.rgba,
-        vec![255; 8]
-    );
+    assert_eq!(result.image.ok_or("render missing")?.rgba, vec![255; 8]);
     Ok(())
 }
 

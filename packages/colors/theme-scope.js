@@ -76,7 +76,7 @@ export async function attachThemeScope({element, options, graph, roles, tokens, 
     try {
       const context = request.authored ? authored : task.context;
       const frame = readFrame(request.report, graph, context);
-      const result = await observation.draw(fieldRenderInput(registration, request.rows, frame.values, frame), task.controller.signal);
+      const result = await observation.draw(fieldRenderInput(registration, request.rows, frame), task.controller.signal);
       if (pending !== task) return;
       const {width, height, data} = readBitmap(result);
       // draw owns its bitmap. Structured clone snapshots it without detaching a reusable canvas buffer.
