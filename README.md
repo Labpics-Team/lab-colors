@@ -87,7 +87,7 @@ await view.update({ surfaces: { canvas: "#44515f" } });
 
 ## Документация
 
-- [JavaScript и WASM](packages/colors/README.md) · [Rust](crates/labcolors-core/README.md) · [Swift](bindings/swift/DISTRIBUTION.md) · [Kotlin](bindings/kotlin/README.md) · [CLI](crates/labcolors-evaluate-cli/README.md)
+- [JavaScript и WASM](packages/colors/README.md) · [Rust](crates/labcolors-core/README.md) · [Swift](bindings/swift/DISTRIBUTION.md) · [Android](bindings/kotlin/README.md) · [Первый экран на desktop JVM](bindings/kotlin/desktop/README.md#первый-экран) · [CLI](crates/labcolors-evaluate-cli/README.md)
 - [Как задать характер, материал и иерархию](docs/explanation/color-system.md) · [Как переносится исходная композиция](docs/explanation/reference-appearance.md)
 - [Архитектура](docs/whitepaper.md) · [Воспроизводимые замеры производительности](docs/how-to/benchmark-program.md)
 - [Сборка и проверка библиотеки](docs/how-to/develop.md) · [Все руководства](docs/README.md)

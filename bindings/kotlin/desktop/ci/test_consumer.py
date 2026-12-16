@@ -26,14 +26,14 @@ def build_consumer(distribution, output, executable=None):
     archive = distribution / "LabColors.desktop.zip"
     if manifest["sourceCommit"] != run("git", "rev-parse", "HEAD", capture=True) or digest(archive) != manifest["archiveSha256"]:
         raise ValueError("consumer received the wrong SDK revision or archive")
-    project = output / "application"
-    shutil.copytree(ROOT / "bindings/kotlin/desktop/consumer", project)
     repository = output / "sdk"
     with zipfile.ZipFile(archive) as bundle:
         for name in bundle.namelist():
             if name.startswith("/") or ".." in Path(name).parts or "\\" in name:
                 raise ValueError("unsafe distribution path")
         bundle.extractall(repository)
+    project = repository / "example"
+    shutil.copytree(ROOT / "bindings/kotlin/desktop/consumer/src", project / "src", dirs_exist_ok=True)
     vectors = json.loads((ROOT / "conformance/program-runtime-v1.json").read_text(encoding="utf-8"))
     authoring = json.loads((ROOT / "conformance/program-authoring-v3.json").read_text(encoding="utf-8"))
     if authoring["schemaVersion"] != 1:
@@ -62,9 +62,7 @@ def build_consumer(distribution, output, executable=None):
         sys.path.insert(0, str(ROOT / "bindings/kotlin/ci"))
         from gradle_distribution import gradle
         executable = gradle(output / "tools")
-    run(str(executable), "--no-daemon", "--max-workers=2", "distZip",
-        "-PcolorsVersion=" + manifest["version"], "-PcolorsRepository=" + str(repository / "repository"),
-        cwd=project)
+    run(str(executable), "--no-daemon", "--max-workers=2", "distZip", cwd=project)
     # Gradle resolved the SDK through the external project's Maven dependency.
     # Compare its runtime JAR in the portable application with the published one.
     version = manifest["version"]
@@ -86,8 +84,8 @@ def run_consumer(archive, expected_sha256=None, platform=None):
         directory = Path(temporary)
         with zipfile.ZipFile(archive) as bundle:
             bundle.extractall(directory)
-        windows_launcher, = directory.glob("*/bin/*.bat")
-        command = [str(windows_launcher)] if os.name == "nt" else ["sh", str(windows_launcher.with_suffix(""))]
+        lib, = directory.glob("*/lib")
+        command = ["java", "-Djava.awt.headless=true", "-cp", str(lib / "*"), "consumer.MainKt"]
         if platform is not None:
             command.append(platform)
         run(*command, cwd=directory, env=environment)
