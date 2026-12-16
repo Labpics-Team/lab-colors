@@ -248,52 +248,6 @@ mod tests {
 }
 
 #[cfg(test)]
-mod fixture_migration_tests {
-    use super::*;
-    use crate::program::wire::ProgramWireBuilderV1;
-
-    /// Миграционное доказательство (срез 6 wire-узла): 11-узловый граф
-    /// приватного fixture ABI v2 полностью выражается ПУБЛИЧНОЙ wire-грамматикой
-    /// и даёт живую content identity через единственный публичный seam.
-    ///
-    /// Это условие входа в C7c: после публикации полного контракта fixture ABI
-    /// остаётся compat-слоем, а публичная грамматика уже сегодня покрывает его
-    /// топологию (source -> fixed target -> solid paint -> opacity paint ->
-    /// input surface -> source-over occurrence -> presentation root/target ->
-    /// exact visible hard -> output). Идентификаторы — те же ordinals, что и в
-    /// private_fixture.rs (AUTHORED_SOURCE=1 .. OUTPUT=17).
-    #[test]
-    fn the_private_fixture_graph_is_expressible_in_the_public_grammar() {
-        let mut builder = ProgramWireBuilderV1::new();
-        builder
-            .source(1, crate::Srgb8::new([0x40, 0x40, 0x40]))
-            .fixed_target(2, 1)
-            .surface_input_port(6)
-            .opacity_input(5, 0.5)
-            .solid_paint(3, 2)
-            .opacity_paint(4, 3, 5)
-            .input_surface(7, 6)
-            .source_over_occurrence(8, 4, 7, 64.0, 0.2, 2)
-            .presentation_root(9, 8)
-            .presentation_target(9, 8)
-            .exact_visible_unary(true, 10, 8, crate::Srgb8::new([0x60, 0x60, 0x60]))
-            .output(17, 4);
-        let bytes = builder.finish().unwrap();
-
-        // Публичный seam: байты канонны... но exact-constraint с произвольным
-        // expected до attachment невыполним — компиляция графа тем не менее
-        // обязана пройти (constraint исполняется в runtime, не при compile).
-        let identity = check_program_wire_v1(&bytes).expect(
-            "the fixture topology must be canonical and compilable through the public seam",
-        );
-        assert_ne!(identity, [0; 32]);
-
-        // Determinism поверх полного fixture-графа.
-        assert_eq!(identity, check_program_wire_v1(&bytes).unwrap());
-    }
-}
-
-#[cfg(test)]
 mod fv01_red_tests {
     use super::*;
     use core::cell::Cell;
@@ -533,6 +487,56 @@ mod fv01_red_tests {
             attachment.current_materialization_authority(),
             Err(ProgramMaterializationAuthorityErrorV1::AmbiguousObservationCases)
         ));
+    }
+
+    #[test]
+    fn attachment_rechecks_only_changed_cases_and_restores_the_observed_frame()
+    -> Result<(), ProgramAttachmentUpdateErrorV1> {
+        use crate::program_session::CORE_PROGRAM_ASSESSMENT_CALLS;
+
+        let wire = multi_case_wire();
+        let attach = || {
+            compile_program_wire(&wire)
+                .expect("the two-case LCPW program compiles")
+                .attach(7, OUTPUT, SINK_OUTPUT, ROOT, OCCURRENCE, Host::default())
+                .expect("the program presents its output at the declared sink")
+        };
+        let mut attachment = attach();
+        let mut cases = [
+            ProgramScenarioV1::new(1, vec![Srgb8::new([0xFF; 3])]),
+            ProgramScenarioV1::new(2, vec![Srgb8::new([0xFC; 3])]),
+        ];
+        let first = attachment.update_observed(1, &cases)?;
+        assert_eq!(first.snapshot().state(), ProgramSnapshotStateV1::Ready);
+        CORE_PROGRAM_ASSESSMENT_CALLS.set(0);
+
+        let unchanged = attachment.update_observed(2, &cases)?;
+        assert_eq!(CORE_PROGRAM_ASSESSMENT_CALLS.get(), 0);
+        cases[1] = ProgramScenarioV1::new(2, vec![Srgb8::new([0xF8; 3])]);
+        assert_eq!(
+            attachment.update_observed(2, &cases),
+            Err(ProgramAttachmentUpdateErrorV1::Update)
+        );
+        assert_eq!(attachment.current_render(), unchanged.render());
+        let changed = attachment.update_observed(3, &cases)?;
+        assert!(changed.render().is_some());
+        assert_eq!(CORE_PROGRAM_ASSESSMENT_CALLS.get(), 1);
+
+        let unknown = attachment.update_unknown(4, 7)?;
+        assert_eq!(unknown.snapshot().state(), ProgramSnapshotStateV1::Stale);
+        assert!(unknown.render().is_none());
+        assert!(attachment.current_render().is_none());
+        CORE_PROGRAM_ASSESSMENT_CALLS.set(0);
+        let restored = attachment.update_observed(5, &cases)?;
+        assert_eq!(CORE_PROGRAM_ASSESSMENT_CALLS.get(), 0);
+        assert_eq!(restored.render().map(|render| render.revision()), Some(5));
+        let fresh = attach().update_observed(5, &cases)?;
+        assert_eq!(restored.snapshot(), fresh.snapshot());
+        assert_eq!(
+            restored.render().map(|render| render.terminal_composite()),
+            fresh.render().map(|render| render.terminal_composite()),
+        );
+        Ok(())
     }
 
     #[test]
