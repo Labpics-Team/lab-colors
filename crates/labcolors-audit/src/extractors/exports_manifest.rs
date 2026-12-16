@@ -639,9 +639,9 @@ mod tests {
     }
 
     #[test]
-    fn optional_and_default_features_are_distinguished() {
+    fn optional_and_default_features_are_distinguished() -> Result<(), toml::de::Error> {
         let manifest: toml::Value =
-            toml::from_str("[features]\ndefault = ['render']\naudit = []\nrender = []").unwrap();
+            toml::from_str("[features]\ndefault = ['render']\naudit = []\nrender = []")?;
         let features: Vec<_> = parse_features(&manifest)
             .into_iter()
             .map(|feature| (feature.name, feature.is_default))
@@ -650,6 +650,7 @@ mod tests {
             features,
             [("audit".to_owned(), false), ("render".to_owned(), true)]
         );
+        Ok(())
     }
 
     #[test]

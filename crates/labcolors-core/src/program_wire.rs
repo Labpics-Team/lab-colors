@@ -490,26 +490,27 @@ mod fv01_red_tests {
     }
 
     #[test]
-    fn attachment_rechecks_only_changed_cases_and_restores_the_observed_frame() {
+    fn attachment_rechecks_only_changed_cases_and_restores_the_observed_frame()
+    -> Result<(), ProgramAttachmentUpdateErrorV1> {
         use crate::program_session::CORE_PROGRAM_ASSESSMENT_CALLS;
 
         let wire = multi_case_wire();
         let attach = || {
             compile_program_wire(&wire)
-                .unwrap()
+                .expect("the two-case LCPW program compiles")
                 .attach(7, OUTPUT, SINK_OUTPUT, ROOT, OCCURRENCE, Host::default())
-                .unwrap()
+                .expect("the program presents its output at the declared sink")
         };
         let mut attachment = attach();
         let mut cases = [
             ProgramScenarioV1::new(1, vec![Srgb8::new([0xFF; 3])]),
             ProgramScenarioV1::new(2, vec![Srgb8::new([0xFC; 3])]),
         ];
-        let first = attachment.update_observed(1, &cases).unwrap();
+        let first = attachment.update_observed(1, &cases)?;
         assert_eq!(first.snapshot().state(), ProgramSnapshotStateV1::Ready);
         CORE_PROGRAM_ASSESSMENT_CALLS.set(0);
 
-        let unchanged = attachment.update_observed(2, &cases).unwrap();
+        let unchanged = attachment.update_observed(2, &cases)?;
         assert_eq!(CORE_PROGRAM_ASSESSMENT_CALLS.get(), 0);
         cases[1] = ProgramScenarioV1::new(2, vec![Srgb8::new([0xF8; 3])]);
         assert_eq!(
@@ -517,20 +518,25 @@ mod fv01_red_tests {
             Err(ProgramAttachmentUpdateErrorV1::Update)
         );
         assert_eq!(attachment.current_render(), unchanged.render());
-        let changed = attachment.update_observed(3, &cases).unwrap();
+        let changed = attachment.update_observed(3, &cases)?;
         assert!(changed.render().is_some());
         assert_eq!(CORE_PROGRAM_ASSESSMENT_CALLS.get(), 1);
 
-        let unknown = attachment.update_unknown(4, 7).unwrap();
+        let unknown = attachment.update_unknown(4, 7)?;
         assert_eq!(unknown.snapshot().state(), ProgramSnapshotStateV1::Stale);
         assert!(unknown.render().is_none());
         assert!(attachment.current_render().is_none());
         CORE_PROGRAM_ASSESSMENT_CALLS.set(0);
-        let restored = attachment.update_observed(5, &cases).unwrap();
+        let restored = attachment.update_observed(5, &cases)?;
         assert_eq!(CORE_PROGRAM_ASSESSMENT_CALLS.get(), 0);
-        assert_eq!(restored.render().unwrap().revision(), 5);
-        let fresh = attach().update_observed(5, &cases).unwrap();
+        assert_eq!(restored.render().map(|render| render.revision()), Some(5));
+        let fresh = attach().update_observed(5, &cases)?;
         assert_eq!(restored.snapshot(), fresh.snapshot());
+        assert_eq!(
+            restored.render().map(|render| render.terminal_composite()),
+            fresh.render().map(|render| render.terminal_composite()),
+        );
+        Ok(())
     }
 
     #[test]
