@@ -6189,17 +6189,24 @@ where
                                 candidate,
                             )
                             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                        let same_pixel = constraint
+                            .same_pixel_input
+                            .is_some_and(|slot| values[slot].srgb8() == Srgb8::new([1; 3]));
+                        // Contrast placement binds the coincidence input only for uses
+                        // of one original surface, even if their projected slots differ.
+                        let shared_backdrop = epoch
+                            .graph
+                            .share_backdrop(reference.slot, candidate.slot)
+                            || same_pixel
+                                && matches!(
+                                    invocation,
+                                    CompiledCoreRelationInvocationV1::VisibleContrastOrder { .. }
+                                );
                         let (measurement, decision) = invocation
                             .assess_visible(
                                 [reference_pixel, candidate_pixel],
-                                epoch.relation_radii(
-                                    constraint.same_pixel_input.is_some_and(|slot| {
-                                        values[slot].srgb8() == Srgb8::new([1; 3])
-                                    }),
-                                    reference_pixel,
-                                    candidate_pixel,
-                                ),
-                                epoch.graph.share_backdrop(reference.slot, candidate.slot),
+                                epoch.relation_radii(same_pixel, reference_pixel, candidate_pixel),
+                                shared_backdrop,
                                 runtime.family_artifacts,
                             )
                             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;

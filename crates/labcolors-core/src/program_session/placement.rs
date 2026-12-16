@@ -241,6 +241,31 @@ impl CompiledCoreProgramV1 {
             CompiledCoreRelationInvocationV1::VisibleLightnessOrder { .. } => true,
             _ => false,
         };
+        // Two different uses of one composed backing can read the very same
+        // physical pixel. A registered RGB input already has exact luminance.
+        for constraint in &epoch.constraints {
+            let CompiledProgramConstraintBodyV1::VisibleRelation {
+                reference,
+                candidates,
+                invocation: CompiledCoreRelationInvocationV1::VisibleContrastOrder { .. },
+            } = &constraint.body
+            else {
+                continue;
+            };
+            let [candidate] = candidates.as_ref() else {
+                return Err(Error::InternalInvariant);
+            };
+            if epoch.graph.share_backdrop(reference.slot, candidate.slot)
+                && epoch.graph.has_composed_backdrop(reference.slot)
+            {
+                pairs.try_reserve(1).map_err(|_| Error::ResourceExhausted)?;
+                pairs.push((
+                    constraint.id.value(),
+                    reference.occurrence.value(),
+                    candidate.occurrence.value(),
+                ));
+            }
+        }
         if !epoch.constraints.iter().any(|constraint| matches!(&constraint.body,
             CompiledProgramConstraintBodyV1::VisibleRelation { invocation, .. } if correlated_pair(invocation))) {
             return Ok(pairs);

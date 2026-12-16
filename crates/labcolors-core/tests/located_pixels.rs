@@ -766,3 +766,86 @@ fn contrast_order_compares_only_corresponding_sites_when_the_host_declares_an_ax
     );
     Ok(())
 }
+
+#[test]
+fn coincident_ink_uses_share_only_their_own_physical_backdrop() -> Result<(), ProgramRuntimeErrorV1>
+{
+    let grid = Arc::new(ProgramPixelGridV1::new(3, 7, 2, 1)?);
+    let paper = grid.own_rgba8(vec![55, 55, 55, 255, 55, 55, 55, 255])?;
+    let left = grid.rectangle(3, 7, 1, 1)?;
+    let same = grid.mask(&[255, 0])?;
+    let right = grid.mask(&[0, 255])?;
+    for (shared, allow_ties) in [(true, true), (true, false), (false, true)] {
+        let graph = AuthoredColorGraph {
+            roles: vec![role("coat", 255, true), role("ink", 23, true)],
+            nodes: vec![
+                AuthoredColorNode::Input {
+                    name: "paper".into(),
+                    reference: None,
+                },
+                use_on(0, 0, 0.5),
+                use_on(0, 0, 0.5),
+                use_on(1, 1, 1.0),
+                use_on(1, if shared { 1 } else { 2 }, 1.0),
+            ],
+            relations: vec![AuthoredColorRelation::ContrastOrder {
+                members: vec![3, 4],
+                allow_ties,
+            }],
+        };
+        let encoded = graph.encode_with_occurrences(&[3, 4], false)?;
+        let find = |node: usize| {
+            encoded
+                .occurrences
+                .iter()
+                .find(|(id, _)| *id == node)
+                .expect("placed use")
+                .1
+        };
+        let a = find(3);
+        let b = find(4);
+        let mut session = compile_color_program(&encoded.composition.bytes)?.instantiate(1)?;
+        let axis = left.correspondence();
+        let paired_left = left.on_axis(&axis)?;
+        let paired_same = same.on_axis(&axis)?;
+        let paired_right = right.on_axis(&axis)?;
+        for (rev, &(u, v, coincident)) in [
+            (&left, &same, true),
+            (&left, &right, false),
+            (&paired_left, &paired_same, true),
+            (&paired_left, &paired_right, false),
+            (&left, &left, true),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let frame = session
+                .prepare_placed_pixels(rev as u64 + 1, &grid, &[paper.input()], &[(a, u), (b, v)])?
+                .commit();
+            let expected = if shared && allow_ties && coincident {
+                ProgramSnapshotStateV1::Ready
+            } else {
+                ProgramSnapshotStateV1::Unsatisfied
+            };
+            assert_eq!(
+                frame.state(),
+                expected,
+                "shared {shared}, ties {allow_ties}, sample {rev}"
+            );
+            if expected == ProgramSnapshotStateV1::Unsatisfied {
+                assert_eq!(
+                    frame.placed_pixel_witness(0, a),
+                    Some(ProgramPixelV1 { x: 3, y: 7 })
+                );
+                assert_eq!(
+                    frame.placed_pixel_witness(0, b),
+                    Some(ProgramPixelV1 {
+                        x: if coincident { 3 } else { 4 },
+                        y: 7
+                    })
+                );
+            }
+        }
+    }
+    Ok(())
+}
