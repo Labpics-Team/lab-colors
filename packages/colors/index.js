@@ -1,8 +1,3 @@
-// Terminal C7c public entry for @labpics/colors.
-//
-// One numerical root: authoring lowers to canonical Program wire and ProgramRuntime.
-// Retired recipe engines remain absent.
-
 export { colors, ColorAuthoringError, pixelGrid } from "./authoring.js";
 export { createColors, colorFamily } from "./theme.js";
 import { authoredRgb } from "./authoring.js";
