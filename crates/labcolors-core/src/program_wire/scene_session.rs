@@ -197,7 +197,7 @@ impl ProgramSessionV1 {
         } else {
             if !self
                 .owner
-                .accepts_material_coordinate(|p| pixel_ports.binary_search(&p.value()).is_ok())
+                .accepts_registered_materials(|p| pixel_ports.binary_search(&p.value()).is_ok())
             {
                 return Err(ProgramRuntimeErrorV1::UnsupportedMaterialField);
             }

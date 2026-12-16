@@ -2271,6 +2271,13 @@ impl OwnerV1 {
         self.compiled.accepts_material_coordinate(varies)
     }
 
+    pub(crate) fn accepts_registered_materials(
+        &self,
+        varies: impl Fn(crate::appearance::OpacityInputId) -> bool,
+    ) -> bool {
+        self.compiled.accepts_registered_materials(varies)
+    }
+
     pub(crate) fn independent_material_surfaces(
         &self,
         spatial: impl Fn(usize) -> bool,

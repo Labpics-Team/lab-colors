@@ -2642,6 +2642,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> ProgramEpochV1<E> {
     fn authored_materials(
         &self,
         observation: &RevisionBoundObservationV1,
+        case: crate::observation::PhysicalValuesV1<'_>,
         inputs: &[usize],
     ) -> bool {
         let values = observation
@@ -2649,9 +2650,11 @@ impl<E: ProgramConstraintEvaluatorSetV1> ProgramEpochV1<E> {
             .map(AsRef::as_ref)
             .unwrap_or_default();
         inputs.iter().all(|&input| {
-            self.binding_template
-                .opacity_bits(self.material_ports[input])
-                == Some(values[input].bits())
+            let port = self.material_ports[input];
+            let alpha = case.material.map_or(values[input], |material| {
+                material.opacity(port, values[input])
+            });
+            self.binding_template.opacity_bits(port) == Some(alpha.bits())
         })
     }
 }
@@ -2760,14 +2763,31 @@ where
         &self,
         varies: impl Fn(OpacityInputId) -> bool,
     ) -> bool {
-        let epoch = &self.owner_generation;
-        matches!(&epoch.target_selection, CompiledTargetSelectionV1::Computed(selection)
+        matches!(&self.owner_generation.target_selection, CompiledTargetSelectionV1::Computed(selection)
             if selection.supports_material_coordinate(&varies))
-            && self.point_presentation_count() == 0
+            && self.has_scalar_material_outputs(&varies)
+    }
+
+    pub(crate) fn accepts_registered_materials(
+        &self,
+        varies: impl Fn(OpacityInputId) -> bool,
+    ) -> bool {
+        let epoch = &self.owner_generation;
+        // The authored reference is bound once. Each observed spatial case evaluates
+        // the current backdrop and its A8 coat together. Only shared pigment exposure
+        // still requires one opacity decision for the whole physical target.
+        matches!(&epoch.target_selection, CompiledTargetSelectionV1::Computed(selection)
+            if selection.supports_registered_exposure(&epoch.graph, &varies))
+            && self.has_scalar_material_outputs(&varies)
+    }
+
+    fn has_scalar_material_outputs(&self, varies: &impl Fn(OpacityInputId) -> bool) -> bool {
+        let epoch = &self.owner_generation;
+        self.point_presentation_count() == 0
             && epoch
                 .outputs
                 .iter()
-                .all(|output| !epoch.graph.paint_reads_opacity(output.paint, &varies))
+                .all(|output| !epoch.graph.paint_reads_opacity(output.paint, varies))
     }
 
     pub(crate) fn independent_material_surfaces(

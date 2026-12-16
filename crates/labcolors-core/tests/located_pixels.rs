@@ -206,6 +206,56 @@ fn registered_coverage_changes_a_shared_target_through_the_existing_search()
 }
 
 #[test]
+fn the_authored_scrim_remains_the_reference_for_registered_title_pigments()
+-> Result<(), ProgramRuntimeErrorV1> {
+    let select = |reference_alpha| -> Result<_, ProgramRuntimeErrorV1> {
+        let graph = AuthoredColorGraph {
+            roles: vec![role("scrim", 0, true), role("lettering", 255, false)],
+            nodes: vec![
+                AuthoredColorNode::Input {
+                    name: "photo".into(),
+                    reference: Some(Srgb8::new([255; 3])),
+                },
+                use_on(0, 0, reference_alpha),
+                AuthoredColorNode::Use {
+                    role: 1,
+                    backdrop: 1,
+                    opacity: 1.,
+                    contrast: Some(Wcag22CriterionV1::Sc143TextDefault),
+                    tone: None,
+                },
+            ],
+            relations: Vec::new(),
+        };
+        let mut options = AuthoredColorOptions::default();
+        options.opacity_ports.insert(1, 0);
+        let encoded = graph.encode_with_options(&[2], true, &options)?;
+        let mut runtime = compile_color_program(&encoded.composition.bytes)?.instantiate(1)?;
+        let grid = Arc::new(ProgramPixelGridV1::new(0, 0, 3, 1)?);
+        let mut input = ProgramPixelBindingsV1::new(grid.clone(), &[255; 3])?;
+        input.bind_opacity(
+            encoded.opacity_ports[0].1,
+            &grid.own_alpha8(vec![239, 223, 0])?,
+        )?;
+        let title = encoded
+            .occurrences
+            .iter()
+            .find(|(node, _)| *node == 2)
+            .ok_or(ProgramRuntimeErrorV1::Update)?
+            .1;
+        input.bind_area(title, &grid.mask(&[255, 255, 0])?)?;
+        let frame = input.prepare(&mut runtime, 1)?.commit();
+        assert_eq!(frame.state(), ProgramSnapshotStateV1::Ready);
+        Ok(frame.outputs()[0].source().bytes())
+    };
+    // The same two observed pixels and one source pigment, with different authored viewing.
+    let faint = select(0.09)?;
+    let strong = select(0.87)?;
+    assert!(faint[0] < strong[0]);
+    Ok(())
+}
+
+#[test]
 fn independent_covered_paints_compare_actual_sites_through_one_program()
 -> Result<(), ProgramRuntimeErrorV1> {
     let graph = AuthoredColorGraph {

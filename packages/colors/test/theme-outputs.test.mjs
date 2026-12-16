@@ -54,3 +54,31 @@ test("the named observed material samples the coat at each occupied letter", asy
     assert.equal(at(Uint8Array.of(0, 255)).ok, false);
   } finally { ui.dispose(); }
 });
+
+test("a registered scrim preserves one authored reference across the occupied title pixels", async () => {
+  const grid = pixelGrid({width: 3, height: 1});
+  const paper = grid.surface(Uint8Array.of(255,255,255,255, 255,255,255,255, 255,255,255,255));
+  const title = grid.mask(Uint8Array.of(255, 255, 0));
+  const ink = async (reference, policy = {}) => {
+    const ui = await createColors({
+      surfaces: {paper: "#ffffff"}, materials: {scrim: reference},
+      palette: {black: fixed("#000000"), ink: {color: "#ffffff", domain: "neutral"}},
+      tokens: {
+        glass: {color: "black", on: "paper", as: "surface", opacity: "scrim"},
+        title: {color: "ink", on: "glass", as: "text", ...policy},
+      }, outputs: ["title"],
+    });
+    try {
+      const at = value => ui.resolve({surfaces: {paper}, placements: {title},
+        materials: {scrim: typeof value === "number" ? value : grid.coverage(Uint8Array.from(value))}});
+      // Uniform coverage on the letters agrees with the same scalar; the gap has alpha 0.
+      assert.deepEqual(at([239,239,0]).values.title.rgb, at(239/255).values.title.rgb);
+      return at([239,223,0]);
+    } finally { ui.dispose(); }
+  };
+  const faint = await ink(.09), strong = await ink(.87);
+  assert.ok(faint.values.title.rgb[0] < strong.values.title.rgb[0]);
+  const tone = await ink(.6, {tone: {curve: [[0,.8],[1,.2]]}});
+  const character = await ink(.6, {character: {strength: 0, at: "#e0e0e0"}});
+  assert.notDeepEqual(tone.values.title.rgb, character.values.title.rgb);
+});

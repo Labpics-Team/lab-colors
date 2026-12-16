@@ -938,6 +938,20 @@ impl ComputedSelectionV1 {
         !self.single_state_materials.iter().copied().any(varies)
     }
 
+    pub(super) fn supports_registered_exposure(
+        &self,
+        graph: &CompiledAppearanceGraph,
+        varies: &impl Fn(OpacityInputId) -> bool,
+    ) -> bool {
+        self.targets.iter().all(|target| {
+            target.shared_paint.observed().iter().all(|pair| {
+                pair.independent_primary.into_iter().chain([pair.repeat]).all(|exposure| {
+                    !matches!(exposure, ExposureOpacityV1::Bound(slot, _) if graph.paint_reads_opacity(slot, varies))
+                })
+            })
+        })
+    }
+
     pub(super) fn independent_material_surfaces(
         &self,
         spatial: impl Fn(usize) -> bool,
