@@ -459,7 +459,6 @@ impl ComputedTargetV1 {
         Ok(*crate::sha256::digest(&bytes).as_bytes())
     }
 
-    // Фабрика недоступна старым wire/SDK и private-fixture ABI.
     #[cfg(test)]
     fn new(
         domain: AssignmentDomainV1<'_>,

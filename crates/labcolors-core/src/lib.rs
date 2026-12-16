@@ -66,9 +66,6 @@ pub(crate) mod point_representation;
     )
 )]
 pub(crate) mod point_support;
-#[cfg(feature = "private-fixture")]
-#[doc(hidden)]
-mod private_fixture;
 #[expect(
     dead_code,
     reason = "the Program internals remain private; terminal C7c exposes only program_wire wrappers"

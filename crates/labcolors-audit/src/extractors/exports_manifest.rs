@@ -639,18 +639,18 @@ mod tests {
     }
 
     #[test]
-    fn feature_gated_private_fixture_is_tracked() {
-        let manifests =
-            extract_exports_metadata(&workspace_root()).expect("читаемый исходный fixture");
-        let core = manifests
-            .iter()
-            .find(|m| m.crate_name == "labcolors-core")
-            .unwrap();
-        let has_private_fixture_feature = core.features.iter().any(|f| f.name == "private-fixture");
-        assert!(
-            has_private_fixture_feature,
-            "private-fixture feature must be listed"
+    fn optional_and_default_features_are_distinguished() -> Result<(), toml::de::Error> {
+        let manifest: toml::Value =
+            toml::from_str("[features]\ndefault = ['render']\naudit = []\nrender = []")?;
+        let features: Vec<_> = parse_features(&manifest)
+            .into_iter()
+            .map(|feature| (feature.name, feature.is_default))
+            .collect();
+        assert_eq!(
+            features,
+            [("audit".to_owned(), false), ("render".to_owned(), true)]
         );
+        Ok(())
     }
 
     #[test]

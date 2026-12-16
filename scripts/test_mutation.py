@@ -2016,20 +2016,20 @@ class MutationTruthTest(unittest.TestCase):
         jobs = workflow_job_blocks(formal_source, "formal-worker.yml")
         workers = ci | yaml.load(formal_source, Loader=WorkflowLoader)["jobs"]
         for worker, timeout, parallelism in (
-            ("core-tests-worker", "20", "3"), ("authority-mutation-worker", "20", "8"),
+            ("core-tests-worker", "20", None), ("authority-mutation-worker", "20", "8"),
             ("formal-positive", "10", "5"), ("formal-mutants", "15", "5"),
         ):
             job = workers[worker]
             self.assertEqual(job["runs-on"], "ubuntu-latest")
             self.assertEqual(job["timeout-minutes"], timeout)
             self.assertEqual(job["strategy"]["fail-fast"], "false")
-            self.assertEqual(job["strategy"]["max-parallel"], parallelism)
+            self.assertEqual(job["strategy"].get("max-parallel"), parallelism)
             self.assertNotIn("if", job)
             for item in (job, *job["steps"]):
                 self.assertNotIn("continue-on-error", item)
 
         for worker, key, expected in (
-            ("core-tests-worker", "lane", ("default", "private-fixture", "proof-contracts")),
+            ("core-tests-worker", "lane", ("default", "proof-contracts")),
             ("authority-mutation-worker", "scope", REQUIRED_SCOPES),
         ):
             matrix = ci[worker]["strategy"]["matrix"]
@@ -2041,7 +2041,6 @@ class MutationTruthTest(unittest.TestCase):
         for owner, lane, command in (
             ("authority-mutation-worker", None, 'python3 scripts/check_authority_mutations.py --scope "${{ matrix.scope }}"'),
             ("core-tests-worker", "default", "cargo test --workspace --locked"),
-            ("core-tests-worker", "private-fixture", "cargo test -p labcolors-core --lib --features private-fixture --locked"),
             ("core-tests-worker", "proof-contracts", 'cargo test -p labcolors-core --lib "${test_name}" --locked -- --ignored --exact'),
         ):
             matches = [(name, step.get("if")) for name, job in ci.items()
@@ -2293,7 +2292,7 @@ class MutationTruthTest(unittest.TestCase):
         # позиции образа запрещены), а проверка версии остаётся в скрипте.
         self.assertRegex(
             native_env,
-            r"(?m)^\s+SWIFT_IMAGE_V1: swift@sha256:"
+            r"(?m)^\s+SWIFT_IMAGE_V1: (?:\S+/)?swift@sha256:"
             r"fddaf02db3d41844916167ef4d199d5ca14c6003d052a0b9ab579646a9c720ec$",
         )
         # Производитель проверяет Rust отдельно; потребитель получает только
@@ -3292,7 +3291,7 @@ class CoreConsumerProjectionTest(unittest.TestCase):
                     package = next(p for p in altered["packages"] if p["name"] == consumer)
                     dep = next(d for d in package["dependencies"] if d["name"] == "labcolors-core" and d["kind"] is None)
                     if mode == "default": dep["uses_default_features"] = True
-                    elif mode == "feature": dep["features"] = ["private-fixture"]
+                    elif mode == "feature": dep["features"] = ["unexpected-capability"]
                     elif mode == "missing": package["dependencies"].remove(dep)
                     else: package["dependencies"].append(copy.deepcopy(dep))
                     with self.assertRaisesRegex(SystemExit, consumer):
