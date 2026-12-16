@@ -703,6 +703,7 @@ fn one_registered_coating_restores_two_pigments_under_the_same_viewing_condition
         stamp: Arc<ColorUse>,
         coating: Arc<ColorOpacity>,
         neighbor_changed: bool,
+        half_down: bool,
     }
     impl ColorFieldRenderer for CoatedPanel {
         fn draw(
@@ -715,6 +716,9 @@ fn one_registered_coating_restores_two_pigments_under_the_same_viewing_condition
                 let paint = input.paint(application.clone())?;
                 assert_eq!(paint.opacity, 0.5);
                 let over = |source: u8, ground: u8| {
+                    if self.half_down {
+                        return ((u16::from(source) + u16::from(ground)) / 2) as u8;
+                    }
                     (f64::from(source) * paint.opacity + f64::from(ground) * (1. - paint.opacity))
                         .round() as u8
                 };
@@ -751,8 +755,13 @@ fn one_registered_coating_restores_two_pigments_under_the_same_viewing_condition
     }
     let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
     let paper = rgb(160, 160, 160);
-    let mark = rgb(62, 83, 119);
-    for protected in [false, true] {
+    // The second renderer quantizes half-byte ties down. Its two endpoints miss
+    // different regions, and only the mixed physical sources restore the field.
+    for (protected, half_down, mark) in [
+        (false, false, rgb(62, 83, 119)),
+        (true, false, rgb(62, 83, 119)),
+        (false, true, rgb(158, 83, 30)),
+    ] {
         let c = colors(Some(context(paper).surfaces));
         let base = c.clone().surface("paper".into())?;
         let coat = declare_color_opacity(c.clone(), "coat".into(), 0.5)?;
@@ -795,6 +804,7 @@ fn one_registered_coating_restores_two_pigments_under_the_same_viewing_condition
                 stamp: stamp.clone(),
                 coating: coat.clone(),
                 neighbor_changed,
+                half_down,
             })
         };
         let observation = |base| ColorCompositionContext {
@@ -816,6 +826,10 @@ fn one_registered_coating_restores_two_pigments_under_the_same_viewing_condition
             assert_eq!(result.decision, "restored");
             assert_eq!(selected.field_relation(true), "not-dirtier");
             assert_eq!(result.image.expect("selected field").rgba, expected);
+            if half_down {
+                assert_eq!(selected.paint(film.clone())?.rgb, rgb(100, 100, 100));
+                assert_eq!(selected.paint(stamp.clone())?.rgb, rgb(178, 103, 50));
+            }
             assert_eq!(draw(false).draw(selected)?.rgba, expected);
             let neighbor = program.prefer_authored_field(observation(changed), draw(true))?;
             assert_ne!(neighbor.decision, "restored");

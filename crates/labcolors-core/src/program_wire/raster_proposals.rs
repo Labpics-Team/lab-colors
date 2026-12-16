@@ -228,6 +228,17 @@ impl ProgramRasterProposals {
         ]
         .into_iter()
         .filter_map(|(action, present)| present.then_some(action))
+        .chain(
+            self.paints
+                .mixable
+                .iter()
+                .filter(|_| self.has_mixed_targets())
+                .map(|&(inverse_target, _)| RasterAction::TryMixed { inverse_target }),
+        )
+    }
+
+    pub(crate) fn has_mixed_targets(&self) -> bool {
+        self.paints.mixable.len() >= 2
     }
 
     /// Evaluate the joint restoration conditions at the opacity tuple supplied by
@@ -252,9 +263,34 @@ impl ProgramRasterProposals {
         action: RasterAction,
         observe: bool,
     ) -> Result<RasterPreparation<ProgramSessionV1>, Error> {
+        let retained_visible;
         let (pigments, visible): (&[_], &[_]) = match action {
             RasterAction::TryInverse => (&self.paints.inverse, &[]),
             RasterAction::TryVisible => (&[], &self.paints.visible),
+            RasterAction::TryMixed { inverse_target } => {
+                let Some(&(_, occurrence)) = self
+                    .paints
+                    .mixable
+                    .iter()
+                    .find(|(id, _)| *id == inverse_target)
+                else {
+                    return Ok(RasterPreparation::NotReady);
+                };
+                let source = self
+                    .paints
+                    .inverse
+                    .iter()
+                    .find(|(id, _)| *id == inverse_target)
+                    .ok_or(Error::InternalInvariant)?;
+                retained_visible = self
+                    .paints
+                    .visible
+                    .iter()
+                    .copied()
+                    .filter(|(id, _)| *id != occurrence)
+                    .collect::<Vec<_>>();
+                (std::slice::from_ref(source), &retained_visible)
+            }
             RasterAction::TryOpacity => (&[], &[]),
             _ => return Err(Error::Update),
         };
@@ -680,6 +716,140 @@ mod tests {
         );
         let later = run(Some(3), None, None, Some(2), 20)?;
         assert_eq!((later.decision, later.frame), (SwatchDecision::Restored, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn partial_restorations_compete_with_actual_registered_material_and_backtracking_fields()
+    -> Result<(), Error> {
+        use crate::appearance::OpacityInputId;
+        use crate::program_session::{OpacityAlternativesV1, OpacityInput};
+        use SwatchDecision::*;
+        let rgb = |v| Srgb8::new([v; 3]);
+        let plan = ProgramRasterProposals {
+            definition: compile_color_program(include_bytes!(
+                "../../tests/fixtures/visible-separation.lcpw"
+            ))?
+            .instantiate(9)?
+            .raster_definition()?,
+            paints: RasterPaintConditions {
+                visible: vec![(9, rgb(100))],
+                inverse: vec![(4, rgb(100))],
+                source_changes: vec![(4, rgb(90), rgb(100))],
+                ..Default::default()
+            },
+            observed: vec![],
+        };
+        // Two different colours. Only their red channels vary.
+        let image = |a, b, alpha| {
+            SwatchRaster::new(2, 1, vec![a, 17, 24, 255, b, 124, 118, alpha]).ok_or(Error::Update)
+        };
+        let goal = image(100, 150, 255)?
+            .into_reference()
+            .ok_or(Error::Update)?;
+        let run = |first: u8, second: u8, material: Option<(u8, u8)>, refine: bool| {
+            let mut ordinary_attempts = 0;
+            let mut read = Vec::new();
+            let domains = if material.is_some() {
+                RasterOpacityDomains::new(vec![OpacityInput::selected(
+                    OpacityInputId::new(1),
+                    0.,
+                    OpacityAlternativesV1::Unorm8 {
+                        from: 0,
+                        through: 255,
+                    },
+                )])
+            } else {
+                RasterOpacityDomains::default()
+            };
+            let originals = [(4, rgb(100))];
+            let selected = image(90, 140, 255)?.select_composition_with_restoration(
+                MaterialFieldPreference::TowardReference(&goal),
+                0,
+                domains,
+                RasterPigmentTrials {
+                    reference_pigments: if refine { &originals } else { &[] },
+                    ..Default::default()
+                },
+                Some(&plan),
+                |ports, trial| {
+                    Ok(match trial {
+                        CompositionProposal::Restore(RasterAction::TryVisible) => {
+                            RasterPreparation::Ready(first)
+                        }
+                        CompositionProposal::Restore(RasterAction::TryInverse) => {
+                            RasterPreparation::Ready(second)
+                        }
+                        CompositionProposal::Pigments {
+                            pins: [(4, color)], ..
+                        } if color.bytes()[0] == 95 => RasterPreparation::Ready(9),
+                        CompositionProposal::Pigments { pins: [], .. } if material.is_some() => {
+                            let (_, alpha) = ports.ports().next().ok_or(Error::Update)?;
+                            let (at, frame) = material.ok_or(Error::Update)?;
+                            ordinary_attempts += 1;
+                            if alpha == f64::from(at) / 255. {
+                                RasterPreparation::Ready(frame)
+                            } else {
+                                RasterPreparation::NotReady
+                            }
+                        }
+                        _ => RasterPreparation::NotReady,
+                    })
+                },
+                |&id, _| {
+                    read.push(id);
+                    Ok(Some(match id {
+                        1 | 4 => image(100, 149, 255)?,
+                        2 => image(99, 149, 255)?,
+                        3 => image(99, 150, 255)?,
+                        5 => image(100, 150, 254)?,
+                        6 => return Ok(None),
+                        7 => image(100, 150, 255)?,
+                        8 => image(91, 141, 255)?,
+                        9 => image(95, 145, 255)?,
+                        _ => return Err(Error::Update),
+                    }))
+                },
+            )?;
+            if selected.decision == TowardReference {
+                assert_eq!(
+                    selected.field_relation(&goal, true),
+                    RasterFieldRelation::Incomparable
+                );
+            }
+            Ok::<_, Error>((selected.decision, selected.frame, ordinary_attempts, read))
+        };
+        for (a, b, expected, id) in [
+            (1, 2, TowardReference, 1),
+            (2, 1, TowardReference, 1),
+            (1, 3, AmbiguousComposition, 0),
+            (3, 1, AmbiguousComposition, 0),
+            (1, 4, TowardReference, 1),
+            (4, 1, TowardReference, 4),
+            (5, 2, TowardReference, 2),
+            (6, 2, TowardReference, 2),
+        ] {
+            assert_eq!(run(a, b, None, false)?, (expected, id, 0, vec![a, b]));
+        }
+        // At the same best rank, an independent equal rendering with different
+        // physical paints remains ambiguous; an exact readback wins outright.
+        assert_eq!(
+            run(1, 2, Some((0, 4)), false)?,
+            (AmbiguousComposition, 0, 1, vec![1, 2, 4])
+        );
+        assert_eq!(
+            run(1, 3, Some((0, 7)), false)?,
+            (Restored, 7, 1, vec![1, 3, 7])
+        );
+        // Reach the last physical byte; a rank-zero partial dominates this lesser field.
+        assert_eq!(
+            run(1, 2, Some((255, 8)), false)?,
+            (TowardReference, 1, 256, vec![1, 2, 8])
+        );
+        assert_eq!(
+            run(8, 6, None, true)?,
+            (TowardReference, 9, 0, vec![8, 6, 9])
+        );
         Ok(())
     }
 
