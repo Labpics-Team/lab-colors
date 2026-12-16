@@ -15,18 +15,9 @@ mod emission;
 
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) mod composition;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the contextual family definition is staged before its offline proof kernel"
-    )
-)]
-pub(crate) mod contextual_region;
 pub(crate) mod evaluator_registry;
 mod family;
 mod family_artifact;
-mod family_definition_binding;
 pub(crate) mod field_effect;
 #[cfg(test)]
 mod field_effect_tests;
@@ -221,13 +212,7 @@ mod constraint_tests;
 mod family_artifact_tests;
 
 #[cfg(test)]
-mod family_definition_binding_tests;
-
-#[cfg(test)]
 mod clean_set_tests;
-
-#[cfg(test)]
-mod contextual_region_tests;
 
 #[cfg(test)]
 mod contextual_region_formula_tests;
@@ -436,27 +421,11 @@ pub struct NoPrematurePointSupportApi;
 /// ```
 ///
 /// ```compile_fail
-/// use labcolors_core::contextual_region;
-/// ```
-///
-/// ```compile_fail
 /// use labcolors_core::family_artifact::FamilyArtifactLoaderV1;
 /// ```
 ///
 /// ```compile_fail
 /// use labcolors_core::family::FamilyDeclarationV2;
-/// ```
-///
-/// ```compile_fail
-/// use labcolors_core::contextual_region::ContextualRegionFamilyProviderV1;
-/// ```
-///
-/// ```compile_fail
-/// use labcolors_core::family_definition_binding;
-/// ```
-///
-/// ```compile_fail
-/// use labcolors_core::family_definition_binding::DefinitionBoundFamilyLoaderV1;
 /// ```
 ///
 #[cfg(doctest)]
