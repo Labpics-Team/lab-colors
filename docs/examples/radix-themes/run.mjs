@@ -1,4 +1,4 @@
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, cp, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -34,6 +34,10 @@ export async function build() {
     await mkdir(dirname(target), { recursive: true });
     await copyFile(source, target);
   }));
+  for (const name of ["LICENSE", "NOTICE.md", "LICENSES"]) {
+    await cp(new URL(name, colors), dist(`colors/${name}`), { recursive: true });
+  }
+  await copyFile(new URL("./LICENSE", new URL(import.meta.resolve("@radix-ui/themes/package.json"))), dist("Radix-LICENSE.txt"));
   console.log("RADIX_BUILD_OK");
 }
 

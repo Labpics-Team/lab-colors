@@ -10,7 +10,7 @@ body { margin: 0; }
   --indigo-9: var(--lc-solid);
   --indigo-10: var(--lc-hover);
   --indigo-contrast: var(--lc-on-solid);
-  --indigo-a11: var(--lc-link);
+  --indigo-a11: var(--lc-link-on-canvas);
   --indigo-8: var(--lc-focus);
   --indigo-a5: var(--lc-separator);
   --indigo-a6: var(--lc-separator);
@@ -19,6 +19,13 @@ body { margin: 0; }
   --orange-a11: var(--lc-soft-ink-warning);
   --green-a3: var(--lc-soft-passed);
   --green-a11: var(--lc-soft-ink-passed);
+}
+
+.release-colors .rt-Card,
+.release-colors .radix-themes.release-popup {
+  --indigo-a11: var(--lc-link);
+  --gray-a11: var(--lc-panel-ink);
+  color: var(--lc-panel-ink);
 }
 
 /* Pressed uses the same checked paint as hover. Radix's stock filter changes
