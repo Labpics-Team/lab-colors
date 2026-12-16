@@ -60,6 +60,20 @@ fun ColorSystem.reapply(application: ColorUse, surface: ColorSurface, opacity: C
                         contrast: Wcag22Criterion? = null): ColorUse =
     reapplyColorWithOpacity(this, application, surface, opacity, contrast)
 
+/** Each factor multiplies the preceding material. Without an override, reapply keeps them all. */
+fun ColorSystem.reapply(application: ColorUse, surface: ColorSurface, opacity: List<ColorOpacity>,
+                        contrast: Wcag22Criterion? = null): ColorUse =
+    reapplyColorWithOpacityFactors(this, application, surface, opacity, contrast)
+
+fun ColorRole.on(surface: ColorSurface, opacity: List<ColorOpacity>, contrast: Wcag22Criterion? = null,
+                 tone: ColorToneCurve? = null): ColorUse =
+    applyColorWithOpacityFactors(this, surface, opacity, contrast, tone)
+
+fun ColorRole.on(surface: ColorSurface, opacity: List<ColorOpacity>, contrast: Wcag22Criterion? = null,
+                 tone: ColorTone): ColorUse = when (tone) {
+    ColorTone.REFERENCE -> applyReferenceToneWithOpacityFactors(this, surface, opacity, contrast)
+}
+
 fun ColorRole.on(surface: ColorSurface, opacity: ColorOpacity, contrast: Wcag22Criterion? = null,
                  tone: ColorToneCurve? = null): ColorUse =
     applyColorWithOpacity(this, surface, opacity, contrast, tone)

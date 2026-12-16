@@ -5,6 +5,125 @@ use std::sync::{Arc, Mutex};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn a_shared_selected_strength_scales_independent_registered_materials_in_paint_order() -> TestResult
+{
+    let c = colors(None);
+    let paper = c.clone().surface("photo".into())?;
+    let shape = declare_color_opacity(c.clone(), "shape".into(), 1.)?;
+    let mask = declare_color_opacity(c.clone(), "mask".into(), 1.)?;
+    let strength = select_color_opacity(
+        c.clone(),
+        ColorOpacityDomain::Values {
+            preferred: 0.,
+            alternatives: vec![0.9],
+        },
+    )?;
+    let pigment = c.clone().fixed("film".into(), gray(0))?;
+    let foreign = declare_color_opacity(colors(None), "foreign".into(), 1.)?;
+    for invalid in [vec![], vec![shape.clone(), foreign]] {
+        assert!(
+            apply_color_with_opacity_factors(pigment.clone(), paper.clone(), invalid, None, None)
+                .is_err()
+        );
+    }
+    let film = apply_color_with_opacity_factors(
+        pigment,
+        paper.clone(),
+        vec![shape.clone(), mask.clone(), strength.clone()],
+        None,
+        None,
+    )?;
+    let inherited = reapply_color(c.clone(), film.clone(), film.surface(), None, None)?;
+    let replaced = reapply_color(
+        c.clone(),
+        inherited.clone(),
+        paper.clone(),
+        Some(0.25),
+        None,
+    )?;
+    let label = c.clone().fixed("title".into(), gray(255))?.on(
+        inherited.surface(),
+        1.,
+        Some(Wcag22Criterion::Sc143TextDefault),
+        None,
+    )?;
+    let program = c.compile(vec![label.clone(), replaced.clone()])?;
+    let grid = ColorPixelGrid::new(0, 0, 2, 1)?;
+    let scene = grid.scene_with_opacities(
+        HashMap::new(),
+        vec![label.clone().at(grid.rectangle(0, 0, 1, 1)?)],
+        HashMap::from([
+            ("shape".into(), grid.alpha8(vec![200, 255])?),
+            ("mask".into(), grid.alpha8(vec![212, 0])?),
+        ]),
+        Some(HashMap::from([("photo".into(), gray(255))])),
+    )?;
+
+    struct Draw {
+        film: Arc<ColorUse>,
+        repeated: Arc<ColorUse>,
+        shape: Arc<ColorOpacity>,
+        mask: Arc<ColorOpacity>,
+        strength: Arc<ColorOpacity>,
+        replaced: Arc<ColorUse>,
+    }
+    impl ColorFieldRenderer for Draw {
+        fn draw(
+            &self,
+            frame: Arc<ColorMaterialRenderInput>,
+        ) -> Result<MaterialRasterImage, LabColorsError> {
+            let strength = frame.opacity(self.strength.clone())?;
+            assert_eq!(strength, 0.9);
+            let mut rgba = Vec::new();
+            for (x, (a, b)) in [(200., 212.), (255., 0.)].into_iter().enumerate() {
+                let x = x as i32;
+                let (a, b) = (a / 255., b / 255.);
+                assert_eq!(frame.opacity_at(self.shape.clone(), x, 0)?, a);
+                assert_eq!(frame.opacity_at(self.mask.clone(), x, 0)?, b);
+                let effective = (a * b) * strength;
+                if x == 0 {
+                    assert_ne!(effective, a * (b * strength));
+                }
+                let mut backdrop = 255.;
+                for application in [&self.film, &self.repeated] {
+                    let paint = frame.paint_at(application.clone(), x, 0)?;
+                    assert_eq!(paint.opacity, effective);
+                    assert_eq!(paint.rgb, gray(0));
+                    backdrop = (backdrop * (1. - paint.opacity)).round();
+                }
+                let channel = backdrop as u8;
+                rgba.extend([channel, channel, channel, 255]);
+            }
+            assert_eq!(frame.paint(self.replaced.clone())?.opacity, 0.25);
+            Ok(MaterialRasterImage {
+                width: 2,
+                height: 1,
+                rgba,
+            })
+        }
+    }
+    let result = program.prefer_cleaner_scene(
+        scene,
+        HashMap::new(),
+        ColorFieldPresentation::Scene,
+        Box::new(Draw {
+            film,
+            repeated: inherited,
+            shape,
+            mask,
+            strength,
+            replaced,
+        }),
+    )?;
+    assert_eq!(result.frame.state(), "ready");
+    assert_eq!(
+        result.image.ok_or("render missing")?.rgba,
+        vec![43, 43, 43, 255, 255, 255, 255, 255]
+    );
+    Ok(())
+}
+
+#[test]
 fn named_coverage_uses_device_sites_while_an_independent_opacity_stays_scalar() -> TestResult {
     let system = colors(None);
     let paper = system.clone().surface("paper".into())?;

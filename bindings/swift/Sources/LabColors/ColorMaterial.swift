@@ -73,6 +73,13 @@ public extension ColorSystem {
         try selectColorOpacity(system: self, domain: .unorm8(fromByte: fromByte, throughByte: throughByte))
     }
 
+    /// Each factor multiplies the preceding material. Without an override, reapply keeps them all.
+    func reapply(application: ColorUse, surface: ColorSurface, opacity: [ColorOpacity],
+                 contrast: Wcag22Criterion? = nil) throws -> ColorUse {
+        try reapplyColorWithOpacityFactors(system: self, application: application, surface: surface,
+                                           factors: opacity, contrast: contrast)
+    }
+
     func reapply(application: ColorUse, surface: ColorSurface, opacity: ColorOpacity,
                  contrast: Wcag22Criterion? = nil) throws -> ColorUse {
         try reapplyColorWithOpacity(system: self, application: application, surface: surface,
@@ -81,6 +88,19 @@ public extension ColorSystem {
 }
 
 public extension ColorRole {
+    func on(surface: ColorSurface, opacity: [ColorOpacity], contrast: Wcag22Criterion? = nil,
+            tone: ColorToneCurve? = nil) throws -> ColorUse {
+        try applyColorWithOpacityFactors(role: self, surface: surface, factors: opacity, contrast: contrast, tone: tone)
+    }
+
+    func on(surface: ColorSurface, opacity: [ColorOpacity], contrast: Wcag22Criterion? = nil,
+            tone: ColorTone) throws -> ColorUse {
+        switch tone {
+        case .reference:
+            return try applyReferenceToneWithOpacityFactors(role: self, surface: surface, factors: opacity, contrast: contrast)
+        }
+    }
+
     func on(surface: ColorSurface, opacity: Double = 1, contrast: Wcag22Criterion? = nil,
             tone: ColorTone) throws -> ColorUse {
         switch tone { case .reference: return try onReferenceTone(surface: surface, opacity: opacity, contrast: contrast) }

@@ -287,6 +287,9 @@ pub struct AuthoredColorOptions {
     /// Ключ — индекс применения, значение — идентификатор входа у автора.
     /// Поле `Use::opacity` задаёт исходную физическую долю этого входа.
     pub opacity_ports: HashMap<usize, usize>,
+    /// Additional opacity ports and their authored reference fractions, in paint order.
+    /// Each multiplies the preceding paint, starting at the application's own opacity.
+    pub opacity_factors: HashMap<usize, Vec<(usize, f64)>>,
     /// Порты, для которых долю выбирает Core. Остальные именованные порты наблюдаются.
     pub selected_opacities: HashMap<usize, AuthoredOpacityChoice>,
 }

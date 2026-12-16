@@ -189,17 +189,13 @@ fn reapply(
     else {
         return Err(LabColorsError::new("program_internal_invariant", op));
     };
-    let (opacity, port) = match opacity {
+    let binding = match opacity {
         Some(value) => value.resolve(system, op)?,
-        None => (
-            inherited,
-            draft.options.opacity_ports.get(&application.node).copied(),
-        ),
+        None => BoundOpacity::inherited(&draft.options, application.node, inherited),
     };
+    let opacity = binding.reference;
     let node = draft.graph.nodes.len();
-    if let Some(port) = port {
-        draft.options.opacity_ports.insert(node, port);
-    }
+    binding.bind(&mut draft.options, node);
     draft.graph.nodes.push(core::AuthoredColorNode::Use {
         role,
         backdrop: surface.node,
@@ -662,7 +658,8 @@ impl ColorRole {
     ) -> Result<Arc<ColorUse>> {
         let op = "on";
         self.system.local(&surface.identity, op)?;
-        let (opacity, port) = opacity.resolve(&self.system, op)?;
+        let binding = opacity.resolve(&self.system, op)?;
+        let opacity = binding.reference;
         let mut draft = self.system.edit(op)?;
         if !matches!(tone, ApplicationTone::Automatic)
             && draft.graph.roles[self.role].fixed
@@ -700,9 +697,7 @@ impl ColorRole {
                 })
             }
         };
-        if let Some(port) = port {
-            draft.options.opacity_ports.insert(node, port);
-        }
+        binding.bind(&mut draft.options, node);
         if let Some(character) = self.character {
             draft.options.characters.insert(node, character);
         }

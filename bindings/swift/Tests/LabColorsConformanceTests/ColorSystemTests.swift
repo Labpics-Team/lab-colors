@@ -188,6 +188,16 @@ final class ColorSystemTests: XCTestCase {
             XCTAssertEqual(paint.rgb, gray(source))
             XCTAssertEqual(paint.opacity, Double(alpha) / 255)
         }
+        let shape = try c.opacity(name: "shape", reference: 0.6)
+        let strength = try c.opacity(preferred: 0, alternatives: [1])
+        let scaled = try ink.on(surface: page, opacity: [shape, strength], contrast: .sc143TextDefault)
+        let inherited = try c.reapply(application: scaled, surface: card)
+        let changed = try c.reapply(application: scaled, surface: page, opacity: [shape, shape])
+        let scaledFrame = try c.compile(outputs: [scaled, inherited, changed])
+            .resolve(surfaces: ["page": gray(255), "card": gray(128)], opacities: ["shape": 0.8])
+        XCTAssertEqual(try scaledFrame.paint(application: scaled)?.opacity, 0.8)
+        XCTAssertEqual(try scaledFrame.paint(application: inherited), try scaledFrame.paint(application: scaled))
+        XCTAssertEqual(try scaledFrame.paint(application: changed)?.opacity, 0.8 * 0.8)
         let solid = try c.fixed(name: "black", anchor: gray(0))
         let label = try solid.on(surface: page, opacity: c.opacity(preferred: 0.1, alternatives: [0.90123, 1]),
                                  contrast: .sc143TextDefault)

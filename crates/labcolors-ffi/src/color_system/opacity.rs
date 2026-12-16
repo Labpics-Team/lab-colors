@@ -73,18 +73,69 @@ pub fn compile_color_opacity_ranges(
 pub(super) enum MaterialOpacity<'a> {
     Fixed(f64),
     Port(&'a ColorOpacity),
+    Product(&'a [Arc<ColorOpacity>]),
+}
+
+pub(super) struct BoundOpacity {
+    pub(super) reference: f64,
+    port: Option<usize>,
+    factors: Vec<(usize, f64)>,
+}
+
+impl BoundOpacity {
+    pub(super) fn inherited(
+        options: &core::AuthoredColorOptions,
+        node: usize,
+        reference: f64,
+    ) -> Self {
+        Self {
+            reference,
+            port: options.opacity_ports.get(&node).copied(),
+            factors: options
+                .opacity_factors
+                .get(&node)
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn bind(self, options: &mut core::AuthoredColorOptions, node: usize) {
+        if let Some(port) = self.port {
+            options.opacity_ports.insert(node, port);
+        }
+        if !self.factors.is_empty() {
+            options.opacity_factors.insert(node, self.factors);
+        }
+    }
 }
 
 impl MaterialOpacity<'_> {
-    pub(super) fn resolve(self, system: &ColorSystem, op: &str) -> Result<(f64, Option<usize>)> {
-        match self {
-            Self::Fixed(value) if (0.0..=1.0).contains(&value) => Ok((value, None)),
-            Self::Fixed(_) => Err(LabColorsError::new("color_invalid_definition", op)),
+    pub(super) fn resolve(self, system: &ColorSystem, op: &str) -> Result<BoundOpacity> {
+        let (reference, port, factors) = match self {
+            Self::Fixed(value) if (0.0..=1.0).contains(&value) => (value, None, Vec::new()),
+            Self::Fixed(_) => return Err(LabColorsError::new("color_invalid_definition", op)),
             Self::Port(input) => {
                 system.local(&input.identity, op)?;
-                Ok((input.reference, Some(input.port)))
+                (input.reference, Some(input.port), Vec::new())
             }
-        }
+            Self::Product(handles) => {
+                let (first, rest) = handles
+                    .split_first()
+                    .ok_or_else(|| LabColorsError::new("color_invalid_definition", op))?;
+                system.local(&first.identity, op)?;
+                let mut factors = Vec::with_capacity(rest.len());
+                for handle in rest {
+                    system.local(&handle.identity, op)?;
+                    factors.push((handle.port, handle.reference));
+                }
+                (first.reference, Some(first.port), factors)
+            }
+        };
+        Ok(BoundOpacity {
+            reference,
+            port,
+            factors,
+        })
     }
 }
 
@@ -203,6 +254,55 @@ pub fn reapply_color_with_opacity(
         &application,
         &surface,
         Some(MaterialOpacity::Port(&opacity)),
+        contrast,
+    )
+}
+
+/// Apply all physical fractions to the same intrinsic pigment, in declaration order.
+#[uniffi::export(default(contrast = None, tone = None))]
+pub fn apply_color_with_opacity_factors(
+    role: Arc<ColorRole>,
+    surface: Arc<ColorSurface>,
+    factors: Vec<Arc<ColorOpacity>>,
+    contrast: Option<Wcag22Criterion>,
+    tone: Option<ColorToneCurve>,
+) -> Result<Arc<ColorUse>> {
+    role.apply(
+        surface,
+        MaterialOpacity::Product(&factors),
+        contrast,
+        tone.into(),
+    )
+}
+
+#[uniffi::export(default(contrast = None))]
+pub fn apply_reference_tone_with_opacity_factors(
+    role: Arc<ColorRole>,
+    surface: Arc<ColorSurface>,
+    factors: Vec<Arc<ColorOpacity>>,
+    contrast: Option<Wcag22Criterion>,
+) -> Result<Arc<ColorUse>> {
+    role.apply(
+        surface,
+        MaterialOpacity::Product(&factors),
+        contrast,
+        ApplicationTone::Reference,
+    )
+}
+
+#[uniffi::export(default(contrast = None))]
+pub fn reapply_color_with_opacity_factors(
+    system: Arc<ColorSystem>,
+    application: Arc<ColorUse>,
+    surface: Arc<ColorSurface>,
+    factors: Vec<Arc<ColorOpacity>>,
+    contrast: Option<Wcag22Criterion>,
+) -> Result<Arc<ColorUse>> {
+    reapply(
+        &system,
+        &application,
+        &surface,
+        Some(MaterialOpacity::Product(&factors)),
         contrast,
     )
 }
