@@ -352,8 +352,11 @@ export interface ColorCompileOptions {
 }
 
 /** Без encoding поле разворачивается в V3. Загрузчику нужна поддержка остальных возможностей исходного графа. */
-export type ColorEncodeOptions = (ColorCompileOptions & {readonly encoding?: undefined}) |
-  {readonly encoding: "compact"; readonly materialField: ColorMaterialField};
+export type ColorEncodeOptions = (ColorCompileOptions & {readonly encoding?: undefined} |
+  {readonly encoding: "compact"; readonly materialField: ColorMaterialField}) & {
+  /** Encode replacement role pigments while keeping the original reference for relational bounds. */
+  readonly anchors?: Readonly<Record<string, AuthoredColor>>;
+};
 
 export type ColorMaterialFieldAssessment = ColorMaterialField & Readonly<{ stateCount: 256 }>;
 

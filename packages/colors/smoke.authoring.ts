@@ -52,6 +52,7 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
     composition.composition.canvas;
   }
   const encoded = c.encode({ fill, label, pane });
+  c.encode({fill}, {anchors: {[fill.role.id]: "#106060"}});
   const placement: number = encoded.outputs[0].occurrence;
   void placement;
   const wash = fixed.on(canvas, {opacity: c.opacity("fade", 0)});

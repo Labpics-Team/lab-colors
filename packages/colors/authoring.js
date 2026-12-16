@@ -395,14 +395,14 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
   );
   const systemOptions = Object.freeze({ cleanliness, reference, stableReference });
   const owner = {};
-  const roleNames = new Set();
+  const roleAnchors = new Map();
   const surfaceNames = new Set();
   const opacityNames = new Set();
   const relationsByUse = new WeakMap();
   let nextOrdinal = 0;
 
   function declaration(outputs, operation, compileOptions = {}) {
-    allowedKeys(compileOptions, operation === "encode" ? ["materialField", "encoding"] : ["materialField"], operation + ".options");
+    allowedKeys(compileOptions, operation === "encode" ? ["materialField", "encoding", "anchors"] : ["materialField"], operation + ".options");
     const encoding = operation === "encode" ? read(compileOptions, "encoding", "encode.options") : undefined;
     if (encoding !== undefined && encoding !== "compact") authoringError("encode.options.encoding", "expected compact");
     const declared = read(compileOptions, "materialField", operation + ".options");
@@ -494,7 +494,7 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
     const copiedAnchor = authoredRgb(anchor, "role.anchor");
     const copiedOptions = roleOptions(options);
     // All caller-owned reads precede mutation; nested declarations cannot be overwritten.
-    if (roleNames.has(checkedId)) authoringError("role.id", "duplicate role id");
+    if (roleAnchors.has(checkedId)) authoringError("role.id", "duplicate role id");
     const handle = Object.freeze({
       id: checkedId,
       anchor: copiedAnchor,
@@ -525,7 +525,7 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
       },
     });
     roles.set(handle, Object.freeze({ kind: "role", owner, id: checkedId, anchor: copiedAnchor, adaptive, options: copiedOptions }));
-    roleNames.add(checkedId);
+    roleAnchors.set(checkedId, copiedAnchor);
     return handle;
   };
 
@@ -585,7 +585,23 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
     encode(outputs, compileOptions) {
       const { entries, options } = declaration(outputs, "encode", compileOptions);
       const compact = options.encoding === "compact";
-      const graph = lowerColorSystem(entries, { ...options, portableMaterialField: !compact });
+      const path = "encode.options.anchors";
+      const proposed = compileOptions === undefined ? undefined : read(compileOptions, "anchors", path);
+      if (Array.isArray(proposed)) authoringError(path, "expected role names and colors");
+      const names = proposed === undefined ? [] : keys(proposed, path);
+      const edits = new Map();
+      for (const name of names) {
+        const anchor = roleAnchors.get(name), at = path + "." + name;
+        if (!anchor) authoringError(at, "unknown or unreachable role", "color_invalid_context");
+        const rgb = authoredRgb(read(proposed, name, at), at);
+        if (rgb.some((channel, index) => channel !== anchor[index])) edits.set(name, rgb);
+      }
+      const graph = lowerColorSystem(entries, { ...options, portableMaterialField: !compact,
+        anchors: edits, stableReference: options.stableReference || edits.size > 0 });
+      const targets = roleTargets(graph);
+      for (const name of names) {
+        if (!targets.has(name)) authoringError(path + "." + name, "unknown or unreachable role", "color_invalid_context");
+      }
       return Object.freeze({
         bytes: graph.wire,
         ...(options.materialField ? {materialField: options.materialField} : {}),
@@ -595,7 +611,7 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
             return byte === undefined ? [] : [Object.freeze([id, byte])];
           }))} : {}),
         inputs: Object.freeze(graph.inputs.map(({ name, port }) => Object.freeze({ name, port }))),
-        anchors: Object.freeze(Object.fromEntries(Array.from(roleTargets(graph),
+        anchors: Object.freeze(Object.fromEntries(Array.from(targets,
           ([name, targets]) => [name, Object.freeze([...targets])]))),
         ...(graph.materials.length ? { opacities: Object.freeze(graph.materials.map(({ name, port }) => Object.freeze({ name, port }))) } : {}),
         ...(graph.materialOutputs.length ? {materialOutputs: graph.materialOutputs} : {}),
