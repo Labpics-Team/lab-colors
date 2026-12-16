@@ -136,7 +136,7 @@ pub fn check_program_wire_v1(bytes: &[u8]) -> Result<[u8; 32], ProgramWireCheckE
 
 /// Check a supported Program envelope without creating runtime or writer authority.
 ///
-/// LCPW versions 1–3 identify an ordinary graph. LCMF v1 also identifies
+/// LCPW versions 1–3 identify an ordinary graph. LCMF also identifies
 /// the directions that bind opacity ports to the byte coordinate.
 ///
 /// # Errors
@@ -628,8 +628,8 @@ pub use field::{
 };
 pub use located_pixels::{ProgramPixelAreaV1, ProgramPixelAxisV1};
 pub use observed_pixels::{
-    ProgramObservedPixelRegionV1, ProgramPixelBindingsV1, ProgramPixelGridV1, ProgramPixelInputV1,
-    ProgramPixelPlaneV1, ProgramPixelV1,
+    ProgramObservedPixelRegionV1, ProgramPixelBindingsV1, ProgramPixelCoverageV1,
+    ProgramPixelGridV1, ProgramPixelInputV1, ProgramPixelPlaneV1, ProgramPixelV1,
 };
 
 impl RasterSelection {
@@ -717,10 +717,15 @@ impl PreparedProgramUpdateV1<'_> {
     /// Capture all physical occurrence paints from this verified tuple, including hidden layers.
     /// Non-ready observations have no renderer readout. Scalar output slots keep their public contract.
     pub fn raster_paints(&self) -> Result<Option<ProgramRasterPaints>, ProgramRuntimeErrorV1> {
+        let coverage = self
+            .scene_head
+            .as_ref()
+            .and_then(|(_, _, frame)| frame.as_ref())
+            .map_or(&[][..], |frame| frame.material_coverage.as_slice());
         self.transition
             .snapshot_evidence()
             .current_verified()
-            .map(|verified| self.owner.raster_paints(verified))
+            .map(|verified| self.owner.raster_paints(verified, coverage))
             .transpose()
     }
     /// Исторические данные предложения, не подтверждение его применения.
@@ -2107,6 +2112,13 @@ pub(crate) enum ProgramPlacementInputV1 {
 pub(crate) struct ProgramPlacementV1 {
     pub(crate) inputs: Vec<ProgramPlacementInputV1>,
     pub(crate) source_count: usize,
+    pub(crate) pixel_materials: crate::shared::Shared<[(crate::appearance::OpacityInputId, usize)]>,
+    pub(crate) material_sources: crate::shared::Shared<
+        [(
+            crate::appearance::OpacityInputId,
+            crate::appearance::OpacityInputId,
+        )],
+    >,
     pub(crate) occurrences: std::sync::Arc<[(u32, u32)]>,
     pub(crate) groups: Vec<Vec<usize>>,
 }
@@ -2119,12 +2131,13 @@ fn compile_program_at_sites(
     trial: Option<&raster_proposals::RasterTrial>,
     shared_emissions: &[(u32, u32, u32)],
     placements: &[(u32, u32)],
+    pixel_ports: &[u32],
 ) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
     let mut draft = decode_program_wire(bytes).map_err(runtime_wire_error)?;
     if let Some(trial) = trial {
         trial.apply(&mut draft);
     }
-    let mut placement = draft.place(placements, shared_emissions)?;
+    let mut placement = draft.place(placements, shared_emissions, pixel_ports)?;
     let inputs = &placement.inputs;
     let mut compiled = compile_draft(draft)?;
     let mut groups = Vec::<Vec<usize>>::new();
@@ -2585,7 +2598,9 @@ impl ProgramSessionV1 {
             return Err(ProgramRuntimeErrorV1::Update);
         }
         if !self.owner.accepts_material_coordinate(|port| {
-            varying.binary_search_by_key(&port, |entry| entry.0).is_ok()
+            varying
+                .binary_search_by_key(&port, |entry| entry.0)
+                .is_ok_and(|index| varying[index].1.varies())
         }) {
             return Err(ProgramRuntimeErrorV1::UnsupportedMaterialField);
         }

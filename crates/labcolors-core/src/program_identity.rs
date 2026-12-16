@@ -309,6 +309,7 @@ enum EdgeRoleV1 {
     ComputedRelationOccurrence = 41,
     ProjectedEmissionOrigin = 42,
     CoincidentSample = 43,
+    RegisteredOpacitySample = 44,
 }
 
 type CanonicalGraphV1 = crate::colored_graph::ColoredGraph<VertexColorV1>;
@@ -1585,6 +1586,13 @@ where
             occurrences.get(occurrence.id())?,
             surfaces.get(occurrence.against())?,
             EdgeRoleV1::OccurrenceBackdropSurface,
+        )?;
+    }
+    for &(material, column) in &program.pixel_material_columns {
+        graph.add_edge(
+            opacities.get(material)?,
+            ports.get(SurfaceInputPortId::new(column as u32))?,
+            EdgeRoleV1::RegisteredOpacitySample,
         )?;
     }
     for &(placed, authored) in &program.projected_origins {

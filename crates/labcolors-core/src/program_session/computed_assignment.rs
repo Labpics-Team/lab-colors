@@ -938,6 +938,20 @@ impl ComputedSelectionV1 {
         !self.single_state_materials.iter().copied().any(varies)
     }
 
+    pub(super) fn supports_registered_exposure(
+        &self,
+        graph: &CompiledAppearanceGraph,
+        varies: &impl Fn(OpacityInputId) -> bool,
+    ) -> bool {
+        self.targets.iter().all(|target| {
+            target.shared_paint.observed().iter().all(|pair| {
+                pair.independent_primary.into_iter().chain([pair.repeat]).all(|exposure| {
+                    !matches!(exposure, ExposureOpacityV1::Bound(slot, _) if graph.paint_reads_opacity(slot, varies))
+                })
+            })
+        })
+    }
+
     pub(super) fn independent_material_surfaces(
         &self,
         spatial: impl Fn(usize) -> bool,
@@ -2590,6 +2604,7 @@ impl CompiledCoreProgramV1 {
     pub(crate) fn raster_paints(
         &self,
         state: &ProgramVerifiedOutcomeV1<CoreProgramEvaluatorsV1>,
+        coverage: &[(u32, crate::program_wire::ProgramPixelCoverageV1)],
     ) -> Result<crate::program_wire::ProgramRasterPaints, crate::program_wire::ProgramRuntimeErrorV1>
     {
         use crate::program_wire::ProgramRuntimeErrorV1 as Error;
@@ -2617,7 +2632,16 @@ impl CompiledCoreProgramV1 {
             .materials()
             .and_then(|m| m.byte_ports())
             .unwrap_or_default();
-        epoch.graph.raster_paints(&bindings, phases).map_err(error)
+        let sources = match verified.observation.materials() {
+            Some(crate::observation::ObservedOpacitiesV1::Pixels { source_ports, .. }) => {
+                source_ports.as_ref()
+            }
+            _ => &[],
+        };
+        epoch
+            .graph
+            .raster_paints(&bindings, phases, sources, coverage)
+            .map_err(error)
     }
 }
 

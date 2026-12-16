@@ -9,16 +9,53 @@ pub enum ProgramByteOpacityV1 {
     Direct,
     /// (255-k)/255, taking the complement before normalization.
     Complement,
+    /// Two admitted straight-opacity endpoints on the same UNORM8 coordinate.
+    Range(ByteOpacityRange),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteOpacityRange {
+    from: AdmittedOpacityV1,
+    to: AdmittedOpacityV1,
 }
 
 impl ProgramByteOpacityV1 {
+    /// Binds finite endpoints in `[0, 1]`. Full-range paths keep their existing representation.
+    pub fn range(from: f64, to: f64) -> Option<Self> {
+        let from = AdmittedOpacityV1::new(from).ok()?;
+        let to = AdmittedOpacityV1::new(to).ok()?;
+        Some(match (from, to) {
+            (AdmittedOpacityV1::TRANSPARENT, AdmittedOpacityV1::OPAQUE) => Self::Direct,
+            (AdmittedOpacityV1::OPAQUE, AdmittedOpacityV1::TRANSPARENT) => Self::Complement,
+            _ => Self::Range(ByteOpacityRange { from, to }),
+        })
+    }
+
     /// Physical straight opacity at this registered renderer byte.
     pub fn opacity(self, byte: u8) -> f64 {
         let level = match self {
             Self::Direct => byte,
             Self::Complement => 255 - byte,
+            Self::Range(range) => {
+                let from = range.from.value();
+                let to = range.to.value();
+                let (low, high, phase) = if from <= to {
+                    (from, to, byte)
+                } else {
+                    (to, from, 255 - byte)
+                };
+                return match phase {
+                    0 => low,
+                    255 => high,
+                    _ => low + (high - low) * (f64::from(phase) / 255.0),
+                };
+            }
         };
         f64::from(level) / 255.0
+    }
+
+    pub(crate) fn varies(self) -> bool {
+        !matches!(self, Self::Range(range) if range.from == range.to)
     }
 
     pub(crate) fn value(self, byte: u8) -> AdmittedOpacityV1 {
@@ -29,6 +66,11 @@ impl ProgramByteOpacityV1 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ObservedOpacitiesV1 {
     Constant(Shared<[AdmittedOpacityV1]>),
+    Pixels {
+        initial: Shared<[AdmittedOpacityV1]>,
+        columns: Shared<[(OpacityInputId, usize)]>,
+        source_ports: Shared<[(OpacityInputId, OpacityInputId)]>,
+    },
     Coordinate {
         separate_surfaces: bool,
         initial: Shared<[AdmittedOpacityV1]>,
@@ -53,7 +95,7 @@ impl AsRef<[AdmittedOpacityV1]> for ObservedOpacitiesV1 {
     fn as_ref(&self) -> &[AdmittedOpacityV1] {
         match self {
             Self::Constant(values) => values,
-            Self::Coordinate { initial, .. } => initial,
+            Self::Coordinate { initial, .. } | Self::Pixels { initial, .. } => initial,
         }
     }
 }
@@ -95,32 +137,52 @@ impl ObservedOpacitiesV1 {
                 spatial: std::num::NonZeroUsize::new(spatial)?,
                 separate: *separate_surfaces,
             }),
-            Self::Constant(_) => None,
+            Self::Constant(_) | Self::Pixels { .. } => None,
         }
     }
 
     pub(crate) fn byte_ports(&self) -> Option<&[(OpacityInputId, ProgramByteOpacityV1)]> {
         match self {
-            Self::Constant(_) => None,
+            Self::Constant(_) | Self::Pixels { .. } => None,
             Self::Coordinate { ports, .. } => Some(ports),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OpacityCaseV1<'a> {
-    pub(crate) byte: u8,
-    pub(crate) ports: &'a [(OpacityInputId, ProgramByteOpacityV1)],
+pub(crate) enum OpacityCaseV1<'a> {
+    Coordinate {
+        byte: u8,
+        ports: &'a [(OpacityInputId, ProgramByteOpacityV1)],
+    },
+    Pixels {
+        values: &'a [crate::lcs_occurrence::ColorSignal],
+        columns: &'a [(OpacityInputId, usize)],
+    },
 }
 
 impl OpacityCaseV1<'_> {
+    pub(crate) fn phase(self) -> Option<u8> {
+        match self {
+            Self::Coordinate { byte, .. } => Some(byte),
+            Self::Pixels { .. } => None,
+        }
+    }
+
     pub(crate) fn opacity(
         self,
         port: OpacityInputId,
         fallback: AdmittedOpacityV1,
     ) -> AdmittedOpacityV1 {
-        self.ports
-            .binary_search_by_key(&port, |entry| entry.0)
-            .map_or(fallback, |index| self.ports[index].1.value(self.byte))
+        match self {
+            Self::Coordinate { byte, ports } => ports
+                .binary_search_by_key(&port, |entry| entry.0)
+                .map_or(fallback, |index| ports[index].1.value(byte)),
+            Self::Pixels { values, columns } => columns
+                .binary_search_by_key(&port, |entry| entry.0)
+                .map_or(fallback, |index| {
+                    ProgramByteOpacityV1::Direct.value(values[columns[index].1].srgb8().bytes()[0])
+                }),
+        }
     }
 }

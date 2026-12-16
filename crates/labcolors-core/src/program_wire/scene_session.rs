@@ -11,12 +11,14 @@ pub(super) struct PhysicalFrame {
     coverage: Arc<located_pixels::LocatedPixels>,
     inputs: Vec<CapturedInput>,
     areas: Vec<(u32, ProgramPixelAreaV1)>,
+    pub(super) material_coverage: Vec<(u32, ProgramPixelCoverageV1)>,
 }
 impl PhysicalFrame {
     fn capture(
         coverage: Arc<located_pixels::LocatedPixels>,
         inputs: &[ProgramPixelInputV1<'_>],
         areas: &[(u32, &ProgramPixelAreaV1)],
+        material_coverage: &[(u32, ProgramPixelCoverageV1)],
     ) -> Result<Self, ProgramRuntimeErrorV1> {
         let mut recorded = Vec::new();
         let mut placed = Vec::new();
@@ -34,6 +36,7 @@ impl PhysicalFrame {
             coverage,
             inputs: recorded,
             areas: placed,
+            material_coverage: material_coverage.to_vec(),
         })
     }
 
@@ -86,6 +89,7 @@ pub(super) type PendingFrame<'s> = (&'s mut Head, Option<usize>, Option<Arc<Phys
 pub(super) struct SceneShape {
     sites: Vec<(u32, u32)>,
     shared_emissions: Vec<(u32, u32, u32)>,
+    pixel_ports: Vec<u32>,
 }
 
 type SceneSession = (SceneShape, Box<ProgramSessionV1>);
@@ -158,6 +162,52 @@ impl ProgramSessionV1 {
         opacities: &[(u32, f64)],
         goal: ProgramResolutionGoalV1,
     ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        self.prepare_registered_material_pixels(
+            revision,
+            grid,
+            inputs,
+            placed,
+            &[],
+            opacities,
+            goal,
+        )
+    }
+
+    /// Sample each registered material at the same device site as its actual backdrop.
+    /// An observed port has exactly one source, scalar or coverage, in this revision.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_registered_material_pixels(
+        &mut self,
+        revision: u64,
+        grid: &ProgramPixelGridV1,
+        inputs: &[ProgramPixelInputV1<'_>],
+        placed: &[(u32, &ProgramPixelAreaV1)],
+        material_coverage: &[(u32, ProgramPixelCoverageV1)],
+        opacities: &[(u32, f64)],
+        goal: ProgramResolutionGoalV1,
+    ) -> Result<PreparedProgramUpdateV1<'_>, ProgramRuntimeErrorV1> {
+        let pixel_ports: Vec<_> = material_coverage.iter().map(|(id, _)| *id).collect();
+        if pixel_ports.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        let mut all_inputs = Vec::new();
+        let mut all_scalars = Vec::new();
+        let (inputs, opacities) = if pixel_ports.is_empty() {
+            (inputs, opacities)
+        } else {
+            if !self
+                .owner
+                .accepts_registered_materials(|p| pixel_ports.binary_search(&p.value()).is_ok())
+            {
+                return Err(ProgramRuntimeErrorV1::UnsupportedMaterialField);
+            }
+            all_inputs.extend_from_slice(inputs);
+            all_inputs.extend(material_coverage.iter().map(|v| v.1.input()));
+            all_scalars.extend_from_slice(opacities);
+            all_scalars.extend(pixel_ports.iter().map(|&id| (id, 0.0)));
+            all_scalars.sort_unstable_by_key(|v| v.0);
+            (all_inputs.as_slice(), all_scalars.as_slice())
+        };
         let materials = self.admit_materials(opacities)?;
         let current_emissions = materials
             .as_ref()
@@ -170,7 +220,9 @@ impl ProgramSessionV1 {
         sorted.extend_from_slice(placed);
         let mut placed = sorted;
         placed.sort_unstable_by_key(|&(occurrence, _)| occurrence);
-        if placed.is_empty() || placed.windows(2).any(|a| a[0].0 == a[1].0) {
+        if (placed.is_empty() && pixel_ports.is_empty())
+            || placed.windows(2).any(|a| a[0].0 == a[1].0)
+        {
             return Err(ProgramRuntimeErrorV1::Update);
         }
         let mut sites = HashMap::new();
@@ -190,6 +242,7 @@ impl ProgramSessionV1 {
         let found = programs.sessions.iter().position(|entry| {
             entry.as_ref().is_some_and(|(key, _)| {
                 key.sites == shape
+                    && key.pixel_ports == pixel_ports
                     && current_emissions
                         .as_ref()
                         .is_none_or(|emissions| *emissions == key.shared_emissions)
@@ -204,7 +257,9 @@ impl ProgramSessionV1 {
         });
         self.scene_head.check(revision, Some(slot))?;
         let repeated = self.scene_head.revision == Some(revision);
-        if !std::ptr::eq(grid, placed[0].1.grid())
+        if placed
+            .first()
+            .is_some_and(|p| !std::ptr::eq(grid, p.1.grid()))
             || inputs
                 .iter()
                 .any(|&input| input.grid().is_some_and(|g| !std::ptr::eq(grid, g)))
@@ -214,6 +269,9 @@ impl ProgramSessionV1 {
         let previous = self.scene_head.frame.as_ref().filter(|f| {
             self.scene_head.active() == found
                 && f.inputs.len() == inputs.len()
+                && f.material_coverage
+                    .first()
+                    .is_none_or(|(_, plane)| std::ptr::eq(grid, plane.grid()))
                 && f.same_geometry(&placed)
         });
         let identical = previous.is_some_and(|f| {
@@ -238,9 +296,11 @@ impl ProgramSessionV1 {
                 programs.trial.as_deref(),
                 &emissions,
                 &shape,
+                &pixel_ports,
             )?;
             let key = SceneShape {
                 sites: shape,
+                pixel_ports,
                 shared_emissions: emissions,
             };
             programs.sessions[slot] = Some((key, Box::new(owner.instantiate(programs.stream_id)?)));
@@ -276,7 +336,12 @@ impl ProgramSessionV1 {
         let frame = if let Some(previous) = previous.filter(|_| identical) {
             previous.clone()
         } else {
-            Arc::new(PhysicalFrame::capture(coverage, inputs, &placed)?)
+            Arc::new(PhysicalFrame::capture(
+                coverage,
+                inputs,
+                &placed,
+                material_coverage,
+            )?)
         };
         update.scene_head = Some((&mut self.scene_head, Some(slot), Some(frame)));
         Ok(update)

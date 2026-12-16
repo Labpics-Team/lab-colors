@@ -166,6 +166,32 @@ Core проверяет цвет надписи на подложках под �
 `placements` при перемещении надписи или `placements: {}` для всей поверхности.
 Те же входы в `ui.resolve` дают синхронный расчёт без подключения к DOM.
 
+Если заголовок лежит на затемнённой фотографии, передайте исходное фото,
+прозрачность чёрного слоя и маску букв в одной сетке. `outputs` оставляет
+в CSS только краску заголовка. Затемняющий слой участвует в расчёте.
+
+```js
+const caption = await createColors({
+  surfaces: {photo: "#ffffff"}, materials: {scrim: 0.7},
+  palette: {black: {color: "#000000", fixed: true}, ink: "#ffffff"},
+  tokens: {
+    shade: {color: "black", on: "photo", as: "surface", opacity: "scrim"},
+    title: {color: "ink", on: "shade", as: "text"},
+  },
+  outputs: ["title"],
+});
+const pixels = pixelGrid({width: photo.width, height: photo.height});
+const title = await caption.attach(element, {
+  surfaces: {photo: pixels.surface(photo)},
+  materials: {scrim: pixels.coverage(scrimAlpha)},
+  placements: {title: pixels.mask(glyphAlpha)},
+});
+```
+
+Используйте `color: var(--title)` для букв. Каждый байт `scrimAlpha`
+описывает непрозрачность слоя в одном пикселе, от 0 до 255.
+При изменении затемнения достаточно `title.update({materials: {scrim: pixels.coverage(nextAlpha)}})`.
+
 Если компонент добавляет CSS-переход к `color` или `background-color`, браузер
 сам смешивает краски между кадрами. При смене темы отключите такие переходы
 на связанных красках либо передавайте фазы анимации в общий граф и применяйте

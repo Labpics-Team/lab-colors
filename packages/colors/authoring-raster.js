@@ -41,7 +41,7 @@ function paintProposals(expectations, frame) {
   for (const { use, cases } of frame.reference) {
     const { rgb, material, variableBackdrop } = expectations.get(use);
     const desired = (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
-    if (material.choices !== undefined) {
+    if (material.choices !== undefined || frame.pixelOpacities?.[material.id] !== undefined) {
       // The new proposal can select a different opacity, including on an unexported use.
       visible.set(use, desired);
       continue;
@@ -199,7 +199,7 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
 // Each authored use has one physical pigment and at most one local opacity on
 // that pigment. All uses of a phase port share its 256 values. An expanded V3
 // document supplies separate occurrence ids for those same values.
-export function rasterLayout(graph) {
+export function rasterLayout(graph, tokens) {
   const phaseNames = new Map();
   for (const node of graph.materialPhaseUses?.keys() ?? []) phaseNames.set(node.handle, node.policy.opacity.id);
   const uses = new Map(), phases = new Map(), rows = [];
@@ -215,31 +215,43 @@ export function rasterLayout(graph) {
         phases.set(name, phase);
         for (let byte = 1; byte < 256; byte++) rows.push(id, byte);
       }
-      use = {offset, phase};
+      use = {offset, phase, material: node.policy.opacity?.id};
       uses.set(node.handle, use);
     }
     if (node.materialByte !== undefined && use.phase?.handle === node.handle) {
       rows[use.phase.offset + 2 * node.materialByte] = id;
     }
   }
+  for (const [name, token] of tokens ?? []) {
+    const row = uses.get(token.use);
+    if (row) uses.set(name, row);
+  }
   return {uses, phases, rows: new Uint32Array(rows)};
 }
 
-function rasterRendering({uses, phases}, rows, values, {context, opacities}) {
-  return Object.freeze({context, values, ...(opacities === undefined ? {} : {opacities}),
+function rasterRendering({uses, phases}, rows, values, {context, opacities, pixelOpacities}) {
+  return Object.freeze({context, values, ...(opacities === undefined ? {} : {opacities}), ...(pixelOpacities && {pixelOpacities}),
     sample(byte) {
       if (!Number.isInteger(byte) || byte < 0 || byte > 255) {
         authoringError("raster.sample", "expected a material byte from 0 through 255", "color_invalid_context");
       }
       const opacities = Object.fromEntries([...phases].map(([name, phase]) => [name, rows[phase.offset + 2 * byte + 1]]));
-      return Object.freeze({byte, opacities: Object.freeze(opacities), paint(handle) {
+      function readPaint(handle, at, x, y) {
         const use = uses.get(handle);
         if (!use) authoringError("raster.paint", "expected a reachable use of this program", "color_foreign_reference");
         const packed = rows[use.offset];
-        const opacity = rows[(use.phase ? use.phase.offset + 2 * byte : use.offset) + 1];
+        let opacity = rows[(use.phase ? use.phase.offset + 2 * byte : use.offset) + 1];
+        if (opacity < 0) {
+          if (!at) authoringError("raster.paint", "use paintAt for a spatial opacity", "color_unsupported_context");
+          const alpha = pixelOpacities?.[use.material]?.alphaAt(x, y);
+          if (alpha === undefined) authoringError("raster.paintAt", "expected a pixel inside the registered opacity field", "color_invalid_context");
+          opacity = alpha / 255;
+        }
         const rgb = Object.freeze([packed >>> 16, (packed >>> 8) & 255, packed & 255]);
         return Object.freeze({rgb, opacity, css: cssColor(rgb, opacity)});
-      }});
+      }
+      return Object.freeze({byte, opacities: Object.freeze(opacities),
+        paint: handle => readPaint(handle, false), paintAt: (handle, x, y) => readPaint(handle, true, x, y)});
     },
   });
 }
@@ -298,9 +310,9 @@ export function fieldObservation(observation) {
 }
 
 export function fieldRenderInput(registration, rows, values, environment) {
-  const {context, opacities} = environment;
-  const {paint} = rasterRendering(registration, rows, values, environment).sample(0);
-  return Object.freeze({context, values, opacities, paint});
+  const {context, opacities, pixelOpacities} = environment;
+  const {paint, paintAt} = rasterRendering(registration, rows, values, environment).sample(0);
+  return Object.freeze({context, values, opacities, ...(pixelOpacities && {pixelOpacities}), paint, paintAt});
 }
 
 // Reuse a private pinned graph while varying its material. Preparation never
@@ -326,9 +338,9 @@ export function compositionTrials(runtime, evaluate) {
   };
 }
 
-export function preferCleaner(values, observation, graph, runtime, authoredReference) {
+export function preferCleaner(values, observation, graph, runtime, authoredReference, tokens) {
   const {presentation, draw, reference, model, sameViewingContext} = fieldObservation(observation);
-  const registration = rasterLayout(graph), current = parseColorContext(graph, values);
+  const registration = rasterLayout(graph, tokens), current = parseColorContext(graph, values);
   const originalContext = reference === "authored" ? authoredContext(authoredReference, graph) : null;
   // Include raw material ports in physical equality: a shared port can be
   // hidden in every occurrence while remaining a distinct material choice.

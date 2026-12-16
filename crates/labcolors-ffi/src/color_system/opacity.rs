@@ -18,27 +18,12 @@ pub struct ColorMaterialField {
     pub complement: Vec<Arc<ColorOpacity>>,
 }
 
-impl ColorMaterialField {
-    pub(super) fn directions(
-        &self,
-        system: &ColorSystem,
-        op: &str,
-    ) -> Result<HashMap<usize, core::ProgramByteOpacityV1>> {
-        use super::core::ProgramByteOpacityV1::{Complement, Direct};
-        let mut directions = HashMap::new();
-        if self.coordinate.is_empty() || (self.direct.is_empty() && self.complement.is_empty()) {
-            return Err(LabColorsError::new("color_invalid_definition", op));
-        }
-        for (ports, direction) in [(&self.direct, Direct), (&self.complement, Complement)] {
-            for port in ports {
-                system.local(&port.identity, op)?;
-                if directions.insert(port.port, direction).is_some() {
-                    return Err(LabColorsError::new("color_invalid_definition", op));
-                }
-            }
-        }
-        Ok(directions)
-    }
+/// The opacity of one physical application at the first and last coordinate byte.
+#[derive(uniffi::Record)]
+pub struct ColorOpacityRange {
+    pub opacity: Arc<ColorOpacity>,
+    pub from: f64,
+    pub to: f64,
 }
 
 /// Kept separate from the original compile symbol for already built consumers.
@@ -48,7 +33,41 @@ pub fn compile_material_colors(
     outputs: Vec<Arc<ColorUse>>,
     material_field: ColorMaterialField,
 ) -> Result<Arc<ColorProgram>> {
-    system.compile_outputs(outputs, Some(material_field))
+    let ranges = [
+        (material_field.direct, 0.0, 1.0),
+        (material_field.complement, 1.0, 0.0),
+    ]
+    .into_iter()
+    .flat_map(|(ports, from, to)| {
+        ports
+            .into_iter()
+            .map(move |opacity| ColorOpacityRange { opacity, from, to })
+    })
+    .collect();
+    compile_color_opacity_ranges(system, outputs, material_field.coordinate, ranges)
+}
+
+#[uniffi::export]
+pub fn compile_color_opacity_ranges(
+    system: Arc<ColorSystem>,
+    outputs: Vec<Arc<ColorUse>>,
+    coordinate: String,
+    ranges: Vec<ColorOpacityRange>,
+) -> Result<Arc<ColorProgram>> {
+    let op = "compileColors";
+    if coordinate.is_empty() || ranges.is_empty() {
+        return Err(LabColorsError::new("color_invalid_definition", op));
+    }
+    let mut bindings = HashMap::with_capacity(ranges.len());
+    for range in ranges {
+        system.local(&range.opacity.identity, op)?;
+        let direction = core::ProgramByteOpacityV1::range(range.from, range.to)
+            .ok_or_else(|| LabColorsError::new("color_invalid_definition", op))?;
+        if bindings.insert(range.opacity.port, direction).is_some() {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+    }
+    system.compile_outputs(outputs, Some((coordinate, bindings)))
 }
 
 pub(super) enum MaterialOpacity<'a> {

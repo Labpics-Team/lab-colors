@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 // Непрерывный отрезок построчного RGBA8. Смежные короткие строки могут делить страницу.
 pub(super) const PAGE_PIXELS: usize = 256;
-const PAGE_BYTES: usize = PAGE_PIXELS * 4;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PixelRect {
@@ -22,7 +21,8 @@ impl PixelRect {
         y: i32,
         width: u32,
         height: u32,
-        rgba: &[u8],
+        len: usize,
+        stride: usize,
     ) -> Result<Self, ProgramRuntimeErrorV1> {
         let invalid = ProgramRuntimeErrorV1::Update;
         let x = u32::try_from(i64::from(x) - i64::from(region.origin().x)).map_err(|_| invalid)?;
@@ -34,9 +34,8 @@ impl PixelRect {
                 .is_none_or(|end| end > region.height())
             || (width as usize)
                 .checked_mul(height as usize)
-                .and_then(|area| area.checked_mul(4))
-                != Some(rgba.len())
-            || rgba.chunks_exact(4).any(|pixel| pixel[3] != 255)
+                .and_then(|area| area.checked_mul(stride))
+                != Some(len)
         {
             return Err(invalid);
         }
@@ -58,13 +57,15 @@ impl PixelRect {
 
 #[derive(Debug)]
 pub(crate) struct PixelStorage {
+    channels: usize,
     base: Arc<Vec<u8>>,
     pages: Vec<Option<Arc<Vec<u8>>>>,
 }
 
 impl PixelStorage {
-    pub(super) fn new(bytes: Vec<u8>) -> Self {
+    pub(super) fn new(bytes: Vec<u8>, channels: usize) -> Self {
         Self {
+            channels,
             base: Arc::new(bytes),
             pages: Vec::new(),
         }
@@ -74,12 +75,15 @@ impl PixelStorage {
         if let Some(Some(page)) = self.pages.get(index) {
             page
         } else {
-            let start = index * PAGE_BYTES;
-            &self.base[start..start.saturating_add(PAGE_BYTES).min(self.base.len())]
+            let start = index * (PAGE_PIXELS * self.channels);
+            &self.base[start
+                ..start
+                    .saturating_add(PAGE_PIXELS * self.channels)
+                    .min(self.base.len())]
         }
     }
 
-    pub(super) fn copy_rgba8(&self) -> Result<Vec<u8>, ProgramRuntimeErrorV1> {
+    pub(super) fn copy_bytes(&self) -> Result<Vec<u8>, ProgramRuntimeErrorV1> {
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(self.base.len())
@@ -95,6 +99,10 @@ impl PixelStorage {
     }
 
     pub(super) fn at(&self, ordinal: u32) -> Srgb8 {
+        if self.channels == 1 {
+            let p = ordinal as usize;
+            return Srgb8::new([self.page(p / PAGE_PIXELS)[p % PAGE_PIXELS]; 3]);
+        }
         if self.pages.is_empty() {
             return color_at(&self.base, ordinal);
         }
@@ -108,7 +116,7 @@ impl PixelStorage {
                 self.base.as_slice() == bytes
             } else {
                 bytes
-                    .chunks(PAGE_BYTES)
+                    .chunks(PAGE_PIXELS * self.channels)
                     .enumerate()
                     .all(|(i, chunk)| chunk == self.page(i))
             })
@@ -128,15 +136,15 @@ impl PixelStorage {
         let mut at = span.start as usize;
         let end = span.end as usize;
         if self.pages.is_empty() && old.pages.is_empty() {
-            let bytes = 4 * at..4 * end;
+            let bytes = self.channels * at..self.channels * end;
             return self.base[bytes.clone()] == old.base[bytes];
         }
         while at < end {
             let page = at / PAGE_PIXELS;
             let next = end.min((page + 1) * PAGE_PIXELS);
             if !self.shares_page(old, page) {
-                let start = at % PAGE_PIXELS * 4;
-                let bytes = start..start + (next - at) * 4;
+                let start = at % PAGE_PIXELS * self.channels;
+                let bytes = start..start + (next - at) * self.channels;
                 if self.page(page)[bytes.clone()] != old.page(page)[bytes] {
                     return false;
                 }
@@ -159,14 +167,14 @@ impl PixelStorage {
             let mut cursor = row.start;
             while cursor < row.end {
                 let index = cursor / PAGE_PIXELS;
-                let offset = (cursor % PAGE_PIXELS) * 4;
+                let offset = (cursor % PAGE_PIXELS) * self.channels;
                 let len = (row.end - cursor).min(PAGE_PIXELS - cursor % PAGE_PIXELS);
-                let (replacement, rest) = source.split_at(len * 4);
+                let (replacement, rest) = source.split_at(len * self.channels);
                 source = rest;
                 let original = self.page(index);
-                if original[offset..offset + len * 4] != *replacement {
+                if original[offset..offset + len * self.channels] != *replacement {
                     if pages.is_empty() {
-                        let page_count = self.base.len().div_ceil(PAGE_BYTES);
+                        let page_count = self.base.len().div_ceil(PAGE_PIXELS * self.channels);
                         pages.try_reserve_exact(page_count).map_err(exhausted)?;
                         pages.extend(self.pages.iter().cloned());
                         pages.resize_with(page_count, || None);
@@ -179,7 +187,7 @@ impl PixelStorage {
                         *page = Some(Arc::new(copy));
                     }
                     Arc::get_mut(page.as_mut().expect("changed page")).expect("private page")
-                        [offset..offset + len * 4]
+                        [offset..offset + len * self.channels]
                         .copy_from_slice(replacement);
                 }
                 cursor += len;
@@ -190,6 +198,7 @@ impl PixelStorage {
         }
         Ok(Arc::new(Self {
             base: self.base.clone(),
+            channels: self.channels,
             pages,
         }))
     }
@@ -197,8 +206,9 @@ impl PixelStorage {
 
 impl PartialEq for PixelStorage {
     fn eq(&self, other: &Self) -> bool {
-        self.base.len() == other.base.len()
-            && (0..self.base.len().div_ceil(PAGE_BYTES)).all(|i| {
+        self.channels == other.channels
+            && self.base.len() == other.base.len()
+            && (0..self.base.len().div_ceil(PAGE_PIXELS * self.channels)).all(|i| {
                 let (a, b) = (self.page(i), other.page(i));
                 std::ptr::eq(a, b) || a == b
             })

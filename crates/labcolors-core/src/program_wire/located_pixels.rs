@@ -178,6 +178,7 @@ pub(super) struct LocatedPixels {
     sites: Vec<SiteDomain>,
     segments: Vec<Segment>,
     columns: Vec<Column>,
+    dependencies: Vec<bool>,
 }
 impl LocatedPixels {
     /// Check every occupied span of each read, including sites without explicit
@@ -188,20 +189,30 @@ impl LocatedPixels {
         previous: &[crate::observation::pixels::CapturedInput],
         areas: &[(u32, &ProgramPixelAreaV1)],
     ) -> bool {
-        self.columns.iter().all(|&column| {
-            let Column::Color { source, site } = column else {
-                // Equal addresses follow from the identical footprint and correspondence.
-                return true;
-            };
-            let key = self.sites[site].site;
-            if key == 0 {
-                let full = 0..self.region.pixel_count();
-                inputs[source].matches_spans(&previous[source], std::slice::from_ref(&full))
-            } else {
-                let area = areas[(key - 1) as usize].1;
-                inputs[source].matches_spans(&previous[source], &area.spans)
-            }
-        })
+        self.columns
+            .iter()
+            .zip(&self.dependencies)
+            .all(|(&column, &reads)| {
+                let Column::Color { source, site } = column else {
+                    // Equal addresses follow from the identical footprint and correspondence.
+                    return true;
+                };
+                if !reads {
+                    // The complete schema still contains the samples retained on this physical axis.
+                    return inputs[source].shares_storage(&previous[source])
+                        || self.sites[site].first_pixels.iter().all(|&ordinal| {
+                            inputs[source].at(ordinal) == previous[source].at(ordinal)
+                        });
+                }
+                let key = self.sites[site].site;
+                if key == 0 {
+                    let full = 0..self.region.pixel_count();
+                    inputs[source].matches_spans(&previous[source], std::slice::from_ref(&full))
+                } else {
+                    let area = areas[(key - 1) as usize].1;
+                    inputs[source].matches_spans(&previous[source], &area.spans)
+                }
+            })
     }
 
     fn ordinal(&self, row: u32, site: usize) -> u32 {
@@ -392,10 +403,17 @@ pub(super) fn sample_coverage(
     {
         return Err(Error::FieldCorrelationRequired);
     }
+    let mut dependencies = vec![false; layout.inputs.len()];
+    for &slot in layout.groups.iter().flatten() {
+        dependencies[slot] = true;
+    }
     let mut by_site = BTreeMap::<u32, Vec<usize>>::new();
-    for binding in &layout.inputs {
-        if let ProgramPlacementInputV1::Surface { source_index, site } = *binding {
-            by_site.entry(site).or_default().push(source_index);
+    for (&binding, &used) in layout.inputs.iter().zip(&dependencies) {
+        if let ProgramPlacementInputV1::Surface { source_index, site } = binding {
+            let slots = by_site.entry(site).or_default();
+            if used {
+                slots.push(source_index);
+            }
         }
     }
     let mut offered = BTreeMap::new();
@@ -446,8 +464,8 @@ pub(super) fn sample_coverage(
     // footprints may actually intersect.
     let mut paired = BTreeMap::<usize, Vec<(usize, usize)>>::new();
     let mut addressed = BTreeMap::<usize, Vec<usize>>::new();
-    for binding in &layout.inputs {
-        columns.push(match *binding {
+    for (&binding, &used) in layout.inputs.iter().zip(&dependencies) {
+        columns.push(match binding {
             ProgramPlacementInputV1::Surface { source_index, site } => Column::Color {
                 source: source_index,
                 site: index(site)?,
@@ -461,7 +479,7 @@ pub(super) fn sample_coverage(
                     })
                 };
                 let (l, r) = (extent(left), extent(right));
-                if l.0 < r.1 && r.0 < l.1 {
+                if used && l.0 < r.1 && r.0 < l.1 {
                     if a == b {
                         let members = &axes[&a];
                         let position = |i| {
@@ -669,6 +687,7 @@ pub(super) fn sample_coverage(
         sites,
         segments,
         columns,
+        dependencies,
     }))
 }
 
@@ -687,7 +706,49 @@ impl ProgramSessionV1 {
             coverage: coverage.clone(),
             inputs,
         };
-        let mut update = self.prepare_material_source_for(revision, &cases, opacities, goal)?;
+        let layout = self.placement.as_ref().ok_or(Error::InternalInvariant)?;
+        let mut update = if layout.material_sources.is_empty() {
+            self.prepare_material_source_for(revision, &cases, opacities, goal)?
+        } else {
+            let mut initial = Vec::with_capacity(self.owner.material_ports().len());
+            let mut scalars = opacities.iter().peekable();
+            for &port in self.owner.material_ports() {
+                let alpha = if layout
+                    .pixel_materials
+                    .binary_search_by_key(&port, |v| v.0)
+                    .is_ok()
+                {
+                    0.0
+                } else {
+                    let (_, value) = scalars
+                        .next_if(|(id, _)| *id == port.value())
+                        .ok_or(Error::Update)?;
+                    *value
+                };
+                initial.push(
+                    crate::composition::AdmittedOpacityV1::new(alpha).map_err(|_| Error::Update)?,
+                );
+            }
+            if scalars.next().is_some() {
+                return Err(Error::Update);
+            }
+            let materials = crate::observation::ObservedOpacitiesV1::Pixels {
+                initial: initial.into(),
+                columns: layout.pixel_materials.clone(),
+                source_ports: layout.material_sources.clone(),
+            };
+            self.prepare_admitted_source(
+                revision,
+                &MaterialScenario {
+                    source: &cases,
+                    materials,
+                },
+                goal,
+            )?
+        };
+        if coverage.sites.len() == 1 && coverage.sites[0].site == 0 {
+            update.snapshot.observed_pixel_region = Some(coverage.region);
+        }
         update.snapshot.located_pixels = Some(coverage);
         Ok(update)
     }
@@ -709,10 +770,17 @@ impl ProgramSnapshotV1 {
     }
 
     pub fn located_pixel_region(&self) -> Option<ProgramObservedPixelRegionV1> {
-        self.located_pixels.as_ref().map(|capture| capture.region)
+        self.located_pixels
+            .as_ref()
+            .filter(|_| self.observed_pixel_region.is_none())
+            .map(|capture| capture.region)
     }
     /// Device coordinate of one endpoint of a reported violation in its own area.
-    fn located_pixel_witness(&self, violation: usize, site: u32) -> Option<ProgramPixelV1> {
+    pub(super) fn located_pixel_witness(
+        &self,
+        violation: usize,
+        site: u32,
+    ) -> Option<ProgramPixelV1> {
         let coverage = self.located_pixels.as_ref()?;
         let case = self.violation_scenario_id(violation)?.checked_sub(1)?;
         if case >= coverage.segments.last()?.end {
@@ -729,6 +797,42 @@ impl ProgramSnapshotV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_occupied_dependency_can_require_all_pixels_of_a_source() -> Result<(), Error> {
+        let grid = Arc::new(ProgramPixelGridV1::new(0, 0, 3, 1)?);
+        let glyph = grid.rectangle(1, 0, 1, 1)?;
+        let layout = ProgramPlacementV1 {
+            inputs: vec![
+                ProgramPlacementInputV1::Surface {
+                    source_index: 0,
+                    site: 0,
+                },
+                ProgramPlacementInputV1::Surface {
+                    source_index: 0,
+                    site: 1,
+                },
+            ],
+            source_count: 1,
+            pixel_materials: Default::default(),
+            material_sources: Default::default(),
+            occurrences: Arc::from([]),
+            groups: vec![vec![1]],
+        };
+        let original = grid.own_alpha8(vec![10, 20, 30])?;
+        let areas = [(1, &glyph)];
+        let coverage = sample_coverage(&layout, &grid, &[original.input()], &areas)?;
+        assert_eq!(coverage.sites[0].first_pixels, [0]);
+        let accepted = [original.input().capture()?];
+        let outside = original.patch_alpha8(2, 0, 1, 1, &[80])?;
+        assert!(coverage.matches_inputs(&[outside.input()], &accepted, &areas));
+        // A schema value used only as the representative also stays physically genuine.
+        let first = original.patch_alpha8(0, 0, 1, 1, &[80])?;
+        assert!(!coverage.matches_inputs(&[first.input()], &accepted, &areas));
+        let on_glyph = original.patch_alpha8(1, 0, 1, 1, &[80])?;
+        assert!(!coverage.matches_inputs(&[on_glyph.input()], &accepted, &areas));
+        Ok(())
+    }
 
     #[test]
     fn overlapping_independent_sites_preserve_all_colors_and_address_equalities()
@@ -839,6 +943,8 @@ mod tests {
                 })
                 .collect(),
             source_count: 4,
+            pixel_materials: Default::default(),
+            material_sources: Default::default(),
             occurrences: Arc::from([]),
             groups: vec![vec![0, 1], vec![2], vec![3]],
         };
@@ -892,6 +998,7 @@ mod tests {
             None,
             &ordinary.owner.shared_emission_relations(None)?,
             &sites,
+            &[],
         )?;
         let placement = compiled
             .placement

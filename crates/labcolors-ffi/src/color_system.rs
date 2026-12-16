@@ -20,8 +20,8 @@ pub use diagnostics::{ColorRequirement, ColorViolation, ColorViolationUse};
 pub use gradients::*;
 pub use opacity::*;
 pub use pixels::{
-    ColorDevicePixel, ColorObservedPixelRegion, ColorPixelArea, ColorPixelAxis, ColorPixelGrid,
-    ColorPixelPlacement, ColorPixelPlane, ColorPixelScene, ColorPixelViolation,
+    ColorDevicePixel, ColorObservedPixelRegion, ColorPixelArea, ColorPixelAxis, ColorPixelCoverage,
+    ColorPixelGrid, ColorPixelPlacement, ColorPixelPlane, ColorPixelScene, ColorPixelViolation,
     ColorPlacedViolation, ColorUsePixel, resolve_pixel_scene_with_host_and_priority,
     resolve_pixel_scene_with_priority,
 };
@@ -504,7 +504,7 @@ impl ColorSystem {
     fn compile_outputs(
         &self,
         outputs: Vec<Arc<ColorUse>>,
-        material_field: Option<ColorMaterialField>,
+        material_field: Option<(String, HashMap<usize, core::ProgramByteOpacityV1>)>,
     ) -> Result<Arc<ColorProgram>> {
         let op = "compileColors";
         let nodes = outputs
@@ -534,10 +534,8 @@ impl ColorSystem {
             inputs.push(name.clone());
         }
         let bytes = std::mem::take(&mut encoded.composition.bytes);
-        let mut directions = material_field
-            .as_ref()
-            .map(|field| field.directions(self, op))
-            .transpose()?
+        let (coordinate, mut directions) = material_field
+            .map(|(name, bindings)| (Some(name), bindings))
             .unwrap_or_default();
         let mut bindings = Vec::with_capacity(directions.len());
         let mut reference_opacities = HashMap::new();
@@ -569,7 +567,7 @@ impl ColorSystem {
             self.identity.clone(),
             &draft.graph,
             encoded,
-            material_field.map(|field| field.coordinate),
+            coordinate,
             inputs,
         )?;
         drop(draft);
@@ -1031,16 +1029,25 @@ impl ColorProgram {
             return Err(invalid());
         }
         let mut fractions = Vec::with_capacity(self.opacity_inputs.len());
+        let planes = pixels.and_then(pixels::PixelContext::opacity_planes);
+        let mut coverage = Vec::with_capacity(planes.map_or(0, HashMap::len));
         for (name, id) in &self.opacity_inputs {
-            match opacities.and_then(|values| values.get(name)) {
-                None => missing.push(name.clone()),
-                Some(value) if (0.0..=1.0).contains(value) => fractions.push((*id, *value)),
-                Some(_) => return Err(invalid()),
+            match (
+                opacities.and_then(|values| values.get(name)),
+                planes.and_then(|p| p.get(name)),
+            ) {
+                (None, Some(plane)) => coverage.push((*id, plane.plane.clone())),
+                (None, None) => missing.push(name.clone()),
+                (Some(value), None) if (0.0..=1.0).contains(value) => fractions.push((*id, *value)),
+                _ => return Err(invalid()),
             }
         }
-        if fractions.len() != opacities.map_or(0, HashMap::len) {
+        if fractions.len() != opacities.map_or(0, HashMap::len)
+            || coverage.len() != planes.map_or(0, HashMap::len)
+        {
             return Err(invalid());
         }
+        coverage.sort_unstable_by_key(|p| p.0);
         let fractions = trial_ports.unwrap_or(&fractions);
         let runtime = replacement.as_mut().unwrap_or(current);
         let proposed = if !fields.is_empty() {
@@ -1066,12 +1073,13 @@ impl ColorProgram {
         } else {
             (if !missing.is_empty() {
                 runtime.prepare_unknown(revision, 1)
-            } else if let (Some(grid), Some(placements)) = (grid, placed.as_deref()) {
-                runtime.prepare_placed_pixels_with_goal(
+            } else if let Some(grid) = grid.filter(|_| placed.is_some() || !coverage.is_empty()) {
+                runtime.prepare_registered_material_pixels(
                     revision,
                     grid,
                     &sampled,
-                    placements,
+                    placed.as_deref().unwrap_or_default(),
+                    &coverage,
                     fractions,
                     priority.into(),
                 )

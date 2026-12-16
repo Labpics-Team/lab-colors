@@ -76,7 +76,7 @@ impl ProgramPixelPlaneV1 {
 
     /// Копирует текущее наблюдение целиком в построчный непрозрачный RGBA8 sRGB.
     pub fn copy_rgba8(&self) -> Result<Vec<u8>, ProgramRuntimeErrorV1> {
-        self.bytes.copy_rgba8()
+        self.bytes.copy_bytes()
     }
 
     /// Создаёт новую плоскость, заменяя только прямоугольник в абсолютных координатах этой сетки.
@@ -89,7 +89,10 @@ impl ProgramPixelPlaneV1 {
         rgba: &[u8],
     ) -> Result<Self, ProgramRuntimeErrorV1> {
         let region = self.grid.region();
-        let rect = PixelRect::within(region, x, y, width, height, rgba)?;
+        let rect = PixelRect::within(region, x, y, width, height, rgba.len(), 4)?;
+        if rgba.chunks_exact(4).any(|pixel| pixel[3] != 255) {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
         Ok(Self {
             grid: self.grid.clone(),
             bytes: self.bytes.patch(region.width() as usize, rect, rgba)?,
@@ -98,6 +101,85 @@ impl ProgramPixelPlaneV1 {
 
     pub fn input(&self) -> ProgramPixelInputV1<'_> {
         ProgramPixelInputV1(Input::Registered(self))
+    }
+}
+
+/// Registered straight material coverage. Zero keeps the physical backdrop visible.
+#[derive(Clone)]
+pub struct ProgramPixelCoverageV1 {
+    plane: ProgramPixelPlaneV1,
+}
+impl std::fmt::Debug for ProgramPixelCoverageV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProgramPixelCoverageV1")
+            .field("region", &self.grid().region())
+            .finish_non_exhaustive()
+    }
+}
+impl PartialEq for ProgramPixelCoverageV1 {
+    fn eq(&self, other: &Self) -> bool {
+        self.shares_capture(other)
+            || (std::ptr::eq(self.grid(), other.grid()) && self.plane.bytes == other.plane.bytes)
+    }
+}
+impl Eq for ProgramPixelCoverageV1 {}
+impl ProgramPixelCoverageV1 {
+    pub(crate) fn shares_capture(&self, other: &Self) -> bool {
+        std::ptr::eq(self.grid(), other.grid())
+            && Arc::ptr_eq(&self.plane.bytes, &other.plane.bytes)
+    }
+    pub fn grid(&self) -> &ProgramPixelGridV1 {
+        self.plane.grid()
+    }
+    /// Straight UNORM8 coverage at this absolute device coordinate.
+    pub fn alpha8_at(&self, x: i32, y: i32) -> Option<u8> {
+        let region = self.grid().region();
+        let col = u32::try_from(i64::from(x) - i64::from(region.origin().x)).ok()?;
+        let row = u32::try_from(i64::from(y) - i64::from(region.origin().y)).ok()?;
+        (col < region.width() && row < region.height())
+            .then(|| self.plane.bytes.at(row * region.width() + col).bytes()[0])
+    }
+    pub fn copy_alpha8(&self) -> Result<Vec<u8>, ProgramRuntimeErrorV1> {
+        self.plane.bytes.copy_bytes()
+    }
+    pub fn patch_alpha8(
+        &self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        bytes: &[u8],
+    ) -> Result<Self, ProgramRuntimeErrorV1> {
+        let region = self.grid().region();
+        let rect = PixelRect::within(region, x, y, width, height, bytes.len(), 1)?;
+        Ok(Self {
+            plane: ProgramPixelPlaneV1 {
+                grid: self.plane.grid.clone(),
+                bytes: self
+                    .plane
+                    .bytes
+                    .patch(region.width() as usize, rect, bytes)?,
+            },
+        })
+    }
+    pub(crate) fn input(&self) -> ProgramPixelInputV1<'_> {
+        self.plane.input()
+    }
+}
+impl ProgramPixelGridV1 {
+    pub fn own_alpha8(
+        self: &Arc<Self>,
+        bytes: Vec<u8>,
+    ) -> Result<ProgramPixelCoverageV1, ProgramRuntimeErrorV1> {
+        if bytes.len() != self.region.pixel_count() as usize {
+            return Err(ProgramRuntimeErrorV1::Update);
+        }
+        Ok(ProgramPixelCoverageV1 {
+            plane: ProgramPixelPlaneV1 {
+                grid: self.clone(),
+                bytes: Arc::new(PixelStorage::new(bytes, 1)),
+            },
+        })
     }
 }
 
@@ -181,7 +263,7 @@ impl<'a> ProgramPixelInputV1<'a> {
                 copy.try_reserve_exact(bytes.len())
                     .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
                 copy.extend_from_slice(bytes);
-                CapturedInput::Plane(Arc::new(PixelStorage::new(copy)))
+                CapturedInput::Plane(Arc::new(PixelStorage::new(copy, 4)))
             }
         })
     }
@@ -230,7 +312,7 @@ impl ProgramPixelGridV1 {
         self.rgba8(&bytes)?;
         Ok(ProgramPixelPlaneV1 {
             grid: self.clone(),
-            bytes: Arc::new(PixelStorage::new(bytes)),
+            bytes: Arc::new(PixelStorage::new(bytes, 4)),
         })
     }
 }
@@ -275,7 +357,7 @@ pub(crate) enum CapturedInput {
 }
 
 impl CapturedInput {
-    fn at(&self, ordinal: u32) -> Srgb8 {
+    pub(crate) fn at(&self, ordinal: u32) -> Srgb8 {
         match self {
             Self::Solid(value) => *value,
             Self::Plane(plane) => plane.at(ordinal),

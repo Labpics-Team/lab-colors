@@ -2064,9 +2064,10 @@ impl DraftV1 {
         &mut self,
         placements: &[(u32, u32)],
         shared_emissions: &[(u32, u32, u32)],
+        pixel_ports: &[u32],
     ) -> Result<crate::program_wire::ProgramPlacementV1, crate::program_wire::ProgramRuntimeErrorV1>
     {
-        self.inner.place(placements, shared_emissions)
+        self.inner.place(placements, shared_emissions, pixel_ports)
     }
 
     pub(crate) fn raster_constraint_space(&self) -> (Option<u32>, usize) {
@@ -2185,9 +2186,10 @@ impl OwnerV1 {
     pub(crate) fn raster_paints(
         &self,
         verified: VerifiedOutputV1<'_>,
+        coverage: &[(u32, crate::program_wire::ProgramPixelCoverageV1)],
     ) -> Result<crate::program_wire::ProgramRasterPaints, crate::program_wire::ProgramRuntimeErrorV1>
     {
-        self.compiled.raster_paints(verified.inner)
+        self.compiled.raster_paints(verified.inner, coverage)
     }
 
     pub(crate) fn raster_adjustable_uses(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
@@ -2222,8 +2224,10 @@ impl OwnerV1 {
     pub(crate) fn bind_material_coordinate_identity(
         &mut self,
         bindings: &[u8],
+        bounded: bool,
     ) -> Result<(), ProgramCompileError> {
-        self.compiled.bind_material_coordinate_identity(bindings)
+        self.compiled
+            .bind_material_coordinate_identity(bindings, bounded)
     }
 
     pub(crate) fn snapshot_version(&self) -> u32 {
@@ -2265,6 +2269,13 @@ impl OwnerV1 {
         varies: impl Fn(crate::appearance::OpacityInputId) -> bool,
     ) -> bool {
         self.compiled.accepts_material_coordinate(varies)
+    }
+
+    pub(crate) fn accepts_registered_materials(
+        &self,
+        varies: impl Fn(crate::appearance::OpacityInputId) -> bool,
+    ) -> bool {
+        self.compiled.accepts_registered_materials(varies)
     }
 
     pub(crate) fn independent_material_surfaces(

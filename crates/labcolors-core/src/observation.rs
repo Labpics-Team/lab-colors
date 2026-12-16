@@ -684,13 +684,20 @@ impl RevisionBoundObservationV1 {
         if let Some(layout) = self.material_cases() {
             let (spatial, byte) = layout.coordinates(case_index)?;
             let mut values = self.spatial_values(spatial)?;
-            values.material = Some(OpacityCaseV1 {
+            values.material = Some(OpacityCaseV1::Coordinate {
                 byte,
                 ports: self.materials()?.byte_ports()?,
             });
             Some(values)
         } else {
-            self.spatial_values(case_index)
+            let mut values = self.spatial_values(case_index)?;
+            if let Some(ObservedOpacitiesV1::Pixels { columns, .. }) = self.materials() {
+                values.material = Some(OpacityCaseV1::Pixels {
+                    values: values.fixed,
+                    columns,
+                });
+            }
+            Some(values)
         }
     }
 

@@ -23,6 +23,7 @@ if not __debug__:
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POINT_SOURCE = REPO_ROOT / "crates/labcolors-core/src/point_support.rs"
 OBSERVATION_SOURCE = REPO_ROOT / "crates/labcolors-core/src/observation.rs"
+MATERIAL_FIELD_SOURCE = OBSERVATION_SOURCE.with_suffix("") / "material_field.rs"
 PIXEL_CAPTURE_SOURCE = REPO_ROOT / "crates/labcolors-core/src/observation/pixels.rs"
 PIXEL_INDEX_SOURCE = PIXEL_CAPTURE_SOURCE.with_suffix("") / "index.rs"
 PIXEL_STORAGE_SOURCE = PIXEL_CAPTURE_SOURCE.with_suffix("") / "storage.rs"
@@ -102,6 +103,7 @@ EXPECTED_WOLFRAM_RESULT_SHA256 = (
 SOURCE_CONE_PATHS = (
     POINT_SOURCE,
     OBSERVATION_SOURCE,
+    MATERIAL_FIELD_SOURCE,
     PIXEL_CAPTURE_SOURCE,
     PIXEL_INDEX_SOURCE,
     PIXEL_STORAGE_SOURCE,
@@ -199,6 +201,7 @@ def mutate_source(
 
 def source_mutations() -> tuple[tuple[Path, bytes, bytes], ...]:
     return (
+        (MATERIAL_FIELD_SOURCE, b"Self::Complement => 255 - byte,", b"Self::Complement => byte,"),
         (PIXEL_CAPTURE_SOURCE, b".at(self.capture.index.first[row])", b".at(0)"),
         (PIXEL_INDEX_SOURCE, b"first.extend(replacement);", b"first.extend(None::<u32>);"),
         (PIXEL_STORAGE_SOURCE, b".copy_from_slice(replacement);", b".fill(0);"),

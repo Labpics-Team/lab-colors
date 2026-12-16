@@ -158,8 +158,8 @@ impl ColorProgram {
         let reference_pigments = original.as_ref().map_or_else(Vec::new, |authored| {
             session.0.raster_reference_pigments(|id| {
                 Some((
-                    authored.paints.as_ref()?.paint(id, 0)?.0,
-                    ordinary.paints.as_ref()?.paint(id, 0)?.0,
+                    authored.paints.as_ref()?.source(id)?,
+                    ordinary.paints.as_ref()?.source(id)?,
                 ))
             })
         });
@@ -169,10 +169,10 @@ impl ColorProgram {
         let observed = self
             .opacity_inputs
             .iter()
-            .map(|(name, id)| (*id, current.opacities[name]))
+            .filter_map(|(name, id)| current.opacities.get(name).map(|&alpha| (*id, alpha)))
             .collect::<Vec<_>>();
         let draw = |input: &Arc<ColorMaterialRendering>| {
-            // Only scalar materials reach this operation. The sample byte has no effect.
+            // Registered coverages are read at device sites, independently of this phase byte.
             let host_error = || LabColorsError::new("program_host_protocol", DRAW);
             let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 renderer.draw(input.clone().sample(0))

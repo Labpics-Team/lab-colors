@@ -4,7 +4,7 @@ import { verifyObservedPixels } from "./browser-observed-pixels.mjs";
 const NONCE = "Y29sb3JzLWF1dGhvcmluZy1wcm9vZg==";
 const CHECKS = {
   ownership: ["independent-modules", "independent-roots", "independent-dispose",
-    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme", "theme-refinement", "observed-theme", "joint-authored-restoration", "theme-field-rollback", "theme-pixel-areas"],
+    "cascade-rollback", "cascade-recovery", "important-rollback", "important-recovery", "managed-first-frame", "simple-theme", "theme-refinement", "observed-theme", "joint-authored-restoration", "theme-field-rollback", "theme-pixel-areas", "registered-coating"],
   csp: ["csp-refusal"],
   nonce: ["nonce-acceptance", "field-preview", "positioned-preview", "preview-solid-update", "raster-reference", "observed-pixels"],
 };
@@ -26,13 +26,13 @@ export function authoringBrowserCases(browserCleanup) {
     scenario(origin) {
       return `const done=arguments[arguments.length-1];
         const browserCleanup=${browserCleanup.toString()};
-        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()},${verifyThemeRefinement.toString()},${verifyObservedTheme.toString()},${verifyThemeFieldRollback.toString()},${verifyThemePixelAreas.toString()},${verifyJointAuthoredRestoration.toString()})
+        (${browserAuthoringConsumer.toString()})(${JSON.stringify(origin)},${JSON.stringify(mode)},${JSON.stringify(NONCE)},browserCleanup,${verifyRasterRestoration.toString()},${verifyObservedPixels.toString()},${verifyManagedFirstFrame.toString()},${verifySimpleTheme.toString()},${verifyThemeRefinement.toString()},${verifyObservedTheme.toString()},${verifyThemeFieldRollback.toString()},${verifyThemePixelAreas.toString()},${verifyJointAuthoredRestoration.toString()},${verifyRegisteredCoating.toString()})
           .then(proof=>done({proof}),error=>done({proof:browserCleanup(error,[])}));`;
     },
   }));
 }
 
-async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme, verifyRefinement, verifyObservation, verifyFieldRollback, verifyPixelAreas, verifyJointRestoration) {
+async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRaster, verifyPixels, verifyFirstFrame, verifyTheme, verifyRefinement, verifyObservation, verifyFieldRollback, verifyPixelAreas, verifyJointRestoration, verifyCoating) {
   const resources = [];
   const evidence = { acquired: [], released: [], readback: {} };
   const result = { mode, checks: [] };
@@ -119,6 +119,7 @@ async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRast
       check("joint-authored-restoration", await verifyJointRestoration(api, host));
       check("theme-field-rollback", await verifyFieldRollback(api, host));
       check("theme-pixel-areas", await verifyPixelAreas(api, host));
+      check("registered-coating", await verifyCoating(api, host));
     } else if (mode === "csp") {
       let rejection;
       try { attach(program, first, "authoring-unexpected-view"); } catch (error) { rejection = error; }
@@ -582,6 +583,62 @@ async function verifyThemeFieldRollback(api, host) {
     const replay = await scope.update({});
     return replay.ok && replay.values.ink.css === accepted.values.ink.css &&
       getComputedStyle(element).getPropertyValue("--ink").trim() === accepted.values.ink.css;
+  } finally { ui.dispose(); element.remove(); }
+}
+
+async function verifyRegisteredCoating(api, host) {
+  const ui = await api.createColors({
+    surfaces:{paper:"#ffffff"}, materials:{scrim:1},
+    palette:{black:{color:"#000000", fixed:true}, white:{color:"#ffffff", fixed:true}},
+    tokens:{glass:{color:"black", as:"surface", on:"paper", opacity:"scrim"}, shade:"glass",
+      label:{color:"white", as:"text", on:"shade"}}, outputs:["label"],
+  });
+  const grid = api.pixelGrid({x:-2, y:9, width:3, height:1});
+  const cover = grid.coverage(Uint8Array.of(255, 128, 0));
+  const glyph = grid.rectangle({x:-2,y:9,width:1,height:1});
+  const initial = {materials:{scrim:cover}, placements:{label:glyph}};
+  const element = document.createElement("section");
+  host.append(element);
+  const canvas = document.createElement("canvas");
+  canvas.width = 3; canvas.height = 1;
+  const ctx = canvas.getContext("2d", {willReadFrequently:true});
+  let painted, reads = 0;
+  const draw = input => {
+    ctx.fillStyle = "white";
+    ctx.fillRect(0,0,3,1);
+    for (let x = 0; x < 3; x++) {
+      const paint = input.paintAt("shade", x - 2, 9);
+      if (paint.opacity * 255 !== input.pixelOpacities.scrim.alphaAt(x - 2, 9) ||
+          paint.css !== input.paintAt("glass", x - 2, 9).css) throw new Error("Incorrect physical coating or alias");
+      ctx.fillStyle = paint.css;
+      ctx.fillRect(x,0,1,1);
+    }
+    let error;
+    try { input.paint("glass"); } catch (e) { error = e; }
+    if (error?.code !== "color_unsupported_context") throw new Error("A local opacity was exposed as a scalar");
+    ctx.fillStyle = input.paint("label").css;
+    ctx.fillRect(0,0,1,1);
+    reads++;
+    return painted = ctx.getImageData(0,0,3,1);
+  };
+  try {
+    const result = ui.preferCleaner(initial, {draw});
+    if (result.state !== "ready" || result.image.data[4] !== 127 || result.image.data[8] !== 255 || !reads)
+      throw new Error("Static readback lost the registered coating");
+    reads = 0;
+    const scope = await ui.attach(element, initial, {preferCleaner:{draw}});
+    const accepted = await scope.settled;
+    if (!reads || painted.data[4] !== 127 || Object.hasOwn(accepted.css,"--glass") ||
+        accepted.frame.pixelOpacities.scrim !== cover) throw new Error("Worker registration lost a hidden layer");
+    const outside = cover.patch({x:0,y:9,width:1,height:1}, Uint8Array.of(255));
+    await scope.update({materials:{scrim:outside}});
+    const patched = await scope.settled;
+    if (painted.data[8] !== 0 || patched.frame.pixelOpacities.scrim !== outside || cover.alphaAt(0,9) !== 0)
+      throw new Error("An unoccupied coating edit failed to reach the renderer");
+    const refused = await scope.update({materials:{scrim:outside.patch({x:-2,y:9,width:1,height:1}, Uint8Array.of(0))}});
+    if (refused.ok || scope.current !== patched || getComputedStyle(element).getPropertyValue("--label").trim() !== patched.css["--label"])
+      throw new Error("An inadmissible coating replaced the accepted label");
+    return true;
   } finally { ui.dispose(); element.remove(); }
 }
 

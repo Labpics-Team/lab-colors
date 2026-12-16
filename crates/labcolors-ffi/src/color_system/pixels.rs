@@ -31,6 +31,14 @@ impl ColorPixelGrid {
         Ok(Arc::new(crate::RegisteredPixelInputs::new(bindings)))
     }
 
+    /// One row-major byte of physical opacity per registered device pixel.
+    pub fn alpha8(&self, bytes: Vec<u8>) -> Result<Arc<ColorPixelCoverage>> {
+        self.grid
+            .own_alpha8(bytes)
+            .map(|plane| Arc::new(ColorPixelCoverage { plane }))
+            .map_err(|e| area_error(e, "alpha8"))
+    }
+
     /// Построчные, уже совмещённые пиксели завершённой непрозрачной подложки в sRGB.
     pub fn rgba8(&self, bytes: Vec<u8>) -> Result<Arc<ColorPixelPlane>> {
         let plane = self
@@ -41,6 +49,34 @@ impl ColorPixelGrid {
     }
 }
 
+#[derive(uniffi::Object)]
+pub struct ColorPixelCoverage {
+    pub(crate) plane: core::ProgramPixelCoverageV1,
+}
+#[uniffi::export]
+impl ColorPixelCoverage {
+    pub fn alpha_at(&self, x: i32, y: i32) -> Option<u8> {
+        self.plane.alpha8_at(x, y)
+    }
+    pub fn copy_alpha8(&self) -> Result<Vec<u8>> {
+        self.plane
+            .copy_alpha8()
+            .map_err(|e| crate::program::runtime_error(e, "copyAlpha8"))
+    }
+    pub fn patch_alpha8(
+        &self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    ) -> Result<Arc<Self>> {
+        self.plane
+            .patch_alpha8(x, y, width, height, &bytes)
+            .map(|plane| Arc::new(Self { plane }))
+            .map_err(|e| crate::program::runtime_error(e, "patchAlpha8"))
+    }
+}
 #[derive(uniffi::Object)]
 pub struct ColorPixelPlane {
     pub(crate) plane: core::ProgramPixelPlaneV1,
@@ -68,6 +104,7 @@ pub struct ColorPixelScene {
     grid: Arc<core::ProgramPixelGridV1>,
     placements: Vec<ColorPixelPlacement>,
     planes: Planes,
+    pub(super) opacities: HashMap<String, Arc<ColorPixelCoverage>>,
     pub(super) surfaces: HashMap<String, ProgramRgb8>,
 }
 
@@ -136,13 +173,28 @@ impl ColorPixelGrid {
         placements: Vec<ColorPixelPlacement>,
         surfaces: Option<HashMap<String, ProgramRgb8>>,
     ) -> Result<Arc<ColorPixelScene>> {
+        self.scene_with_opacities(planes, placements, HashMap::new(), surfaces)
+    }
+
+    /// Each opacity plane describes the straight material fraction at the same device sites.
+    #[uniffi::method(default(surfaces = None))]
+    pub fn scene_with_opacities(
+        &self,
+        planes: HashMap<String, Arc<ColorPixelPlane>>,
+        placements: Vec<ColorPixelPlacement>,
+        opacities: HashMap<String, Arc<ColorPixelCoverage>>,
+        surfaces: Option<HashMap<String, ProgramRgb8>>,
+    ) -> Result<Arc<ColorPixelScene>> {
         let mut seen = HashSet::new();
-        if placements.is_empty() && planes.is_empty()
+        if placements.is_empty() && planes.is_empty() && opacities.is_empty()
             || placements.iter().any(|p| {
                 !std::ptr::eq(p.area.area.grid(), self.grid.as_ref())
                     || !seen.insert((Arc::as_ptr(&p.application.identity), p.application.node))
             })
             || planes
+                .values()
+                .any(|p| !std::ptr::eq(p.plane.grid(), self.grid.as_ref()))
+            || opacities
                 .values()
                 .any(|p| !std::ptr::eq(p.plane.grid(), self.grid.as_ref()))
         {
@@ -152,6 +204,7 @@ impl ColorPixelGrid {
             grid: self.grid.clone(),
             planes,
             placements,
+            opacities,
             surfaces: surfaces.unwrap_or_default(),
         }))
     }
@@ -345,6 +398,12 @@ impl<'a> PixelContext<'a> {
     pub(super) fn placed_scene(self) -> Option<&'a ColorPixelScene> {
         match self {
             Self::Scene(s) if !s.placements.is_empty() => Some(s),
+            _ => None,
+        }
+    }
+    pub(super) fn opacity_planes(self) -> Option<&'a HashMap<String, Arc<ColorPixelCoverage>>> {
+        match self {
+            Self::Scene(scene) if !scene.opacities.is_empty() => Some(&scene.opacities),
             _ => None,
         }
     }

@@ -960,7 +960,7 @@ pub(super) fn paint_rows(
         return Ok(JsValue::UNDEFINED);
     };
     let mut values = Vec::new();
-    let ports = paints.opacities_at(0);
+    let ports = paints.material_samples(0);
     values
         .try_reserve_exact(rows.len().saturating_add(if include_opacities {
             ports.len()
@@ -970,12 +970,13 @@ pub(super) fn paint_rows(
         .map_err(|_| error(E::ResourceExhausted))?;
     for row in rows.chunks_exact(2) {
         let byte = u8::try_from(row[1]).map_err(|_| error(E::Update))?;
-        let (rgb, alpha) = paints.paint(row[0], byte).ok_or_else(|| error(E::Update))?;
+        let rgb = paints.source(row[0]).ok_or_else(|| error(E::Update))?;
+        let alpha = paints.paint(row[0], byte).map_or(-1.0, |paint| paint.1);
         let [r, g, b] = rgb.bytes();
         values.extend([f64::from(u32::from_be_bytes([0, r, g, b])), alpha]);
     }
     if include_opacities {
-        values.extend(ports);
+        values.extend(ports.map(|alpha| alpha.unwrap_or(-1.0)));
     }
     Ok(js_sys::Float64Array::from(values.as_slice()).into())
 }

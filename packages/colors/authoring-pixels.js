@@ -90,6 +90,34 @@ function captureSurface(source, region, path) {
   catch { throw programIngressError("updateObservedPixels", "program_resource_exhausted"); }
 }
 
+function captureCoverage(source, region, path) {
+  const tag = Reflect.apply(tagOf, source, []);
+  if (tag === "Uint8Array" || tag === "Uint8ClampedArray") {
+    if (Reflect.apply(lengthOf, source, []) !== region.width * region.height) invalid(path, "expected one opacity byte per pixel");
+    try {
+      Reflect.apply(arrayBufferLength, Reflect.apply(bufferOf, source, []), []);
+      return new Uint8Array(source);
+    } catch { invalid(path, "expected readable unshared coverage bytes"); }
+  }
+  const rgba = readSurface(source, region, path);
+  const bytes = new Uint8Array(region.width * region.height);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = rgba[i * 4 + 3];
+  return bytes;
+}
+
+const colorPlane = {
+  kind: "observed-pixels", channels: 4, key: "rgba", capture: captureSurface,
+  copy: plane => plane.copyRgba8(), create: (grid, bytes) => grid.rgba8(bytes),
+  patch: (plane, r, bytes) => plane.patchRgba8(r.x, r.y, r.width, r.height, bytes),
+  bind: (observation, slot, plane) => observation.bind(slot, plane),
+};
+const opacityPlane = {
+  kind: "observed-opacity", channels: 1, key: "alpha", capture: captureCoverage,
+  copy: plane => plane.copyAlpha8(), create: (grid, bytes) => grid.alpha8(bytes),
+  patch: (plane, r, bytes) => plane.patchAlpha8(r.x, r.y, r.width, r.height, bytes),
+  bind: (observation, port, plane) => observation.bindOpacity(port, plane),
+};
+
 function readRegion(options, path, requireOrigin = false) {
   if (!options || typeof options !== "object") invalid(path, "expected a device-pixel region");
   let keys, x, y, width, height;
@@ -125,11 +153,11 @@ export function pixelGrid(options) {
   // One immutable capture plus the current replacements. Successive edits share
   // untouched pages without keeping their parents or an unbounded undo history.
   const pageBytes = 4096;
-  function patchedPages(base, pages, rect, rgba) {
+  function patchedPages(base, pages, rect, bytes, channels) {
     const changed = new Map(pages);
-    const rowBytes = rect.width * 4;
+    const rowBytes = rect.width * channels;
     for (let row = 0; row < rect.height; row++) {
-      let at = ((rect.y - y + row) * width + rect.x - x) * 4;
+      let at = ((rect.y - y + row) * width + rect.x - x) * channels;
       let src = row * rowBytes;
       const end = at + rowBytes;
       while (at < end) {
@@ -140,7 +168,7 @@ export function pixelGrid(options) {
           page = (page ?? base.subarray(start, start + pageBytes)).slice();
           changed.set(index, page);
         }
-        page.set(rgba.subarray(src, src + n), at - start);
+        page.set(bytes.subarray(src, src + n), at - start);
         at += n;
         src += n;
       }
@@ -152,18 +180,15 @@ export function pixelGrid(options) {
       if (bytes[i] !== 255) invalid(path, "expected an opaque sRGB RGBA8 plane");
     }
   }
-  function baseBytes(base) {
-    return base.rgba ?? base.plane.copyRgba8();
-  }
-  function surface(state) {
+  function surface(state, format) {
     const {base, delta} = state;
     const key = delta ? {} : base.key;
     const full = () => {
-      if (state.plane) return state.plane.copyRgba8();
-      const bytes = state.capture ?? base.rgba;
+      if (state.plane) return format.copy(state.plane);
+      const bytes = state.capture ?? base.bytes;
       if (!state.pages) return bytes;
       // A newly built full frame must pass the same root admission as a delta.
-      if (!base.checked) {
+      if (format === colorPlane && !base.checked) {
         requireOpaque(bytes, "pixelGrid.surface");
         base.checked = true;
       }
@@ -171,41 +196,49 @@ export function pixelGrid(options) {
       for (const [index, page] of state.pages) result.set(page, index * pageBytes);
       return result;
     };
-    const result = Object.freeze({kind: "observed-pixels", region,
+    const result = Object.freeze({kind: format.kind, region,
+      ...(format === opacityPlane && {alphaAt(px, py) {
+        if (!Number.isInteger(px) || !Number.isInteger(py) || px < x || py < y || px >= x + width || py >= y + height) return undefined;
+        if (state.plane) return state.plane.alphaAt(px, py);
+        const offset = (py - y) * width + px - x;
+        const page = state.pages?.get(Math.floor(offset / pageBytes));
+        return page ? page[offset % pageBytes] : (state.capture ?? base.bytes)[offset];
+      }}),
       patch(options, source) {
-        const rect = subregion(options, "pixelSurface.patch");
-        const rgba = captureSurface(source, rect, "pixelSurface.patch");
-        const update = {parent: key, rect, rgba};
+        const path = format === colorPlane ? "pixelSurface.patch" : "pixelCoverage.patch";
+        const rect = subregion(options, path);
+        const bytes = format.capture(source, rect, path);
+        const update = {parent: key, rect, bytes};
         if (state.plane) {
           try {
-            const next = state.plane.patchRgba8(rect.x, rect.y, rect.width, rect.height, rgba);
-            return surface({base, delta: update, plane: next});
+            const next = format.patch(state.plane, rect, bytes);
+            return surface({base, delta: update, plane: next}, format);
           } catch (error) { throw pixelUpdateError(error); }
         }
         // A later patch must not mask a previously transparent patch.
-        requireOpaque(rgba, "pixelSurface.patch");
+        if (format === colorPlane) requireOpaque(bytes, path);
         // A sibling can enter headless Core while this branch still serves Workers.
-        const capture = state.capture ?? base.rgba;
-        const pages = patchedPages(capture, state.pages, rect, rgba);
-        return surface({base, capture, pages, delta: update});
+        const capture = state.capture ?? base.bytes;
+        const pages = patchedPages(capture, state.pages, rect, bytes, format.channels);
+        return surface({base, capture, pages, delta: update}, format);
       },
     });
-    observations.set(result, {region, storage, plane: key, base: base.key, packet(known, intern) {
+    observations.set(result, {region, storage, format, plane: key, base: base.key, packet(known, intern) {
       if (delta) {
         const parent = known.get(delta.parent) ?? (delta.parent === base.key
-          ? intern(base.key, () => ({rgba: state.capture ?? baseBytes(base)})) : undefined);
-        if (parent !== undefined) return {parent, rect: delta.rect, rgba: delta.rgba};
+          ? intern(base.key, () => ({[format.key]: state.capture ?? base.bytes ?? format.copy(base.plane)})) : undefined);
+        if (parent !== undefined) return {parent, rect: delta.rect, [format.key]: delta.bytes};
       }
-      return {rgba: full()};
+      return {[format.key]: full()};
     }, bind(inputs, slot) {
-      state.plane ??= storage().rgba8(full());
+      state.plane ??= format.create(storage(), full());
       // A later Worker can recover this capture from the same native plane.
       if (key === base.key) {
         base.plane = state.plane;
-        base.rgba = undefined;
+        base.bytes = undefined;
       }
       state.capture = state.pages = undefined;
-      inputs.bind(slot, state.plane);
+      format.bind(inputs, slot, state.plane);
     }});
     return result;
   }
@@ -240,19 +273,7 @@ export function pixelGrid(options) {
       })));
     },
     mask(source) {
-      let bytes;
-      const tag = Reflect.apply(tagOf, source, []);
-      if (tag === "Uint8Array" || tag === "Uint8ClampedArray") {
-        if (Reflect.apply(lengthOf, source, []) !== width * height) invalid("pixelGrid.mask", "expected one coverage byte per pixel");
-        try {
-          Reflect.apply(arrayBufferLength, Reflect.apply(bufferOf, source, []), []);
-          bytes = new Uint8Array(source);
-        } catch { invalid("pixelGrid.mask", "expected readable unshared coverage bytes"); }
-      } else {
-        const rgba = readSurface(source, region, "pixelGrid.mask");
-        bytes = new Uint8Array(width * height);
-        for (let i = 0; i < bytes.length; i++) bytes[i] = rgba[i * 4 + 3];
-      }
+      const bytes = captureCoverage(source, region, "pixelGrid.mask");
       if (!bytes.some(Boolean)) invalid("pixelGrid.mask", "expected at least one covered device pixel");
       return retainArea(grid, {mask: bytes}, () => storage().mask(bytes));
     },
@@ -267,13 +288,22 @@ export function pixelGrid(options) {
       return retainPixelScene(values, scene);
     },
     surface(source) {
-      return surface({base: {key: {}, rgba: captureSurface(source, region, "pixelGrid.surface")}});
+      return surface({base: {key: {}, bytes: captureSurface(source, region, "pixelGrid.surface")}}, colorPlane);
+    },
+    coverage(source) {
+      return surface({base: {key: {}, bytes: captureCoverage(source, region, "pixelGrid.coverage")}}, opacityPlane);
     },
   });
 }
 
 export function pixelObservation(value) {
-  return observations.get(value);
+  const data = observations.get(value);
+  return data?.format === colorPlane ? data : undefined;
+}
+
+export function pixelCoverage(value) {
+  const data = observations.get(value);
+  return data?.format === opacityPlane ? data : undefined;
 }
 
 // A Worker retains the current registrations and their shared original captures.
@@ -301,13 +331,16 @@ export function pixelSender() {
     let packet;
     if (descriptor) {
       const grid = intern(descriptor.region, () => ({region: descriptor.region}));
-      const planes = context.pixels.map(pixel => {
+      const planes = [], opacities = [];
+      for (const pixel of context.pixels) {
         // Sibling patches can share one capture across successive Worker frames.
         if (previous.has(pixel.base)) current.set(pixel.base, previous.get(pixel.base));
-        return [pixel.inputIndex, intern(pixel.plane, () => pixel.packet(previous, intern))];
-      });
+        const id = intern(pixel.plane, () => pixel.packet(previous, intern));
+        if (pixel.port !== undefined) opacities.push([pixel.port, id]);
+        else planes.push([pixel.inputIndex, id]);
+      }
       const places = (context.scene?.placements ?? []).map(({occurrence, data}) => [occurrence, footprint(data)]);
-      packet = {grid, planes, places, records, retain: Array.from(current.values())};
+      packet = {grid, planes, opacities, places, records, retain: Array.from(current.values())};
     }
     previous = current;
     return packet;
@@ -329,9 +362,10 @@ export function pixelReceiver() {
           const {x, y, width, height} = record.region;
           grid = value = new wasm.ColorPixelGrid(x, y, width, height);
         } else if (record.parent !== undefined) {
-          const {x, y, width, height} = record.rect;
-          value = owned.get(record.parent).patchRgba8(x, y, width, height, record.rgba);
+          const format = record.alpha ? opacityPlane : colorPlane;
+          value = format.patch(owned.get(record.parent), record.rect, record[format.key]);
         } else if (record.rgba) value = grid.rgba8(record.rgba);
+        else if (record.alpha) value = grid.alpha8(record.alpha);
         else if (record.rect) {
           const {x, y, width, height} = record.rect;
           value = grid.rectangle(x, y, width, height);
@@ -343,6 +377,7 @@ export function pixelReceiver() {
       }
       inputs = grid.observation(rgb);
       for (const [slot, id] of packet.planes) inputs.bind(slot, owned.get(id));
+      for (const [port, id] of packet.opacities) inputs.bindOpacity(port, owned.get(id));
       for (const [occurrence, id] of packet.places) inputs.place(occurrence, owned.get(id));
       return inputs;
     } catch (error) {
@@ -374,7 +409,7 @@ export function updateObservedPixels(runtime, revision, context, accept, priorit
   try {
     inputs = (context.scene ?? pixels[0]).storage().observation(rgb);
     for (const {occurrence, data} of context.scene?.placements ?? []) inputs.place(occurrence, data.load());
-    for (const pixel of pixels) pixel.bind(inputs, pixel.inputIndex);
+    for (const pixel of pixels) pixel.bind(inputs, pixel.port ?? pixel.inputIndex);
     const operation = accept === undefined ? "updateObservedPixels" : "updateObservedPixelsWith";
     return withRuntimeOperation(runtime, operation, () =>
       inputs.update(runtime, revision, accept === undefined ? undefined : borrowForAcceptance(accept), context.opacities, priority));

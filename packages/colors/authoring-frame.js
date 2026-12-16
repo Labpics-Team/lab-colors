@@ -1,5 +1,5 @@
 import { authoringError, authoredRgb, observationInputs, snapshotOpacities } from "./authoring.js";
-import { observedPixelScope, pixelObservation, pixelScene, retainPixelScene, updateObservedPixels } from "./authoring-pixels.js";
+import { observedPixelScope, pixelCoverage, pixelObservation, pixelScene, retainPixelScene, updateObservedPixels } from "./authoring-pixels.js";
 
 export function contextValue(value, path) {
   try {
@@ -54,13 +54,27 @@ function placedUses(graph, placed) {
 }
 
 export function rebindColorContext(graph, context) {
-  if (!context.scene && !context.opacities) return context;
+  if (!context.scene && !context.opacities && !context.pixelOpacities) return context;
   // A raster proposal adds constraints while lowering; its local wire ids
   // can differ even though the authored inputs and their order are shared.
-  const opacities = context.opacities?.slice();
-  if (opacities) graph.materials.forEach(({port}, index) => { opacities[2 * index] = port; });
+  const opacities = packScalarOpacities(graph.materials, context.materialValues);
+  const pixels = context.pixelOpacities
+    ? context.pixels.map(pixel => pixel.port === undefined ? pixel : {...pixel, port: graph.materials[pixel.materialIndex].port})
+    : context.pixels;
   const scene = context.scene && {...context.scene, placements: placedUses(graph, context.scene.definition)};
-  return {...context, opacities, scene};
+  return {...context, opacities, pixels, scene};
+}
+
+function packScalarOpacities(materials, values) {
+  if (!values) return undefined;
+  const pairs = new Float64Array(Object.keys(values).length * 2);
+  let offset = 0;
+  for (const {name, port} of materials) {
+    if (!Object.hasOwn(values, name)) continue;
+    pairs[offset++] = port;
+    pairs[offset++] = values[name];
+  }
+  return pairs;
 }
 
 export function parseColorContext(graph, values) {
@@ -78,9 +92,8 @@ export function parseColorContext(graph, values) {
   }
   const rgb = new Uint8Array(graph.inputs.length * 3), colors = [], unknown = [];
   const fields = [], pixels = [];
-  const opacities = graph.materials.length ? new Float64Array(graph.materials.length * 2) : undefined;
-  const materialValues = opacities ? [] : undefined;
-  let namedCoordinates, scene;
+  const scalars = graph.materials.length ? Object.create(null) : undefined;
+  let namedCoordinates, scene, coverages;
   if (placed) {
     const placements = placedUses(graph, placed);
     scene = {definition: placed, region: placed.region, storage: placed.storage, placements,
@@ -94,21 +107,25 @@ export function parseColorContext(graph, values) {
       unknown.push(name);
       continue;
     }
-    if (index >= graph.inputs.length) {
-      if (!Number.isFinite(value) || value < 0 || value > 1) authoringError("context." + name, "expected a finite opacity in [0, 1]", "color_invalid_context");
-      const i = index - graph.inputs.length;
-      opacities[2 * i] = graph.materials[i].port;
-      opacities[2 * i + 1] = value === 0 ? 0 : value;
-      materialValues.push([name, opacities[2 * i + 1]]);
-      continue;
-    }
-    const observation = pixelObservation(value);
+    const materialIndex = index - graph.inputs.length;
+    const observation = materialIndex >= 0 ? pixelCoverage(value) : pixelObservation(value);
     if (observation !== undefined) {
       if ((scene ?? pixels[0]) && (scene ?? pixels[0]).region !== observation.region) {
-        authoringError(`context.${name}`, "pixel surfaces must share one registered grid", "color_unsupported_context");
+        authoringError(`context.${name}`, "pixel inputs and placements must share one registered grid", "color_unsupported_context");
       }
-      pixels.push({inputIndex: index, ...observation});
-      colors.push(Object.freeze({name, value}));
+      if (materialIndex >= 0) {
+        (coverages ??= Object.create(null))[name] = value;
+        pixels.push({materialIndex, port: graph.materials[materialIndex].port, ...observation});
+      } else {
+        colors.push(Object.freeze({name, value}));
+        pixels.push({inputIndex: index, ...observation});
+      }
+      continue;
+    }
+    if (materialIndex >= 0) {
+      if (!Number.isFinite(value) || value < 0 || value > 1) authoringError("context." + name,
+        "expected a finite opacity in [0, 1] or registered pixel coverage", "color_invalid_context");
+      scalars[name] = value === 0 ? 0 : value;
       continue;
     }
     const copied = contextValue(value, `context.${name}`);
@@ -132,7 +149,9 @@ export function parseColorContext(graph, values) {
   if ((scene || pixels.length) && fields.length) {
     authoringError("context", "declared gradients and observed pixels have no shared physical coordinates", "color_unsupported_context");
   }
-  return { rgb, opacities, materialValues: materialValues && Object.freeze(Object.fromEntries(materialValues)),
+  const materialValues = scalars && Object.freeze({...scalars});
+  return { rgb, opacities: packScalarOpacities(graph.materials, materialValues), materialValues,
+    pixelOpacities: coverages && Object.freeze(coverages),
     colors: Object.freeze(colors), unknown: Object.freeze(unknown), fields: Object.freeze(fields), pixels, scene };
 }
 
@@ -208,9 +227,10 @@ export function cssContextValue(value) {
 function copiedContext(context) {
   const surfaces = Object.fromEntries(context.colors.map(({ name, value }) => [name, value]));
   const opacities = context.materialValues;
-  if (opacities) surfaces[snapshotOpacities] = opacities;
+  const {pixelOpacities} = context;
+  if (opacities) surfaces[snapshotOpacities] = pixelOpacities ? Object.freeze({...opacities, ...pixelOpacities}) : opacities;
   const captured = retainPixelScene(Object.freeze(surfaces), context.scene?.definition);
-  return opacities ? { context: captured, opacities } : { context: captured };
+  return {context: captured, ...(opacities && {opacities}), ...(pixelOpacities && {pixelOpacities})};
 }
 
 function declaredContext(context) {

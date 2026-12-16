@@ -112,6 +112,7 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                                 component.matches_choice(&storage.bindings, &[])
                                     && self.epoch.authored_materials(
                                         &self.observation,
+                                        inputs,
                                         &component.material_inputs,
                                     )
                                     && self.epoch.reference_inputs.as_ref().is_some_and(

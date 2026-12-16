@@ -13,7 +13,7 @@ export type {
   ColorMaterialRasterRenderer, ColorMaterialRasterResult, ColorMaterialRasterSample, ColorMaterialRendering,
   ColorSourceOverPass, ColorCompositionMatch, ColorCleanlinessChoice, ColorFieldObservation, ColorFieldPresentation, ColorFieldRenderInput,
   ColorAffineSrgb8Field, ResolvedColorAffineSrgb8Field, ColorLinearSrgb8Field, ResolvedColorLinearSrgb8Field, ResolvedColorContext,
-  ColorPixelGrid, ColorPixelArea, ColorPixelSurface, ColorPixelRegion, ObservedPixelColorFrame,
+  ColorPixelGrid, ColorPixelArea, ColorPixelSurface, ColorPixelCoverage, ColorPixelRegion, ObservedPixelColorFrame,
   ColorGradientEvent, ColorGradientRegion, ColorFieldWitness, ColorFieldAssessment, ColorFieldModelScope, ModeledColorFrame,
 } from "./authoring.js";
 
