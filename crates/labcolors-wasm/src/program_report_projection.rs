@@ -81,9 +81,10 @@ pub(super) fn project_field(
 
 use super::{
     report_accepted, report_array, report_array_freeze, report_array_push, report_cell,
-    report_cleanliness, report_domain_absent, report_lightness_order, report_projection,
-    report_reference_capacity, report_reference_case, report_reference_selection, report_rejected,
-    report_scenario, report_separation, report_summary, report_tonal_hierarchy,
+    report_cleanliness, report_contrast_order, report_domain_absent, report_lightness_order,
+    report_projection, report_reference_capacity, report_reference_case,
+    report_reference_selection, report_rejected, report_scenario, report_separation,
+    report_summary, report_tonal_hierarchy,
 };
 
 /// Неудачное чтение не изменяет Rust snapshot и не имеет sink-эффекта.
@@ -292,6 +293,23 @@ fn project_assessment(assessment: ProgramConstraintAssessmentV1) -> Result<JsVal
                 measurement.distance_bounds()[1],
                 measurement.minimum(),
                 measurement.maximum(),
+            )
+        }
+        Assessment::VisibleContrastOrder {
+            verdict,
+            measurement,
+        } => {
+            let [strong, weak] = measurement.ratios();
+            let [[strong_min, strong_max], [weak_min, weak_max]] = measurement.ratio_bounds();
+            report_contrast_order(
+                verdict_key(verdict),
+                strong,
+                weak,
+                strong_min,
+                strong_max,
+                weak_min,
+                weak_max,
+                measurement.allow_ties(),
             )
         }
         Assessment::VisibleLightnessOrder {

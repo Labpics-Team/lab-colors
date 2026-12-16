@@ -487,6 +487,10 @@ export function reportSeparation(pair, verdict, vr, vg, vb, br, bg, bb, distance
     distance, distanceBounds: reportFreeze([distanceLower, distanceUpper]), minimum, maximum,
   });
 }
+export function reportContrastOrder(verdict, strongerContrast, weakerContrast, strongMin, strongMax, weakMin, weakMax, allowTies) {
+  return reportFreeze({kind: "visible-contrast-order", verdict, strongerContrast, weakerContrast,
+    strongerBounds: reportFreeze([strongMin, strongMax]), weakerBounds: reportFreeze([weakMin, weakMax]), ties: allowTies ? "allow" : "forbid"});
+}
 export function reportLightnessOrder(verdict, dr, dg, db, lr, lg, lb, delta, lower, upper, allowTies) {
   return reportFreeze({kind: "visible-lightness-order", verdict, darker: reportFreeze([dr, dg, db]),
     lighter: reportFreeze([lr, lg, lb]), delta, deltaBounds: reportFreeze([lower, upper]), ties: allowTies ? "allow" : "forbid"});
@@ -767,6 +771,17 @@ extern "C" {
         distance_upper: f64,
         minimum: f64,
         maximum: f64,
+    ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = reportContrastOrder)]
+    fn report_contrast_order(
+        verdict: &str,
+        stronger: f64,
+        weaker: f64,
+        strong_min: f64,
+        strong_max: f64,
+        weak_min: f64,
+        weak_max: f64,
+        allow_ties: bool,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = reportLightnessOrder)]
     fn report_lightness_order(

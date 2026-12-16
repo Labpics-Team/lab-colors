@@ -680,6 +680,54 @@ fn native_backdrop_separation_rejects_a_rebrand_without_rewriting_the_original_c
 }
 
 #[test]
+fn contrast_order_follows_each_local_backdrop_without_a_reference() -> TestResult {
+    for allow_ties in [false, true] {
+        let c = colors(None);
+        let title = c.clone().fixed("ink".into(), gray(0))?.on(
+            c.clone().surface("panel".into())?,
+            1.,
+            None,
+            None,
+        )?;
+        let note = c.clone().fixed("paper".into(), gray(255))?.on(
+            c.clone().surface("inset".into())?,
+            1.,
+            None,
+            None,
+        )?;
+        c.order_by_contrast(vec![title.clone(), note.clone()], allow_ties)?;
+        let program = c.compile(vec![title.clone()])?;
+        let grounds = |panel, inset| {
+            HashMap::from([("panel".into(), gray(panel)), ("inset".into(), gray(inset))])
+        };
+        let ready = program.resolve(grounds(255, 85))?;
+        let report = ready
+            .snapshot()
+            .assessment_report()?
+            .ok_or("expected an assessment for the contrast pair")?;
+        assert!(report.cells.iter().any(|cell| matches!(cell.assessment,
+            ProgramConstraintAssessment::VisibleContrastOrder {
+                verdict: ProgramAssessmentVerdict::Pass, stronger_contrast, weaker_contrast,
+                stronger_upper, stronger_lower, weaker_upper, weaker_lower, allow_ties: ties,
+            } if stronger_contrast == 21. && weaker_contrast > 7. && weaker_contrast < 8.
+                && (stronger_lower..=stronger_upper).contains(&stronger_contrast)
+                && (weaker_lower..=weaker_upper).contains(&weaker_contrast) && ties == allow_ties
+        )));
+        let inverted = program.resolve(grounds(136, 85))?;
+        let violations = inverted.violations(Some(note.clone()))?;
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].requirement, ColorRequirement::ContrastOrder);
+        assert!(violations[0].participants[0].application.same_as(title));
+        assert!(violations[0].participants[1].application.same_as(note));
+        assert_eq!(
+            program.resolve(grounds(255, 0))?.state(),
+            if allow_ties { "ready" } else { "unsatisfied" }
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn visible_lightness_order_tracks_adjacent_pairs_on_separate_surfaces() -> TestResult {
     for allow_ties in [false, true] {
         let c = colors(None);

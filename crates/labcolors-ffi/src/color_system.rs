@@ -441,22 +441,25 @@ impl ColorSystem {
     #[uniffi::method(default(allow_ties = false))]
     pub fn order_by_lightness(&self, uses: Vec<Arc<ColorUse>>, allow_ties: bool) -> Result<()> {
         let op = "orderByLightness";
-        let mut members = Vec::with_capacity(uses.len());
-        let mut seen = HashSet::new();
-        for application in uses {
-            self.local(&application.identity, op)?;
-            if !seen.insert(application.node) {
-                return Err(LabColorsError::new("color_invalid_definition", op));
-            }
-            members.push(application.node);
-        }
-        if members.len() < 2 {
-            return Err(LabColorsError::new("color_invalid_definition", op));
-        }
+        let members = self.ordered_members(uses, op)?;
         self.edit(op)?
             .graph
             .relations
             .push(core::AuthoredColorRelation::LightnessOrder {
+                members,
+                allow_ties,
+            });
+        Ok(())
+    }
+
+    #[uniffi::method(default(allow_ties = false))]
+    pub fn order_by_contrast(&self, uses: Vec<Arc<ColorUse>>, allow_ties: bool) -> Result<()> {
+        let op = "orderByContrast";
+        let members = self.ordered_members(uses, op)?;
+        self.edit(op)?
+            .graph
+            .relations
+            .push(core::AuthoredColorRelation::ContrastOrder {
                 members,
                 allow_ties,
             });
@@ -497,6 +500,22 @@ impl ColorSystem {
 }
 
 impl ColorSystem {
+    fn ordered_members(&self, uses: Vec<Arc<ColorUse>>, op: &'static str) -> Result<Vec<usize>> {
+        let mut members = Vec::with_capacity(uses.len());
+        let mut seen = HashSet::new();
+        for application in uses {
+            self.local(&application.identity, op)?;
+            if !seen.insert(application.node) {
+                return Err(LabColorsError::new("color_invalid_definition", op));
+            }
+            members.push(application.node);
+        }
+        if members.len() < 2 {
+            return Err(LabColorsError::new("color_invalid_definition", op));
+        }
+        Ok(members)
+    }
+
     fn compile_outputs(
         &self,
         outputs: Vec<Arc<ColorUse>>,

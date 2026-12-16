@@ -9,6 +9,11 @@ public extension ColorSystem {
         try orderByLightness(uses: uses, allowTies: allowTies)
     }
 
+    /// Сравнивает контраст каждого применения с его видимой подложкой.
+    func orderByContrast(_ uses: [ColorUse], allowTies: Bool = false) throws {
+        try orderByContrast(uses: uses, allowTies: allowTies)
+    }
+
     /// Сохраняет гарантированное различие двух красок в авторской композиции.
     func separate(left: ColorUse, right: ColorUse) throws {
         try separateReferenceColors(system: self, left: left, right: right)
