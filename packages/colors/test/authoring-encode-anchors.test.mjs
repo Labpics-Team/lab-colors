@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import init, {colors, compileProgramWire} from "../index.js";
+import {compileColorProgram} from "../pkg/labcolors.js";
 
 await init({module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url))});
 
@@ -25,8 +26,16 @@ test("standalone encoded pigments retain the original separation across independ
   assert.deepEqual(evaluate({received: "#00aaff"}), {state: "ready", rgb: [0, 170, 255]});
   assert.notEqual(evaluate({received: "#101012"}).state, "ready");
   assert.notEqual(evaluate({sent: "#0050cf"}).state, "ready");
-  assert.deepEqual(c.encode(outputs, {anchors: {}}).bytes, c.encode(outputs).bytes);
-  assert.deepEqual(c.encode(outputs, {anchors: {received: [0, 80, 207]}}).bytes, c.encode(outputs).bytes);
+  const reset = c.encode(outputs, {anchors: {}});
+  assert.deepEqual(c.encode(outputs, {anchors: {received: [0, 80, 207]}}).bytes, reset.bytes);
+  const installed = compileColorProgram(reset.bytes, 1);
+  try {
+    const edited = installed.withAnchors(Uint32Array.from(reset.anchors.received), Uint8Array.of(16, 16, 18));
+    try {
+      const rejected = edited.updateObserved(1n, Uint32Array.of(reset.inputs[0].port), Uint8Array.of(255, 255, 255), 1);
+      try { assert.notEqual(rejected.state, "ready"); } finally { rejected.free(); }
+    } finally { edited.free(); }
+  } finally { installed.free(); }
   c.fixed("unused", "#eeeeee").on(paper);
   for (const name of ["unused", "missing"]) {
     assert.throws(() => c.encode(outputs, {anchors: {[name]: "#eeeeee"}}), {code: "color_invalid_context"});

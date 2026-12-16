@@ -597,7 +597,7 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
         if (rgb.some((channel, index) => channel !== anchor[index])) edits.set(name, rgb);
       }
       const graph = lowerColorSystem(entries, { ...options, portableMaterialField: !compact,
-        anchors: edits, stableReference: options.stableReference || edits.size > 0 });
+        anchors: edits, stableReference: options.stableReference || proposed !== undefined });
       const targets = roleTargets(graph);
       for (const name of names) {
         if (!targets.has(name)) authoringError(path + "." + name, "unknown or unreachable role", "color_invalid_context");
