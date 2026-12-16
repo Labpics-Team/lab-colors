@@ -231,8 +231,9 @@ const {bytes, inputs, outputs} = c.encode({stroke}, {materialField, encoding: "c
 имена с портами и слотами. Наблюдаемые скалярные непрозрачности перечислены в
 `opacities`, направления общей координаты уже записаны в `bytes`.
 В JavaScript, Swift и Kotlin передайте байты в `compileProgramWire(bytes, streamId)`.
-Тот же runtime принимает измеренные области, восстанавливает краски по авторскому
-изображению и меняет авторские опоры через `withAnchors`. У фиксированного
+Для программы со связанным материальным полем наблюдения пикселей через
+`updateObservedPixels` и `updateObservedPixelsWith` дают `program_unsupported_material_field`.
+Авторские опоры меняются через `withAnchors`. У фиксированного
 цвета опорой служит его исходный RGB. Конечный список кандидатов задаётся целиком.
 Имя `compileColorProgram` сохранено для существующих клиентов.
 При каждом обновлении передаются цвета входных поверхностей. Если в
