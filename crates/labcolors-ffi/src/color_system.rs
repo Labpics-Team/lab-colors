@@ -2,7 +2,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::program::{enter, runtime_error};
+use crate::program::{enter, runtime_error, storage};
 use crate::{LabColorsError, ProgramRgb8, ProgramSnapshot, Wcag22Criterion};
 use labcolors_core::{Srgb8, program_wire as core};
 mod cleanliness;
@@ -584,6 +584,7 @@ impl ColorSystem {
             encoded,
             coordinate,
             inputs,
+            &nodes,
         )?;
         drop(draft);
         let owner = if bindings.is_empty() {
@@ -821,19 +822,44 @@ impl ColorFrame {
             .slots
             .get(&application.node)
             .ok_or_else(|| LabColorsError::new("color_unexported_use", op))?;
-        let snapshot = &self.snapshot.inner;
-        if snapshot.state() != core::ProgramSnapshotStateV1::Ready {
+        self.ready_outputs()
+            .map(|outputs| Self::paint_for_slot(outputs, *slot, op))
+            .transpose()
+    }
+
+    /// All paints in compile(outputs) order, including repeats, from this frame only.
+    pub fn copy_paints(&self) -> Result<Option<Vec<ColorPaint>>> {
+        let Some(outputs) = self.ready_outputs() else {
             return Ok(None);
+        };
+        let slots = &self.applications.ordered_slots;
+        let mut paints = storage(slots.len(), "copyPaints")?;
+        for &slot in slots {
+            paints.push(Self::paint_for_slot(outputs, slot, "copyPaints")?);
         }
-        let outputs = snapshot.outputs();
+        Ok(Some(paints))
+    }
+}
+
+impl ColorFrame {
+    fn ready_outputs(&self) -> Option<&[core::ProgramPaintOutputV1]> {
+        let snapshot = &self.snapshot.inner;
+        (snapshot.state() == core::ProgramSnapshotStateV1::Ready).then(|| snapshot.outputs())
+    }
+
+    fn paint_for_slot(
+        outputs: &[core::ProgramPaintOutputV1],
+        slot: u32,
+        op: &str,
+    ) -> Result<ColorPaint> {
         let i = outputs
-            .binary_search_by_key(slot, |p| p.slot())
+            .binary_search_by_key(&slot, |p| p.slot())
             .map_err(|_| LabColorsError::new("program_internal_invariant", op))?;
         let output = outputs[i];
-        Ok(Some(ColorPaint {
+        Ok(ColorPaint {
             rgb: output.source().into(),
             opacity: output.opacity(),
-        }))
+        })
     }
 }
 

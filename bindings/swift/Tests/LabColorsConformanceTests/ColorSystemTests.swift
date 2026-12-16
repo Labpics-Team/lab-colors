@@ -90,12 +90,14 @@ final class ColorSystemTests: XCTestCase {
         let original = try program.resolve(gradients: band(18))
         let early = try program.resolve(gradients: band(60), priority: .firstFrame)
         XCTAssertEqual(early.state(), "modeled")
+        XCTAssertEqual(try early.copyPaints(), [try XCTUnwrap(early.paint(application: mark))])
         XCTAssertEqual(try early.paint(application: mark), try original.paint(application: mark))
         XCTAssertEqual(try program.resolve(gradients: band(60)).paint(application: mark)?.rgb, rgb(131,177,196))
         _ = try program.resolve(gradients: band(18))
         let declined = try program.resolveWith(gradients: band(15), priority: .firstFrame, host: UnexpectedColorInstall())
         XCTAssertFalse(declined.accepted)
         XCTAssertEqual(declined.frame.state(), "incomplete")
+        XCTAssertNil(try declined.frame.copyPaints())
         XCTAssertNil(try declined.frame.paint(application: mark))
     }
 
@@ -593,6 +595,7 @@ final class ColorSystemTests: XCTestCase {
         XCTAssertEqual(lost.snapshot().revision(), attempt.frame.snapshot().revision())
         XCTAssertNotNil(try first.paint(application: label))
         XCTAssertNil(try lost.paint(application: label))
+        XCTAssertNil(try lost.copyPaints())
     }
 
     func testLocalApplicationsFollowTheirVisibleSurface() throws {
@@ -612,11 +615,15 @@ final class ColorSystemTests: XCTestCase {
         let label = try ink.on(surface: panel.surface(), contrast: .sc143TextDefault, tone: tone)
         try c.separate(left: body, right: label, minimum: 0.05, maximum: 2)
         let tint = try c.reapply(application: body, surface: rail, opacity: 0.03)
-        let program = try c.compile(outputs: [panel, body, label, label, tint])
+        let outputs = [tint, label, panel, label, body]
+        let program = try c.compile(outputs: outputs)
         let light = try program.resolve(surfaces: day)
         let dark = try program.resolve(surfaces: night)
         XCTAssertEqual(light.state(), "ready")
         XCTAssertEqual(dark.state(), "ready")
+        for frame in [light, dark] {
+            XCTAssertEqual(try frame.copyPaints(), try outputs.map { try XCTUnwrap(frame.paint(application: $0)) })
+        }
         XCTAssertEqual(try light.paint(application: panel)?.opacity, 0.5)
         XCTAssertEqual(light.snapshot().outputCount(), 4)
         let firstBody = try XCTUnwrap(light.paint(application: body))

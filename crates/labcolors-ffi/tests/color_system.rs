@@ -1388,6 +1388,8 @@ fn same_roles_as_javascript_keep_separate_paints_nested_tones_and_frame_history(
         expected.copy_output_table()?
     );
     assert_eq!(first.snapshot().output_count(), 3);
+    let fill = first.paint(panel.clone())?.ok_or("missing panel")?;
+    assert_eq!(first.copy_paints()?, Some(vec![dark, fill, light, dark]));
     assert!(
         matches!(first.violations(Some(unused.clone())), Err(LabColorsError::Refused { code, .. }) if code == "color_unreachable_use")
     );
@@ -1441,6 +1443,8 @@ fn same_roles_as_javascript_keep_separate_paints_nested_tones_and_frame_history(
     assert_eq!(next.paint(body.clone())?, retained.paint(body.clone())?);
     assert_ne!(next.paint(body.clone())?, Some(light));
     assert_eq!(first.paint(body)?, Some(light));
+    assert_eq!(first.copy_paints()?, Some(vec![dark, fill, light, dark]));
+    assert_eq!(program.resolve(HashMap::new())?.copy_paints()?, None);
     Ok(())
 }
 #[test]
