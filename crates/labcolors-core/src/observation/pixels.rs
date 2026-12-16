@@ -357,7 +357,7 @@ pub(crate) enum CapturedInput {
 }
 
 impl CapturedInput {
-    fn at(&self, ordinal: u32) -> Srgb8 {
+    pub(crate) fn at(&self, ordinal: u32) -> Srgb8 {
         match self {
             Self::Solid(value) => *value,
             Self::Plane(plane) => plane.at(ordinal),
