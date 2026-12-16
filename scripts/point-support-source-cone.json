@@ -1,6 +1,11 @@
 {
   "negative_controls": [
     {
+      "after": "Self::Complement => byte,",
+      "before": "Self::Complement => 255 - byte,",
+      "path": "crates/labcolors-core/src/observation/material_field.rs"
+    },
+    {
       "after": ".at(0)",
       "before": ".at(self.capture.index.first[row])",
       "path": "crates/labcolors-core/src/observation/pixels.rs"
@@ -307,6 +312,7 @@
     "crates/labcolors-core/src/lib.rs",
     "crates/labcolors-core/src/numerics.rs",
     "crates/labcolors-core/src/observation.rs",
+    "crates/labcolors-core/src/observation/material_field.rs",
     "crates/labcolors-core/src/observation/pixels.rs",
     "crates/labcolors-core/src/observation/pixels/index.rs",
     "crates/labcolors-core/src/observation/pixels/storage.rs",
