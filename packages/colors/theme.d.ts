@@ -1,6 +1,6 @@
 import type {
   AuthoredColor, ColorAttachOptions, ColorIdentity, ColorOpacityDomain, ColorUsePolicy, ColorSeparation,
-  ColorCleanlinessChoice, ColorFieldObservation, ColorFieldPreference, ColorFieldRenderInput, ColorResolution, ColorTonePolicy, EncodedPointColorSystem, ResolvedColor,
+  ColorCleanlinessChoice, ColorFieldObservation, ColorFieldPreference, ColorFieldRenderInput, ColorResolution, ColorTonePolicy, EncodedPointColorSystem, MaterialValues, ResolvedColor,
   UnresolvedColorFrame, ModeledColorFrame, ColorAffineSrgb8Field, ColorLinearSrgb8Field, ColorPixelSurface, ColorPixelArea, ColorPixelCoverage,
 } from "./authoring.js";
 
@@ -21,7 +21,7 @@ type CommonToken<Surface extends string, Material extends string> = Readonly<{
   on: Surface;
   /** Text and interactive/graphical uses acquire their respective WCAG requirements. */
   as?: ColorUsage;
-  opacity?: number | Material | ColorOpacityDomain;
+  opacity?: number | Material | ColorOpacityDomain | readonly (number | Material | ColorOpacityDomain)[];
   separation?: ColorSeparation;
 }>;
 
@@ -53,6 +53,7 @@ type InputFlag<Color> = Color extends { readonly color: AuthoredColor } ? Color[
 type PaletteInputs<P extends PaletteMap> = { [K in keyof P]: true extends InputFlag<P[K]> ? K : never }[keyof P] & string;
 type MaterialMap = Readonly<Record<string, number | ColorOpacityDomain>>;
 type ObservedMaterials<M extends MaterialMap> = { [K in keyof M]: M[K] extends number ? K : never }[keyof M] & string;
+type SelectedMaterials<M extends MaterialMap> = { [K in keyof M]: Extract<M[K], ColorOpacityDomain> extends never ? never : K }[keyof M] & string;
 
 export interface ColorFamily<Palette extends PaletteMap = PaletteMap, Token extends string = string> {
   readonly palette: Palette;
@@ -88,8 +89,8 @@ export interface ColorThemeDefinition<Surface extends string, Palette extends Pa
   readonly materials?: Materials;
   readonly tokens?: Readonly<Record<Token, ThemeToken<Key<keyof Palette & string> | FamilyPalette<Families>, Key<Surface>, Key<Token> | FamilyToken<Families>, Key<keyof Materials & string>>>>;
   readonly families?: Families;
-  /** Expose these names as paints and CSS properties. Their dependencies remain in the calculation. Defaults to all tokens. */
-  readonly outputs?: readonly (Output & (Key<Token> | FamilyToken<Families>))[];
+  /** Paint names expose colors; selected material names expose unitless opacity. Defaults to all paint tokens. */
+  readonly outputs?: readonly (Output & (Key<Token> | FamilyToken<Families> | SelectedMaterials<Materials>))[];
   /** Retain the reference visible separation of every distinct pair in each group. */
   readonly distinct?: readonly (readonly (Key<Token> | FamilyToken<Families>)[])[];
   /** Preserve reference contrast hierarchy, stronger to weaker, on a common surface. */
@@ -107,51 +108,54 @@ export interface ColorThemeChanges<Surface extends string, Palette extends strin
 
 type DisplayableState = "ready" | "modeled";
 type FieldChoice = Pick<Extract<ColorCleanlinessChoice, {state:"ready"}>, "model" | "decision" | "fieldRelation" | "ordinaryRgb" | "selectedRgb">;
-type ThemeAttachOptions<Token extends string, Placement extends string> = ColorAttachOptions & {
+type ThemeAttachOptions<Token extends string, Placement extends string, Strength extends string> = ColorAttachOptions & {
   readonly signal?: AbortSignal;
   readonly preferCleaner?: ColorFieldPreference & {
-    readonly draw: (input: ColorFieldRenderInput<Token, Placement>, signal: AbortSignal) => ImageData | Promise<ImageData>;
+    readonly draw: (input: ColorFieldRenderInput<Token, Placement, Strength>, signal: AbortSignal) => ImageData | Promise<ImageData>;
   };
 };
 type ObservedChanges<Surface extends string, Palette extends string, Material extends string, Token extends string> =
   ColorThemeChanges<Surface, Palette, Material, ThemeSurface | ColorPixelSurface> & {
     readonly placements?: Readonly<Partial<Record<Token, ColorPixelArea>>>;
   };
-export type ColorThemeReady<Surface extends string, Token extends string, State extends DisplayableState = "ready"> = Readonly<{
+export type ColorThemeReady<Surface extends string, Token extends string, State extends DisplayableState = "ready", Strength extends string = never> = Readonly<{
   ok: true;
-  css: Readonly<Partial<Record<`--${Surface}`, string>> & Record<`--${Token}`, string>>;
+  css: Readonly<Partial<Record<`--${Surface}`, string>> & Record<`--${Token | Strength}`, string>>;
   values: Readonly<Record<Token, ResolvedColor>>;
-  frame: Extract<ColorResolution<Token>, {state: State}>;
+  frame: Extract<ColorResolution<Token>, {state: State}> & MaterialValues<Strength>;
   /** Present when the field renderer has finished comparing the accepted alternatives. */
   observation?: FieldChoice;
-}>;
+}> & MaterialValues<Strength>;
 export type ColorThemeRejected<Token extends string = string> = Readonly<{ok: false; frame: UnresolvedColorFrame | ModeledColorFrame<Token>}>;
-export type ColorThemeResult<Surface extends string, Token extends string, State extends DisplayableState = "ready"> =
-  ColorThemeReady<Surface, Token, State> | ColorThemeRejected<Token>;
+export type ColorThemeResult<Surface extends string, Token extends string, State extends DisplayableState = "ready", Strength extends string = never> =
+  ColorThemeReady<Surface, Token, State, Strength> | ColorThemeRejected<Token>;
 
-export interface ColorThemeScope<Surface extends string, Palette extends string, Token extends string, Material extends string, State extends DisplayableState = "ready", Placement extends string = Token> {
+export interface ColorThemeScope<Surface extends string, Palette extends string, Token extends string, Material extends string, State extends DisplayableState = "ready", Placement extends string = Token, Strength extends string = never> {
   /** The accepted frame. Failed updates do not replace it; a disposed scope throws. */
-  readonly current: ColorThemeReady<Surface, Token, State>;
+  readonly current: ColorThemeReady<Surface, Token, State, Strength>;
   /** Completion of the accepted frame's automatic quality pass. */
-  readonly settled: Promise<ColorThemeReady<Surface, Token, State>>;
+  readonly settled: Promise<ColorThemeReady<Surface, Token, State, Strength>>;
   /** Resolves with the first admissible frame or a diagnosed refusal. Superseded requests reject with AbortError.
    * After a field decision, repeated input values retain the selected paint. Call update() without a patch
    * to observe a change in external drawing. The accepted paint stays visible during that read. */
-  update(changes?: ObservedChanges<Surface, Palette, Material, Placement>): Promise<ColorThemeResult<Surface, Token, State>>;
+  update(changes?: ObservedChanges<Surface, Palette, Material, Placement>): Promise<ColorThemeResult<Surface, Token, State, Strength>>;
   dispose(): void;
 }
-export interface ColorTheme<Surface extends string, Palette extends string, Token extends string, Material extends string, Placement extends string = Token> {
+export interface ColorTheme<Surface extends string, Palette extends string, Token extends string, Material extends string, Placement extends string = Token, Strength extends string = never> {
   /** Every calculation starts from the original definition. No hidden palette edits. */
-  resolve(changes?: ObservedChanges<Surface, Palette, Material, Placement>): ColorThemeResult<Surface, Token>;
+  resolve(changes?: ObservedChanges<Surface, Palette, Material, Placement>): ColorThemeResult<Surface, Token, "ready", Strength>;
   /** Preview feasible materials in this palette and context. Never changes an attached scope. */
-  preferCleaner(changes: ObservedChanges<Surface, Palette, Material, Placement>, observation: ColorFieldObservation<Token, Placement>): ColorCleanlinessChoice<Token, Placement>;
+  preferCleaner(changes: ObservedChanges<Surface, Palette, Material, Placement>, observation: ColorFieldObservation<Token, Placement, Strength>): ColorCleanlinessChoice<Token, Placement, Strength>;
   /** Abort the pending attachment with signal. The returned scope has its own dispose(). */
-  attach(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Placement>, options?: ThemeAttachOptions<Token, Placement>):
-    Promise<ColorThemeScope<Surface, Palette, Token, Material, "ready", Placement>>;
+  attach(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Placement>, options?: ThemeAttachOptions<Token, Placement, Strength>):
+    Promise<ColorThemeScope<Surface, Palette, Token, Material, "ready", Placement, Strength>>;
   /** Also displays a complete nominal gradient model. The frame retains its rendering coverage. */
-  preview(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Placement>, options?: ThemeAttachOptions<Token, Placement>):
-    Promise<ColorThemeScope<Surface, Palette, Token, Material, DisplayableState, Placement>>;
-  encode(): EncodedPointColorSystem<Token>;
+  preview(element: HTMLElement, changes?: ObservedChanges<Surface, Palette, Material, Placement>, options?: ThemeAttachOptions<Token, Placement, Strength>):
+    Promise<ColorThemeScope<Surface, Palette, Token, Material, DisplayableState, Placement, Strength>>;
+  encode(): EncodedPointColorSystem<Token> & ([Strength] extends [never] ? {} : {
+    /** Read the opacity of each slot from the same ready portable snapshot as the paints. */
+    readonly materialOutputs: readonly Readonly<{name: Strength; slot: number}>[];
+  });
   /** Releases all attached scopes and the compiled program. */
   dispose(): void;
 }
@@ -159,4 +163,5 @@ export function createColors<const Surface extends string, const Palette extends
   const Token extends string = never, const Materials extends MaterialMap = Record<never, never>,
   const Families extends readonly ColorFamily[] = readonly [], const Output extends string = Token | FamilyToken<Families>>(
   definition: ColorThemeDefinition<Surface, Palette, Token, Materials, Families, Output>
-): Promise<ColorTheme<Surface, PaletteInputs<Palette> | FamilyInputs<Families>, Output, ObservedMaterials<Materials>, Token | FamilyToken<Families>>>;
+): Promise<ColorTheme<Surface, PaletteInputs<Palette> | FamilyInputs<Families>, Extract<Output, Token | FamilyToken<Families>>,
+  ObservedMaterials<Materials>, Token | FamilyToken<Families>, Extract<Output, SelectedMaterials<Materials>>>>;

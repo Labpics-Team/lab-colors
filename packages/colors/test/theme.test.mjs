@@ -10,6 +10,66 @@ const hex = rgb => "#" + Buffer.from(rgb).toString("hex");
 const composite = (paint, backdrop) => paint.rgb.map((v,i)=>Math.round(backdrop[i]+paint.opacity*(v-backdrop[i])));
 const readable = (ink, bg) => assert.equal(evaluateWcag22(hex(composite(ink,bg)), hex(bg), "sc-1.4.3-text-default").decision,"pass");
 
+test("selected material outputs preserve the constraints above their coatings and the portable scalar", async () => {
+  const definition = {surfaces:{paper:"#000000", other:"#ffffff"},
+    palette:{white:{color:"#ffffff",fixed:true}}, materials:{shape:.2, strength:{preferred:1, alternatives:[.5,0]}},
+    tokens:{
+      coat:{color:"white",on:"paper",as:"surface",opacity:["shape","strength"]},
+      title:{color:"white",on:"coat",as:"text"}, alias:"title",
+      unrelated:{color:"white",on:"other",as:"text"},
+    }};
+  for (const outputs of [["strength"],["alias","strength"]]) {
+    const ui = await createColors({...definition, outputs});
+    const wire = ui.encode();
+    const runtime = compileProgramWire(wire.bytes, 1);
+    try {
+      assert.deepEqual(wire.outputs.map(({name}) => name), outputs.filter(name => name !== "strength"));
+      const [{name,slot}] = wire.materialOutputs;
+      assert.equal(name, "strength");
+      assert.deepEqual(wire.inputs.map(({name}) => name), ["paper"]);
+      for (const [shape, expected] of [[.2,1],[.8,.5],[1,0]]) {
+        const result = ui.resolve({materials:{shape}});
+        assert.equal(result.ok, true);
+        assert.deepEqual(result.materials, {strength:expected});
+        assert.equal(result.materials, result.frame.materials);
+        assert.equal(result.css["--strength"], String(expected));
+        assert.deepEqual(Object.keys(result.values), wire.outputs.map(({name}) => name));
+        const snap = runtime.updateObserved(BigInt(Math.round(shape*10)), new Uint32Array([1]), new Uint8Array(3), 1,
+          Float64Array.of(wire.opacities[0].port,shape));
+        try {
+          const table = snap.copyOutputTable();
+          const index = Array.from({length:table.length/5}, (_,row) => row*5).find(i => table[i] === slot);
+          assert.equal(table[index+4], expected);
+        } finally { snap.free(); }
+      }
+    } finally { runtime.free(); ui.dispose(); }
+  }
+  await assert.rejects(createColors({...definition,outputs:["shape"]}), /observed input/);
+  await assert.rejects(createColors({...definition,materials:{...definition.materials, unused:{preferred:1,alternatives:[0]}},
+    outputs:["unused"]}), /no declared application/);
+});
+
+test("a scalar output respects another application of its shared adaptive paint in either declaration order", async () => {
+  const uses = {
+    original:{color:"pigment",on:"paper",as:"surface"},
+    selected:{paint:"original",on:"paper",opacity:"strength"},
+    linked:{paint:"original",on:"other",as:"text"},
+    unrelated:{color:"pigment",on:"independent",as:"text"},
+  };
+  for (const tokens of [uses, Object.fromEntries(Object.entries(uses).reverse())]) {
+    const ui = await createColors({surfaces:{paper:"#000000",other:"#ffffff",independent:"#ffffff"},
+      palette:{pigment:{color:"#ffffff",domain:{palette:["#ffffff"]}}},
+      materials:{strength:{preferred:.5,alternatives:[1]}},tokens,outputs:["strength"]});
+    try {
+      assert.deepEqual(new Set(ui.encode().inputs.map(({name}) => name)), new Set(["paper","other"]));
+      assert.equal(ui.resolve().frame.state, "conflict");
+      const accepted = ui.resolve({surfaces:{other:"#000000"}});
+      assert.equal(accepted.ok, true);
+      assert.deepEqual(accepted.materials, {strength:.5});
+    } finally { ui.dispose(); }
+  }
+});
+
 test("enhanced text uses the declared size and the composited paint", async () => {
   await init();
   const passes = async (usage, opacity) => {

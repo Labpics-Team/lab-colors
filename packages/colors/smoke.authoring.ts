@@ -323,6 +323,32 @@ async function simpleColors(element: HTMLElement) {
 }
 void simpleColors;
 
+async function selectedMaterialOutput(element: HTMLElement) {
+  const definition = {surfaces:{page:"#000000"},palette:{white:{color:"#ffffff",fixed:true}},
+    materials:{shape:1, strength:{preferred:1,alternatives:[.5,0]}},tokens:{
+      coat:{color:"white",on:"page",as:"surface",opacity:["shape","strength"]},
+      label:{color:"white",on:"coat",as:"text"}}} as const;
+  const ui = await createColors({...definition,outputs:["label","strength"]});
+  const scope = await ui.attach(element);
+  const strength: number = scope.current.materials.strength;
+  const outputName: "strength" = ui.encode().materialOutputs[0].name;
+  const paintName: "label" = ui.encode().outputs[0].name;
+  const css: string = scope.current.css["--strength"];
+  ui.preferCleaner({}, {draw(input) {
+    const prospective: number = input.materials.strength;
+    void prospective;
+    return new ImageData(1,1);
+  }});
+  // @ts-expect-error strengths are numbers, separate from paint values
+  scope.current.values.strength;
+  // @ts-expect-error observed coverage is an input, not a selected scalar output
+  await createColors({...definition,outputs:["shape"]});
+  void strength; void outputName; void paintName; void css;
+  scope.dispose();
+  ui.dispose();
+}
+void selectedMaterialOutput;
+
 async function annotatedPalette(input: Record<"accent", PaletteColor>) {
   const brand: PaletteColor = {color:"#007aff", input:true};
   const ui = await createColors({

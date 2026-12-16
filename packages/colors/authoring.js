@@ -235,10 +235,18 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference) {
   const authoredOpacity = read(value, "opacity", path);
   let opacity = defaultOpacity;
   if (authoredOpacity !== undefined) {
-    if (typeof authoredOpacity === "object" && authoredOpacity !== null) {
-      opacity = opacities.get(authoredOpacity);
-      if (opacity?.owner !== owner) authoringError(path + ".opacity", "expected an opacity input of this declaration", "color_foreign_reference");
-    } else opacity = number(authoredOpacity, path + ".opacity", 0, 1);
+    const at = path + ".opacity";
+    const factor = (value, location) => {
+      if (typeof value !== "object" || value === null) return number(value, location, 0, 1);
+      const material = opacities.get(value);
+      if (material?.owner !== owner) authoringError(location, "expected an opacity input of this declaration", "color_foreign_reference");
+      return material;
+    };
+    if (Array.isArray(authoredOpacity)) {
+      const factors = array(authoredOpacity, at, 1, MAX_SECTION_ENTRIES_V1)
+        .map((value, i) => factor(value, at + "[" + i + "]"));
+      opacity = factors.length === 1 ? factors[0] : Object.freeze(factors);
+    } else opacity = factor(authoredOpacity, at);
   }
   const tone = read(value, "tone", path);
   const separation = read(value, "separation", path);
@@ -329,8 +337,50 @@ export function colors(options = {}) {
   return createAuthoringGraph(options, false);
 }
 
+function selectedMaterialUses(entries, namedUses, relationsByUse) {
+  if (!entries.length) return;
+  // Only shared decisions couple consumers. A fixed backdrop or an observed
+  // opacity can serve independent branches in the same declaration.
+  const neighbors = new Map(), sources = new Map(), variables = new Set();
+  function connect(left, right) {
+    if (!neighbors.has(left)) neighbors.set(left, []);
+    if (!neighbors.has(right)) neighbors.set(right, []);
+    neighbors.get(left).push(right);
+    neighbors.get(right).push(left);
+  }
+  const occurrences = new Set(Array.from(namedUses.values(), ({use}) => uses.get(use)));
+  for (const node of occurrences) {
+    const source = sources.get(node.source) ?? node;
+    sources.set(node, source);
+    if (source.role.adaptive || source.policy.character !== undefined) {
+      variables.add(node);
+      if (source !== node) connect(source, node);
+    }
+    for (const factor of Array.isArray(node.policy.opacity) ? node.policy.opacity : [node.policy.opacity]) {
+      if (factor?.choices !== undefined) {
+        connect(factor, node);
+        variables.add(node);
+      }
+    }
+    if (variables.has(node.against)) {
+      connect(node.against, node);
+      variables.add(node);
+    }
+    for (const relation of relationsByUse.get(node) ?? []) connect(node, relation);
+  }
+  const pending = entries.map(({material}) => material), visited = new Set(), result = [];
+  while (pending.length) {
+    const next = pending.pop();
+    if (visited.has(next)) continue;
+    visited.add(next);
+    if (occurrences.has(next)) result.push(next);
+    for (const other of neighbors.get(next) ?? []) pending.push(other);
+  }
+  return result;
+}
+
 // The ordinary API separates a palette edit from a change of declared intent.
-export function createAuthoringGraph(options, stableReference) {
+export function createAuthoringGraph(options, stableReference, namedUses) {
   allowedKeys(options, ["cleanliness", "reference"], "colors.options");
   const cleanliness = read(options, "cleanliness", "colors.options.cleanliness");
   if (cleanliness !== undefined && cleanliness !== "nominal-srgb8-v2") {
@@ -381,20 +431,28 @@ export function createAuthoringGraph(options, stableReference) {
       materialField = Object.freeze({kind, coordinate, opacities: Object.freeze(opacities), stateCount: 256});
     }
     const path = `${operation}.outputs`;
-    const entries = keys(outputs, path).map((key) => {
+    const paintEntries = [], materialEntries = [];
+    const outputKeys = keys(outputs, path);
+    for (const key of outputKeys) {
       const checkedKey = name(key, `${operation}.output`);
-      const node = localUse(read(outputs, key, `${path}.${key}`), owner, `${path}.${key}`);
-      return Object.freeze({ name: checkedKey, node });
-    });
-    if (entries.length === 0 || entries.length > MAX_SECTION_ENTRIES_V1) {
+      const value = read(outputs, key, `${path}.${key}`);
+      const material = namedUses && opacities.get(value);
+      if (material?.owner === owner && material.choices !== undefined) {
+        materialEntries.push({name: checkedKey, material});
+      } else {
+        paintEntries.push(Object.freeze({name: checkedKey, node: localUse(value, owner, `${path}.${key}`)}));
+      }
+    }
+    if (outputKeys.length === 0 || outputKeys.length > MAX_SECTION_ENTRIES_V1) {
       authoringError(path, "expected a bounded non-empty output map");
     }
     for (const key of reference?.keys() ?? []) {
       if (!surfaceNames.has(key)) authoringError(`colors.options.reference.${key}`, "unknown surface");
     }
     // An asynchronous compilation must use exactly the relations declared at the call.
-    const options = Object.freeze({ ...systemOptions, relationsByUse, beforeOrdinal: nextOrdinal, operation, materialField, encoding });
-    return { entries: Object.freeze(entries), options };
+    const options = Object.freeze({ ...systemOptions, relationsByUse, beforeOrdinal: nextOrdinal, operation, materialField, encoding,
+      materialEntries, materialUses: selectedMaterialUses(materialEntries, namedUses, relationsByUse) });
+    return { entries: Object.freeze(paintEntries), options };
   }
 
   function declareRelation(requirement, nodes, details) {
@@ -532,6 +590,7 @@ export function createAuthoringGraph(options, stableReference) {
         anchors: Object.freeze(Object.fromEntries(Array.from(roleTargets(graph),
           ([name, targets]) => [name, Object.freeze([...targets])]))),
         ...(graph.materials.length ? { opacities: Object.freeze(graph.materials.map(({ name, port }) => Object.freeze({ name, port }))) } : {}),
+        ...(graph.materialOutputs.length ? {materialOutputs: graph.materialOutputs} : {}),
         outputs: Object.freeze(graph.outputs.map(({ name, slot, node }) => Object.freeze(
           options.materialField ? { name, slot } : { name, slot, occurrence: graph.occurrenceByUse.get(node.handle) }
         ))),
