@@ -77,7 +77,7 @@ function materialTrial(constrained, kind, paints) {
   }
 }
 
-function authoredContext(authoredReference, graph) {
+export function authoredContext(authoredReference, graph) {
   if (authoredReference === undefined) {
     authoringError("raster.reference", "the program requires an authored reference", "color_invalid_definition");
   }

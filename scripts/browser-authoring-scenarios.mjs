@@ -236,6 +236,32 @@ async function verifyManagedFirstFrame(api, host) {
 }
 
 async function verifySimpleTheme(api, host) {
+  const actual = await api.createColors({surfaces:["canvas"], palette:{brand:"#0067f4"},
+    tokens:{ink:{color:"brand",on:"canvas",as:"text",character:{strength:.12}}}});
+  const actualHost = document.createElement("section");
+  host.append(actualHost);
+  try {
+    const missing = await actual.attach(actualHost).then(() => null, error => error);
+    if (!missing?.message.includes("missing input canvas") || missing.cause?.state !== "unknown" ||
+        missing.cause.diagnostics[0]?.input !== "canvas" ||
+        actualHost.hasAttribute("data-lab-colors-scope")) return false;
+    const noReference = await actual.attach(actualHost, {surfaces:{canvas:"#333333"}},
+      {preferCleaner:{reference:"authored", draw:() => { throw new Error("unexpected renderer"); }}})
+      .then(() => null, error => error);
+    if (!noReference?.message.includes("requires an authored reference")) return false;
+    for (const start of ["#ffffff","#303030"]) {
+      const scene = {surfaces:{canvas:start}};
+      const scope = await actual.attach(actualHost, scene);
+      const shown = await scope.settled;
+      if (shown.css["--ink"] !== actual.resolve(scene).css["--ink"] ||
+          actualHost.ownerDocument.defaultView.getComputedStyle(actualHost).getPropertyValue("--ink").trim() !== shown.css["--ink"]) return false;
+      const end = {surfaces:{canvas:"#646464"}};
+      await scope.update(end);
+      if ((await scope.settled).css["--ink"] !== actual.resolve(end).css["--ink"]) return false;
+      scope.dispose();
+    }
+  } finally { actual.dispose(); actualHost.remove(); }
+
   const ui = await api.createColors({
     surfaces: { canvas: "#ffffff", card: "#eeeeee" },
     palette: { ink: { color: "#000000", fixed: true }, accent: {color:"#007aff",input:true},

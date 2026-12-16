@@ -36,7 +36,7 @@ export async function compileColorSystem(entries, options) {
   const ensureLive = () => {
     if (disposed) authoringError("program", "program is disposed", "color_disposed");
   };
-  const source = Object.freeze({ graph, ensureLive, chooseCleaner,
+  const source = Object.freeze({ graph, reference: options.reference, ensureLive, chooseCleaner,
     createRuntime() {
       ensureLive();
       if (reserved !== undefined) {
