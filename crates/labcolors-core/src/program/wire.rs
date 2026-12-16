@@ -908,6 +908,7 @@ const KIND_VISIBLE_PAIR_SEPARATION: u8 = 14;
 const KIND_REFERENCE_PAIR_SEPARATION: u8 = 15;
 const KIND_VISIBLE_LIGHTNESS_ORDER: u8 = 16;
 const KIND_REFERENCE_BACKDROP_SEPARATION: u8 = 17;
+const KIND_VISIBLE_CONTRAST_ORDER: u8 = 18;
 
 fn decode_constraint(
     reader: &mut WireReader<'_>,
@@ -929,26 +930,31 @@ fn decode_constraint(
                     .ok_or_else(|| reader.declaration_error(entry_offset))?;
             draft.push_reference_backdrop_separation_hard(id, occurrence, factors);
         }
-        KIND_VISIBLE_LIGHTNESS_ORDER if hard && version == PROGRAM_WIRE_VERSION_V3 => {
-            let darker = crate::appearance::OccurrenceId::new(reader.read_u32()?);
-            let lighter = crate::appearance::OccurrenceId::new(reader.read_u32()?);
+        KIND_VISIBLE_LIGHTNESS_ORDER | KIND_VISIBLE_CONTRAST_ORDER
+            if hard && version == PROGRAM_WIRE_VERSION_V3 =>
+        {
+            let first = crate::appearance::OccurrenceId::new(reader.read_u32()?);
+            let second = crate::appearance::OccurrenceId::new(reader.read_u32()?);
             let allow_ties = match reader.read_u8()? {
                 0 => false,
                 1 => true,
                 _ => return Err(reader.declaration_error(entry_offset)),
             };
-            draft
-                .order_visible_lightness_pair(id, darker, lighter, allow_ties)
-                .map_err(|err| match err {
-                    super::VisiblePairAdmissionError::SameOccurrence => {
-                        reader.declaration_error(entry_offset)
+            if kind == KIND_VISIBLE_LIGHTNESS_ORDER {
+                draft.order_visible_lightness_pair(id, first, second, allow_ties)
+            } else {
+                draft.order_visible_contrast_pair(id, first, second, allow_ties)
+            }
+            .map_err(|err| match err {
+                super::VisiblePairAdmissionError::SameOccurrence => {
+                    reader.declaration_error(entry_offset)
+                }
+                super::VisiblePairAdmissionError::ResourceExhausted => {
+                    ProgramWireErrorV1::AssignmentResourceExhausted {
+                        section: reader.section,
                     }
-                    super::VisiblePairAdmissionError::ResourceExhausted => {
-                        ProgramWireErrorV1::AssignmentResourceExhausted {
-                            section: reader.section,
-                        }
-                    }
-                })?;
+                }
+            })?;
         }
         KIND_VISIBLE_PAIR_SEPARATION | KIND_REFERENCE_PAIR_SEPARATION
             if hard && version == PROGRAM_WIRE_VERSION_V3 =>

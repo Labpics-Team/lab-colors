@@ -35,6 +35,10 @@ pub enum ProgramConstraintAssessmentV1 {
         verdict: ProgramAssessmentVerdictV1,
         measurement: crate::constraints::ProgramVisibleLightnessOrderMeasurementV1,
     },
+    VisibleContrastOrder {
+        verdict: ProgramAssessmentVerdictV1,
+        measurement: crate::constraints::ProgramVisibleContrastOrderMeasurementV1,
+    },
     VisiblePairSeparation {
         verdict: ProgramAssessmentVerdictV1,
         measurement: crate::constraints::ProgramVisibleSeparationMeasurementV1,
@@ -456,6 +460,10 @@ impl ProgramAssessmentReportScratchV1 {
                     measurement: crate::constraints::CoreRelationMeasurementV1::VisibleLightnessOrder(measurement), ..
                 }] = members {
                     assessment = ProgramConstraintAssessmentV1::VisibleLightnessOrder { verdict, measurement: *measurement };
+                } else if let [crate::program_session::ProgramRelationMemberEvidenceV1::Visible {
+                    measurement: crate::constraints::CoreRelationMeasurementV1::VisibleContrastOrder(measurement), ..
+                }] = members {
+                    assessment = ProgramConstraintAssessmentV1::VisibleContrastOrder { verdict, measurement: *measurement };
                 } else if matches!(cell.subject(), crate::program_session::ProgramConstraintSubjectV1::ComputedVisibleRelation) {
                     assessment = ProgramConstraintAssessmentV1::TonalHierarchy { verdict };
                     for member in members {

@@ -1424,3 +1424,104 @@ fn visible_lightness_order_has_directed_identity_and_selects_weak_or_strict_peer
         );
     }
 }
+
+#[test]
+fn contrast_order_keeps_each_opaque_inks_ground_in_its_dependency_cone() {
+    let build = |reverse: bool, allow_ties: bool| {
+        let mut declaration = program(
+            target(10, 60, 60, 62, 0),
+            Wcag22CriterionV1::Sc143TextDefault,
+            Wcag22Srgb8V1,
+        );
+        duplicate_use(&mut declaration, target(20, 62, 60, 62, 1));
+        let second = SurfaceInputPortId::new(12);
+        declaration
+            .observation_group
+            .surface_input_ports
+            .push(second);
+        declaration.surfaces.push(Surface::Input {
+            id: SurfaceId::new(14),
+            input: second,
+        });
+        declaration.occurrences[1].against = SurfaceId::new(14);
+        let [a, b] = if reverse { [15, 5] } else { [5, 15] };
+        declaration.constraints.hard = vec![
+            ConstraintInvocation::visible_contrast_order(
+                ConstraintId::new(6),
+                OccurrenceId::new(a),
+                OccurrenceId::new(b),
+                allow_ties,
+            )
+            .expect("different endpoints"),
+        ];
+        compile_assignment(declaration, 1024).expect("no authored sample is necessary")
+    };
+    for allow_ties in [false, true] {
+        let reversed = build(true, allow_ties);
+        let mut session = reversed
+            .instantiate(ObservationStreamId::new(8))
+            .expect("reversed pair");
+        let mut observed = update(1, 255);
+        let ObservationPayloadInput::Scenarios(values) = &mut observed.payload else {
+            panic!("known ground")
+        };
+        values.scenarios[0].bindings.push(SurfaceInputBinding::new(
+            SurfaceInputPortId::new(12),
+            ColorSignal::from_srgb8(Srgb8::new([255; 3])),
+        ));
+        session
+            .prepare_update(observed)
+            .expect("two visible uses")
+            .commit();
+        let selected = &session
+            .state()
+            .current_verified()
+            .expect("admitted adjusted inks")
+            .computed_for_test()
+            .values;
+        let actual = [selected[1].bytes()[0], selected[0].bytes()[0]];
+        assert!(actual[0] <= actual[1]);
+        assert_eq!(actual[0] == actual[1], allow_ties);
+    }
+    let owner = build(false, false);
+    assert_ne!(
+        owner.content_identity(),
+        build(true, false).content_identity()
+    );
+    assert_ne!(
+        owner.content_identity(),
+        build(false, true).content_identity()
+    );
+    let mut session = owner
+        .instantiate(ObservationStreamId::new(8))
+        .expect("two surfaces");
+    for (index, (paper, tile, ready)) in [
+        (255, 255, true),
+        (255, 0, true),
+        (0, 255, false),
+        (255, 0, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut observed = update(index as u64 + 1, paper);
+        let ObservationPayloadInput::Scenarios(scenarios) = &mut observed.payload else {
+            panic!("known observations")
+        };
+        scenarios.scenarios[0]
+            .bindings
+            .push(SurfaceInputBinding::new(
+                SurfaceInputPortId::new(12),
+                ColorSignal::from_srgb8(Srgb8::new([tile; 3])),
+            ));
+        session
+            .prepare_update(observed)
+            .expect("both declared backdrops")
+            .commit();
+        assert_eq!(
+            session.state().current_verified().is_some(),
+            ready,
+            "on {paper} and {tile}"
+        );
+    }
+}
