@@ -1184,8 +1184,20 @@ fn inverse_hint(desired: Srgb8, backdrop: [u8; 3], alpha: f64) -> Srgb8 {
     }))
 }
 
-// Legacy visible-appearance refinement. Reference targets use the independent
-// source-identity walks in reference_search before this path is entered.
+/// Only a target specified on the visible result needs inverse compositing.
+fn source_for_preference(
+    target: &CompiledComputedTargetV1,
+    desired: Srgb8,
+    backdrop: [u8; 3],
+    alpha: f64,
+) -> Srgb8 {
+    if target.declaration.measures_source() {
+        desired
+    } else {
+        inverse_hint(desired, backdrop, alpha)
+    }
+}
+
 fn tonal_hint(
     target: &CompiledComputedTargetV1,
     intent: &EffectiveColorIntentV1<'_>,
@@ -1199,7 +1211,12 @@ fn tonal_hint(
     } else {
         target.effective_anchor()
     };
-    inverse_hint(color_at_lightness(source, lightness), backdrop, alpha)
+    source_for_preference(
+        target,
+        color_at_lightness(source, lightness),
+        backdrop,
+        alpha,
+    )
 }
 
 fn physical_context<E: ProgramConstraintEvaluatorSetV1>(
@@ -1579,7 +1596,8 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
                 scenarios,
                 seed_case,
             )?;
-            values[index] = inverse_hint(
+            values[index] = source_for_preference(
+                target,
                 context.preferred_rgb[seed_case * count + index],
                 backdrop,
                 alpha,

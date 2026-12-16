@@ -1070,7 +1070,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
 
     fn guided_source(&self, target: usize, case: usize, backdrop: Srgb8, alpha: f64) -> Srgb8 {
         let compiled = &self.context.targets[target];
-        if alpha == 0.0 {
+        if alpha == 0.0 && !compiled.declaration.measures_source() {
             return compiled.declaration.anchor;
         }
         // The context selects a tone; the characterization of the paint is
@@ -1100,11 +1100,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         } else {
             self.context.preferred_rgb[case * self.context.targets.len() + target]
         };
-        if compiled.declaration.measures_source() {
-            desired
-        } else {
-            inverse_hint(desired, backdrop.bytes(), alpha)
-        }
+        source_for_preference(compiled, desired, backdrop.bytes(), alpha)
     }
 
     fn reserve_projection(
@@ -2567,7 +2563,8 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                             .source_hint(target, point, preferred, &mut source_tones[target])
                             .map_err(allocation)?
                     } else {
-                        inverse_hint(
+                        source_for_preference(
+                            &search.context.targets[target],
                             search.context.preferred_rgb[case * count + target],
                             point.backdrop.bytes(),
                             point.alpha,

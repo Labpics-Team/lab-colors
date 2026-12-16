@@ -703,7 +703,7 @@ fn projected_source<E: ProgramConstraintEvaluatorSetV1>(
         || context.preferred_rgb[case * context.targets.len() + local],
         |curve| curve.preferred_color(target.effective_anchor(), Srgb8::new(backdrop)),
     );
-    Ok(inverse_hint(desired, backdrop, alpha))
+    Ok(source_for_preference(target, desired, backdrop, alpha))
 }
 
 #[allow(clippy::too_many_arguments)]

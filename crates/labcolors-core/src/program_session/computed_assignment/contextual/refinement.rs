@@ -95,8 +95,12 @@ impl StateV1<'_> {
             apply_targets::<E>(context.targets, runtime, self.best_values)?;
             let (backdrop, alpha) =
                 physical_context(target, context.physical, runtime, epoch, scenarios, seed)?;
-            let preferred =
-                inverse_hint(context.preferred_rgb[seed * count + index], backdrop, alpha);
+            let preferred = source_for_preference(
+                target,
+                context.preferred_rgb[seed * count + index],
+                backdrop,
+                alpha,
+            );
             for ordinal in 0..count + 2 {
                 let candidate = match ordinal {
                     ordinal if ordinal < count => self.pool[ordinal],
@@ -144,7 +148,12 @@ pub(super) fn improve<E: ProgramConstraintEvaluatorSetV1>(
         apply_targets::<E>(context.targets, runtime, state.best_values)?;
         let (backdrop, alpha) =
             physical_context(target, context.physical, runtime, epoch, scenarios, seed)?;
-        let preferred = inverse_hint(context.preferred_rgb[seed * count + fixed], backdrop, alpha);
+        let preferred = source_for_preference(
+            target,
+            context.preferred_rgb[seed * count + fixed],
+            backdrop,
+            alpha,
+        );
         if preferred == state.best_values[fixed] || !context.domains[fixed].contains(preferred) {
             continue;
         }
