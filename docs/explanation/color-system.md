@@ -107,6 +107,7 @@ const system = await createColors({
   tokens: { caption: { color: "ink", on: "paper", as: "text", character: { strength: 0.12 } } },
 });
 const frame = system.resolve({ surfaces: { paper: "#efede8" } });
+console.log(frame.css["--caption"]); // rgb(104 108 110 / 1)
 ```
 
 Та же подпись на другой бумаге получает краску, которая проходит требования

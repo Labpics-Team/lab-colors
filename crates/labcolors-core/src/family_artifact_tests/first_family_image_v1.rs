@@ -217,8 +217,6 @@ fn another_ordinal_moves_every_published_invariant_but_not_the_definition() {
     assert_ne!(other_record, first_record);
     assert_ne!(other_bytes, first_bytes);
 
-    // Именно эти четыре величины опубликованы как контракт: каждая обязана
-    // покраснеть при подмене ординала, иначе golden ничего не удерживает.
     assert_ne!(
         hex(other.semantic_release().as_bytes()),
         FIRST_IMAGE_SEMANTIC_RELEASE_V1,
