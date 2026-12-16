@@ -99,14 +99,14 @@ WCAG 2.2. Условия одинаково применимы к вычисля
 слабый оттенок краски. Бумага приходит из приложения в момент расчёта.
 
 ```js
-import { colors } from "@labpics/colors";
+import { createColors } from "@labpics/colors";
 
-const system = colors();
-const paper = system.surface("paper");
-const ink = system.role("ink", "#007898");
-const caption = ink.on(paper, { character: { strength: 0.12 }, contrast: "wcag22-text" });
-const program = await system.compile({ caption });
-const frame = program.resolve({ paper: "#efede8" });
+const system = await createColors({
+  surfaces: ["paper"],
+  palette: { ink: "#007898" },
+  tokens: { caption: { color: "ink", on: "paper", as: "text", character: { strength: 0.12 } } },
+});
+const frame = system.resolve({ surfaces: { paper: "#efede8" } });
 ```
 
 Та же подпись на другой бумаге получает краску, которая проходит требования
