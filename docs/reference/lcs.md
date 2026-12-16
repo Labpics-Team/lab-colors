@@ -51,16 +51,16 @@ JS/WASM, Swift и Kotlin предоставляют `lcsFromSrgb`, `lcsInterpola
 операции асинхронны. В нативных SDK они синхронны и возвращают обычные значения.
 
 ```js
-import { colorFamily, lcsFromSrgb, lcsInterpolate, lcsProjectSrgb } from "@labpics/colors";
+import { lcsFromSrgb, lcsInterpolate, lcsProjectSrgb } from "@labpics/colors";
 
 const pigment = await lcsFromSrgb("#ff3b30");
 const shadow = await lcsFromSrgb("#101012");
 const mid = await lcsInterpolate(pigment, shadow, 0.5);
 const soft = await lcsProjectSrgb({ ...mid, u: mid.u * 0.5, v: mid.v * 0.5 });
-const palette = colorFamily({ soft }, { "fill-*": { on: "canvas", as: "surface" } });
 ```
 
-Передайте `palette` в `createColors({ …, families: [palette] })`. В Swift и
+Редактор может показать пользователю полученный цвет `soft`. Для адаптивной
+роли задайте `character` прямо на применении. В Swift и
 Kotlin `lcsProjectSrgb` возвращает `ProgramRgb8`, который передаётся в
 `colors().role` или `fixed` как обычная опора. `lcsToXyz` возвращает
 `{x, y, z}` без отображения в gamut или `null`/`nil`, если инверсии нет.

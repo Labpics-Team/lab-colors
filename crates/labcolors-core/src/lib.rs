@@ -171,9 +171,6 @@ mod program_family_tests;
 #[cfg(test)]
 mod release_registry_tests;
 
-#[cfg(test)]
-mod generic_boundary_tests;
-
 #[cfg_attr(
     not(test),
     expect(
