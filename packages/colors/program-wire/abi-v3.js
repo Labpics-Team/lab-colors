@@ -180,14 +180,22 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
   }
 
   visibleLightnessOrderHard(id, darker, lighter, ties = "forbid") {
+    return this.#orderedPair(16, id, darker, lighter, ties);
+  }
+
+  visibleContrastOrderHard(id, stronger, weaker, ties = "forbid") {
+    return this.#orderedPair(18, id, stronger, weaker, ties);
+  }
+
+  #orderedPair(kind, id, firstOccurrence, secondOccurrence, ties) {
     const checkedId = u32Value(id, "constraint id");
-    const first = u32Value(darker, "darker occurrence");
-    const second = u32Value(lighter, "lighter occurrence");
-    if (first === second) invalid("lightness order occurrences must be distinct");
-    if (ties !== "forbid" && ties !== "allow") invalid("lightness order ties must be allow or forbid");
+    const first = u32Value(firstOccurrence, "first ordered occurrence");
+    const second = u32Value(secondOccurrence, "second ordered occurrence");
+    if (first === second) invalid("ordered occurrences must be distinct");
+    if (ties !== "forbid" && ties !== "allow") invalid("order ties must be allow or forbid");
     const sink = this.constraintEntry(true);
     sink.u32(checkedId);
-    sink.u8(16);
+    sink.u8(kind);
     sink.u32(first);
     sink.u32(second);
     sink.u8(ties === "allow" ? 1 : 0);

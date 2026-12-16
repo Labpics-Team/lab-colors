@@ -312,6 +312,16 @@ pub enum ProgramConstraintAssessment {
         delta_upper: f64,
         allow_ties: bool,
     },
+    VisibleContrastOrder {
+        verdict: ProgramAssessmentVerdict,
+        stronger_contrast: f64,
+        weaker_contrast: f64,
+        stronger_lower: f64,
+        stronger_upper: f64,
+        weaker_lower: f64,
+        weaker_upper: f64,
+        allow_ties: bool,
+    },
 }
 
 impl From<core::ProgramConstraintAssessmentV1> for ProgramConstraintAssessment {
@@ -329,6 +339,26 @@ impl From<core::ProgramConstraintAssessmentV1> for ProgramConstraintAssessment {
                 rejected_blue_lower: rejected_blue_interval[0],
                 rejected_blue_upper: rejected_blue_interval[1],
             },
+            C::VisibleContrastOrder {
+                verdict,
+                measurement,
+            } => {
+                let [stronger_contrast, weaker_contrast] = measurement.ratios();
+                let [
+                    [stronger_lower, stronger_upper],
+                    [weaker_lower, weaker_upper],
+                ] = measurement.ratio_bounds();
+                Self::VisibleContrastOrder {
+                    verdict: verdict.into(),
+                    stronger_contrast,
+                    weaker_contrast,
+                    stronger_lower,
+                    stronger_upper,
+                    weaker_lower,
+                    weaker_upper,
+                    allow_ties: measurement.allow_ties(),
+                }
+            }
             C::VisibleLightnessOrder {
                 verdict,
                 measurement,

@@ -2409,6 +2409,13 @@ impl CompiledAppearanceGraph {
         self.occurrences[a.index].against == self.occurrences[b.index].against
     }
 
+    pub(crate) fn has_composed_backdrop(&self, slot: CompiledOccurrenceSlotV1) -> bool {
+        matches!(
+            self.surfaces[self.occurrences[slot.index].against],
+            CompiledSurfaceSpec::FromOccurrence { .. }
+        )
+    }
+
     /// Находит объявленный subject Paint одного канонического Occurrence.
     ///
     /// Cold compiler lookup не читает вычисленные значения и не создаёт

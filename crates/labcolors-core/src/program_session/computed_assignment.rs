@@ -1763,6 +1763,11 @@ enum RegionConstraintV1 {
     NominalSrgb8Visible {
         slot: CompiledOccurrenceSlotV1,
     },
+    ContrastOrder {
+        slot: CompiledOccurrenceSlotV1,
+        weaker: CompiledOccurrenceSlotV1,
+        allow_ties: bool,
+    },
     LightnessOrder {
         slot: CompiledOccurrenceSlotV1,
         lighter: CompiledOccurrenceSlotV1,
@@ -1786,6 +1791,7 @@ struct RegionConstraintPointV1 {
     subject: SourceOverCertificateV1,
     comparison: [u8; 3],
     weaker: [u8; 3],
+    weaker_backdrop: [u8; 3],
 }
 
 impl RegionConstraintV1 {
@@ -1797,14 +1803,18 @@ impl RegionConstraintV1 {
             Self::Wcag { slot, .. }
             | Self::Exact { slot, .. }
             | Self::NominalSrgb8Visible { slot }
+            | Self::ContrastOrder { slot, .. }
             | Self::LightnessOrder { slot, .. }
             | Self::Separation { slot, .. }
             | Self::TonalHierarchy { slot, .. } => slot,
         };
         let point = evaluation.occurrence_at(slot)?;
-        let weaker = match self {
-            Self::TonalHierarchy { weaker, .. } => evaluation.occurrence_at(weaker)?.visible(),
-            _ => [0; 3],
+        let (weaker, weaker_backdrop) = match self {
+            Self::TonalHierarchy { weaker, .. } | Self::ContrastOrder { weaker, .. } => {
+                let pixel = evaluation.occurrence_at(weaker)?;
+                (pixel.visible(), pixel.certificate().backdrop_rgb())
+            }
+            _ => ([0; 3], [0; 3]),
         };
         Some(RegionConstraintPointV1 {
             subject: *point.certificate(),
@@ -1818,6 +1828,7 @@ impl RegionConstraintV1 {
                 _ => point.certificate().backdrop_rgb(),
             },
             weaker,
+            weaker_backdrop,
         })
     }
     fn may_pass(
@@ -1839,6 +1850,19 @@ impl RegionConstraintV1 {
             Self::NominalSrgb8Visible { .. } => {
                 Ok(crate::clean_set::ExactNominalSrgb8CleanSetV2
                     .intersects_box(visible.0, visible.1))
+            }
+            Self::ContrastOrder { allow_ties, .. } => {
+                let bound = crate::constraints::visible_contrast_order::contrast_box;
+                let stronger = bound([visible.0, visible.1], [backdrop.0, backdrop.1]);
+                let weaker = bound(
+                    [lower.weaker, upper.weaker],
+                    [lower.weaker_backdrop, upper.weaker_backdrop],
+                );
+                Ok(if allow_ties {
+                    stronger[1] >= weaker[0]
+                } else {
+                    stronger[1] > weaker[0]
+                })
             }
             Self::LightnessOrder { allow_ties, .. } => {
                 // A passing emission includes a passing nominal point. Exclude the whole
@@ -1914,7 +1938,8 @@ fn region_constraints<Evaluation: ProgramConstraintEvaluatorSetV1>(
                 | CompiledProgramConstraintBodyV1::VisibleRelation {
                     invocation:
                         CompiledCoreRelationInvocationV1::PairSeparation(_)
-                        | CompiledCoreRelationInvocationV1::VisibleLightnessOrder { .. },
+                        | CompiledCoreRelationInvocationV1::VisibleLightnessOrder { .. }
+                        | CompiledCoreRelationInvocationV1::VisibleContrastOrder { .. },
                     ..
                 } => 1,
                 _ => 0,
@@ -1944,6 +1969,16 @@ fn region_constraints<Evaluation: ProgramConstraintEvaluatorSetV1>(
                         slot: reference.slot,
                         other: Some(peer.slot),
                         bounds: *bounds,
+                    });
+                }
+                CompiledCoreRelationInvocationV1::VisibleContrastOrder { allow_ties } => {
+                    let [peer] = candidates.as_ref() else {
+                        return Err(());
+                    };
+                    result.push(RegionConstraintV1::ContrastOrder {
+                        slot: reference.slot,
+                        weaker: peer.slot,
+                        allow_ties: *allow_ties,
                     });
                 }
                 CompiledCoreRelationInvocationV1::VisibleLightnessOrder { allow_ties } => {

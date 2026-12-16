@@ -34,6 +34,7 @@ struct AuthoringV3Fixture: Decodable {
     let referenceBackdropSeparation: String
     let mixedPairSeparations: String
     let visibleLightnessOrder: String
+    let visibleContrastOrder: String
 }
 
 private final class RejectingFieldHost: ProgramUpdateHost, @unchecked Sendable {
@@ -155,6 +156,11 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             .visibleLightnessOrderHard(0x01020305, darker: .max, lighter: 0x80706050)
             .visibleLightnessOrderHard(0x01020306, darker: 0x10203040, lighter: 0x80706050, allowTies: true)
             .finish(), try bytes(expected.visibleLightnessOrder))
+        XCTAssertEqual(try ProgramWireBuilderV3()
+            .visibleContrastOrderHard(0x01020304, stronger: 0x10203040, weaker: .max)
+            .visibleContrastOrderHard(0x01020305, stronger: .max, weaker: 0x80706050)
+            .visibleContrastOrderHard(0x01020306, stronger: 0x10203040, weaker: 0x80706050, allowTies: true)
+            .finish(), try bytes(expected.visibleContrastOrder))
     }
 
     func testPreferredSourceCharacterOnObservedSurface() throws {

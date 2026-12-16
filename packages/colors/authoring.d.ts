@@ -385,6 +385,15 @@ export type ColorDiagnostic =
     } & FieldDiagnostic>
   | Readonly<{
       kind: "relation";
+      requirement: "visible-contrast-order";
+      evidence: "candidate-witness";
+      stronger: AuthoredUse;
+      weaker: AuthoredUse;
+      ties: "forbid" | "allow";
+      caseIndex: number;
+    } & FieldDiagnostic>
+  | Readonly<{
+      kind: "relation";
       requirement: "visible-lightness-order";
       evidence: "candidate-witness";
       darker: AuthoredUse;
@@ -664,6 +673,8 @@ export interface ColorSystem {
   separate(left: ColorUse, right: ColorUse, range: readonly [number, number]): void;
   /** От тёмного видимого применения к светлому. По умолчанию соседние ступени должны иметь разную светлоту. */
   orderByLightness(members: readonly ColorUse[], options?: Readonly<{ ties?: "forbid" | "allow" }>): void;
+  /** По убыванию WCAG-контраста каждого нанесения на его собственной подложке; по умолчанию строго. */
+  orderByContrast(members: readonly ColorUse[], options?: Readonly<{ ties?: "forbid" | "allow" }>): void;
   /** Сохраняет исходные отношения силы контраста сильнее → слабее на общей поверхности. Требует reference. */
   preserveTonalHierarchy(members: readonly ColorUse[]): void;
   /** Encode once at build time for distribution to compatible Core runtimes. */

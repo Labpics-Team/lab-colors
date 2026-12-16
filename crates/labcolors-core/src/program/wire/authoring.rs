@@ -2,9 +2,9 @@
 //! достижимым применениям, после выбора экспортов и замыкания отношений.
 use super::{
     KIND_REFERENCE_BACKDROP_SEPARATION, KIND_REFERENCE_PAIR_SEPARATION, KIND_TONAL_HIERARCHY,
-    KIND_VISIBLE_LIGHTNESS_ORDER, KIND_VISIBLE_PAIR_SEPARATION, MAX_SECTION_ENTRIES_V1,
-    PROGRAM_WIRE_VERSION_V3, ProgramWireBuilderV1, RELATION_REFERENCE_FLAG_V3, push_f64_bits,
-    push_u32,
+    KIND_VISIBLE_CONTRAST_ORDER, KIND_VISIBLE_LIGHTNESS_ORDER, KIND_VISIBLE_PAIR_SEPARATION,
+    MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_VERSION_V3, ProgramWireBuilderV1,
+    RELATION_REFERENCE_FLAG_V3, push_f64_bits, push_u32,
 };
 use crate::Srgb8;
 use crate::program_session::computed_assignment::ColorAppearanceV1;
@@ -40,7 +40,9 @@ impl AuthoredColorRelation {
             Self::BackdropSeparationFromReference { application, .. } => {
                 std::slice::from_ref(application)
             }
-            Self::Hierarchy(members) | Self::LightnessOrder { members, .. } => members,
+            Self::Hierarchy(members)
+            | Self::LightnessOrder { members, .. }
+            | Self::ContrastOrder { members, .. } => members,
         }
     }
 }
@@ -94,7 +96,9 @@ impl AuthoredColorGraph {
         }
         let mut incident = vec![Vec::new(); self.nodes.len()];
         for (i, relation) in self.relations.iter().enumerate() {
-            if let AuthoredColorRelation::LightnessOrder { members, .. } = relation {
+            if let AuthoredColorRelation::LightnessOrder { members, .. }
+            | AuthoredColorRelation::ContrastOrder { members, .. } = relation
+            {
                 if members.len() > limit {
                     return Err(Error::ResourceExhausted);
                 }
@@ -435,7 +439,21 @@ impl AuthoredColorGraph {
                 AuthoredColorRelation::LightnessOrder {
                     members,
                     allow_ties,
+                }
+                | AuthoredColorRelation::ContrastOrder {
+                    members,
+                    allow_ties,
                 } => {
+                    let (tag, origin): (_, fn([usize; 2]) -> AuthoredColorOrigin) = match relation {
+                        AuthoredColorRelation::ContrastOrder { .. } => (
+                            KIND_VISIBLE_CONTRAST_ORDER,
+                            AuthoredColorOrigin::ContrastOrder,
+                        ),
+                        _ => (
+                            KIND_VISIBLE_LIGHTNESS_ORDER,
+                            AuthoredColorOrigin::LightnessOrder,
+                        ),
+                    };
                     if members.len() - 1
                         > (MAX_SECTION_ENTRIES_V1 as usize)
                             .saturating_sub(wire.hard_constraints_count)
@@ -444,17 +462,9 @@ impl AuthoredColorGraph {
                     }
                     for pair in members.windows(2) {
                         let constraint = id();
-                        let entry = wire.authored_relation(
-                            constraint,
-                            KIND_VISIBLE_LIGHTNESS_ORDER,
-                            pair,
-                            &addresses,
-                        )?;
+                        let entry = wire.authored_relation(constraint, tag, pair, &addresses)?;
                         entry.push(u8::from(*allow_ties));
-                        origins.push((
-                            constraint,
-                            AuthoredColorOrigin::LightnessOrder([pair[0], pair[1]]),
-                        ));
+                        origins.push((constraint, origin([pair[0], pair[1]])));
                     }
                     continue;
                 }

@@ -838,6 +838,23 @@ impl<Invocation> ConstraintInvocation<Invocation, HardModeV1> {
         })
     }
 
+    pub(crate) fn visible_contrast_order(
+        id: ConstraintId,
+        stronger: OccurrenceId,
+        weaker: OccurrenceId,
+        allow_ties: bool,
+    ) -> Result<Self, crate::relation::PairAdmissionError> {
+        let relation = DirectedRelationV1::try_pair(stronger, weaker)?;
+        Ok(Self {
+            id,
+            body: ProgramConstraintBodyV1::VisibleRelation {
+                relation,
+                invocation: CoreRelationInvocationV1::VisibleContrastOrder { allow_ties },
+            },
+            mode: PhantomData,
+        })
+    }
+
     pub(crate) fn pair_separation(
         id: ConstraintId,
         relation: DirectedRelationV1<OccurrenceId>,
@@ -6172,17 +6189,24 @@ where
                                 candidate,
                             )
                             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                        let same_pixel = constraint
+                            .same_pixel_input
+                            .is_some_and(|slot| values[slot].srgb8() == Srgb8::new([1; 3]));
+                        // Contrast placement binds the coincidence input only for uses
+                        // of one original surface, even if their projected slots differ.
+                        let shared_backdrop = epoch
+                            .graph
+                            .share_backdrop(reference.slot, candidate.slot)
+                            || same_pixel
+                                && matches!(
+                                    invocation,
+                                    CompiledCoreRelationInvocationV1::VisibleContrastOrder { .. }
+                                );
                         let (measurement, decision) = invocation
-                            .assess(
-                                Srgb8::new(reference_pixel.visible()),
-                                Srgb8::new(candidate_pixel.visible()),
-                                epoch.relation_radii(
-                                    constraint.same_pixel_input.is_some_and(|slot| {
-                                        values[slot].srgb8() == Srgb8::new([1; 3])
-                                    }),
-                                    reference_pixel,
-                                    candidate_pixel,
-                                ),
+                            .assess_visible(
+                                [reference_pixel, candidate_pixel],
+                                epoch.relation_radii(same_pixel, reference_pixel, candidate_pixel),
+                                shared_backdrop,
                                 runtime.family_artifacts,
                             )
                             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
@@ -6772,6 +6796,9 @@ where
         CoreRelationInvocationV1::ExactSrgb8 => CompiledCoreRelationInvocationV1::ExactSrgb8,
         CoreRelationInvocationV1::VisibleLightnessOrder { allow_ties } => {
             CompiledCoreRelationInvocationV1::VisibleLightnessOrder { allow_ties }
+        }
+        CoreRelationInvocationV1::VisibleContrastOrder { allow_ties } => {
+            CompiledCoreRelationInvocationV1::VisibleContrastOrder { allow_ties }
         }
         CoreRelationInvocationV1::PairSeparation(bounds) => {
             CompiledCoreRelationInvocationV1::PairSeparation(bounds)
@@ -7995,6 +8022,7 @@ where
                     invocation,
                     CompiledCoreRelationInvocationV1::PairSeparation(_)
                         | CompiledCoreRelationInvocationV1::VisibleLightnessOrder { .. }
+                        | CompiledCoreRelationInvocationV1::VisibleContrastOrder { .. }
                 ) {
                     dependency_scratch.scan(dependency_index, [reference_id])?;
                     if let Some(target) = dependency_scratch

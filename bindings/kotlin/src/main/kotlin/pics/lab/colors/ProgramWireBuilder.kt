@@ -464,9 +464,9 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         it.u32(id); it.u8(if (bounds == null) 15 else 14); it.u32(left); it.u32(right)
         if (bounds != null) writeSeparationBounds(it, bounds.first, bounds.second)
     }
-    internal fun visibleLightnessOrderV3(id: UInt, darker: UInt, lighter: UInt, allowTies: Boolean) = v3Entry(11) {
-        if (darker == lighter) throw ProgramWireException.InvalidDeclaration("ordered occurrences must be distinct")
-        it.u32(id); it.u8(16); it.u32(darker); it.u32(lighter); it.u8(if (allowTies) 1 else 0)
+    internal fun visibleOrderV3(kind: Int, id: UInt, first: UInt, second: UInt, allowTies: Boolean) = v3Entry(11) {
+        if (first == second) throw ProgramWireException.InvalidDeclaration("ordered occurrences must be distinct")
+        it.u32(id); it.u8(kind); it.u32(first); it.u32(second); it.u8(if (allowTies) 1 else 0)
     }
     private fun writePalette(out: WireBytes, colors: List<ByteArray>) {
         val size = count(colors.size)
@@ -692,7 +692,11 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
         return this
     }
     fun visibleLightnessOrderHard(id: UInt, darker: UInt, lighter: UInt, allowTies: Boolean = false): ProgramWireBuilderV3 {
-        visibleLightnessOrderV3(id, darker, lighter, allowTies)
+        visibleOrderV3(16, id, darker, lighter, allowTies)
+        return this
+    }
+    fun visibleContrastOrderHard(id: UInt, stronger: UInt, weaker: UInt, allowTies: Boolean = false): ProgramWireBuilderV3 {
+        visibleOrderV3(18, id, stronger, weaker, allowTies)
         return this
     }
     fun computedTarget(id: UInt, domain: ProgramWireDomainV3, anchor: ByteArray, maxDelta: Double): ProgramWireBuilderV3 {

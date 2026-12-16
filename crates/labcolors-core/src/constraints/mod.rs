@@ -54,6 +54,8 @@ mod wcag22;
 mod nominal_srgb8;
 pub(crate) use nominal_srgb8::NominalSrgb8VisibleV2;
 
+pub(crate) mod visible_contrast_order;
+pub use visible_contrast_order::ProgramVisibleContrastOrderMeasurementV1;
 mod visible_lightness_order;
 pub use visible_lightness_order::ProgramVisibleLightnessOrderMeasurementV1;
 mod visible_separation;
@@ -544,6 +546,9 @@ impl<Evaluation> ProgramPointEvaluatorV1 for Evaluation where
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ProgramConstraintContentV1 {
     VisibleLightnessOrder {
+        allow_ties: bool,
+    },
+    VisibleContrastOrder {
         allow_ties: bool,
     },
     ReferencePairSeparation,

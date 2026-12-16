@@ -411,13 +411,16 @@ impl VisibleDependenciesV1 {
             CompiledProgramConstraintBodyV1::VisibleRelation {
                 reference,
                 candidates,
-                ..
+                invocation,
             } => {
-                // Relation evaluators receive final RGB endpoints and immutable
-                // family artifacts. The backdrop remains only in evidence.
-                self.visible(index, reference.occurrence, mark_target)?;
-                for candidate in candidates {
-                    self.visible(index, candidate.occurrence, mark_target)?;
+                for endpoint in std::iter::once(reference).chain(candidates) {
+                    self.visible(index, endpoint.occurrence, mark_target)?;
+                    if matches!(
+                        invocation,
+                        CompiledCoreRelationInvocationV1::VisibleContrastOrder { .. }
+                    ) {
+                        self.backdrop(index, endpoint.occurrence, mark_target)?;
+                    }
                 }
             }
             CompiledProgramConstraintBodyV1::PointPresentation { .. } => {

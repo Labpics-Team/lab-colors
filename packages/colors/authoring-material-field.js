@@ -115,7 +115,8 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
       "a field-varying opacity cannot be projected as a scalar paint", "color_unsupported_context");
   }
   const changingRelations = new Set(relations.filter(relation => {
-    const dependencies = relation.requirement === "tonal-hierarchy" ? varying : visible;
+    const comparesBackdrops = relation.requirement === "tonal-hierarchy" || relation.requirement === "visible-contrast-order";
+    const dependencies = comparesBackdrops ? varying : visible;
     return relation.nodes.some(node => dependencies.has(node));
   }));
   for (const relation of changingRelations) {

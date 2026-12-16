@@ -15,6 +15,7 @@ pub enum ColorRequirement {
     MaxChange,
     LightnessOrder,
     BackdropSeparation,
+    ContrastOrder,
 }
 
 #[derive(uniffi::Record)]
@@ -166,6 +167,7 @@ impl CompiledApplications {
                     (R::BackdropSeparation, std::slice::from_ref(node))
                 }
                 Some(Origin::Hierarchy(nodes)) => (R::TonalHierarchy, nodes),
+                Some(Origin::ContrastOrder(nodes)) => (R::ContrastOrder, nodes),
                 Some(Origin::LightnessOrder(nodes)) => (R::LightnessOrder, nodes),
                 _ => return Err(invariant()),
             },

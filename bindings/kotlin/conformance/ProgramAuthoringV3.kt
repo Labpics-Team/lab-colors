@@ -1176,6 +1176,10 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
             .visibleLightnessOrderHard(0x01020304u, 0x10203040u, UInt.MAX_VALUE)
             .visibleLightnessOrderHard(0x01020305u, UInt.MAX_VALUE, 0x80706050u)
             .visibleLightnessOrderHard(0x01020306u, 0x10203040u, 0x80706050u, allowTies = true).finish(),
+        "visibleContrastOrder" to ProgramWireBuilderV3()
+            .visibleContrastOrderHard(0x01020304u, 0x10203040u, UInt.MAX_VALUE)
+            .visibleContrastOrderHard(0x01020305u, UInt.MAX_VALUE, 0x80706050u)
+            .visibleContrastOrderHard(0x01020306u, 0x10203040u, 0x80706050u, allowTies = true).finish(),
         "referenceSingleton" to referenceProgram(false), "referenceHierarchy" to referenceProgram(true),
         "referenceEmpty" to ProgramWireBuilderV3().assignment(emptyList(), ProgramWireAssignmentOptionsV3(emptyList())).finish())) {
         bytesEqual(requireNotNull(fixtures[name]) { "missing independent wire fixture $name" }.wireBytes(), actual)
