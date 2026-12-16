@@ -37,6 +37,9 @@ fn named_coverage_uses_device_sites_while_an_independent_opacity_stays_scalar() 
     let mask = || -> Result<Vec<ColorPixelPlacement>, LabColorsError> {
         Ok(vec![letters.clone().at(grid.rectangle(-2, 3, 1, 1)?)])
     };
+    assert!(
+        matches!(grid.alpha8(vec![255]), Err(LabColorsError::Refused { code, operation }) if code == "color_invalid_context" && operation == "alpha8")
+    );
     let alpha = grid.alpha8(vec![255, 0])?;
     let current = scene(alpha.clone(), mask()?)?;
     let scalar = || HashMap::from([("ink".into(), 1.)]);

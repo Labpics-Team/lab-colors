@@ -31,14 +31,15 @@ impl ColorPixelGrid {
         Ok(Arc::new(crate::RegisteredPixelInputs::new(bindings)))
     }
 
-    /// Построчные, уже совмещённые пиксели завершённой непрозрачной подложки в sRGB.
+    /// One row-major byte of physical opacity per registered device pixel.
     pub fn alpha8(&self, bytes: Vec<u8>) -> Result<Arc<ColorPixelCoverage>> {
         self.grid
             .own_alpha8(bytes)
             .map(|plane| Arc::new(ColorPixelCoverage { plane }))
-            .map_err(|e| crate::program::runtime_error(e, "alpha8"))
+            .map_err(|e| area_error(e, "alpha8"))
     }
 
+    /// Построчные, уже совмещённые пиксели завершённой непрозрачной подложки в sRGB.
     pub fn rgba8(&self, bytes: Vec<u8>) -> Result<Arc<ColorPixelPlane>> {
         let plane = self
             .grid
