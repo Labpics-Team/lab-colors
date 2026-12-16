@@ -151,7 +151,7 @@ async function browserAuthoringConsumer(origin, mode, nonce, cleanup, verifyRast
       const solid = preview.set({ canvas: "#ffffff" });
       check("preview-solid-update", solid.frame.state === "ready" && computed.backgroundImage === "none"
         && computed.backgroundColor === "rgb(255, 255, 255)", read(second));
-      const raster = await verifyRaster(api);
+      const raster = await verifyRaster(api, nonce);
       check("raster-reference", raster.restored === "restored", raster);
       const pixels = await verifyPixels(api, host, nonce);
       check("observed-pixels", pixels.scope === "observed-pixels", pixels);

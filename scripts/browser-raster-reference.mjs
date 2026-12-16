@@ -1,5 +1,5 @@
 /** Exercises the consumer's actual Canvas 2D compositor and the published authoring API. */
-export async function verifyRasterRestoration(api) {
+export async function verifyRasterRestoration(api, nonce) {
   // A placed observation specializes its original V3 wire for the registered
   // areas. The physical trial must keep that definition and those same areas.
   const grid = api.pixelGrid({width: 3, height: 1});
@@ -29,6 +29,54 @@ export async function verifyRasterRestoration(api) {
         choice.frame.values.film.opacity !== 1 || !choice.image.data.every(v => v === 255))
       throw Error("the selected swatch did not preserve its registered placement or physical frame");
   } finally { rendererFrame.remove(); swatchProgram.dispose(); }
+  // A selected material has no input name, even when another input is literally "undefined".
+  // Draw each trial from the accepted Core frame in both the caller and a live Worker scope.
+  const product = await api.createColors({
+    surfaces: {paper: "#b97a57"}, materials: {undefined: 1, film: 1, strength: {preferred: 0, alternatives: [1]}},
+    palette: {white: {color: "#ffffff", fixed: true}, ink: {color: "#000000", fixed: true}},
+    tokens: {coat: {color: "white", on: "paper", as: "surface", opacity: ["undefined", "strength", "film"]},
+      mark: {color: "ink", on: "coat", as: "surface"}}, outputs: ["mark", "strength"],
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  try {
+    const ctx = new OffscreenCanvas(3, 1).getContext("2d", {alpha: false, willReadFrequently: true});
+    const seen = new Set();
+    const draw = input => {
+      const gain = input.materials?.strength, scalar = input.opacities.film;
+      if (gain !== 0 && gain !== 1) throw Error("missing selected opacity on renderer input");
+      seen.add(gain);
+      for (let x = 0; x < 3; x++) {
+        ctx.fillStyle = "rgb(185 122 87)";
+        ctx.fillRect(x, 0, 1, 1);
+        const paint = input.paintAt("coat", x, 0);
+        if (paint.opacity !== input.pixelOpacities.undefined.alphaAt(x, 0) / 255 * gain * scalar)
+          throw Error("physical opacity did not use the selected trial and the registered address");
+        ctx.fillStyle = paint.css;
+        ctx.fillRect(x, 0, 1, 1);
+      }
+      return ctx.getImageData(0, 0, 3, 1);
+    };
+    const full = grid.coverage(Uint8Array.of(255, 255, 255));
+    const changes = {materials: {undefined: full, film: 1}};
+    const option = {presentation: "isolated-swatch", draw};
+    const reduced = {materials: {undefined: full.patch(grid.region, Uint8Array.of(128, 190, 0)), film: 0.75}};
+    const check = (decision, materials, expected) => {
+      if (decision !== expected || seen.size !== 2 || materials?.strength !== Number(expected === "improved"))
+        throw Error("selected material differs between trial paints and published result: " + JSON.stringify([decision, [...seen], materials]));
+      seen.clear();
+    };
+    for (const [args, decision] of [[changes, "improved"], [reduced, "outside-model"]]) {
+      const choice = product.preferCleaner(args, option);
+      check(choice.decision, choice.rendering.materials, decision);
+      if (choice.frame.materials.strength !== choice.rendering.materials.strength) throw Error("selected render frame mismatch");
+    }
+    const scope = await product.attach(host, changes, {preferCleaner: option, nonce});
+    const first = await scope.settled;
+    check(first.observation.decision, first.materials, "improved");
+    await scope.update(reduced);
+    const next = await scope.settled;
+    check(next.observation.decision, next.materials, "outside-model");
+  } finally { product.dispose(); host.remove(); }
   const paints = api.colors({reference:{paper:"#ffffff"}});
   const source = paints.role("source", "#b97a57", {domain:{palette:["#ffffff","#b97a57"]}});
   const ink = source.on(paints.surface("paper"));
@@ -180,6 +228,35 @@ export async function verifyRasterRestoration(api) {
     }
   }
   await verifyHiddenMaterialPaints();
+  for (const withChoice of [false, true]) {
+    const paper = {paper: "#eeeeee"};
+    const c = api.colors({reference: paper}), base = c.surface("paper");
+    const incoming = c.opacity("in", 0), outgoing = c.opacity("out", 1);
+    const strength = withChoice ? c.opacity({preferred: 0.75, alternatives: [0.5]}) : 0.75;
+    const film = c.fixed("film", "#333333").on(base, {opacity: [incoming, strength, outgoing]});
+    const outputs = {caption: c.fixed("caption", "#111111").on(film)};
+    const materialField = {kind: "unorm8", coordinate: "fade", opacities: {in: "direct", out: "complement"}};
+    const p = await c.compile(outputs, {materialField});
+    try {
+      const ctx = new OffscreenCanvas(1, 1).getContext("2d", {alpha: false, willReadFrequently: true});
+      const phases = new Set();
+      const draw = (_, phase) => {
+        const k = phase.byte;
+        const actual = phase.paint(film), expected = (k / 255) * 0.75 * ((255 - k) / 255);
+        if (actual.opacity !== expected || actual.rgb.join() !== "51,51,51" ||
+            phase.opacities.in !== k / 255 || phase.opacities.out !== (255 - k) / 255)
+          throw Error("material factors lost their coordinate at byte " + k);
+        phases.add(k);
+        ctx.fillStyle = "#eeeeee";
+        ctx.fillRect(0, 0, 1, 1);
+        ctx.fillStyle = actual.css;
+        ctx.fillRect(0, 0, 1, 1);
+        return ctx.getImageData(0, 0, 1, 1);
+      };
+      const chosen = p.compareMaterialRaster(paper, {draw, sameViewingContext: true});
+      if (chosen.relation !== "preserved" || phases.size !== 256) throw Error("incomplete material product readback");
+    } finally { p.dispose(); }
+  }
 
   async function verifyUnavailableMaterialReference() {
     const reference = {paper: "#e6e6e6"}, current = {paper: "#000000"};

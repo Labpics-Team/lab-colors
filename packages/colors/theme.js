@@ -128,7 +128,8 @@ export async function createColors(definition) {
   const d = properties(definition, "createColors", ["surfaces", "palette", "tokens", "families", "materials", "distinct", "hierarchy", "lightness", "outputs"]);
   const reference = Object.fromEntries(entries(d.surfaces, "surfaces")
     .map(([name, value]) => [name, authoredRgb(value, "surfaces." + name)]));
-  const graph = createAuthoringGraph({ reference }, true);
+  const tokens = new Map();
+  const graph = createAuthoringGraph({ reference }, true, tokens);
   const surfaces = new Map(Object.keys(reference).map(name => [name, graph.surface(name)]));
   const palette = new Map(d.palette === undefined ? [] : entries(d.palette, "palette"));
   const declaredTokens = new Map(d.tokens === undefined ? [] : entries(d.tokens, "tokens"));
@@ -187,7 +188,6 @@ export async function createColors(definition) {
   }));
   // Iterative dependency order, including forward references; cycles are
   // rejected before Core allocation. Aliases do not create an occurrence.
-  const tokens = new Map();
   const active = new Set();
   for (const root of declarations.keys()) {
     const stack = [[root, false]];
@@ -217,8 +217,9 @@ export async function createColors(definition) {
       // retains the purpose (and readability requirement) of its first use.
       const usage = spec.as === undefined ? shared?.usage : spec.as;
       const contrast = lookup(usages, usage, at + ".as");
-      const opacity = typeof spec.opacity === "string" ? lookup(materials, spec.opacity, at + ".opacity")
-        : spec.opacity !== undefined && spec.opacity !== null && typeof spec.opacity === "object" ? graph.opacity(spec.opacity) : spec.opacity;
+      const material = value => typeof value === "string" ? lookup(materials, value, at + ".opacity")
+        : value !== null && typeof value === "object" ? graph.opacity(value) : value;
+      const opacity = Array.isArray(spec.opacity) ? Array.from(spec.opacity, material) : material(spec.opacity);
       const tone = typeof spec.tone === "object" && spec.tone !== null
         ? { ...spec.tone, ...(spec.tone.from === undefined ? {} : {from: lookup(surfaces, spec.tone.from, at + ".tone.from")}) }
         : spec.tone;
@@ -246,9 +247,14 @@ export async function createColors(definition) {
   groups(relations.get("lightness"), "lightness", tokens, members => graph.orderByLightness(members));
   const exposed = d.outputs === undefined ? [...declarations.keys()] : d.outputs;
   if (!Array.isArray(exposed) || !exposed.length || new Set(exposed).size !== exposed.length) {
-    authoringError("outputs", "expected a nonempty list of distinct token names");
+    authoringError("outputs", "expected distinct paint or selected material names");
   }
-  const outputs = Object.fromEntries(Array.from(exposed, name => [name, lookup(tokens, name, "outputs").use]));
+  const outputs = Object.fromEntries(Array.from(exposed, name => {
+    if (tokens.has(name)) return [name, tokens.get(name).use];
+    const material = lookup(materials, name, "outputs");
+    if (Object.hasOwn(materialDefaults, name)) authoringError("outputs." + name, "expected a selected material, found an observed input");
+    return [name, material];
+  }));
   const program = await graph.compile(outputs);
   const {colorProgramSource} = await import("./authoring-program.js");
   const {attachThemeScope} = await import("./theme-scope.js");
@@ -317,8 +323,9 @@ export async function createColors(definition) {
     const css = Object.freeze(Object.fromEntries([
       ...context.colors.filter(input => input.css !== undefined).map(({name, css}) => ["--" + name, css]),
       ...Object.entries(frame.values).map(([name, value]) => ["--" + name, value.css]),
+      ...Object.entries(frame.materials ?? {}).map(([name, value]) => ["--" + name, String(value)]),
     ]));
-    return Object.freeze({ok: true, css, values: frame.values, frame});
+    return Object.freeze({ok: true, css, values: frame.values, ...(frame.materials && {materials: frame.materials}), frame});
   }
 
   function operation(run) {

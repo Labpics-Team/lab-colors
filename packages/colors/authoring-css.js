@@ -85,6 +85,7 @@ export function createCssScope(element, options, operation = "attach") {
         values.push([name, css]);
       }
       for (const [name, value] of Object.entries(frame.values)) values.push([name, value.css]);
+      for (const [name, value] of Object.entries(frame.materials ?? {})) values.push([name, String(value)]);
       for (const [name] of values) {
         if (element.style.getPropertyValue(`--${name}`) !== "") {
           authoringError(`view.--${name}`, "an inline value overrides an owned variable", "color_host_changed");

@@ -369,13 +369,18 @@ export function copyReadyColorFrame(snapshot, graph, context, field = copyFieldA
     if (value === undefined) authoringError(`resolution.${name}`, "Core omitted a declared output", "color_core_contract");
     return [name, value];
   });
+  const materials = graph.materialOutputs?.length ? Object.freeze(Object.fromEntries(graph.materialOutputs.map(({name, slot}) => {
+    const value = bySlot.get(slot);
+    if (!value) authoringError(`resolution.${name}`, "Core omitted a selected material output", "color_core_contract");
+    return [name, value.opacity];
+  }))) : undefined;
   return Object.freeze({ state: field === undefined ? "ready" : "modeled", revision: snapshot.revision,
     optimality, cleanliness, reference, selection, ...(graph.materialField ? {materialField: graph.materialField} : {}), ...fieldScope(field, "complete"), ...observedPixelScope(snapshot, context),
     ...(field === undefined ? {} : {
       contextCss: Object.freeze(Object.fromEntries(context.colors.filter(input => input.css !== undefined).map(({ name, css }) => [name, css]))),
     }),
     ...copiedContext(context),
-    values: Object.freeze(Object.fromEntries(pairs)) });
+    ...(materials && {materials}), values: Object.freeze(Object.fromEntries(pairs)) });
 }
 
 const scenario = new Uint32Array([1]);

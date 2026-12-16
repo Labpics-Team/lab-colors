@@ -219,6 +219,7 @@ impl AuthoredColorGraph {
         if options.is_some_and(|o| {
             o.opacity_ports
                 .keys()
+                .chain(o.opacity_factors.keys())
                 .any(|&n| !matches!(self.nodes.get(n), Some(AuthoredColorNode::Use { .. })))
         }) {
             return Err(Error::Compile);
@@ -360,40 +361,45 @@ impl AuthoredColorGraph {
                     };
                     addresses[node].base_paint = Some(base);
                     origins.push((occurrence, AuthoredColorOrigin::Use(node)));
-                    let alpha = if let Some(&port) =
-                        options.and_then(|o| o.opacity_ports.get(&node))
-                    {
-                        let (alpha, reference) = *managed_alpha.entry(port).or_insert_with(|| {
-                            let alpha = id();
-                            wire.opacity_input(alpha, *opacity);
-                            if let Some(choice) =
-                                options.and_then(|o| o.selected_opacities.get(&port))
-                            {
-                                selected_opacities.push((alpha, choice));
-                                selected_opacity_ports.push((port, alpha));
-                                return (alpha, choice.preferred());
+                    let mut paint = base;
+                    let first_port = options.and_then(|o| o.opacity_ports.get(&node)).copied();
+                    let factors = options.and_then(|o| o.opacity_factors.get(&node));
+                    for (port, reference) in std::iter::once((first_port, *opacity)).chain(
+                        factors
+                            .into_iter()
+                            .flatten()
+                            .map(|&(port, value)| (Some(port), value)),
+                    ) {
+                        let alpha = if let Some(port) = port {
+                            let (alpha, original) =
+                                *managed_alpha.entry(port).or_insert_with(|| {
+                                    let alpha = id();
+                                    wire.opacity_input(alpha, reference);
+                                    if let Some(choice) =
+                                        options.and_then(|o| o.selected_opacities.get(&port))
+                                    {
+                                        selected_opacities.push((alpha, choice));
+                                        selected_opacity_ports.push((port, alpha));
+                                        return (alpha, choice.preferred());
+                                    }
+                                    opacity_ports.push((port, alpha));
+                                    (alpha, reference)
+                                });
+                            if !(0.0..=1.0).contains(&reference) || original != reference {
+                                return Err(Error::Compile);
                             }
-                            opacity_ports.push((port, alpha));
-                            (alpha, *opacity)
-                        });
-                        if reference != *opacity {
-                            return Err(Error::Compile);
-                        }
-                        Some(alpha)
-                    } else if *opacity < 1.0 {
-                        let alpha = id();
-                        wire.opacity_input(alpha, *opacity);
-                        Some(alpha)
-                    } else {
-                        None
-                    };
-                    let paint = if let Some(alpha) = alpha {
-                        let paint = id();
-                        wire.opacity_paint(paint, base, alpha);
-                        paint
-                    } else {
-                        base
-                    };
+                            alpha
+                        } else if reference < 1.0 {
+                            let alpha = id();
+                            wire.opacity_input(alpha, reference);
+                            alpha
+                        } else {
+                            continue;
+                        };
+                        let outer = id();
+                        wire.opacity_paint(outer, paint, alpha);
+                        paint = outer;
+                    }
                     let parent = &mut addresses[*backdrop];
                     let surface = if let Some(surface) = parent.surface {
                         surface

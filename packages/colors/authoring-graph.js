@@ -27,6 +27,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   const inputs = [], reachable = new Set();
   const reachableRelations = new Set();
   const pending = entries.map((entry) => entry.node);
+  if (options.materialUses) for (const node of options.materialUses) pending.push(node);
   // Iterative traversal also admits deeply nested client graphs without a JS call-stack limit.
   while (pending.length > 0) {
     const node = pending.pop();
@@ -62,7 +63,8 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   }
 
   const nodes = new Map(), sources = new Map(), constraints = new Map(), targets = new Map(), occurrences = new Map();
-  const adaptive = [], materials = new Map();
+  const adaptive = [], materials = new Map(), opacityPortIndices = new Map();
+  let opacityPortCount = 0;
   const relationReference = options.stableReference && (
     declaredNodes.some(node => node.policy?.separation?.reference !== undefined) ||
     relations.some(r => r.requirement === "tonal-hierarchy" || (r.requirement === "visible-pair-separation" && r.bounds === undefined))
@@ -122,19 +124,22 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       occurrence = id();
     }
     let paint = basePaint;
-    if (policy.opacity !== 1) {
-      const material = policy.opacity;
+    for (const material of Array.isArray(policy.opacity) ? policy.opacity : [policy.opacity]) {
+      if (material === 1) continue;
       let opacity = materials.get(material)?.port;
       if (opacity === undefined) {
         opacity = id();
+        const portIndex = opacityPortCount++;
         if (typeof material === "number") builder.opacityInput(opacity, material);
         else {
           builder.opacityInput(opacity, material.reference);
-          materials.set(material, Object.freeze({ name: material.id, reference: material.reference, choices: material.choices, port: opacity }));
+          opacityPortIndices.set(material, portIndex);
+          materials.set(material, Object.freeze({ name: material.id, reference: material.reference, choices: material.choices, port: opacity, basePaint }));
         }
       }
+      const inner = paint;
       paint = id();
-      builder.opacityPaint(paint, basePaint, opacity);
+      builder.opacityPaint(paint, inner, opacity);
     }
     builder.pointOccurrence(occurrence, paint, asSurface(node.against));
     const compiled = { basePaint, paint, occurrence, node };
@@ -224,6 +229,15 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     if (inputs.some((input) => input.name === name) || materialInputs.some(input => input.name === name)) authoringError(`${options.operation}.outputs.${name}`, "output aliases must not shadow input names");
     return Object.freeze({ name, ...outputNodes.get(node) });
   });
+  // Existing V3 outputs carry a physical opacity. Keep the selected factor
+  // separate from any other factor, including registered coverage at each site.
+  const materialOutputs = Object.freeze((options.materialEntries ?? []).map(({name, material}) => {
+    const binding = materials.get(material);
+    if (!binding) authoringError(`${options.operation}.outputs.${name}`, "selected material has no declared application");
+    const paint = id(), slot = id();
+    builder.opacityPaint(paint, binding.basePaint, binding.port).output(slot, paint);
+    return Object.freeze({name, slot});
+  }));
   // Compile aliases once; frame projection stays linear in the number of uses.
   const namesByUse = new Map();
   const outputNames = new Map();
@@ -240,8 +254,10 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     wire: compact ? encodeMaterialField(wire, observed, field.directions) : wire, materialField: options.materialField,
     inputs: Object.freeze(inputs.map(Object.freeze)),
     materials: materialInputs,
+    opacityPortIndices,
     inputNames: Object.freeze([...inputs, ...materialInputs].map(input => input.name)),
     outputs: Object.freeze(outputs),
+    materialOutputs,
     materialPhaseUses: field?.direct,
     constraints,
     targets,

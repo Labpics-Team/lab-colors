@@ -265,7 +265,7 @@ export interface ColorUsePolicy {
   readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic"
     | "wcag22-enhanced-text" | "wcag22-enhanced-large-text";
   /** Opacity самого paint, а не CSS opacity всей группы с дочерними элементами. */
-  readonly opacity?: number | ColorOpacityInput | ColorSelectedOpacity;
+  readonly opacity?: number | ColorOpacityInput | ColorSelectedOpacity | readonly (number | ColorOpacityInput | ColorSelectedOpacity)[];
   /** "reference" предпочитает видимый цвет этого применения в исходном окружении, включая его материал. */
   readonly tone?: ColorTonePolicy | "reference";
   /** Обязательное геометрическое различие с фактической подложкой. */
@@ -576,18 +576,19 @@ export type ColorCompositionMatch<Name extends string = string> =
       )>;
 
 /** Physical paints of one candidate under the same registered rendering operation. */
-export type ColorFieldRenderInput<Name extends string = string, Token extends string = never> = MaterialRendererFrame<Name> &
+export type MaterialValues<Name extends string> = [Name] extends [never] ? {} : {readonly materials: Readonly<Record<Name, number>>};
+export type ColorFieldRenderInput<Name extends string = string, Token extends string = never, Strength extends string = never> = MaterialRendererFrame<Name> & MaterialValues<Strength> &
   Readonly<{paint(use: ColorUse | Token): ResolvedColor; paintAt(use: ColorUse | Token, x: number, y: number): ResolvedColor;
     pixelOpacities?: Readonly<Record<string, ColorPixelCoverage>>}>;
 
 export type ColorFieldPresentation = "scene" | "isolated-swatch";
-export type ColorCleanlinessChoice<Name extends string = string, Token extends string = never> =
+export type ColorCleanlinessChoice<Name extends string = string, Token extends string = never, Strength extends string = never> =
   | Readonly<{state:"ready"; model:string | null;
       fieldRelation:"not-dirtier" | "incomparable" | "unavailable";
       decision:"restored" | "improved" | "toward-reference" | "at-reference" | "ordinary-preferred" | "identical" | "incomparable" | "outside-model" |
         "no-alternative" | "ambiguous-material" | "ambiguous-composition" | "search-limit" | "proposal-limit" | "reference-unavailable";
-      frame:Extract<ColorResolution<Name>, {state:"ready" | "modeled"}>; image:ImageData;
-      rendering:ColorFieldRenderInput<Name, Token>;
+      frame:Extract<ColorResolution<Name>, {state:"ready" | "modeled"}> & MaterialValues<Strength>; image:ImageData;
+      rendering:ColorFieldRenderInput<Name, Token, Strength>;
       ordinaryRgb:readonly [number,number,number] | null; selectedRgb:readonly [number,number,number] | null}>
   | Readonly<{state:"unavailable"; decision:"unavailable"; fieldRelation:"unavailable"; model:string | null; frame:UnresolvedColorFrame;
       image:null; rendering:null; ordinaryRgb:null; selectedRgb:null}>;
@@ -596,8 +597,8 @@ export type ColorFieldPreference =
   | {readonly presentation?: ColorFieldPresentation; readonly reference?: never; readonly sameViewingContext?: never}
   /** Compare co-registered complete renders; not a prediction of human cleanliness. */
   | {readonly presentation?: "scene"; readonly reference: "authored"; readonly sameViewingContext?: boolean};
-export type ColorFieldObservation<Name extends string = string, Token extends string = never> = ColorFieldPreference & {
-  readonly draw: (input: ColorFieldRenderInput<Name, Token>) => ImageData;
+export type ColorFieldObservation<Name extends string = string, Token extends string = never, Strength extends string = never> = ColorFieldPreference & {
+  readonly draw: (input: ColorFieldRenderInput<Name, Token, Strength>) => ImageData;
 };
 
 export interface ColorProgram<Name extends string = string> {
