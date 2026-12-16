@@ -1,5 +1,5 @@
 /** Exercises the consumer's actual Canvas 2D compositor and the published authoring API. */
-export async function verifyRasterRestoration(api) {
+export async function verifyRasterRestoration(api, nonce) {
   // A placed observation specializes its original V3 wire for the registered
   // areas. The physical trial must keep that definition and those same areas.
   const grid = api.pixelGrid({width: 3, height: 1});
@@ -70,7 +70,7 @@ export async function verifyRasterRestoration(api) {
       check(choice.decision, choice.rendering.materials, decision);
       if (choice.frame.materials.strength !== choice.rendering.materials.strength) throw Error("selected render frame mismatch");
     }
-    const scope = await product.attach(host, changes, {preferCleaner: option});
+    const scope = await product.attach(host, changes, {preferCleaner: option, nonce});
     const first = await scope.settled;
     check(first.observation.decision, first.materials, "improved");
     await scope.update(reduced);
