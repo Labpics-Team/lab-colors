@@ -30,7 +30,7 @@ path = "src/bin/uniffi_bindgen.rs"
 labcolors-core = { path = "../labcolors-core", default-features = false }
 # Нативная FFI-обвязка. Библиотечная зависимость БЕЗ фичи cli (иначе clap течёт
 # в артефакт); cli включается только через passthrough-фичу ниже на генерации.
-uniffi = { version = "0.32", default-features = false }
+uniffi = { version = "0.33", default-features = false }
 # Derive-only proc-macro: даёт `ColorError` реализацию `std::error::Error`
 # (требование `uniffi::Error`) без рантайм-кода. thiserror УЖЕ в дереве (wasm).
 thiserror = "2"
