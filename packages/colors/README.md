@@ -166,19 +166,21 @@ Core проверяет цвет надписи на подложках под �
 `placements` при перемещении надписи или `placements: {}` для всей поверхности.
 Те же входы в `ui.resolve` дают синхронный расчёт без подключения к DOM.
 
-Если заголовок лежит на затемнённой фотографии, передайте исходное фото,
-прозрачность чёрного слоя и маску букв в одной сетке. `outputs` оставляет
-в CSS только краску заголовка. Затемняющий слой участвует в расчёте.
+Если над фотографией есть затемняющий слой, передайте исходное фото,
+непрозрачность слоя и маску букв в одной сетке. В примере дизайнер разрешает
+повторить затемнение под заголовком. Core подбирает цвет букв и силу повтора.
 
 ```js
 const caption = await createColors({
-  surfaces: {photo: "#ffffff"}, materials: {scrim: 0.7},
+  surfaces: {photo: "#ffffff"},
+  materials: {scrim: 0.7, strength: {preferred: 0, alternatives: [0.25, 0.5, 0.75, 1]}},
   palette: {black: {color: "#000000", fixed: true}, ink: "#ffffff"},
   tokens: {
     shade: {color: "black", on: "photo", as: "surface", opacity: "scrim"},
-    title: {color: "ink", on: "shade", as: "text"},
+    repeat: {paint: "shade", on: "shade", as: "surface", opacity: ["scrim", "strength"]},
+    title: {color: "ink", on: "repeat", as: "text"},
   },
-  outputs: ["title"],
+  outputs: ["title", "strength"],
 });
 const pixels = pixelGrid({width: photo.width, height: photo.height});
 const title = await caption.attach(element, {
@@ -188,9 +190,12 @@ const title = await caption.attach(element, {
 });
 ```
 
-Используйте `color: var(--title)` для букв. Каждый байт `scrimAlpha`
-описывает непрозрачность слоя в одном пикселе, от 0 до 255.
-При изменении затемнения достаточно `title.update({materials: {scrim: pixels.coverage(nextAlpha)}})`.
+Каждый байт `scrimAlpha` задаёт непрозрачность исходного слоя в пикселе.
+Поместите между этим слоем и текстом его отдельную копию с той же геометрией.
+Задайте копии `opacity: var(--strength)`, а буквам — `color: var(--title)`.
+При нулевой силе виден только исходный слой. Область устанавливает оба
+значения вместе. При изменении рисунка передайте его новую прозрачность
+через `await title.update({materials: {scrim: pixels.coverage(nextAlpha)}})`.
 
 Если компонент добавляет CSS-переход к `color` или `background-color`, браузер
 сам смешивает краски между кадрами. При смене темы отключите такие переходы
