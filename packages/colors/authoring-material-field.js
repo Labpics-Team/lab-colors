@@ -30,7 +30,7 @@ export function encodeMaterialField(wire, observed, directions) {
 }
 
 // Use the same ascending interpolation in both directions, including exact endpoints.
-function opacityAt(mapping, byte) {
+export function opacityAt(mapping, byte) {
   if (mapping === "direct") return byte / 255;
   if (mapping === "complement") return (255 - byte) / 255;
   const {from, to} = mapping;
@@ -41,6 +41,17 @@ function opacityAt(mapping, byte) {
   return lower + (upper - lower) * (index / 255);
 }
 
+function changesOverField({mapping}) {
+  return typeof mapping === "string" || mapping.from !== mapping.to;
+}
+
+function atPhase(opacity, bindings, byte) {
+  if (!Array.isArray(opacity)) return opacityAt(bindings[0].mapping, byte);
+  const factors = opacity.slice();
+  for (const {index, mapping} of bindings) factors[index] = opacityAt(mapping, byte);
+  return factors;
+}
+
 /** Identify the affected uses once for validation, diagnostics and portable V3. */
 export function analyzeMaterialField(nodes, relations, entries, field, options) {
   const directions = new Map(Object.entries(field.opacities));
@@ -48,26 +59,34 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
   const varying = new Set();
   const visible = new Set();
   const direct = new Map();
+  const opaque = new Set();
   // The expanded graph can express a pigment progressively revealed by a
   // reapplication. A compact coordinate needs one invariant pigment preference.
   const repeated = new Map(), varyingExposure = new Set(), opaqueRepeats = new Set();
   for (const node of nodes) {
     if (node.kind !== "use") continue;
-    const material = node.policy.opacity;
-    const direction = typeof material === "object" && directions.get(material.id);
-    const changes = direction && (typeof direction === "string" || direction.from !== direction.to);
-    const constantOpacity = direction && !changes ? direction.from : material;
+    const opacity = node.policy.opacity;
+    const factors = Array.isArray(opacity) ? opacity : [opacity];
+    const bindings = [];
+    let alwaysOpaque = true;
+    for (const [index, factor] of factors.entries()) {
+      const name = factor.id, mapping = directions.get(name);
+      if (mapping !== undefined) {
+        bindings.push({index, name, mapping});
+        touchedPorts.add(name);
+      }
+      if (factor !== 1 && !(mapping?.from === 1 && mapping.to === 1)) alwaysOpaque = false;
+    }
+    const changes = bindings.some(changesOverField);
+    if (bindings.length) direct.set(node, bindings);
+    if (alwaysOpaque) opaque.add(node);
     if (options.encoding === "compact" && node.source && !options.reference) {
       const original = repeated.get(node.source) ?? node.source;
       repeated.set(node, original);
-      if (original.role.adaptive && !original.role.options.prefer && original.policy.character === undefined && original.policy.opacity !== 1) {
+      if (original.role.adaptive && !original.role.options.prefer && original.policy.character === undefined && !opaque.has(original)) {
         if (changes) varyingExposure.add(original);
-        else if (constantOpacity === 1) opaqueRepeats.add(original);
+        else if (alwaysOpaque) opaqueRepeats.add(original);
       }
-    }
-    if (direction) {
-      direct.set(node, direction);
-      touchedPorts.add(material.id);
     }
     if (!changes && !visible.has(node.against)) continue;
     varying.add(node);
@@ -76,12 +95,12 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
     }
     // An opaque occurrence still tests contrast/separation against its own
     // backdrop. Its shared pigment, however, covers that backdrop for all children.
-    if (changes || constantOpacity !== 1) visible.add(node);
+    if (!alwaysOpaque) visible.add(node);
     // V3 reapplication shares physical RGB. Opaque adaptive pigments retain
     // exactly their own identity and displacement at every occurrence. A
     // changing visible target or tone would require a per-state objective.
     if (node.source === undefined && (node.role.adaptive || node.policy.character !== undefined) &&
-        (constantOpacity !== 1 || options.reference !== undefined || node.policy.tone !== undefined)) {
+        (!alwaysOpaque || options.reference !== undefined || node.policy.tone !== undefined)) {
       authoringError("materialField", "a varying adaptive appearance requires a per-state selection objective", "color_unsupported_context");
     }
   }
@@ -92,8 +111,7 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
     authoringError("encode.options.encoding", "a varying reapplication of a translucent adaptive pigment requires expanded material states", "color_unsupported_context");
   }
   for (const {name, node} of entries) {
-    const mapping = direct.get(node);
-    if (mapping && (typeof mapping === "string" || mapping.from !== mapping.to)) authoringError(options.operation + ".outputs." + name,
+    if (direct.get(node)?.some(changesOverField)) authoringError(options.operation + ".outputs." + name,
       "a field-varying opacity cannot be projected as a scalar paint", "color_unsupported_context");
   }
   const changingRelations = new Set(relations.filter(relation => {
@@ -120,7 +138,7 @@ export function expandMaterialField(nodes, relations, entries, {direct, varying,
   // varying use. The first pass remains in original topological order.
   for (let byte = 0; byte <= 255; byte++) {
     for (const node of byte === 0 ? nodes : varying) {
-      const direction = direct.get(node);
+      const bindings = direct.get(node);
       const changes = varying.has(node);
       // Surface inputs keep their identity. Every use edge (also in a
       // stationary subtree) points into this row's already emitted graph.
@@ -128,7 +146,7 @@ export function expandMaterialField(nodes, relations, entries, {direct, varying,
         against: current.get(node.against),
         source: first.get(node) ?? current.get(node.source),
         ...(changes ? {materialByte: byte, visibleMaterialByte: visible.has(node) ? byte : undefined} : {}),
-        policy: direction === undefined ? node.policy : {...node.policy, opacity: opacityAt(direction, byte)}};
+        policy: bindings === undefined ? node.policy : {...node.policy, opacity: atPhase(node.policy.opacity, bindings, byte)}};
       if (changes && byte === 0) first.set(node, instance);
       current.set(node, instance);
       expanded.push(instance);
