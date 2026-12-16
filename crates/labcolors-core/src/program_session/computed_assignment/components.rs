@@ -2240,7 +2240,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 .filter(|p| p.components[index].ranks.as_deref().unwrap_or_default() == ranks)
                 .map(|p| p.values.as_ref())
         };
-        let mut recorded = true;
+        let mut searched = false;
         let mut chosen_ranks = None;
         let selected = if let Some(previous) = reusable {
             let cached = &previous.components[index];
@@ -2321,13 +2321,13 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             } else {
                 None
             };
-            recorded = false;
             SearchResultV1 {
                 values: Some(local),
                 evidence: cached.search,
                 reference_selections,
             }
         } else {
+            searched = true;
             let mut proposal_work = selection.budget.min(EXECUTION_NODE_LIMIT_V1);
             local_observation.proposal_work = Some(&mut proposal_work);
             local_observation.shared_paints = &paints.exposed;
@@ -2423,9 +2423,9 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
         if local.len() != component.targets.len() {
             return Err(ProgramSessionEvaluationError::InternalInvariant);
         }
-        // A normal search may itself return unfinished work. History replays
-        // that deterministic result for either goal, never a shorter search.
-        if recorded && runtime.goal == ProgramResolutionGoalV1::Quality {
+        // Unchanged components already live in the current frame. Recording
+        // them again would evict searches for surfaces that actually changed.
+        if searched && runtime.goal == ProgramResolutionGoalV1::Quality {
             reuse_history.record(
                 index,
                 support.clone(),
@@ -2477,6 +2477,66 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
 #[cfg(test)]
 mod reuse_history_tests {
     use super::*;
+    use crate::program_wire::*;
+
+    #[test]
+    fn unchanged_surfaces_preserve_search_history_for_the_one_that_changes()
+    -> Result<(), ProgramRuntimeErrorV1> {
+        let count = 32;
+        let mut graph = AuthoredColorGraph::default();
+        graph.roles.push(AuthoredColorRole {
+            name: "ink".into(),
+            anchor: Srgb8::new([42, 49, 59]),
+            fixed: false,
+            neutral: false,
+        });
+        let mut outputs = Vec::new();
+        for i in 0..count {
+            let backdrop = graph.nodes.len();
+            graph.nodes.push(AuthoredColorNode::Input {
+                name: format!("panel{i}"),
+                reference: None,
+            });
+            outputs.push(graph.nodes.len());
+            graph.nodes.push(AuthoredColorNode::Use {
+                role: 0,
+                backdrop,
+                opacity: 1.0,
+                contrast: Some(crate::wcag22::Wcag22CriterionV1::Sc143TextDefault),
+                tone: None,
+            });
+        }
+        let graph = graph.encode(&outputs, false)?;
+        let fresh_session = || compile_color_program(&graph.bytes)?.instantiate(1);
+        let mut session = fresh_session()?;
+        let observe = |session: &mut ProgramSessionV1, revision, dark| {
+            let mut surfaces = [248, 246, 240].repeat(count);
+            if dark {
+                surfaces[..3].copy_from_slice(&[31, 38, 48]);
+            }
+            let observation = ProgramObservationV1::from_rgb8(&[1], &surfaces, count)
+                .expect("one color per panel");
+            session.update_observed_view(revision, observation)
+        };
+        let light = observe(&mut session, 1, false)?;
+        let dark = observe(&mut session, 2, true)?;
+        assert_eq!(dark.state(), ProgramSnapshotStateV1::Ready);
+        assert_ne!(dark.outputs()[0], light.outputs()[0]);
+        assert_eq!(dark.outputs()[1..], light.outputs()[1..]);
+        assert_eq!(observe(&mut session, 3, false)?.outputs(), light.outputs());
+        let fresh = observe(&mut fresh_session()?, 4, true)?;
+        COMPONENT_SEARCHES.set(0);
+        let restored = observe(&mut session, 4, true)?;
+        assert_eq!(restored.outputs(), fresh.outputs());
+        assert_eq!(restored.assessment_report(), fresh.assessment_report());
+        assert_eq!(restored.optimality(), fresh.optimality());
+        assert_eq!(
+            COMPONENT_SEARCHES.get(),
+            0,
+            "the dark panel was already solved"
+        );
+        Ok(())
+    }
 
     fn entry(component: usize, value: u8) -> ComponentReuseEntryV1 {
         entry_with_support(component, value, value)
