@@ -2293,7 +2293,7 @@ class MutationTruthTest(unittest.TestCase):
         # позиции образа запрещены), а проверка версии остаётся в скрипте.
         self.assertRegex(
             native_env,
-            r"(?m)^\s+SWIFT_IMAGE_V1: swift@sha256:"
+            r"(?m)^\s+SWIFT_IMAGE_V1: (?:\S+/)?swift@sha256:"
             r"fddaf02db3d41844916167ef4d199d5ca14c6003d052a0b9ab579646a9c720ec$",
         )
         # Производитель проверяет Rust отдельно; потребитель получает только

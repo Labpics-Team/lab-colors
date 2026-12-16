@@ -28,7 +28,7 @@
     "platform": "linux-x86-64",
     "library": "liblabcolors.so",
     "runner": "ubuntu-24.04",
-    "container": "ubuntu:20.04",
+    "container": "public.ecr.aws/docker/library/ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214",
     "java": "temurin"
   },
   {
@@ -36,7 +36,7 @@
     "platform": "linux-aarch64",
     "library": "liblabcolors.so",
     "runner": "ubuntu-24.04-arm",
-    "container": "ubuntu:20.04",
+    "container": "public.ecr.aws/docker/library/ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214",
     "java": "temurin"
   }
 ]
