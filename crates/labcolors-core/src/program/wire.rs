@@ -96,9 +96,7 @@ pub(crate) enum ProgramWireErrorV1 {
     },
 }
 
-/// Позиционный reader: та же fail-closed дисциплина, что у private fixture
-/// (`finish()`-остаток, LE-скаляры, opacity как `f64::from_bits`), но с
-/// секционным контекстом ошибок вместо плоских кодов.
+/// Читает little-endian поля и сохраняет секцию и позицию ошибки.
 struct WireReader<'a> {
     bytes: &'a [u8],
     offset: usize,

@@ -20,13 +20,11 @@ const LCS_OCCURRENCE_SOURCE: &str = include_str!("lcs_occurrence.rs");
 const OBSERVATION_SOURCE: &str = include_str!("observation.rs");
 const OUTPUT_PROJECTION_SOURCE: &str = include_str!("output_projection.rs");
 const PROGRAM_ATTACHMENT_SOURCE: &str = include_str!("program/attachment.rs");
-const PROGRAM_ATTACHMENT_HANDOFF_SOURCE: &str = include_str!("program/attachment/handoff.rs");
 const PROGRAM_SOURCE: &str = include_str!("program.rs");
 const POINT_SUPPORT_SOURCE: &str = include_str!("point_support.rs");
 const POINT_REPRESENTATION_SOURCE: &str = include_str!("point_representation.rs");
 const PROGRAM_IDENTITY_SOURCE: &str = include_str!("program_identity.rs");
 const PROGRAM_SESSION_SOURCE: &str = include_str!("program_session.rs");
-const PRIVATE_FIXTURE_SOURCE: &str = include_str!("private_fixture.rs");
 const SELECTION_RELEASE_SOURCE: &str = include_str!("selection_release.rs");
 const RELATION_SOURCE: &str = include_str!("relation.rs");
 const SESSION_SOURCE: &str = include_str!("session.rs");
@@ -772,126 +770,6 @@ fn staged_program_module_is_private_module_qualified_and_transport_neutral() {
 }
 
 #[test]
-fn private_fixture_is_one_feature_gated_production_caller_of_the_certified_handoff_path() {
-    let normalized_lib = LIB_SOURCE.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(
-        normalized_lib
-            .contains("#[cfg(feature = \"private-fixture\")] #[doc(hidden)] mod private_fixture;",),
-        "the external fixture must be one doc-hidden feature-gated private production module",
-    );
-    assert!(
-        !normalized_lib.contains("pub mod private_fixture;"),
-        "the fixture ABI must not create a downstream-enableable Rust authoring root",
-    );
-
-    let production = normalized_production_code(PRIVATE_FIXTURE_SOURCE);
-
-    for symbol in [
-        "labcolors_private_fixture_request_v1_ptr",
-        "labcolors_private_fixture_request_v1_len",
-        "labcolors_private_fixture_result_v1_ptr",
-        "labcolors_private_fixture_result_v1_len",
-        "labcolors_private_fixture_run_v1",
-        "labcolors_private_fixture_update_v2_ptr",
-        "labcolors_private_fixture_update_v2_len",
-        "labcolors_private_fixture_update_v2",
-        "labcolors_private_fixture_begin_dispose_v1",
-        "labcolors_private_fixture_abort_dispose_v1",
-        "labcolors_private_fixture_commit_dispose_v1",
-    ] {
-        assert_eq!(
-            production
-                .matches(&format!("export_name = \"{symbol}\""))
-                .count(),
-            1,
-            "the fixed-buffer ABI must export exactly one `{symbol}` symbol",
-        );
-    }
-    for import in [
-        "labcolors_private_fixture_host_install_v1",
-        "labcolors_private_fixture_host_confirm_disposed_v1",
-    ] {
-        assert_eq!(
-            production.matches(import).count(),
-            1,
-            "the closed fixture must import exactly one `{import}` host capability",
-        );
-    }
-    for required in [
-        ".compile()",
-        ".attach_external(",
-        "handoff_point_sink(",
-        ".update(updatev1::observed",
-        ".render_outputs()",
-        ".certificate()",
-        ".content_identity()",
-        "run_request_v1(",
-        "update_request_v2(",
-        "observationupdatewirev2",
-        "struct wasmhostpointsinkv1",
-        "css: string",
-    ] {
-        assert!(
-            production.contains(required),
-            "the production fixture lost required certified call-graph edge `{required}`",
-        );
-    }
-    for forbidden in [
-        "pub mod program",
-        "pub use crate::program",
-        "pub mod private_fixture",
-        "declaredjointselectionv1::new(",
-        "admit_selection_release_v1(",
-        "materialise_joint_selection_v1(",
-        ".set_materialised_joint_selection(",
-        "alloc_v1",
-        "execute_private_fixture_config_v1",
-        "include_intrinsic_relation",
-        "observed_scenario_count",
-        "jointcandidatestate",
-        "host_dispose_v1",
-        "serde",
-        "wasm_bindgen",
-    ] {
-        assert!(
-            !production.contains(forbidden),
-            "the closed fixture must not expose/bypass its compiler boundary via `{forbidden}`",
-        );
-    }
-    assert_eq!(
-        production.matches(".push_fixed_target(").count(),
-        1,
-        "the static artifact must have one fixed target and no selection authority",
-    );
-    assert!(
-        production.contains("certificate.selection_release_identity().is_some()")
-            && production.contains("certificate.selected_state_index().is_some()"),
-        "the fixed-only artifact must reject any accidentally minted selection authority",
-    );
-
-    let handoff = normalized_production_code(PROGRAM_ATTACHMENT_HANDOFF_SOURCE);
-    for required in [
-        "impl<h> unboundpointsinkwriterv1 for handoffpointsinkwriterv1<h>",
-        "impl<h> pointsinkwriterv1 for admittedhandoffpointsinkwriterv1<h>",
-    ] {
-        assert!(
-            handoff.contains(required),
-            "the externally managed handoff lost its writer-only boundary `{required}`",
-        );
-    }
-    for forbidden in [
-        "closedhandoffpointsinkleasev1",
-        "impl<h> closedpointsinkleasev1",
-        "type handoffattachmentv1<h> = attachment<",
-    ] {
-        assert!(
-            !handoff.contains(forbidden),
-            "the fallible browser lease must not claim the infallible RAII contract `{forbidden}`",
-        );
-    }
-}
-
-#[test]
 fn external_dispose_cannot_export_a_reusable_proof_or_update_capability() {
     let attachment = normalized_production_code(PROGRAM_ATTACHMENT_SOURCE);
     for forbidden in [
@@ -911,30 +789,6 @@ fn external_dispose_cannot_export_a_reusable_proof_or_update_capability() {
     assert!(
         attachment.contains("slot: &mut option<self>"),
         "the consuming transition must own the attachment slot while confirming",
-    );
-}
-
-#[test]
-fn private_fixture_wasm_buffers_require_explicit_unshared_admission() {
-    let source = PRIVATE_FIXTURE_SOURCE
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let compact = source.replace(' ', "");
-    assert!(
-        compact.contains(
-            "#[cfg(all(target_arch=\"wasm32\",not(labcolors_private_fixture_unshared_v1)))]"
-        ),
-        "private WASM must reject builds without the explicit unshared admission cfg",
-    );
-    assert!(
-        source.contains("compile_error!("),
-        "private WASM must fail closed instead of relying on an implicit target feature",
-    );
-    assert!(
-        compact
-            .contains("#[cfg(all(target_arch=\"wasm32\",labcolors_private_fixture_unshared_v1))]"),
-        "the raw fixed-buffer ABI must compile only under the admitted unshared cfg",
     );
 }
 
