@@ -1,6 +1,6 @@
 {
   "name": "@labpics/colors",
-  "version": "1.36.0",
+  "version": "1.37.0",
   "packageManager": "npm@11.9.0",
   "description": "Библиотека адаптивных цветов для интерфейсов и дизайн-систем.",
   "type": "module",
