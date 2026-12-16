@@ -85,7 +85,10 @@ test("a computed target can change its authored anchor within its declared domai
     assert.equal(changed.withAnchors(Uint32Array.of(10), Uint8Array.of(151, 151, 151)), undefined);
     assert.equal(base.withAnchors(Uint32Array.of(10), Uint8Array.of(150, 150, 150)), undefined);
     const ready = changed.updateObserved(1n, Uint32Array.of(9), Uint8Array.of(255, 255, 255), 1);
-    try { assert.equal(ready.state, "ready"); } finally { ready.free(); }
+    try {
+      assert.equal(ready.state, "ready");
+      assert.deepEqual([...ready.outputRgb(0)], [151, 151, 151]);
+    } finally { ready.free(); }
   } finally { changed.free(); base.free(); }
 });
 
