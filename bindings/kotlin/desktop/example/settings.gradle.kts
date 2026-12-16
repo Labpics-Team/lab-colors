@@ -1,2 +1,2 @@
 pluginManagement { repositories { mavenCentral(); gradlePluginPortal() } }
-rootProject.name = "LabColorsDesktopConsumer"
+rootProject.name = "LabColorsPreview"

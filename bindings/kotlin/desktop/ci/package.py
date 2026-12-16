@@ -20,7 +20,7 @@ def assemble(parts, output, require_all=True, consumer=None):
         raise ValueError("package output must be new")
     project = output / "producer"
     shutil.copytree(ROOT / "bindings/kotlin/desktop", project,
-                    ignore=shutil.ignore_patterns("ci", "consumer", ".gradle", "build"))
+                    ignore=shutil.ignore_patterns("ci", "consumer", "example", ".gradle", "build"))
     shutil.copytree(ROOT / "bindings/kotlin/src/main/kotlin", project / "src/main/kotlin")
     expected = {row[0] for row in PLATFORMS.values()}
     manifests = {}
@@ -74,6 +74,10 @@ def assemble(parts, output, require_all=True, consumer=None):
         "-PpublicationRepository=" + str(publication / "repository"), cwd=project)
     shutil.copy2(ROOT / "LICENSE", publication)
     shutil.copy2(ROOT / "bindings/kotlin/desktop/README.md", publication)
+    example = publication / "example"
+    shutil.copytree(ROOT / "bindings/kotlin/desktop/example", example,
+                    ignore=shutil.ignore_patterns(".gradle", ".kotlin", "build"))
+    (example / "gradle.properties").write_text(f"colorsVersion={version}\n", encoding="utf-8")
     archive = output / "LabColors.desktop.zip"
     archive_tree(publication, archive)
     manifest = {"schemaVersion": 1, "sourceCommit": revision, "version": version,

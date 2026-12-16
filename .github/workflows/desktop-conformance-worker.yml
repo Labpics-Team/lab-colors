@@ -165,7 +165,7 @@ jobs:
       - name: prepare minimum Linux userspace
         if: runner.os == 'Linux'
         env:
-          SDK_PACKAGES: libfreetype6 libfontconfig1
+          SDK_PACKAGES: libfreetype6 libfontconfig1 fonts-dejavu-core
         run: *install-linux-packages
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

@@ -8,8 +8,8 @@ Kotlin вызывает общий Rust Core через UniFFI. В `colors()` в
 
 ## Подключение
 
-Распакуйте `LabColors.android.zip` проверенной ревизии. Добавьте вложенный
-`repository` как Maven-репозиторий и зависимость `pics.lab:colors-android:<version>`.
+Скопируйте Maven URL и координату Android из [нативного выпуска](https://github.com/Labpics-Team/lab-colors/releases?q=colors-native).
+Для установки из архива распакуйте `LabColors.android.zip` и укажите путь к вложенному `repository` вместо URL.
 Версия и точный Git commit находятся в `build-metadata.json`; архив и каждый
 файл привязаны SHA-256 в `android-release-manifest.json`. Замените `<version>`
 значением `version` из этого манифеста: разные исходные ревизии не используют
@@ -20,7 +20,7 @@ Kotlin вызывает общий Rust Core через UniFFI. В `colors()` в
 ```kotlin
 // settings.gradle.kts
 repositories {
-    maven { url = uri("vendor/labcolors/repository") }
+    maven { url = uri("<Maven URL>"); content { includeGroup("pics.lab") } }
     google()
     mavenCentral()
 }
