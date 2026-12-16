@@ -2,13 +2,53 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { compileColorProgram } from "../pkg/labcolors.js";
 import { ProgramWireBuilderV3 } from "../program-wire/abi-v3.js";
-import { createColors, colorFamily, compileProgramWire, evaluateWcag22, init, pixelGrid } from "../index.js";
+import { createColors, colorFamily, colors, compileProgramWire, evaluateWcag22, init, pixelGrid } from "../index.js";
 import { oklab } from "./helpers/oklab.mjs";
 import { WCAG22_SC143_TEXT_DEFAULT_V1 } from "../program-wire/abi-v3.js";
 
 const hex = rgb => "#" + Buffer.from(rgb).toString("hex");
 const composite = (paint, backdrop) => paint.rgb.map((v,i)=>Math.round(backdrop[i]+paint.opacity*(v-backdrop[i])));
 const readable = (ink, bg) => assert.equal(evaluateWcag22(hex(composite(ink,bg)), hex(bg), "sc-1.4.3-text-default").decision,"pass");
+
+test("named surface inputs use only the current scene, like an unreferenced Core program", async () => {
+  const policy = {character:{strength:0.12}};
+  const c = colors();
+  const paper = c.surface("paper");
+  const ink = c.role("brand", "#0067f4", {prefer:"hue-and-chroma"});
+  const label = ink.on(paper, {...policy, contrast:"wcag22-text"});
+  const direct = await c.compile({label});
+  const ui = await createColors({surfaces:["paper","unused"], palette:{brand:"#0067f4"},
+    tokens:{label:{color:"brand", on:"paper", as:"text", ...policy}}});
+  try {
+    assert.deepEqual(ui.encode().bytes, c.encode({label}).bytes);
+    assert.deepEqual(ui.resolve().frame.diagnostics, [{kind:"unknown-input", input:"paper"}]);
+    assert.throws(() => ui.preferCleaner({surfaces:{paper:"#333333"}},
+      {reference:"authored", draw:() => { throw new Error("unexpected renderer"); }}), /requires an authored reference/);
+    for (const background of ["#646464","#ffffff","#303030","#646464"]) {
+      const actual = ui.resolve({surfaces:{paper:background}});
+      assert.equal(actual.ok, true);
+      assert.deepEqual(actual.values.label.rgb, direct.resolve({paper:background}).values.label.rgb);
+    }
+  } finally { ui.dispose(); direct.dispose(); }
+});
+
+test("actual-surface orders and numeric separation need only their visible uses", async () => {
+  const definition = {surfaces:["paper","aside"], palette:{dark:{color:"#000000",fixed:true},gray:{color:"#777777",fixed:true}},
+    tokens:{strong:{color:"dark",on:"paper",as:"decorative"}, weak:{color:"gray",on:"aside",as:"decorative",separation:[0,1]}}};
+  const ordered = await createColors({...definition, lightness:[["strong","weak"]], contrastOrder:[["strong","weak"]]});
+  try {
+    assert.equal(ordered.resolve({surfaces:{paper:"#ffffff",aside:"#ffffff"}}).ok, true);
+    assert.equal(ordered.resolve({surfaces:{paper:"#000000",aside:"#ffffff"}}).frame.state, "conflict");
+  } finally { ordered.dispose(); }
+  for (const relation of ["distinct","hierarchy"]) {
+    await assert.rejects(createColors({...definition, [relation]:[["strong","weak"]]}), /authored reference/);
+  }
+  for (const policy of [{tone:"reference"}, {separation:{reference:[0.5,1]}}]) {
+    await assert.rejects(createColors({...definition, palette:{...definition.palette, dark:"#000000"}, tokens:{...definition.tokens,
+      strong:{...definition.tokens.strong,...policy}}}), /authored reference/);
+  }
+  await assert.rejects(createColors({...definition,surfaces:["paper","paper"]}), /duplicate input/);
+});
 
 test("selected material outputs preserve the constraints above their coatings and the portable scalar", async () => {
   const definition = {surfaces:{paper:"#000000", other:"#ffffff"},
