@@ -1088,7 +1088,6 @@ where
         prepared: PreparedAttachmentColdV1<W::OutputId>,
         admission: PointSinkWriterAdmissionV1<W>,
     ) -> Self {
-        // POST_ADMISSION_TAIL_START_V1
         let (sink, initial_sink_stamp) = admission.into_parts();
         Self {
             sink,
@@ -1103,7 +1102,6 @@ where
             committed_revision: None,
             _owner_pin: prepared.owner_pin,
         }
-        // POST_ADMISSION_TAIL_END_V1
     }
 }
 

@@ -252,6 +252,7 @@ async function verifySimpleTheme(api, host) {
     for (const start of ["#ffffff","#303030"]) {
       const scene = {surfaces:{canvas:start}};
       const scope = await actual.attach(actualHost, scene);
+      if (scope.current.css["--canvas"] !== actual.resolve(scene).css["--canvas"]) return false;
       const shown = await scope.settled;
       if (shown.css["--ink"] !== actual.resolve(scene).css["--ink"] ||
           actualHost.ownerDocument.defaultView.getComputedStyle(actualHost).getPropertyValue("--ink").trim() !== shown.css["--ink"]) return false;
