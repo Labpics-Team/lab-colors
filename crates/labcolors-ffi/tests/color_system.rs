@@ -66,6 +66,7 @@ fn a_shared_selected_strength_scales_independent_registered_materials_in_paint_o
         mask: Arc<ColorOpacity>,
         strength: Arc<ColorOpacity>,
         replaced: Arc<ColorUse>,
+        label: Arc<ColorUse>,
     }
     impl ColorFieldRenderer for Draw {
         fn draw(
@@ -91,6 +92,13 @@ fn a_shared_selected_strength_scales_independent_registered_materials_in_paint_o
                     assert_eq!(paint.rgb, gray(0));
                     backdrop = (backdrop * (1. - paint.opacity)).round();
                 }
+                assert_eq!(backdrop as u8, if x == 0 { 43 } else { 255 });
+                if x == 0 {
+                    let label = frame.paint_at(self.label.clone(), x, 0)?;
+                    assert_eq!(label.rgb, gray(255));
+                    assert_eq!(label.opacity, 1.0);
+                    backdrop = f64::from(label.rgb.red);
+                }
                 let channel = backdrop as u8;
                 rgba.extend([channel, channel, channel, 255]);
             }
@@ -113,12 +121,13 @@ fn a_shared_selected_strength_scales_independent_registered_materials_in_paint_o
             mask,
             strength,
             replaced,
+            label,
         }),
     )?;
     assert_eq!(result.frame.state(), "ready");
     assert_eq!(
         result.image.ok_or("render missing")?.rgba,
-        vec![43, 43, 43, 255, 255, 255, 255, 255]
+        vec![255; 8]
     );
     Ok(())
 }
