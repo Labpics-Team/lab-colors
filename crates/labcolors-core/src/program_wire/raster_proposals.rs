@@ -228,6 +228,17 @@ impl ProgramRasterProposals {
         ]
         .into_iter()
         .filter_map(|(action, present)| present.then_some(action))
+        .chain(
+            self.paints
+                .mixable
+                .iter()
+                .filter(|_| self.has_mixed_targets())
+                .map(|&(inverse_target, _)| RasterAction::TryMixed { inverse_target }),
+        )
+    }
+
+    pub(crate) fn has_mixed_targets(&self) -> bool {
+        self.paints.mixable.len() >= 2
     }
 
     /// Evaluate the joint restoration conditions at the opacity tuple supplied by
@@ -252,9 +263,34 @@ impl ProgramRasterProposals {
         action: RasterAction,
         observe: bool,
     ) -> Result<RasterPreparation<ProgramSessionV1>, Error> {
+        let retained_visible;
         let (pigments, visible): (&[_], &[_]) = match action {
             RasterAction::TryInverse => (&self.paints.inverse, &[]),
             RasterAction::TryVisible => (&[], &self.paints.visible),
+            RasterAction::TryMixed { inverse_target } => {
+                let Some(&(_, occurrence)) = self
+                    .paints
+                    .mixable
+                    .iter()
+                    .find(|(id, _)| *id == inverse_target)
+                else {
+                    return Ok(RasterPreparation::NotReady);
+                };
+                let source = self
+                    .paints
+                    .inverse
+                    .iter()
+                    .find(|(id, _)| *id == inverse_target)
+                    .ok_or(Error::InternalInvariant)?;
+                retained_visible = self
+                    .paints
+                    .visible
+                    .iter()
+                    .copied()
+                    .filter(|(id, _)| *id != occurrence)
+                    .collect::<Vec<_>>();
+                (std::slice::from_ref(source), &retained_visible)
+            }
             RasterAction::TryOpacity => (&[], &[]),
             _ => return Err(Error::Update),
         };

@@ -4,6 +4,9 @@ use super::*;
 use crate::program_wire::ProgramRasterProposals;
 use std::sync::Arc;
 
+mod mixed_restoration;
+use mixed_restoration::MixedRestoration;
+
 /// Sources of physically testable changes in an admitted graph. Each proposed
 /// combination still goes through its original constraints and full renderer.
 #[derive(Default)]
@@ -264,7 +267,12 @@ impl SwatchRaster {
         if let Some((reference, plan)) = reference.zip(restoration) {
             // Both preparations serve the same requested visible field. The
             // original graph's preferred physical assignment has first choice.
-            for action in plan.restoration_attempts() {
+            let mixed_budget = MixedRestoration::budget(&opacities, &trials);
+            let mut mixed = MixedRestoration::default();
+            for action in plan.restoration_attempts().take(2 + mixed_budget) {
+                if matches!(action, RasterAction::TryMixed { .. }) && !mixed.complementary {
+                    break;
+                }
                 let RasterPreparation::Ready(frame) =
                     prepare(opacities.requested(), CompositionProposal::Restore(action)).await?
                 else {
@@ -286,6 +294,9 @@ impl SwatchRaster {
                         None,
                     ));
                     break;
+                }
+                if mixed_budget > 0 && plan.has_mixed_targets() {
+                    mixed.observe(action, &candidate, reference);
                 }
                 let (decision, _) = baseline.compare(&self, &candidate);
                 if decision == SwatchDecision::TowardReference {

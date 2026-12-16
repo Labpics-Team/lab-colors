@@ -10,6 +10,8 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct RasterPaintConditions {
     pub(crate) inverse: Vec<(u32, Srgb8)>,
     pub(crate) visible: Vec<(u32, Srgb8)>,
+    /// Physical targets admitting both approaches and their designated visible occurrences.
+    pub(crate) mixable: Vec<(u32, u32)>,
     /// Changes in the physical source of registered terminal paints, ordered by target.
     pub(crate) source_changes: Vec<(u32, Srgb8, Srgb8)>,
     pub(crate) first_constraint: Option<u32>,
@@ -140,7 +142,8 @@ impl CoreProgramDraftV1 {
             let inverse = |case: &crate::program_wire::ProgramReferenceCaseV1| {
                 raster_paint_proposal(desired.bytes(), case.actual_backdrop().bytes(), alpha?)
             };
-            if let Some(source) = cases.first().and_then(inverse) {
+            let source = cases.first().and_then(inverse);
+            if let Some(source) = source {
                 constraints
                     .inverse
                     .push((selection.target_id(), Srgb8::new(source)));
@@ -152,6 +155,11 @@ impl CoreProgramDraftV1 {
                 constraints
                     .visible
                     .push((selection.occurrence_id(), desired));
+                if source.is_some() {
+                    constraints
+                        .mixable
+                        .push((selection.target_id(), selection.occurrence_id()));
+                }
             }
         }
         (constraints.first_constraint, constraints.capacity) = self.raster_constraint_space();
