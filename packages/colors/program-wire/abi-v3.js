@@ -45,7 +45,9 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     }
     const visible = referenceAppearance !== undefined ? referenceAppearance : appearance;
     const prefer = inputProperty(options, "prefer", "color options");
-    if (prefer !== undefined && (prefer !== "hue-and-chroma" || visible === undefined)) {
+    if (prefer === "pigment") {
+      if (appearance === undefined) invalid("pigment requires an actual appearance occurrence");
+    } else if (prefer !== undefined && (prefer !== "hue-and-chroma" || visible === undefined)) {
       invalid("hue-and-chroma preference requires a visible occurrence");
     }
     const tone = inputProperty(options, "tone", "color options");
@@ -56,7 +58,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     payload.u8(character === undefined ? 4 : sample === undefined ? 5 : 6);
     payload.rgb24(checkedAnchor);
     if (character !== undefined) {
-      if (prefer !== "hue-and-chroma" || visible === undefined) invalid("derived character requires a hue-and-chroma preference and occurrence");
+      if (prefer === undefined || visible === undefined) invalid("derived character requires a color preference and occurrence");
       const strength = inputProperty(character, "strength", "character");
       const at = inputProperty(character, "at", "character");
       const from = inputProperty(character, "from", "character");
@@ -82,7 +84,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     }
     payload.f64Bits(delta);
     const appearanceTag = referenceAppearance !== undefined ? 2 : appearance === undefined ? 0 : 1;
-    payload.u8(appearanceTag + (prefer === undefined ? 0 : 2));
+    payload.u8(prefer === "pigment" ? 5 : appearanceTag + (prefer === undefined ? 0 : 2));
     if (visible !== undefined) payload.u32(u32Value(visible, "color appearance"));
     if (tone === undefined) {
       payload.u8(0);

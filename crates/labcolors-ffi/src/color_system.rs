@@ -93,6 +93,7 @@ pub struct ColorRole {
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
 pub enum ColorRolePreference {
     HueAndChroma,
+    Pigment,
 }
 
 /// The Swift and Kotlin role overloads forward here. The earlier exported role
@@ -301,6 +302,7 @@ impl ColorSystem {
         if let Some(prefer) = prefer {
             let value = match prefer {
                 ColorRolePreference::HueAndChroma => core::ColorRolePreference::HueAndChroma,
+                ColorRolePreference::Pigment => core::ColorRolePreference::Pigment,
             };
             draft.options.role_preferences.insert(role, value);
         }

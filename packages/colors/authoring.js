@@ -169,7 +169,7 @@ function roleOptions(value = {}) {
   const path = "role.options";
   allowedKeys(value, ["domain", "identity", "maxChange", "prefer"], path);
   const prefer = read(value, "prefer", path);
-  if (prefer !== undefined && prefer !== "hue-and-chroma") authoringError(`${path}.prefer`, "expected hue-and-chroma");
+  if (prefer !== undefined && prefer !== "hue-and-chroma" && prefer !== "pigment") authoringError(`${path}.prefer`, "expected hue-and-chroma or pigment");
   let domain = read(value, "domain", path) ?? "srgb";
   if (domain !== "srgb" && domain !== "neutral") {
     const at = `${path}.domain`;

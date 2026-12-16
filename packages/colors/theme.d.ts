@@ -10,6 +10,8 @@ export type PaletteColor = AuthoredColor | Readonly<{
   /** Explicitly allows replacing the source anchor at runtime. */
   input?: boolean;
   identity?: ColorIdentity;
+  /** With surface names, bounds the source paint's Oklab distance from its anchor.
+   * An authored reference scene bounds the change in the visible result instead. */
   maxChange?: number;
   domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]}>;
 }> | Readonly<{color: AuthoredColor; fixed: true; input?: boolean}>;
