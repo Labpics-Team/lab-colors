@@ -160,6 +160,11 @@ pub enum RasterAction {
     TryInverse,
     /// Ask V3 for colors reproducing the reference visible uses.
     TryVisible,
+    /// Restore selected physical targets by inverse source, retaining the other visible conditions.
+    TryMixed {
+        /// Compiled physical pigment retained under its inverse condition.
+        inverse_target: u32,
+    },
     /// Render the next declared physical opacity tuple in the actual environment.
     TryOpacity,
     /// Keep the ordinary frame, whose rendered field matches the reference.
@@ -187,6 +192,7 @@ impl RasterAction {
         match self {
             Self::TryInverse => "try-inverse",
             Self::TryVisible => "try-visible",
+            Self::TryMixed { .. } => "try-mixed",
             Self::TryOpacity => "try-opacity",
             Self::Preserved => "preserved",
             Self::Restored => "restored",
@@ -244,7 +250,7 @@ impl RasterOpacityDomains {
         alternatives.len() + 1
     }
 
-    fn tuple_count(&self) -> usize {
+    pub(super) fn tuple_count(&self) -> usize {
         if self.0.is_empty() {
             return 0;
         }
