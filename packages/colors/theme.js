@@ -41,15 +41,19 @@ function lookup(map, key, path) {
   return map.get(key);
 }
 
-function groups(value, path, tokens, visit) {
+function groups(value, path, tokens, visit, allowTies = false) {
   if (value === undefined) return;
   if (!Array.isArray(value)) authoringError(path, "expected groups of token names");
-  for (const [i, members] of value.entries()) {
+  for (const [i, group] of value.entries()) {
     const at = path + "[" + i + "]";
+    const options = allowTies && !Array.isArray(group) ? properties(group, at, ["members", "ties"]) : undefined;
+    const members = options ? options.members : group;
+    const ties = options?.ties;
+    if (ties !== undefined && ties !== "allow" && ties !== "forbid") authoringError(at + ".ties", "expected allow or forbid");
     if (!Array.isArray(members) || members.length < 2) authoringError(at, "expected at least two tokens");
     const nodes = members.map(name => lookup(tokens, name, at).use);
     if (new Set(nodes).size !== nodes.length) authoringError(at, "members must be distinct applications");
-    visit(nodes);
+    visit(nodes, ties);
   }
 }
 
@@ -74,7 +78,7 @@ export function colorFamily(members, variants, options = {}) {
   for (const pattern of rules.keys()) {
     if (pattern.split("*").length !== 2) authoringError("family.tokens." + pattern, "expected exactly one * for the member name");
   }
-  const opts = properties(options, "family.options", ["distinct", "hierarchy", "lightness"]);
+  const opts = properties(options, "family.options", ["distinct", "hierarchy", "lightness", "contrastOrder"]);
   const distinct = opts.distinct ?? [];
   if (!Array.isArray(distinct) || new Set(distinct).size !== distinct.length) authoringError("family.distinct", "expected distinct token patterns");
   for (const pattern of distinct) lookup(rules, pattern, "family.distinct");
@@ -86,11 +90,12 @@ export function colorFamily(members, variants, options = {}) {
     if (!Array.isArray(declarations)) authoringError("family." + kind, "expected groups of token patterns");
     const result = [];
     groups(declarations, "family." + kind,
-      new Map([...rules.keys()].map(pattern => [pattern, {use: pattern}])), patterns => {
-      for (const member of palette.keys()) {
-        result.push(Object.freeze(patterns.map(pattern => pattern.replace("*", member))));
-      }
-    });
+      new Map([...rules.keys()].map(pattern => [pattern, {use: pattern}])), (patterns, ties) => {
+        for (const member of palette.keys()) {
+          const members = Object.freeze(patterns.map(pattern => pattern.replace("*", member)));
+          result.push(ties === undefined ? members : Object.freeze({members, ties}));
+        }
+      }, kind === "contrastOrder");
     return Object.freeze(result);
   };
   const expand = (value, member, path) => {
@@ -120,12 +125,13 @@ export function colorFamily(members, variants, options = {}) {
     distinct: Object.freeze(distinct.map(pattern => Object.freeze([...palette.keys()].map(member => pattern.replace("*", member)))).filter(group => group.length > 1)),
     hierarchy: memberRelations("hierarchy"),
     lightness: memberRelations("lightness"),
+    ...(opts.contrastOrder === undefined ? {} : {contrastOrder: memberRelations("contrastOrder")}),
   });
 }
 
 /** Compile a single named declaration; palette colors always mean physical paints. */
 export async function createColors(definition) {
-  const d = properties(definition, "createColors", ["surfaces", "palette", "tokens", "families", "materials", "distinct", "hierarchy", "lightness", "outputs"]);
+  const d = properties(definition, "createColors", ["surfaces", "palette", "tokens", "families", "materials", "distinct", "hierarchy", "lightness", "contrastOrder", "outputs"]);
   const reference = Object.fromEntries(entries(d.surfaces, "surfaces")
     .map(([name, value]) => [name, authoredRgb(value, "surfaces." + name)]));
   const tokens = new Map();
@@ -133,7 +139,7 @@ export async function createColors(definition) {
   const surfaces = new Map(Object.keys(reference).map(name => [name, graph.surface(name)]));
   const palette = new Map(d.palette === undefined ? [] : entries(d.palette, "palette"));
   const declaredTokens = new Map(d.tokens === undefined ? [] : entries(d.tokens, "tokens"));
-  const relations = new Map(["distinct", "hierarchy", "lightness"].map(kind => {
+  const relations = new Map(["distinct", "hierarchy", "lightness", "contrastOrder"].map(kind => {
     if (d[kind] !== undefined && !Array.isArray(d[kind])) authoringError(kind, "expected groups");
     return [kind, [...(d[kind] ?? [])]];
   }));
@@ -141,7 +147,7 @@ export async function createColors(definition) {
     if (!Array.isArray(d.families)) authoringError("families", "expected color families");
     for (const [index, family] of d.families.entries()) {
       const path = "families[" + index + "]";
-      const fragment = properties(family, path, ["palette", "tokens", "distinct", "hierarchy", "lightness"]);
+      const fragment = properties(family, path, ["palette", "tokens", "distinct", "hierarchy", "lightness", "contrastOrder"]);
       for (const [name, value] of entries(fragment.palette, path + ".palette")) insert(palette, name, value, path + ".palette");
       for (const [name, value] of entries(fragment.tokens, path + ".tokens")) insert(declaredTokens, name, value, path + ".tokens");
       for (const [kind, declarations] of relations) {
@@ -245,6 +251,8 @@ export async function createColors(definition) {
   });
   groups(relations.get("hierarchy"), "hierarchy", tokens, members => graph.preserveTonalHierarchy(members));
   groups(relations.get("lightness"), "lightness", tokens, members => graph.orderByLightness(members));
+  groups(relations.get("contrastOrder"), "contrastOrder", tokens,
+    (members, ties) => graph.orderByContrast(members, {ties}), true);
   const exposed = d.outputs === undefined ? [...declarations.keys()] : d.outputs;
   if (!Array.isArray(exposed) || !exposed.length || new Set(exposed).size !== exposed.length) {
     authoringError("outputs", "expected distinct paint or selected material names");

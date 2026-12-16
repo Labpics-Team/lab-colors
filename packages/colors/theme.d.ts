@@ -55,6 +55,11 @@ type MaterialMap = Readonly<Record<string, number | ColorOpacityDomain>>;
 type ObservedMaterials<M extends MaterialMap> = { [K in keyof M]: M[K] extends number ? K : never }[keyof M] & string;
 type SelectedMaterials<M extends MaterialMap> = { [K in keyof M]: Extract<M[K], ColorOpacityDomain> extends never ? never : K }[keyof M] & string;
 
+type ContrastOrder<Token extends string> = readonly Token[] | Readonly<{
+  members: readonly Token[];
+  ties?: "forbid" | "allow";
+}>;
+
 export interface ColorFamily<Palette extends PaletteMap = PaletteMap, Token extends string = string> {
   readonly palette: Palette;
   readonly tokens: Readonly<Record<Token, ThemeToken<string, string, string, string>>>;
@@ -62,6 +67,7 @@ export interface ColorFamily<Palette extends PaletteMap = PaletteMap, Token exte
   /** Within-member relations are expanded using the same Core requirements. */
   readonly hierarchy?: readonly (readonly Token[])[];
   readonly lightness?: readonly (readonly Token[])[];
+  readonly contrastOrder?: readonly ContrastOrder<Token>[];
 }
 
 export function colorFamily<const Members extends Readonly<Record<string, PaletteColor>>,
@@ -72,6 +78,7 @@ export function colorFamily<const Members extends Readonly<Record<string, Palett
     distinct?: readonly (keyof Variants & string)[];
     hierarchy?: readonly (readonly (keyof Variants & string)[])[];
     lightness?: readonly (readonly (keyof Variants & string)[])[];
+    contrastOrder?: readonly ContrastOrder<keyof Variants & string>[];
   }>
 ): ColorFamily<Members, FamilyName<keyof Variants & string, keyof Members & string>>;
 
@@ -97,6 +104,8 @@ export interface ColorThemeDefinition<Surface extends string, Palette extends Pa
   readonly hierarchy?: readonly (readonly (Key<Token> | FamilyToken<Families>)[])[];
   /** Visible lightness order, darker to lighter. */
   readonly lightness?: readonly (readonly (Key<Token> | FamilyToken<Families>)[])[];
+  /** Strongest WCAG contrast first, each use against its own visible backdrop. Ties are forbidden by default. */
+  readonly contrastOrder?: readonly ContrastOrder<Key<Token> | FamilyToken<Families>>[];
 }
 
 type ThemeSurface = AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field;

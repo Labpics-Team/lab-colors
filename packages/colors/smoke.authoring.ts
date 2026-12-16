@@ -208,6 +208,9 @@ async function authoredHierarchy(): Promise<void> {
   const opacity = c.opacity("secondary", 0.9);
   const description = c.role("description", "#666666").on(canvas, { contrast: "wcag22-text", opacity, tone: "reference" });
   c.preserveTonalHierarchy([heading, description]);
+  c.orderByContrast([heading, description], {ties: "allow"});
+  // @ts-expect-error ties have an explicit ordinal policy.
+  c.orderByContrast([heading, description], {ties: true});
   c.separate(heading, description);
   c.separate(heading, description, [0.1, 0.5]);
   // @ts-expect-error relations connect physical applications, not source roles.
@@ -373,7 +376,8 @@ async function familyColors() {
       "label-*": {on:"fill-*",as:"text",character:{strength:.12,at:"#101012"}},
       "icon-*": {on:"fill-*",as:"graphic",character:{strength:.32,at:"#303030"}},
       "wash-*": {on:"canvas",as:"surface",character:{sample:"#e1f0ff",from:"#007aff"}},
-    }, {distinct:["fill-*"],hierarchy:[["label-*","icon-*"]]})],
+    }, {distinct:["fill-*"],hierarchy:[["label-*","icon-*"]],contrastOrder:[{members:["label-*","icon-*"],ties:"allow"}]})],
+    contrastOrder: [["label-brand","icon-brand"]],
   });
   const result = ui.resolve({palette:{brand:"#8855dd"}});
   if (result.ok) {

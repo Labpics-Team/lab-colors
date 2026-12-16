@@ -63,6 +63,8 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
   visiblePairSeparationHard(id: number, left: number, right: number): this;
   /** Порядок видимой светлоты Oklab на фактических подложках в одном сценарии. */
   visibleLightnessOrderHard(id: number, darker: number, lighter: number, ties?: "forbid" | "allow"): this;
+  /** От большего WCAG-контраста к меньшему. Для каждого нанесения используется его собственная видимая подложка. */
+  visibleContrastOrderHard(id: number, stronger: number, weaker: number, ties?: "forbid" | "allow"): this;
   /** Сильнее → слабее на одной поверхности; сохраняет reference CRstrong/CRweak, не модель salience. */
   preserveTonalHierarchy(id: number, occurrences: readonly number[]): this;
   /** Опора может лежать вне domain; конечный неотрицательный допуск имеет конечный квадрат. */

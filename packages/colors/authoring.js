@@ -471,6 +471,17 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
     return nodes;
   }
 
+  function declareOrder(path, requirement, members, options) {
+    const nodes = orderedUses(members, path);
+    const at = path + ".options";
+    allowedKeys(options, ["ties"], at);
+    const ties = read(options, "ties", at);
+    if (ties !== undefined && ties !== "allow" && ties !== "forbid") {
+      authoringError(at + ".ties", "expected allow or forbid");
+    }
+    declareRelation(requirement, nodes, {ties: ties ?? "forbid"});
+  }
+
   function declareUse(role, against, parent, policy, source, companions) {
     const use = Object.freeze({ role, against });
     uses.set(use, Object.freeze({ kind: "use", owner, ordinal: nextOrdinal++, handle: use,
@@ -558,13 +569,10 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
       });
     },
     orderByLightness(members, options = {}) {
-      const nodes = orderedUses(members, "orderByLightness");
-      allowedKeys(options, ["ties"], "orderByLightness.options");
-      const ties = read(options, "ties", "orderByLightness.options");
-      if (ties !== undefined && ties !== "allow" && ties !== "forbid") {
-        authoringError("orderByLightness.options.ties", "expected allow or forbid");
-      }
-      declareRelation("visible-lightness-order", nodes, { ties: ties ?? "forbid" });
+      declareOrder("orderByLightness", "visible-lightness-order", members, options);
+    },
+    orderByContrast(members, options = {}) {
+      declareOrder("orderByContrast", "visible-contrast-order", members, options);
     },
     preserveTonalHierarchy(members) {
       const path = "preserveTonalHierarchy";

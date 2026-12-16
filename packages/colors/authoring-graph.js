@@ -19,6 +19,9 @@ const criteria = Object.freeze({
   "wcag22-enhanced-large-text": WCAG22_SC146_TEXT_LARGE_SCALE_V1,
 });
 
+const isPairOrder = relation =>
+  relation.requirement === "visible-lightness-order" || relation.requirement === "visible-contrast-order";
+
 /** Only topology, identity maps and encoding: numerical work belongs to Program. */
 export function lowerColorSystem(entries, options, rasterProposal) {
   const builder = new ProgramWireBuilderV3();
@@ -53,7 +56,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   let relations = [...reachableRelations].sort(declaredOrder);
   if (options.materialField && options.portableMaterialField) {
     // Each neighbouring pair is a distinct V3 condition. Keep its own phase support.
-    relations = relations.flatMap(r => r.requirement === "visible-lightness-order" && r.nodes.length > 2
+    relations = relations.flatMap(r => isPairOrder(r) && r.nodes.length > 2
       ? r.nodes.slice(1).map((node, i) => ({...r, nodes: [r.nodes[i], node]})) : [r]);
   }
   const field = options.materialField && analyzeMaterialField(declaredNodes, relations, entries, options.materialField, options);
@@ -181,10 +184,11 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   }
   for (const relation of relations) {
     const members = relation.nodes.map((node) => nodes.get(node).occurrence);
-    if (relation.requirement === "visible-lightness-order") {
+    if (isPairOrder(relation)) {
+      const order = relation.requirement === "visible-contrast-order" ? "visibleContrastOrderHard" : "visibleLightnessOrderHard";
       for (let i = 1; i < members.length; i++) {
         const constraint = id();
-        builder.visibleLightnessOrderHard(constraint, members[i - 1], members[i], relation.ties);
+        builder[order](constraint, members[i - 1], members[i], relation.ties);
         constraints.set(constraint, { requirement: relation.requirement, ties: relation.ties, materialByte: relation.materialByte,
           nodes: [relation.nodes[i - 1], relation.nodes[i]] });
       }

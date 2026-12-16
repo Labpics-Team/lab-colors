@@ -587,9 +587,17 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
     }
 
     @discardableResult public func visibleLightnessOrderHard(_ id: UInt32, darker: UInt32, lighter: UInt32, allowTies: Bool = false) throws -> Self {
-        guard darker != lighter else { throw ProgramWireError.invalidDeclaration("ordered occurrences must be distinct") }
+        try appendVisibleOrder(16, id, darker, lighter, allowTies)
+    }
+
+    @discardableResult public func visibleContrastOrderHard(_ id: UInt32, stronger: UInt32, weaker: UInt32, allowTies: Bool = false) throws -> Self {
+        try appendVisibleOrder(18, id, stronger, weaker, allowTies)
+    }
+
+    private func appendVisibleOrder(_ kind: UInt8, _ id: UInt32, _ first: UInt32, _ second: UInt32, _ allowTies: Bool) throws -> Self {
+        guard first != second else { throw ProgramWireError.invalidDeclaration("ordered occurrences must be distinct") }
         try append(11) { b in
-            b.u32(id); b.u8(16); b.u32(darker); b.u32(lighter); b.u8(allowTies ? 1 : 0)
+            b.u32(id); b.u8(kind); b.u32(first); b.u32(second); b.u8(allowTies ? 1 : 0)
         }
         return self
     }

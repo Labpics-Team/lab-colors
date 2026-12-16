@@ -159,15 +159,15 @@ if __name__ == "__main__":
         backdrop[11].append(struct.pack("<IBIdd", constraint, 17, occurrence, lower, upper))
     fixture["referenceBackdropSeparation"] = encode(backdrop).hex()
     fixture["mixedPairSeparations"] = mixed_pair_program().hex()
-    order = [[] for _ in range(14)]
-    dark, middle, light = 0x10203040, 0xFFFFFFFF, 0x80706050
-    for constraint, darker, lighter, allow_ties in [
-        (0x01020304, dark, middle, False),
-        (0x01020305, middle, light, False),
-        (0x01020306, dark, light, True),
-    ]:
-        order[11].append(struct.pack("<IBIIB", constraint, 16, darker, lighter, allow_ties))
-    fixture["visibleLightnessOrder"] = encode(order).hex()
+    for name, kind in [("visibleLightnessOrder", 16), ("visibleContrastOrder", 18)]:
+        order = [[] for _ in range(14)]
+        for constraint, first, second, allow_ties in [
+            (0x01020304, 0x10203040, 0xFFFFFFFF, False),
+            (0x01020305, 0xFFFFFFFF, 0x80706050, False),
+            (0x01020306, 0x10203040, 0x80706050, True),
+        ]:
+            order[11].append(struct.pack("<IBIIB", constraint, kind, first, second, allow_ties))
+        fixture[name] = encode(order).hex()
     fixture["backdropTone"] = tone_program(bytes([2]) + u32(2) + struct.pack("<dddd", 0, 1, 1, 0)).hex()
     fixture["referenceVisibleTone"] = tone_program(bytes([5]), appearance=2).hex()
     fixture["referenceVisibleToneHueChroma"] = tone_program(bytes([5]), appearance=4).hex()
