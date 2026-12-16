@@ -36,6 +36,31 @@ fn expect_error<T>(result: Result<T, LabColorsError>, expected: &str) {
 }
 
 #[test]
+fn historical_wire_keeps_its_fixed_source_and_finite_selection() -> TestResult {
+    let sample = |runtime: &ProgramRuntime| {
+        let frame = runtime.update_observed(1, vec![1], vec![255; 3], 1)?;
+        assert_eq!(frame.state(), "ready");
+        frame.output_rgb(0)
+    };
+    for (format, expected) in [("fixed", [20; 3]), ("adaptive", [0; 3])] {
+        let runtime = compile_program_wire(wire(format), 1)?;
+        let trial = runtime
+            .composition_trial(Default::default())?
+            .ok_or("missing trial")?;
+        assert_eq!(sample(&trial)?, expected);
+        let change = runtime.with_anchors(vec![21], vec![24, 35, 46]);
+        if format == "fixed" {
+            let edited = change?.ok_or("missing fixed edit")?;
+            assert_eq!(sample(&edited)?, [24, 35, 46]);
+        } else {
+            expect_error(change, "program_update");
+        }
+        assert_eq!(sample(&runtime)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn portable_history_and_owned_snapshots_survive_thread_migration() -> TestResult {
     fn send_sync<T: Send + Sync>() {}
     send_sync::<ProgramRuntime>();

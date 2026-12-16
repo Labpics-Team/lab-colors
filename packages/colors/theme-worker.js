@@ -1,4 +1,4 @@
-import { compileColorProgram, initSync } from "./pkg/labcolors.js";
+import { compileProgramWire, initSync } from "./pkg/labcolors.js";
 import { updateColorField, violationOccurrences } from "./authoring-frame.js";
 import { pixelReceiver, pixelUpdateError } from "./authoring-pixels.js";
 import { compositionTrials, physicalPaintRows } from "./authoring-raster.js";
@@ -102,7 +102,7 @@ self.onmessage = async ({data}) => {
   try {
     if (data.wire) {
       initSync({module: data.module});
-      runtime = compileColorProgram(data.wire, 1);
+      runtime = compileProgramWire(data.wire, 1);
       observation = data.observation;
     }
     if (data.endpoints) endpoints = data.endpoints;

@@ -58,7 +58,7 @@ pub fn compile_color_program_with_byte_material(
         }
     }
     document.extend_from_slice(graph);
-    super::compile_color_program_owned(document)
+    super::compile_program_wire_owned(document)
 }
 
 pub(super) struct BoundField {

@@ -587,7 +587,7 @@ impl ColorSystem {
         )?;
         drop(draft);
         let owner = if bindings.is_empty() {
-            core::compile_color_program_owned(bytes)
+            core::compile_program_wire_owned(bytes)
         } else {
             core::compile_color_program_with_byte_material(&bytes, &bindings)
         }

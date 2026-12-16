@@ -323,7 +323,7 @@ pub(crate) fn decode_color_anchor_offsets(
     bytes: &[u8],
 ) -> Result<AnchorOffsets, ProgramWireErrorV1> {
     let mut anchors = AnchorOffsets::default();
-    let _ = decode_program_wire_version(bytes, Some(PROGRAM_WIRE_VERSION_V3), Some(&mut anchors))?;
+    let _ = decode_program_wire_version(bytes, None, Some(&mut anchors))?;
     Ok(anchors)
 }
 
@@ -401,6 +401,9 @@ fn decode_body(
                     3 => SourceDomainV1::Palette(reader.read_palette(entry_offset)?),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
+                if let Some(layout) = anchors.as_deref_mut() {
+                    layout.targets.insert(id, reader.offset);
+                }
                 let anchor = reader.read_rgb()?;
                 let tolerance = reader.read_f64_bits()?;
                 draft.push_computed_target(

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import init, { colors, compileProgramWire } from "../index.js";
+import init, { colors, compileProgramWire, compileColorProgram, isProgramError } from "../index.js";
 import { ProgramWireBuilderV1 } from "../program-wire/abi-v1.js";
 import { ProgramWireBuilderV2 } from "../program-wire/abi-v2.js";
 
@@ -49,6 +49,68 @@ test("a host can render the authored declaration using only its bytes and dispat
       } finally { snapshot.free(); }
     }
   } finally { program.dispose(); runtime.free(); }
+});
+
+test("one wire compiler keeps editable sources and composition across published formats", () => {
+  assert.equal(compileColorProgram, compileProgramWire);
+  const sample = runtime => {
+    const frame = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(255, 255, 255), 1);
+    try {
+      assert.equal(frame.state, "ready");
+      return [...frame.outputRgb(0)];
+    } finally { frame.free(); }
+  };
+  for (const [format, expected] of [["fixed", [20, 20, 20]], ["adaptive", [0, 0, 0]]]) {
+    const runtime = compileProgramWire(bytes(format), 1);
+    try {
+      const trial = runtime.compositionTrial(new Uint32Array());
+      try { assert.deepEqual(sample(trial), expected); } finally { trial.free(); }
+      const edit = () => runtime.withAnchors(Uint32Array.of(21), Uint8Array.of(24, 35, 46));
+      if (format === "fixed") {
+        const changed = edit();
+        try { assert.deepEqual(sample(changed), [24, 35, 46]); } finally { changed.free(); }
+      } else {
+        assert.throws(edit, error => isProgramError(error) && error.code === "program_update");
+      }
+      assert.deepEqual(sample(runtime), expected);
+    } finally { runtime.free(); }
+  }
+});
+
+test("a computed target can change its authored anchor within its declared domain", () => {
+  const bytes = readFileSync(new URL("../../../crates/labcolors-core/tests/fixtures/computed-coupled.lcpw", import.meta.url));
+  const base = compileProgramWire(bytes, 1);
+  const changed = base.withAnchors(Uint32Array.of(10), Uint8Array.of(151, 151, 151));
+  try {
+    assert.equal(changed.withAnchors(Uint32Array.of(10), Uint8Array.of(151, 151, 151)), undefined);
+    assert.equal(base.withAnchors(Uint32Array.of(10), Uint8Array.of(150, 150, 150)), undefined);
+    const ready = changed.updateObserved(1n, Uint32Array.of(9), Uint8Array.of(255, 255, 255), 1);
+    try { assert.equal(ready.state, "ready"); } finally { ready.free(); }
+  } finally { changed.free(); base.free(); }
+});
+
+test("two fixed targets from one source share its edit and reject contradictory changes atomically", () => {
+  const wire = new ProgramWireBuilderV1().source(1, [20, 20, 20]).fixedTarget(2, 1).fixedTarget(3, 1)
+    .solidPaint(4, 2).solidPaint(5, 3).surfaceInputPort(6).inputSurface(7, 6)
+    .sourceOverOccurrence(8, 4, 7, 64, .2, 1).sourceOverOccurrence(11, 5, 7, 64, .2, 1)
+    .wcag22VisibleUnary(true, 20, 8, 1).wcag22VisibleUnary(true, 21, 11, 1)
+    .output(9, 4).output(10, 5).finish();
+  const base = compileProgramWire(wire, 1);
+  try {
+    assert.throws(() => base.withAnchors(Uint32Array.of(2, 3), Uint8Array.of(1, 2, 3, 4, 5, 6)),
+      error => isProgramError(error) && error.code === "program_update");
+    const changed = base.withAnchors(Uint32Array.of(3), Uint8Array.of(24, 35, 46));
+    try {
+      for (const [runtime, expected] of [[base, [20, 20, 20]], [changed, [24, 35, 46]]]) {
+        const frame = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(255, 255, 255), 1);
+        try {
+          assert.equal(frame.state, "ready");
+          assert.deepEqual([...frame.outputRgb(0)], expected);
+          assert.deepEqual([...frame.outputRgb(1)], expected);
+        } finally { frame.free(); }
+      }
+    } finally { changed.free(); }
+  } finally { base.free(); }
 });
 
 test("native and Web execute the same versioned runtime history", () => {

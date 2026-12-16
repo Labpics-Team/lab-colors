@@ -11,7 +11,6 @@ import { borrowForAcceptance, checkSnapshotFree, programIngressError, withRuntim
 import initWasm, {
   initSync as initWasmSync,
   compileProgramWire as compileProgramWireWasm,
-  compileColorProgram as compileColorProgramWasm,
   attachProgramWire as attachProgramWireWasm,
   decodeCertificateEnvelope as decodeCertificateEnvelopeWasm,
   issueSourceCertificateEnvelope as issueSourceCertificateEnvelopeWasm,
@@ -242,11 +241,7 @@ export function compileProgramWire(bytes, streamId) {
   ), streamId);
 }
 
-export function compileColorProgram(bytes, streamId) {
-  return compileColorProgramWasm(copyProgramInput(
-    bytes, byteStorage, "compileProgramWire", "program_wire",
-  ), streamId);
-}
+export { compileProgramWire as compileColorProgram };
 
 const independentGradientBuffers = [byteStorage, scenarioStorage, scenarioStorage, positionStorage, byteStorage];
 const coordinateGradientBuffers = [byteStorage, scenarioStorage, scenarioStorage, scenarioStorage, positionStorage, byteStorage];
