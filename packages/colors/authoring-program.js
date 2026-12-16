@@ -1,5 +1,5 @@
 import init from "./index.js";
-import { compileColorProgram, compileExpandedMaterialProgram } from "./pkg/labcolors.js";
+import { compileProgramWire, compileExpandedMaterialProgram } from "./pkg/labcolors.js";
 import { acceptedAnchors, authoringError, prepareAnchorRuntime, resolutionPriority } from "./authoring.js";
 import { lowerColorSystem } from "./authoring-graph.js";
 import { parseColorContext, resolveColorContext } from "./authoring-frame.js";
@@ -19,7 +19,7 @@ export async function compileColorSystem(entries, options) {
   let graph = lowerColorSystem(entries, options);
   await init();
   // Compilation validates Core once. The first independent owner consumes this session.
-  let open = compileColorProgram;
+  let open = compileProgramWire;
   let lowering = options;
   const instantiate = () => open(graph.wire, 1);
   let reserved, headless;
