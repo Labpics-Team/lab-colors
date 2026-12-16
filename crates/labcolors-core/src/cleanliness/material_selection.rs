@@ -335,6 +335,22 @@ pub struct SwatchSelection<F> {
 }
 
 impl<F> SwatchSelection<F> {
+    fn new(
+        decision: SwatchDecision,
+        frame: F,
+        image: SwatchRaster,
+        ordinary_rgb: Option<Srgb8>,
+        selected_rgb: Option<Srgb8>,
+    ) -> Self {
+        Self {
+            decision,
+            frame,
+            image,
+            ordinary_rgb,
+            selected_rgb,
+        }
+    }
+
     fn recognize_restoration(&mut self, reference: Option<&OpaqueRasterReference>) {
         if self.decision == SwatchDecision::TowardReference
             && reference.is_some_and(|goal| self.image.matches(goal))
@@ -403,6 +419,7 @@ impl SwatchRaster {
             baseline,
             ordinary,
             domains,
+            None,
             async |trial| prepare(trial),
             async |frame, raster| draw(frame, raster),
         ))
@@ -413,23 +430,31 @@ impl SwatchRaster {
         baseline: Result<Baseline<'a>, SwatchDecision>,
         ordinary: F,
         domains: RasterOpacityDomains,
+        mut compared: Option<pigment_choice::Compared<'a, F>>,
         mut prepare: impl AsyncFnMut(MaterialOpacityTrial<'_>) -> Result<RasterPreparation<F>, E>,
         mut draw: impl AsyncFnMut(&F, &Self) -> Result<Option<Self>, E>,
     ) -> Result<SwatchSelection<F>, E> {
         use SwatchDecision::*;
         let rgb = baseline.as_ref().ok().and_then(Baseline::rgb);
-        let mut retained = SwatchSelection {
-            decision: baseline.as_ref().err().copied().unwrap_or(NoAlternative),
-            frame: ordinary,
-            image: self,
-            ordinary_rgb: rgb,
-            selected_rgb: rgb,
-        };
+        let mut retained = SwatchSelection::new(
+            baseline.as_ref().err().copied().unwrap_or(NoAlternative),
+            ordinary,
+            self,
+            rgb,
+            rgb,
+        );
         let Ok(baseline) = baseline else {
             return Ok(retained);
         };
+        let finish =
+            |ordinary, selected: Option<_>, compared: Option<pigment_choice::Compared<'a, F>>| {
+                match compared {
+                    Some(fields) => fields.finish(ordinary),
+                    None => selected.unwrap_or(ordinary),
+                }
+            };
         if domains.inputs().is_empty() {
-            return Ok(retained);
+            return Ok(finish(retained, None, compared));
         }
         let counts: Vec<_> = domains
             .inputs()
@@ -447,7 +472,8 @@ impl SwatchRaster {
             MAX_RASTER_OPACITY_TRIALS
         };
         let mut ranks = vec![0; counts.len()];
-        let mut improved: Option<(Vec<usize>, SwatchSelection<F>)> = None;
+        let mut best_ranks: Option<Vec<usize>> = None;
+        let mut selected = None;
         for ordinal in 0..total.min(limit) {
             let mut tuple = ordinal;
             for (rank, &n) in ranks.iter_mut().zip(&counts) {
@@ -456,9 +482,9 @@ impl SwatchRaster {
             }
             // A later material that spends at least as much on every authored
             // port cannot displace an established improvement.
-            if improved
+            if best_ranks
                 .as_ref()
-                .is_some_and(|(best, _)| best.iter().zip(&ranks).all(|(a, b)| a <= b))
+                .is_some_and(|best| best.iter().zip(&ranks).all(|(a, b)| a <= b))
             {
                 continue;
             }
@@ -483,23 +509,22 @@ impl SwatchRaster {
             };
             let (decision, trial_rgb) = baseline.compare(&retained.image, &image);
             if matches!(decision, Improved | TowardReference) {
-                if improved.is_some() {
-                    // The componentwise minimum of these two tuples occurs before
-                    // the first improvement in the original mixed-radix order.
+                let selection = SwatchSelection::new(decision, frame, image, rgb, trial_rgb);
+                if let Some(fields) = compared.as_mut() {
+                    fields.consider(selection, &ranks, true);
+                } else {
+                    selected = Some(selection);
+                }
+                if best_ranks.is_some() {
+                    // The two minima trade ranks. The ordinary material choice
+                    // stops here; a previously observed rank-zero field can still win.
                     retained.decision = AmbiguousMaterial;
-                    return Ok(retained);
+                    return Ok(finish(retained, None, compared));
                 }
-                let selection = SwatchSelection {
-                    decision,
-                    frame,
-                    image,
-                    ordinary_rgb: rgb,
-                    selected_rgb: trial_rgb,
-                };
                 if ranks[..ranks.len() - 1].iter().all(|&rank| rank == 0) {
-                    return Ok(selection);
+                    return Ok(finish(retained, selected, compared));
                 }
-                improved = Some((ranks.clone(), selection));
+                best_ranks = Some(ranks.clone());
             } else {
                 retained.decision.observe_without_improvement(decision);
             }
@@ -508,7 +533,7 @@ impl SwatchRaster {
             retained.decision = ProposalLimit;
             return Ok(retained);
         }
-        Ok(improved.map_or(retained, |(_, selection)| selection))
+        Ok(finish(retained, selected, compared))
     }
 }
 
