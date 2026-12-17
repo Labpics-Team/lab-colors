@@ -53,7 +53,7 @@
 фиксируется в примере и сверяется с тем же каноническим сериализатором в тесте.
 Граф: source `[128,128,129]`, opacity `0.5`, один surface input и source-over
 occurrence; фон `[128,128,127]`, объявленное ограничение final `[128,128,128]`.
-Поле `profile.conventionReleaseSha256` в примере содержит SHA-256 используемого [выпуска конвенции](../../proof/clean-set-srgb8/v2/release-v2.json).
+Поле `profile.conventionReleaseSha256` в примере содержит SHA-256 используемого [выпуска конвенции](https://github.com/Labpics-Team/lab-colors/blob/e0a75149e0499943535499bfbf29a4b509339b78/proof/clean-set-srgb8/v2/release-v2.json).
 Старый выпуск v1 возвращает `unsupported_convention_release`; он не перенаправляется на новый набор.
 Этот пример проверяет подготовку входа, не заменяет независимый oracle цветовой
 математики. Одна команда `cargo run --quiet --locked -p labcolors-evaluate-cli --

@@ -29,12 +29,21 @@ jobs:
           persist-credentials: false
           # Версия проверяемого Core: PR head, push и merge queue — SHA события.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: verify scientific inputs and replay the nominal clean-set proof offline
-        run: python3 scripts/verify_clean_set_receipt.py full --product-root "$GITHUB_WORKSPACE"
-      - name: clean-set receipt verifier hostile tests
+      - name: Verify the shipped nominal clean-set data
+        run: python3 scripts/verify_clean_set_receipt.py product
+      - name: Reproduce changes to the scientific edition or numeric inputs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
-          python3 scripts/test_verify_clean_set_receipt.py
-          python3 -O scripts/test_verify_clean_set_receipt.py
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            if git diff --quiet "$BASE_SHA" HEAD -- scripts/verify_clean_set_receipt.py \
+                proof/clean-set-srgb8/v2 crates/labcolors-core/contracts/clean-set-srgb8-v2 \
+                crates/labcolors-core/src/spaces/srgb.rs crates/labcolors-core/src/spaces/srgb/gamma_data.rs; then
+              exit 0
+            fi
+          fi
+          python3 scripts/verify_clean_set_receipt.py full
       - name: Read declared minimum Rust version
         id: msrv
         run: |

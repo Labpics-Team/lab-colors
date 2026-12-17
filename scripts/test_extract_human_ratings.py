@@ -1,4 +1,5 @@
 """Published rows and hostile records exercise the same descriptive readout."""
+from collections import defaultdict
 from dataclasses import asdict, replace
 from fractions import Fraction
 from itertools import permutations, product
@@ -11,7 +12,7 @@ import tempfile
 import unittest
 
 from extract_human_ratings import (
-    ARCHIVE, CAPSULE, Rating, comparisons, document, load,
+    ARCHIVE, Rating, comparisons, document, load,
     paired_counts, ranks, repeat_correlation, summarize, validate,
     participant_support, proportion_interval, PROPORTION_GRID,
 )
@@ -129,8 +130,14 @@ class HumanRatingsTests(unittest.TestCase):
         self.assertEqual(report["scales"]["cleanliness"]["ten"], "dirty")
         self.assertEqual(report["scales"]["warmth"]["ten"], "warm")
         self.assertEqual(report["scales"]["preference"]["ten"], "dislike")
-        reference = json.loads((CAPSULE / "primary/colors-sato-exact-witnesses-20261002/results/COHORT-MEANS.json").read_bytes())
-        expected = {(row["CohortId"], row["StimulusId"]): row["mean"] for row in reference["rows"]}
+        ratings = defaultdict(list)
+        for row in load():
+            if row.scale == "cleanliness":
+                ratings[row.cohort, row.stimulus].append(Fraction(row.centipoints, 100))
+        expected = {}
+        for key, values in ratings.items():
+            mean = sum(values) / len(values)
+            expected[key] = {"numerator": mean.numerator, "denominator": mean.denominator}
         observed = {(group["cohort"], row["stimulus"]): row["mean"]
                     for group in report["rows"] if group["scale"] == "cleanliness"
                     for row in group["stimulus_means"]}
