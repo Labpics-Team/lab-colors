@@ -340,17 +340,22 @@ test("a translucent use can match a visible swatch or the pigment before mixing"
 
 test("a visible film follows the rebranded character at its authored tone", async () => {
   const paper = [240, 212, 182];
-  const film = {color: "brand", on: "paper", as: "surface", opacity: 0.238, match: "visible",
-    character: {strength: 0.15}, tone: {curve: [[0, 0.16], [1, 0.9]]}};
-  const ui = await createColors({surfaces: ["paper"], palette: {brand: {color: "#135d75", input: true}},
-    tokens: {film}});
+  const film = {color: "brand", on: "paper", as: "surface", opacity: 0.238,
+    match: "visible", tone: {curve: [[0, 0.16], [1, 0.9]]}};
+  // On this paper these coatings can show a neutral, a muted or a full tint of either brand.
+  const coatings = ["#308aea", "#208cf0", "#0090ff", "#5084c0", "#ff5000"];
+  const ui = await createColors({surfaces: ["paper"],
+    palette: {brand: {color: "#135d75", input: true, domain: {palette: coatings}}},
+    tokens: {muted: {...film, character: {strength: 0.15}}, full: film}});
   try {
-    for (const [brand, cool] of [["#135d75", true], ["#c57121", false]]) {
+    for (const [brand, muted, full] of [
+      ["#135d75", "#bec3c4", "#b7c4c7"],
+      ["#c57121", "#cac1b8", "#f4b58b"],
+    ]) {
       const actual = ui.resolve({surfaces: {paper}, palette: {brand}});
       assert.equal(actual.ok, true);
-      const visible = composite(actual.values.film, paper);
-      const [red, , blue] = visible;
-      assert.ok(cool ? blue > red : red > blue, String(visible));
+      assert.equal(hex(composite(actual.values.muted, paper)), muted);
+      assert.equal(hex(composite(actual.values.full, paper)), full);
     }
   } finally { ui.dispose(); }
 });
