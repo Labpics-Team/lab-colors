@@ -364,14 +364,15 @@ impl CompiledPointAnchorsV1 {
         let mut certified_workspace = epoch.graph.new_certified_workspace()?;
         let bindings = &epoch.binding_template;
         let sources = bindings.paint_inputs_canonical();
+        let mut transforms = crate::certified_numeric::PointTransformCache::new()
+            .map_err(|_| Error::<E>::ResourceExhausted)?;
         let mut source_labs = reserve::<_, E>(selection.targets.len())?;
         for (index, target) in selection.targets.iter().enumerate() {
             source_labs.push(match previous.get(&index) {
                 Some((source, _)) => *source,
-                None => {
-                    CertifiedRgbV1::from_encoded(target.declaration.anchor.bytes().map(f64::from))?
-                        .oklab()?
-                }
+                None => transforms.evaluate(CertifiedRgbV1::from_encoded(
+                    target.declaration.anchor.bytes().map(f64::from),
+                )?)?,
             });
         }
         let mut references =
@@ -412,10 +413,12 @@ impl CompiledPointAnchorsV1 {
                 let point = view
                     .occurrence_at(target.appearance.ok_or(Error::<E>::InvalidUse)?)
                     .ok_or(Error::<E>::InvalidUse)?;
+                let visible = point.visible?;
+                let backdrop = point.backdrop?;
                 references[index] = Some(ReferenceFactsV1 {
-                    visible_lab: point.visible?.oklab()?,
-                    backdrop_lab: point.backdrop?.oklab()?,
-                    contrast: point.visible?.contrast(point.backdrop?)?,
+                    visible_lab: transforms.evaluate(visible)?,
+                    backdrop_lab: transforms.evaluate(backdrop)?,
+                    contrast: transforms.contrast(visible, backdrop)?,
                 });
             }
         }

@@ -739,6 +739,11 @@ fn point_transform_cache_keeps_refined_endpoints_across_region_splits_and_collis
             cache.oklab(rgb)?.map(CertifiedScalarV1::bounds),
             rgb.oklab()?.map(CertifiedScalarV1::bounds),
         );
+        let backdrop = CertifiedRgbV1::from_encoded([127.5, b, r])?;
+        assert_eq!(
+            cache.contrast(rgb, backdrop)?.bounds(),
+            rgb.contrast(backdrop)?.bounds(),
+        );
     }
     Ok(())
 }
