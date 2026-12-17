@@ -1098,10 +1098,14 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                     node,
                     order: tree_order.map(|order| &*order.ranks),
                 };
-                let may_pass =
-                    bounds.may_pass_domains(&context, runtime, epoch, scenarios, false, |local| {
-                        region.domain(local, &state.buffers.values, context.domains[local])
-                    })?;
+                let may_pass = bounds.may_pass_domains(
+                    &context,
+                    runtime,
+                    epoch,
+                    scenarios,
+                    false,
+                    |local| region.domain(local, &state.buffers.values, context.domains[local]),
+                )?;
                 state.evidence.endpoint_evaluations = bounds.evaluations;
                 if !may_pass || state.region_worse(region)? {
                     state
