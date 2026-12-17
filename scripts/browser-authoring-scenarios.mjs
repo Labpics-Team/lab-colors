@@ -334,9 +334,17 @@ async function verifySimpleTheme(api, host) {
     const edge = await first.update({palette:{edge:"#776655"}});
     if (!edge.ok) return false;
     const withEdge = await first.settled;
-    // The unchanged selected edge still belongs to the accepted palette.
+    const superseded = first.update({palette:{edge:"#aa344a"}})
+      .then(() => false, error => error.name === "AbortError");
     const rejectedPair = await first.update({surfaces:{canvas:"#000000"},palette:{accent:"#007aff"}});
-    if (rejectedPair.ok || first.current !== withEdge) return false;
+    if (!await superseded || rejectedPair.frame.state !== "conflict" || first.current !== withEdge) return false;
+    const repainted = await first.update({surfaces:{canvas:"#f8f8f8"}});
+    const settled = await first.settled;
+    if (!repainted.ok || repainted.values.edge.rgb.join() !== "119,102,85" ||
+        settled.css["--edge"] !== withEdge.css["--edge"] ||
+        getComputedStyle(a).getPropertyValue("--edge").trim() !== withEdge.css["--edge"]) {
+      throw new Error("Updating the surface lost the last accepted pigment after a superseded edit and a conflict");
+    }
     const partial = await first.update({palette:{accent:"#007aff"}});
     const one = ui.resolve({surfaces:{card:"#dddddd"},palette:{edge:"#776655"},materials:{tint:.25}});
     const partialFinal = await first.settled;
@@ -344,7 +352,9 @@ async function verifySimpleTheme(api, host) {
         partialFinal.css["--fill"] !== one.css["--fill"]) return false;
     const restored = await first.update({palette:{edge:"#334455"}});
     const defaults = ui.resolve({surfaces:{card:"#dddddd"},materials:{tint:.25}});
-    if (!restored.ok || (await first.settled).values.fill.css !== defaults.values.fill.css) return false;
+    const reset = await first.settled;
+    if (!restored.ok || reset.values.fill.css !== defaults.values.fill.css ||
+        reset.values.edge.css !== original.values.edge.css) return false;
     const unfinished = first.update({surfaces:{card:"#eeeeee"}}).catch(error => error.name);
     const attaching = ui.attach(c).catch(error => error.name);
     ui.dispose();
@@ -361,6 +371,7 @@ async function verifyThemeRefinement(api, host) {
   const element = document.createElement("section");
   host.append(element);
   const dark = { surfaces: { canvas: "#000000" } };
+  const BrowserWorker = window.Worker;
   try {
     const scope = await ui.attach(element, dark);
     const early = scope.current;
@@ -371,13 +382,20 @@ async function verifyThemeRefinement(api, host) {
     const changed = await scope.update({ surfaces: { canvas: "#010101" } });
     if (!changed.ok) return false;
     const refining = scope.settled;
+    let starts = 0;
+    window.Worker = class extends BrowserWorker {
+      constructor(...args) { super(...args); starts++; }
+    };
+    const superseded = ["#020202", "#030303", "#040404", "#050505"].map(canvas =>
+      scope.update({surfaces:{canvas}}).then(() => false, error => error.name === "AbortError"));
     const latest = scope.update(dark);
-    if (await refining !== changed) return false;
+    if (await refining !== changed || !(await Promise.all(superseded)).every(Boolean)) return false;
     const current = await latest;
+    if (starts > 2) throw new Error(`A burst on one mounted scope started ${starts} workers`);
     const last = scope.settled;
     scope.dispose();
     return await last === current && !element.hasAttribute("data-lab-colors-scope");
-  } finally { ui.dispose(); element.remove(); }
+  } finally { window.Worker = BrowserWorker; ui.dispose(); element.remove(); }
 }
 
 // The hidden canvas renders candidates. Only the scope owns the displayed DOM.

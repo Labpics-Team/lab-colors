@@ -366,7 +366,7 @@ export async function createColors(definition) {
   function attach(element, changes, options, preview = false) {
     return operation(() => {
       const {graph, reference} = colorProgramSource(program);
-      return attachThemeScope({element, options, graph, reference, roles, tokens, scopes,
+      return attachThemeScope({element, options, graph, reference, tokens, scopes,
         initial: proposal(defaults, changes), proposal, outcome, operation, preview});
     });
   }
