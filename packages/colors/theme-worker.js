@@ -5,8 +5,21 @@ import { compositionTrials, physicalPaintRows } from "./authoring-raster.js";
 
 let runtime, authoredRuntime, endpoints;
 let observation, pendingRead;
+const cancelledRead = new DOMException("Color observation superseded", "AbortError");
+const palette = new Map();
 const receivePixels = pixelReceiver();
 const scenario = Uint32Array.of(1);
+
+function rgbAt(colors, index) {
+  const offset = 3 * index;
+  return (colors[offset] << 16) | (colors[offset + 1] << 8) | colors[offset + 2];
+}
+
+function paletteRuntime(targets, colors) {
+  if (palette.size === targets.length && targets.every((target, i) => palette.get(target) === rgbAt(colors, i))) return runtime;
+  if (!targets.length) return authoredRuntime;
+  return authoredRuntime.withAnchors(targets, colors) ?? authoredRuntime;
+}
 
 function snapshotReport(snapshot, fieldCount, pixels) {
   const {state, revision} = snapshot;
@@ -52,10 +65,10 @@ function evaluate(runtime, context, pixels, revision, priority, commit, registra
   } finally { snapshot?.free(); }
 }
 
-function readField({report, rows}, authored = false) {
-  return new Promise(resolve => {
-    pendingRead = resolve;
-    self.postMessage({draw: {report, rows, authored}});
+function readField(revision, {report, rows}, authored = false) {
+  return new Promise((resolve, reject) => {
+    pendingRead = {revision, resolve, reject};
+    self.postMessage({revision, draw: {report, rows, authored}});
   });
 }
 
@@ -73,7 +86,7 @@ async function observe(runtime, data, pixels, ordinary) {
       const original = evaluate(runtime, authored, undefined, revision + 1n, "quality", false, rows, true);
       try {
         if (original.snapshot) {
-          field = runtime.captureCompositionReference(...await readField(original, true), original.snapshot, ordinary.snapshot,
+          field = runtime.captureCompositionReference(...await readField(data.revision, original, true), original.snapshot, ordinary.snapshot,
             data.opacities, observation.sameViewingContext, trials.restore);
           referencePaints = [rows, original.rows, ordinary.rows];
         }
@@ -81,7 +94,7 @@ async function observe(runtime, data, pixels, ordinary) {
       if (!field) return {report: ordinary.report, observation: {decision: "reference-unavailable", fieldRelation: "unavailable",
         ordinaryRgb: null, selectedRgb: null}, done: true};
     }
-    const draw = candidate => readField(candidate);
+    const draw = candidate => readField(data.revision, candidate);
     const [selected, decision, ordinaryRgb, selectedRgb, fieldRelation = "unavailable"] = field
       ? await runtime.preferReferenceCompositionAsync(field, ordinary, data.opacities, trials.prepare, draw, referencePaints, false)
       : await runtime.preferCleanerCompositionAsync(presentation, ordinary, data.opacities, trials.prepare, draw, false);
@@ -89,58 +102,51 @@ async function observe(runtime, data, pixels, ordinary) {
   } finally { field?.free(); trials.dispose(); }
 }
 
-// One worker serves one scope. Only a render reply can arrive while a revision
-// awaits pixels. Superseding its update terminates the worker and its private trials.
 self.onmessage = async ({data}) => {
-  if (data.image) {
-    const resolve = pendingRead;
+  if (data.cancel !== undefined || data.image) {
+    if (!pendingRead || pendingRead.revision !== (data.cancel ?? data.revision)) return;
+    const read = pendingRead;
     pendingRead = undefined;
-    resolve?.(data.image);
+    if (data.image) read.resolve(data.image);
+    else read.reject(cancelledRead);
     return;
   }
+  const {revision, targets, colors} = data;
   let pixels, proposed, result;
   try {
     if (data.wire) {
       initSync({module: data.module});
-      runtime = compileProgramWire(data.wire, 1);
+      runtime = authoredRuntime = compileProgramWire(data.wire, 1);
       observation = data.observation;
     }
     if (data.endpoints) endpoints = data.endpoints;
-    // A full reset can revisit the admitted original palette, including its
-    // completed reference search. Partial resets fork the current palette.
-    proposed = data.authoredPalette && authoredRuntime ? authoredRuntime
-      : (data.targets.length ? runtime.withAnchors(data.targets, data.colors) : undefined) ?? runtime;
-    const accepts = state => state === "ready" && (!data.fields.length || data.preview);
+    // Each request describes every override from the authored palette, even if a
+    // previous result from this worker was superseded before the host accepted it.
+    proposed = paletteRuntime(targets, colors);
+    const quality = data.phase === "quality";
+    const commit = !data.fields.length || data.preview;
+    const registration = quality ? observation : undefined;
     pixels = receivePixels(data.pixels, data.rgb);
-    const resolve = (revision, priority) => {
-      const result = evaluate(proposed, data, pixels, revision, priority, !data.fields.length || data.preview,
-        observation?.rows, !!observation?.authored);
-      // Preserve the last accepted palette and material assignment across a refusal.
-      if (accepts(result.report.state)) {
-        if (runtime !== proposed && runtime !== authoredRuntime) runtime.free();
-        runtime = proposed;
-        if (data.authoredPalette) authoredRuntime = proposed;
-      }
-      return result;
-    };
-    result = resolve(data.revision, "first-frame");
-    const refine = accepts(result.report.state) && result.report.optimality === "unfinished";
-    if (result.report.state !== "incomplete") {
-      self.postMessage({report: result.report, done: !refine && !(observation && accepts(result.report.state))});
+    result = evaluate(proposed, data, pixels, quality ? revision + 1n : revision,
+      quality ? "quality" : "first-frame", commit, registration?.rows, !!registration?.authored);
+    const accepted = commit && result.report.state === "ready";
+    if (accepted && proposed !== runtime) {
+      if (runtime !== authoredRuntime) runtime.free();
+      runtime = proposed;
+      palette.clear();
+      for (const [i, target] of targets.entries()) palette.set(target, rgbAt(colors, i));
     }
-    if (refine || result.report.state === "incomplete") {
-      result.snapshot?.free();
-      result = undefined;
-      result = resolve(data.revision + 1n, "quality");
-      self.postMessage({report: result.report, done: !(observation && accepts(result.report.state))});
-    }
-    if (observation && accepts(result.report.state)) {
-      self.postMessage(await observe(proposed, data, pixels, result));
-    }
+    const read = accepted && registration;
+    self.postMessage({revision, report: result.report, done: !read});
+    if (read) self.postMessage({revision, ...await observe(proposed, data, pixels, result)});
   } catch (error) {
-    if (data.pixels) error = pixelUpdateError(error);
-    self.postMessage({error: {message: error?.message ?? String(error), code: error?.code}});
+    if (error === cancelledRead) self.postMessage({revision, done: true, cancelled: true});
+    else {
+      if (data.pixels) error = pixelUpdateError(error);
+      self.postMessage({revision, done: true, error: {message: error?.message ?? String(error), code: error?.code}});
+    }
   } finally {
+    pendingRead = undefined;
     result?.snapshot?.free();
     pixels?.free();
     if (proposed && proposed !== runtime && proposed !== authoredRuntime) proposed.free();
