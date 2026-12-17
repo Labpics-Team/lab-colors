@@ -1005,10 +1005,14 @@ private fun verifyDerivedVisibleFilm() {
     val paper = rgb(120, 80, 120)
     val brand = rgb(100, 150, 160)
     val replacement = rgb(110, 145, 155)
-    val paints = listOf(rgb(80, 220, 200), rgb(100, 210, 190))
-    val wire = ProgramWireBuilderV3().apply {
+    val originalPaint = rgb(80, 220, 200)
+    // At half chromatic strength the visible samples are (126,144,148) and (127,141,145).
+    // Each paint below reproduces its sample at 50% over paper.
+    val halfPaint = rgb(132, 208, 176)
+    val reboundHalfPaint = rgb(134, 202, 170)
+    fun wire(character: ProgramWireColorCharacterV3?) = ProgramWireBuilderV3().apply {
         colorTarget(21u, brand, ProgramWireColorOptionsV3(appearance = 61u, maxChange = 0.0,
-            character = ProgramWireColorCharacterV3(1.0), palette = paints))
+            character = character, palette = listOf(originalPaint, halfPaint, reboundHalfPaint)))
         compose(listOf(21u)); surfaceInputPort(31u); inputSurface(51u, 31u)
         solidPaint(41u, 21u); opacityInput(42u, 0.5); opacityPaint(43u, 41u, 42u)
         pointOccurrence(61u, 43u, 51u); output(91u, 43u)
@@ -1020,9 +1024,10 @@ private fun verifyDerivedVisibleFilm() {
             check(frame.outputOpacity(0u) == 0.5)
         }
     }
-    compileProgramWire(wire, 1u).use { runtime ->
-        checkFilm(runtime, paints[0])
-        requireNotNull(runtime.withAnchors(listOf(21u), replacement)).use { edited -> checkFilm(edited, paints[1]) }
+    compileProgramWire(wire(null), 1u).use { checkFilm(it, originalPaint) }
+    compileProgramWire(wire(ProgramWireColorCharacterV3(0.5)), 1u).use { runtime ->
+        checkFilm(runtime, halfPaint)
+        requireNotNull(runtime.withAnchors(listOf(21u), replacement)).use { edited -> checkFilm(edited, reboundHalfPaint) }
     }
 }
 
