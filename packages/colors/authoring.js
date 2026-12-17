@@ -231,6 +231,10 @@ function separationPolicy(value, path, hasReference) {
   ]) });
 }
 
+export function isAdaptiveUse({role, policy}) {
+  return role.adaptive || policy.character !== undefined;
+}
+
 function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
   if (value === undefined) value = {};
   allowedKeys(value, ["contrast", "opacity", "tone", "separation", "character", "match"], path);
@@ -369,7 +373,7 @@ function selectedMaterialUses(entries, namedUses, relationsByUse) {
   for (const node of occurrences) {
     const source = sources.get(node.source) ?? node;
     sources.set(node, source);
-    if (source.role.adaptive || source.policy.character !== undefined) {
+    if (isAdaptiveUse(source)) {
       variables.add(node);
       if (source !== node) connect(source, node);
     }
