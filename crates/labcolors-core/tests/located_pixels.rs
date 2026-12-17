@@ -849,3 +849,32 @@ fn coincident_ink_uses_share_only_their_own_physical_backdrop() -> Result<(), Pr
     }
     Ok(())
 }
+
+#[test]
+fn a_patch_across_page_blocks_preserves_independent_coverage_captures()
+-> Result<(), ProgramRuntimeErrorV1> {
+    // Последние три пикселя охватывают границу блоков и короткую последнюю страницу.
+    let width = 32_770;
+    let grid = Arc::new(ProgramPixelGridV1::new(0, 0, width, 1)?);
+    let initial = vec![17; width as usize];
+    let base = grid.own_alpha8(initial.clone())?;
+    let sparse = base.patch_alpha8(32_769, 0, 1, 1, &[252])?;
+    let a = base.patch_alpha8(32_767, 0, 3, 1, &[49, 87, 111])?;
+    let b = a.patch_alpha8(32_769, 0, 1, 1, &[252])?;
+    let sibling = a.patch_alpha8(32_767, 0, 1, 1, &[213])?;
+    for (capture, tail) in [
+        (&base, [17, 17, 17]),
+        (&sparse, [17, 17, 252]),
+        (&a, [49, 87, 111]),
+        (&b, [49, 87, 252]),
+        (&sibling, [213, 87, 111]),
+    ] {
+        let mut expected = initial.clone();
+        expected[32_767..].copy_from_slice(&tail);
+        assert_eq!(capture.copy_alpha8()?, expected);
+        for (index, value) in tail.into_iter().enumerate() {
+            assert_eq!(capture.alpha8_at(32_767 + index as i32, 0), Some(value));
+        }
+    }
+    Ok(())
+}

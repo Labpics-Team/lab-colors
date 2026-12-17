@@ -5,6 +5,9 @@ use std::sync::Arc;
 
 // Непрерывный отрезок построчного RGBA8. Смежные короткие строки могут делить страницу.
 pub(super) const PAGE_PIXELS: usize = 256;
+// Разные версии разделяют целые блоки неизменившихся страниц.
+const PAGES_PER_BLOCK: usize = 128;
+type PageBlock = Vec<Option<Arc<Vec<u8>>>>;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PixelRect {
@@ -59,7 +62,19 @@ impl PixelRect {
 pub(crate) struct PixelStorage {
     channels: usize,
     base: Arc<Vec<u8>>,
-    pages: Vec<Option<Arc<Vec<u8>>>>,
+    blocks: Vec<Option<Arc<PageBlock>>>,
+}
+
+fn copy_slots<T>(
+    slots: &[Option<Arc<T>>],
+    count: usize,
+) -> Result<Vec<Option<Arc<T>>>, ProgramRuntimeErrorV1> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(count)
+        .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+    copy.extend_from_slice(slots);
+    copy.resize_with(count, || None);
+    Ok(copy)
 }
 
 impl PixelStorage {
@@ -67,12 +82,16 @@ impl PixelStorage {
         Self {
             channels,
             base: Arc::new(bytes),
-            pages: Vec::new(),
+            blocks: Vec::new(),
         }
     }
 
     pub(super) fn page(&self, index: usize) -> &[u8] {
-        if let Some(Some(page)) = self.pages.get(index) {
+        let block = self
+            .blocks
+            .get(index / PAGES_PER_BLOCK)
+            .and_then(Option::as_ref);
+        if let Some(page) = block.and_then(|b| b[index % PAGES_PER_BLOCK].as_ref()) {
             page
         } else {
             let start = index * (PAGE_PIXELS * self.channels);
@@ -88,11 +107,24 @@ impl PixelStorage {
         bytes
             .try_reserve_exact(self.base.len())
             .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
-        if self.pages.is_empty() {
+        if self.blocks.is_empty() {
             bytes.extend_from_slice(&self.base);
         } else {
-            for index in 0..self.pages.len() {
-                bytes.extend_from_slice(self.page(index));
+            let page_bytes = PAGE_PIXELS * self.channels;
+            for (base, block) in self
+                .base
+                .chunks(PAGES_PER_BLOCK * page_bytes)
+                .zip(&self.blocks)
+            {
+                if let Some(block) = block {
+                    for (original, page) in base.chunks(page_bytes).zip(block.iter()) {
+                        bytes.extend_from_slice(
+                            page.as_deref().map(Vec::as_slice).unwrap_or(original),
+                        );
+                    }
+                } else {
+                    bytes.extend_from_slice(base);
+                }
             }
         }
         Ok(bytes)
@@ -103,7 +135,7 @@ impl PixelStorage {
             let p = ordinal as usize;
             return Srgb8::new([self.page(p / PAGE_PIXELS)[p % PAGE_PIXELS]; 3]);
         }
-        if self.pages.is_empty() {
+        if self.blocks.is_empty() {
             return color_at(&self.base, ordinal);
         }
         let p = ordinal as usize;
@@ -112,7 +144,7 @@ impl PixelStorage {
 
     pub(super) fn matches_bytes(&self, bytes: &[u8]) -> bool {
         self.base.len() == bytes.len()
-            && (if self.pages.is_empty() {
+            && (if self.blocks.is_empty() {
                 self.base.as_slice() == bytes
             } else {
                 bytes
@@ -135,7 +167,7 @@ impl PixelStorage {
     pub(super) fn matches_span(&self, old: &Self, span: std::ops::Range<u32>) -> bool {
         let mut at = span.start as usize;
         let end = span.end as usize;
-        if self.pages.is_empty() && old.pages.is_empty() {
+        if self.blocks.is_empty() && old.blocks.is_empty() {
             let bytes = self.channels * at..self.channels * end;
             return self.base[bytes.clone()] == old.base[bytes];
         }
@@ -161,7 +193,9 @@ impl PixelStorage {
         bytes: &[u8],
     ) -> Result<Arc<Self>, ProgramRuntimeErrorV1> {
         let exhausted = |_| ProgramRuntimeErrorV1::ResourceExhausted;
-        let mut pages = Vec::new();
+        let mut blocks = Vec::new();
+        let page_count = self.base.len().div_ceil(PAGE_PIXELS * self.channels);
+        let mut edited_block = None;
         let mut source = bytes;
         for row in rect.rows(stride) {
             let mut cursor = row.start;
@@ -173,13 +207,21 @@ impl PixelStorage {
                 source = rest;
                 let original = self.page(index);
                 if original[offset..offset + len * self.channels] != *replacement {
-                    if pages.is_empty() {
-                        let page_count = self.base.len().div_ceil(PAGE_PIXELS * self.channels);
-                        pages.try_reserve_exact(page_count).map_err(exhausted)?;
-                        pages.extend(self.pages.iter().cloned());
-                        pages.resize_with(page_count, || None);
+                    if blocks.is_empty() {
+                        blocks = copy_slots(&self.blocks, page_count.div_ceil(PAGES_PER_BLOCK))?;
                     }
-                    let page = &mut pages[index];
+                    let block_index = index / PAGES_PER_BLOCK;
+                    let slot = &mut blocks[block_index];
+                    if edited_block != Some(block_index) {
+                        let count =
+                            (page_count - block_index * PAGES_PER_BLOCK).min(PAGES_PER_BLOCK);
+                        let old = slot.as_deref().map(Vec::as_slice).unwrap_or_default();
+                        *slot = Some(Arc::new(copy_slots(old, count)?));
+                        edited_block = Some(block_index);
+                    }
+                    let block =
+                        Arc::get_mut(slot.as_mut().expect("changed block")).expect("private block");
+                    let page = &mut block[index % PAGES_PER_BLOCK];
                     if page.as_mut().and_then(Arc::get_mut).is_none() {
                         let mut copy = Vec::new();
                         copy.try_reserve_exact(original.len()).map_err(exhausted)?;
@@ -193,13 +235,13 @@ impl PixelStorage {
                 cursor += len;
             }
         }
-        if pages.is_empty() {
+        if blocks.is_empty() {
             return Ok(self.clone());
         }
         Ok(Arc::new(Self {
             base: self.base.clone(),
             channels: self.channels,
-            pages,
+            blocks,
         }))
     }
 }
