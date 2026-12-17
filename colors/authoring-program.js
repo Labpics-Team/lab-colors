@@ -1,5 +1,5 @@
 import init from "./index.js";
-import { compileColorProgram, compileExpandedMaterialProgram } from "./pkg/labcolors.js";
+import { compileProgramWire, compileExpandedMaterialProgram } from "./pkg/labcolors.js";
 import { acceptedAnchors, authoringError, prepareAnchorRuntime, resolutionPriority } from "./authoring.js";
 import { lowerColorSystem } from "./authoring-graph.js";
 import { parseColorContext, resolveColorContext } from "./authoring-frame.js";
@@ -19,7 +19,7 @@ export async function compileColorSystem(entries, options) {
   let graph = lowerColorSystem(entries, options);
   await init();
   // Compilation validates Core once. The first independent owner consumes this session.
-  let open = compileColorProgram;
+  let open = compileProgramWire;
   let lowering = options;
   const instantiate = () => open(graph.wire, 1);
   let reserved, headless;
@@ -36,7 +36,7 @@ export async function compileColorSystem(entries, options) {
   const ensureLive = () => {
     if (disposed) authoringError("program", "program is disposed", "color_disposed");
   };
-  const source = Object.freeze({ graph, ensureLive, chooseCleaner,
+  const source = Object.freeze({ graph, reference: options.reference, ensureLive, chooseCleaner,
     createRuntime() {
       ensureLive();
       if (reserved !== undefined) {

@@ -1,8 +1,3 @@
-// Terminal C7c public entry for @labpics/colors.
-//
-// One numerical root: authoring lowers to canonical Program wire and ProgramRuntime.
-// Retired recipe engines remain absent.
-
 export { colors, ColorAuthoringError, pixelGrid } from "./authoring.js";
 export { createColors, colorFamily } from "./theme.js";
 import { authoredRgb } from "./authoring.js";
@@ -11,7 +6,6 @@ import { borrowForAcceptance, checkSnapshotFree, programIngressError, withRuntim
 import initWasm, {
   initSync as initWasmSync,
   compileProgramWire as compileProgramWireWasm,
-  compileColorProgram as compileColorProgramWasm,
   attachProgramWire as attachProgramWireWasm,
   decodeCertificateEnvelope as decodeCertificateEnvelopeWasm,
   issueSourceCertificateEnvelope as issueSourceCertificateEnvelopeWasm,
@@ -242,11 +236,7 @@ export function compileProgramWire(bytes, streamId) {
   ), streamId);
 }
 
-export function compileColorProgram(bytes, streamId) {
-  return compileColorProgramWasm(copyProgramInput(
-    bytes, byteStorage, "compileProgramWire", "program_wire",
-  ), streamId);
-}
+export { compileProgramWire as compileColorProgram };
 
 const independentGradientBuffers = [byteStorage, scenarioStorage, scenarioStorage, positionStorage, byteStorage];
 const coordinateGradientBuffers = [byteStorage, scenarioStorage, scenarioStorage, scenarioStorage, positionStorage, byteStorage];
