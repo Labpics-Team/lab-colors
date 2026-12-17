@@ -860,6 +860,10 @@ impl CompiledComputedTargetV1 {
         }
     }
 
+    fn exact_visible_goal(&self) -> bool {
+        !self.opaque && !self.declaration.measures_source() && self.declaration.max_delta_bits == 0
+    }
+
     fn search_domain(&self) -> AssignmentDomainV1<'_> {
         let domain = self.declaration.source_domain();
         let anchor = self.declaration.anchor;

@@ -1344,6 +1344,21 @@ fn prefix_domain<'a>(
 }
 
 impl BoundsV1 {
+    fn new(count: usize, constraints: Vec<RegionConstraintV1>) -> Result<Self, ()> {
+        Ok(Self {
+            constraint_memo: buffer(constraints.len(), BoundMemo::new())?,
+            target_memo: buffer(count, BoundMemo::new())?,
+            constraint_lower: buffer(constraints.len(), None)?,
+            constraints,
+            lower: buffer(count, [0; 3])?,
+            scores: buffer(count, 0.0)?,
+            changes_min: buffer(count, false)?,
+            tuple_min: buffer(count, Srgb8::new([0; 3]))?,
+            evaluations: 0,
+            appearance: None,
+        })
+    }
+
     fn may_pass<E: ProgramConstraintEvaluatorSetV1>(
         &mut self,
         context: &ContextV1,
@@ -1353,7 +1368,7 @@ impl BoundsV1 {
         node: RegionNodeV1,
         values: &[Srgb8],
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-        self.may_pass_domains(context, runtime, epoch, scenarios, |index| {
+        self.may_pass_domains(context, runtime, epoch, scenarios, false, |index| {
             prefix_domain(context, node, values, index)
         })
     }
@@ -1364,6 +1379,7 @@ impl BoundsV1 {
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
+        exact_material: bool,
         domain_at: impl Fn(usize) -> AssignmentDomainV1<'a>,
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let count = context.targets.len();
@@ -1456,6 +1472,12 @@ impl BoundsV1 {
                             }
                             let domain = AssignmentDomainV1::Cube { lower, upper: rgb };
                             let delta = f64::from_bits(target.declaration.max_delta_bits);
+                            if exact_material
+                                && target.exact_visible_goal()
+                                && !domain.contains(target.effective_anchor())
+                            {
+                                return None;
+                            }
                             (domain.lower_score(target.anchor_lab) <= delta * delta).then(|| {
                                 domain.lower_score(context.preferred[case * count + index])
                             })
@@ -1848,18 +1870,7 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
 
     // Полный RGB8/gray domain остаётся доступен после приближений.
     let constraints = region_constraints(epoch, context.constraint_indices).map_err(allocation)?;
-    let mut bounds = BoundsV1 {
-        constraint_memo: buffer(constraints.len(), BoundMemo::new()).map_err(allocation)?,
-        target_memo: buffer(count, BoundMemo::new()).map_err(allocation)?,
-        constraint_lower: buffer(constraints.len(), None).map_err(allocation)?,
-        constraints,
-        lower: buffer(count, [0; 3]).map_err(allocation)?,
-        scores: buffer(count, 0.0).map_err(allocation)?,
-        changes_min: buffer(count, false).map_err(allocation)?,
-        tuple_min: buffer(count, Srgb8::new([0; 3])).map_err(allocation)?,
-        evaluations: 0,
-        appearance: None,
-    };
+    let mut bounds = BoundsV1::new(count, constraints).map_err(allocation)?;
     let stack_limit = context
         .domains
         .iter()

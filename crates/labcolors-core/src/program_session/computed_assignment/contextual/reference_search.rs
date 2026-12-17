@@ -1529,7 +1529,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let domain_at = |index| domains[self.context.target_representative(index)];
         let possible =
-            bounds.may_pass_domains(&self.context, runtime, epoch, scenarios, domain_at)?;
+            bounds.may_pass_domains(&self.context, runtime, epoch, scenarios, false, domain_at)?;
         self.evidence.endpoint_evaluations = bounds.evaluations;
         if !possible {
             return Ok(false);
@@ -2725,21 +2725,10 @@ pub(in crate::program_session::computed_assignment) fn select_component<
     } else if search.evidence.visited < search.budget {
         let constraints =
             region_constraints(epoch, search.context.constraint_indices).map_err(allocation)?;
-        let mut bounds = BoundsV1 {
-            constraint_memo: buffer(constraints.len(), BoundMemo::new()).map_err(allocation)?,
-            target_memo: buffer(count, BoundMemo::new()).map_err(allocation)?,
-            constraint_lower: buffer(constraints.len(), None).map_err(allocation)?,
-            constraints,
-            lower: buffer(count, [0; 3]).map_err(allocation)?,
-            scores: buffer(count, 0.0).map_err(allocation)?,
-            changes_min: buffer(count, false).map_err(allocation)?,
-            tuple_min: buffer(count, Srgb8::new([0; 3])).map_err(allocation)?,
-            evaluations: 0,
-            appearance: Some(
-                buffer(search.appearance.len(), [RegionPointV1::default(); 2])
-                    .map_err(allocation)?,
-            ),
-        };
+        let mut bounds = BoundsV1::new(count, constraints).map_err(allocation)?;
+        bounds.appearance = Some(
+            buffer(search.appearance.len(), [RegionPointV1::default(); 2]).map_err(allocation)?,
+        );
         if search.peers.is_some() {
             search.joint_search(&mut bounds, runtime, epoch, scenarios, arena, work)?;
         } else {
