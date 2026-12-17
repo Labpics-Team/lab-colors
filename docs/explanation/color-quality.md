@@ -31,7 +31,4 @@ Cleanliness описывает впечатление человека от ви
 Рядом с той же белой N9 обе группы оценили замену в обратную сторону.
 [Таблицы You, приложение, с. 66–74](https://unist.dcollection.net/common/orgView/000001230505) · [Расчёт по опубликованным значениям](https://github.com/Labpics-Team/lab-colors/blob/32d2e12ab81d407043ea666cb06689298d791948/docs/explanation/cleanliness-matched-context.md)
 
-Для сравнения предложенных замен с человеческими ответами доступны исходные
-оценки Sato и расчёт локального выбора. Отчёты о яркости, физических образцах
-и пространственных полях сохранены вместе с командами их воспроизведения.
-[Исходные ответы](https://doi.org/10.7717/peerj.2751/supp-3) · [Локальный выбор](cleanliness-local-choice.md) · [Исследования и первоисточники](https://github.com/Labpics-Team/lab-colors/blob/32d2e12ab81d407043ea666cb06689298d791948/docs/explanation/color-quality.md#исследовательская-база)
+[Результат проверки правила «светлее и насыщеннее»](cleanliness-local-choice.md) · [Исследования и первоисточники](https://github.com/Labpics-Team/lab-colors/blob/32d2e12ab81d407043ea666cb06689298d791948/docs/explanation/color-quality.md#исследовательская-база)
