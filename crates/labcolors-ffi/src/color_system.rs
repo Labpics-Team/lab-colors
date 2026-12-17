@@ -93,6 +93,7 @@ pub struct ColorRole {
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
 pub enum ColorRolePreference {
     HueAndChroma,
+    Pigment,
 }
 
 /// The Swift and Kotlin role overloads forward here. The earlier exported role
@@ -301,6 +302,7 @@ impl ColorSystem {
         if let Some(prefer) = prefer {
             let value = match prefer {
                 ColorRolePreference::HueAndChroma => core::ColorRolePreference::HueAndChroma,
+                ColorRolePreference::Pigment => core::ColorRolePreference::Pigment,
             };
             draft.options.role_preferences.insert(role, value);
         }
@@ -693,6 +695,15 @@ impl ColorRole {
             ApplicationTone::Reference => {
                 if self.system.reference.is_none() {
                     return Err(LabColorsError::new("color_invalid_definition", op));
+                }
+                if matches!(
+                    draft.options.role_preferences.get(&self.role),
+                    Some(core::ColorRolePreference::Pigment)
+                ) {
+                    return Err(LabColorsError::new(
+                        "color_invalid_definition",
+                        "on_reference_tone: pigment role",
+                    ));
                 }
                 draft.options.reference_tones.insert(node);
                 None

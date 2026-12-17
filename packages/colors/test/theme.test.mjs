@@ -14,7 +14,7 @@ test("named surface inputs use only the current scene, like an unreferenced Core
   const policy = {character:{strength:0.12}};
   const c = colors();
   const paper = c.surface("paper");
-  const ink = c.role("brand", "#0067f4", {prefer:"hue-and-chroma"});
+  const ink = c.role("brand", "#0067f4", {prefer:"pigment"});
   const label = ink.on(paper, {...policy, contrast:"wcag22-text"});
   const direct = await c.compile({label});
   const ui = await createColors({surfaces:["paper","unused"], palette:{brand:"#0067f4"},
@@ -259,6 +259,68 @@ test("a component can take a complete theme patch with declared inputs it never 
     assert.throws(() => ui.resolve({surfaces:{raill:"#000000"}}), {code:"color_invalid_context"});
     assert.throws(() => ui.resolve({surfaces:{rail:"wrong"}}));
     assert.throws(() => ui.resolve({palette:{brand:"wrong"}}));
+  } finally { ui.dispose(); }
+});
+
+test("an adaptive pigment keeps its identity before the material is applied to the actual surface", async () => {
+  const ui = await createColors({
+    surfaces: ["paper"],
+    palette: { ink: {color: "#808080", input: true, maxChange: 0} },
+    materials: {strength: 1},
+    tokens: {
+      film: {color: "ink", on: "paper", as: "surface", opacity: [0.5, "strength"]},
+      copy: {paint: "film", on: "paper", opacity: 0.25},
+    },
+  });
+  try {
+    for (const paper of ["#5577aa", "#d04080"]) {
+      for (const strength of [0, 0.5, 1]) {
+        for (const ink of [[128,128,128], [19,93,117]]) {
+          const frame = ui.resolve({surfaces: {paper}, palette: {ink}, materials: {strength}});
+          assert.equal(frame.ok, true);
+          assert.deepEqual(frame.values.film.rgb, ink);
+          assert.deepEqual(frame.values.copy.rgb, ink);
+          assert.equal(frame.values.film.opacity, 0.5 * strength);
+          assert.equal(frame.values.copy.opacity, 0.25);
+        }
+      }
+    }
+  } finally { ui.dispose(); }
+});
+
+test("a material reads the actual backdrop for tone and keeps contrast on its visible text", async () => {
+  const ui = await createColors({
+    surfaces: ["paper"],
+    palette: {ink: "#808080"},
+    tokens: {label: {color: "ink", on: "paper", as: "text", opacity: 0.5,
+      tone: {curve: [[0,0.75], [1,0.35]]}}},
+  });
+  try {
+    const dark = ui.resolve({surfaces: {paper: "#000000"}});
+    assert.equal(dark.ok, true);
+    readable(dark.values.label, [0,0,0]);
+    assert.equal(ui.resolve({surfaces: {paper: "#ffffff"}}).frame.state, "conflict");
+  } finally { ui.dispose(); }
+});
+
+test("moving a translucent pigment to another part of the same image changes its local tone", async () => {
+  const ui = await createColors({
+    surfaces: ["paper"], palette: {ink: "#808080"}, materials: {coat: 1},
+    tokens: {film: {color: "ink", on: "paper", as: "surface", opacity: "coat",
+      tone: {curve: [[0, 0.8], [1, 0.3]]}}},
+  });
+  try {
+    const grid = pixelGrid({width: 2, height: 1});
+    const paper = grid.surface(Uint8Array.of(0, 0, 0, 255, 255, 255, 255, 255));
+    for (const coat of [1, 0.999, 0.5]) {
+      for (const [coverage, background] of [[[255, 0], "#000000"], [[0, 255], "#ffffff"]]) {
+        const local = ui.resolve({surfaces: {paper}, materials: {coat},
+          placements: {film: grid.mask(Uint8Array.from(coverage))}});
+        const uniform = ui.resolve({surfaces: {paper: background}, materials: {coat}});
+        assert.equal(local.ok, true);
+        assert.deepEqual(local.values.film.rgb, uniform.values.film.rgb);
+      }
+    }
   } finally { ui.dispose(); }
 });
 

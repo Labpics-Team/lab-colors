@@ -496,6 +496,7 @@ fn decode_body(
                     2 => Some(ColorAppearanceV1::Reference),
                     3 => Some(ColorAppearanceV1::AuthoredHueChroma),
                     4 => Some(ColorAppearanceV1::ReferenceHueChroma),
+                    5 => Some(ColorAppearanceV1::PhysicalHueChroma),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
                 if character.is_some()
@@ -504,6 +505,7 @@ fn decode_body(
                         Some(
                             ColorAppearanceV1::AuthoredHueChroma
                                 | ColorAppearanceV1::ReferenceHueChroma
+                                | ColorAppearanceV1::PhysicalHueChroma
                         )
                     )
                 {

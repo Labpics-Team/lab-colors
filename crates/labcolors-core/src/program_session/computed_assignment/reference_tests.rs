@@ -15,7 +15,7 @@ fn color(id: u32, occurrence: u32, gray: u8, preference: u64) -> Target {
         },
     );
     value.preference = preference;
-    value.reference_appearance = true;
+    value.appearance = Some(ColorAppearanceV1::Reference);
     Target::new(TargetId::new(id), TargetIntentV1::Computed(value))
 }
 
@@ -257,7 +257,7 @@ fn mixed_repeated_children(duplicate: bool, distinct_requirement: bool) -> Progr
         let TargetIntentV1::Computed(value) = &mut target.intent else {
             unreachable!()
         };
-        value.reference_appearance = false;
+        value.appearance = Some(ColorAppearanceV1::Authored);
         p.targets.push(target);
         p.paints.push(Paint::Solid {
             id: PaintId::new(13 + offset),
@@ -456,7 +456,7 @@ fn reference_peers_preserve_choice_when_a_redundant_material_joins() {
                     let TargetIntentV1::Computed(value) = &mut extra.intent else {
                         unreachable!()
                     };
-                    value.reference_appearance = false;
+                    value.appearance = Some(ColorAppearanceV1::Authored);
                     value.domain = SourceDomainV1::Gray { lower: 0, upper: 5 };
                     p.targets.push(extra);
                     p.paints.push(Paint::Solid {
@@ -579,7 +579,7 @@ fn explicit_point_tone_priority_survives_a_redundant_reference_constraint() {
                 let TargetIntentV1::Computed(value) = &mut target.intent else {
                     unreachable!()
                 };
-                value.reference_appearance = false;
+                value.appearance = Some(ColorAppearanceV1::Authored);
             }
             let TargetIntentV1::Computed(first) = &mut p.targets[0].intent else {
                 unreachable!()
@@ -1103,7 +1103,7 @@ fn reference_peers_nested_materials_match_exhaustive_tuple_profiles() {
                     },
                 );
                 value.domain = domains[target].into_owned();
-                value.reference_appearance = true;
+                value.appearance = Some(ColorAppearanceV1::Reference);
                 p.targets[target].intent = TargetIntentV1::Computed(value);
                 p.opacities.push(OpacityInput::new(
                     OpacityInputId::new(50 + target as u32),
@@ -1332,7 +1332,7 @@ fn orange_source_identity_survives_a_neutral_reference_appearance() {
             tone: None,
         },
     );
-    value.reference_appearance = true;
+    value.appearance = Some(ColorAppearanceV1::Reference);
     let mut p = program(
         Target::new(TargetId::new(10), TargetIntentV1::Computed(value)),
         Wcag22CriterionV1::Sc143TextDefault,

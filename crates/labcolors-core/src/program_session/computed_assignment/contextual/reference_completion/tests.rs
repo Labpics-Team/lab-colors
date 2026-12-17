@@ -246,7 +246,7 @@ fn source_target() -> Target {
         appearance: Some(OccurrenceId::new(5)),
         tone: None,
     });
-    value.reference_appearance = true;
+    value.appearance = Some(ColorAppearanceV1::Reference);
     Target::new(TargetId::new(10), TargetIntentV1::Computed(value))
 }
 
@@ -568,7 +568,7 @@ fn both_adjustable_parent_and_child_are_jointly_realized_with_nested_opacity() -
             appearance: Some(OccurrenceId::new(occurrence)),
             tone: None,
         });
-        value.reference_appearance = true;
+        value.appearance = Some(ColorAppearanceV1::Reference);
     }
     let (owner, mut session) = fixture_session(p, 20)?;
     session.commit(update(1, 255)).map_err(fixture_error)?;
@@ -772,7 +772,7 @@ fn private_program_consumer_repairs_full_color_nested_tuple() -> Result<(), Stri
             tone: None,
         },
     );
-    declaration.reference_appearance = true;
+    declaration.appearance = Some(ColorAppearanceV1::Reference);
     declaration.preference = 1;
     parent.intent = TargetIntentV1::Computed(declaration);
     let (owner, mut session) = fixture_session(p, 128)?;
@@ -894,7 +894,7 @@ fn independent_reference_program(additional: usize) -> Program<Wcag22Srgb8V1> {
                 tone: None,
             },
         );
-        declaration.reference_appearance = true;
+        declaration.appearance = Some(ColorAppearanceV1::Reference);
         declaration.preference = index as u64 + 1;
         p.targets.push(Target::new(
             TargetId::new(id),
@@ -935,7 +935,7 @@ fn independent_point_admission_visits_each_case_target_once() -> Result<(), Stri
             let TargetIntentV1::Computed(declaration) = &mut target.intent else {
                 panic!()
             };
-            declaration.reference_appearance = false;
+            declaration.appearance = Some(ColorAppearanceV1::Authored);
         }
         let owner = compile_assignment(p, 1).map_err(fixture_error)?;
         let CompiledTargetSelectionV1::Computed(selection) =
@@ -1454,7 +1454,7 @@ fn full_preferred_point_improvement_works_without_reference() -> Result<(), Stri
     let TargetIntentV1::Computed(target) = &mut p.targets[0].intent else {
         panic!()
     };
-    target.reference_appearance = false;
+    target.appearance = Some(ColorAppearanceV1::Authored);
     let (owner, mut session) = fixture_session(p, 1)?;
     session.commit(update(1, 255)).map_err(fixture_error)?;
     let mut prepared = owner
@@ -1500,7 +1500,7 @@ fn same_full_distance_rounding_cell_cannot_authorize_worsening() -> Result<(), S
             ToneCurveV1::new(2, vec![[0.0, 0.9], [1.0, 0.9]]).map_err(fixture_error)?,
         )),
     });
-    target.reference_appearance = true;
+    target.appearance = Some(ColorAppearanceV1::Reference);
     p.targets[0] = Target::new(TargetId::new(10), TargetIntentV1::Computed(target));
     let (owner, mut session) = fixture_session(p, 1)?;
     session.commit(update(1, 255)).map_err(fixture_error)?;
@@ -1579,7 +1579,7 @@ fn independent_point_improves_while_changed_implicit_component_preserves_anchor(
         let TargetIntentV1::Computed(point_target) = &mut p.targets[1].intent else {
             panic!()
         };
-        point_target.reference_appearance = false;
+        point_target.appearance = Some(ColorAppearanceV1::Authored);
         if connected {
             p.constraints
                 .hard

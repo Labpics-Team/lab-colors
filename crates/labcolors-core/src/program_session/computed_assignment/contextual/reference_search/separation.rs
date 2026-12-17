@@ -319,7 +319,7 @@ fn sample_starts<E: ProgramConstraintEvaluatorSetV1>(
                 .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
             let rgb = Srgb8::new(sample.visible());
             let visible = lab(rgb);
-            if !t.admits_displacement(visible)
+            if !t.admits_displacement(lab(t.declaration.operand(source, rgb)))
                 || t.effective_intent()
                     .is_some_and(|intent| !intent.identity.contains(t.identity_point(source, rgb)))
             {

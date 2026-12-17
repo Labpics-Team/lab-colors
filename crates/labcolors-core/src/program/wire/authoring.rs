@@ -210,6 +210,10 @@ impl AuthoredColorGraph {
                     return Err(Error::Compile);
                 };
                 if !reference
+                    || matches!(
+                        preferences.and_then(|p| p.get(role)),
+                        Some(ColorRolePreference::Pigment)
+                    )
                     || self
                         .roles
                         .get(*role)
@@ -338,11 +342,9 @@ impl AuthoredColorGraph {
                                     occurrence,
                                     kind: ColorAppearanceV1::new(
                                         reference,
-                                        if character.is_some() {
-                                            Some(ColorRolePreference::HueAndChroma)
-                                        } else {
-                                            preferences.and_then(|p| p.get(role)).copied()
-                                        },
+                                        preferences.and_then(|p| p.get(role)).copied().or_else(
+                                            || character.map(|_| ColorRolePreference::HueAndChroma),
+                                        ),
                                     ),
                                     character,
                                     tone: if options

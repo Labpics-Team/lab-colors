@@ -169,7 +169,9 @@ export async function createColors(definition) {
     if (input) paletteInputs.add(name);
     if (fixed !== undefined && typeof fixed !== "boolean") authoringError(at + ".fixed", "expected a boolean");
     if (fixed && Object.keys(options).length) authoringError(at, "fixed paints cannot have adaptation options");
-    roles.set(name, fixed ? graph.fixed(name, color) : graph.role(name, color, {...options, prefer: "hue-and-chroma"}));
+    roles.set(name, fixed ? graph.fixed(name, color) : graph.role(name, color, {
+      ...options, prefer: reference === undefined ? "pigment" : "hue-and-chroma",
+    }));
   }
   const materials = new Map();
   const materialDefaults = {};

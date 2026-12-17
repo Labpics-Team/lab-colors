@@ -169,7 +169,7 @@ function roleOptions(value = {}) {
   const path = "role.options";
   allowedKeys(value, ["domain", "identity", "maxChange", "prefer"], path);
   const prefer = read(value, "prefer", path);
-  if (prefer !== undefined && prefer !== "hue-and-chroma") authoringError(`${path}.prefer`, "expected hue-and-chroma");
+  if (prefer !== undefined && prefer !== "hue-and-chroma" && prefer !== "pigment") authoringError(`${path}.prefer`, "expected hue-and-chroma or pigment");
   let domain = read(value, "domain", path) ?? "srgb";
   if (domain !== "srgb" && domain !== "neutral") {
     const at = `${path}.domain`;
@@ -507,6 +507,9 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
         if (!adaptive && copiedPolicy.character === undefined && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
         if (copiedPolicy.tone === "reference" && reference === undefined) {
           authoringError("role.on.policy.tone", "reference tone requires an authored reference context");
+        }
+        if (copiedPolicy.tone === "reference" && copiedOptions.prefer === "pigment") {
+          authoringError("role.on.policy.tone", 'reference tone follows the visible composition; a pigment role accepts a tone curve');
         }
         if (!grouped) return declareUse(handle, against, parents[0], copiedPolicy);
         const companions = [];

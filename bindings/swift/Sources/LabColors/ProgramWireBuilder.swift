@@ -442,8 +442,8 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             }
             b.u32(id); b.u8(sampled != nil ? 6 : character == nil ? 4 : 5); try b.rgb(anchor)
             if character != nil || sampled != nil {
-                guard prefer == .hueAndChroma, options.appearance != nil || options.referenceAppearance != nil else {
-                    throw ProgramWireError.invalidDeclaration("derived character requires a hue-and-chroma preference and occurrence")
+                guard prefer != nil, options.appearance != nil || options.referenceAppearance != nil else {
+                    throw ProgramWireError.invalidDeclaration("derived character requires a color preference and occurrence")
                 }
             }
             if let sampled {
@@ -471,11 +471,14 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
                 throw ProgramWireError.invalidDeclaration("appearance and referenceAppearance are mutually exclusive")
             }
             let appearance = options.referenceAppearance ?? options.appearance
+            guard prefer != .pigment || options.appearance != nil else {
+                throw ProgramWireError.invalidDeclaration("pigment requires an actual appearance occurrence")
+            }
             guard prefer == nil || appearance != nil else {
                 throw ProgramWireError.invalidDeclaration("hue-and-chroma requires an appearance")
             }
             let appearanceTag: UInt8 = options.referenceAppearance != nil ? 2 : options.appearance != nil ? 1 : 0
-            b.u8(appearanceTag + (prefer == .hueAndChroma ? 2 : 0))
+            b.u8(prefer == .pigment ? 5 : appearanceTag + (prefer == .hueAndChroma ? 2 : 0))
             if let appearance { b.u32(appearance) }
             if case .reference? = toneMode {
                 guard options.referenceAppearance != nil, options.tone == nil else {

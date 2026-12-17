@@ -359,9 +359,9 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         }
         out.u32(id); out.u8(if (sampled != null) 6 else if (character != null) 5 else 4); out.rgb(anchor)
         if (character != null || sampled != null) {
-            if (prefer != ProgramWireColorPreferenceV3.HUE_AND_CHROMA ||
+            if (prefer == null ||
                 (options.appearance == null && options.referenceAppearance == null)) {
-                throw ProgramWireException.InvalidDeclaration("derived character requires a hue-and-chroma preference and occurrence")
+                throw ProgramWireException.InvalidDeclaration("derived character requires a color preference and occurrence")
             }
         }
         if (sampled != null) {
@@ -393,11 +393,14 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             throw ProgramWireException.InvalidDeclaration("appearance and referenceAppearance are mutually exclusive")
         }
         val visible = referenceAppearance ?: appearance
+        if (prefer == ProgramWireColorPreferenceV3.PIGMENT && appearance == null) {
+            throw ProgramWireException.InvalidDeclaration("pigment requires an actual appearance occurrence")
+        }
         if (prefer != null && visible == null) {
             throw ProgramWireException.InvalidDeclaration("hue-and-chroma requires an appearance")
         }
         val appearanceTag = if (referenceAppearance != null) 2 else if (appearance != null) 1 else 0
-        out.u8(appearanceTag + if (prefer == ProgramWireColorPreferenceV3.HUE_AND_CHROMA) 2 else 0)
+        out.u8(if (prefer == ProgramWireColorPreferenceV3.PIGMENT) 5 else appearanceTag + if (prefer == null) 0 else 2)
         if (visible != null) out.u32(visible)
         val tone = options.tone
         if (toneMode == ColorTone.REFERENCE) {
