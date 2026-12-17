@@ -885,22 +885,21 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         if !state.incumbent.has_value()
             && !component.choices.is_empty()
             && epoch.graph.supports_rgb_box_endpoints()
-            && context.targets.iter().any(|target| {
-                !target.opaque
-                    && !target.declaration.measures_source()
-                    && target.declaration.max_delta_bits == 0
-            })
+            && context
+                .targets
+                .iter()
+                .any(|target| target.exact_visible_goal())
         {
             let possible =
-                bounds.may_pass_domains(&context, runtime, epoch, scenarios, |local| {
+                bounds.may_pass_domains(&context, runtime, epoch, scenarios, true, |local| {
                     context.domains[local]
                 })?;
             state.evidence.endpoint_evaluations = bounds.evaluations;
+            apply_targets::<E>(context.targets, runtime, &state.buffers.values)?;
             if !possible {
                 state.evidence.completion = CompletionV1::Complete;
                 return finish(state, runtime, epoch, scenarios, false);
             }
-            apply_targets::<E>(context.targets, runtime, &state.buffers.values)?;
         }
         if !state.incumbent.has_value() && variables >= 2 {
             let proposals = component
@@ -1100,7 +1099,7 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                     order: tree_order.map(|order| &*order.ranks),
                 };
                 let may_pass =
-                    bounds.may_pass_domains(&context, runtime, epoch, scenarios, |local| {
+                    bounds.may_pass_domains(&context, runtime, epoch, scenarios, false, |local| {
                         region.domain(local, &state.buffers.values, context.domains[local])
                     })?;
                 state.evidence.endpoint_evaluations = bounds.evaluations;

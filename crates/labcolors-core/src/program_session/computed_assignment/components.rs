@@ -1422,6 +1422,19 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                 b"labcolors.material.ordered-physical-alpha.v1\0"
             },
         );
+        if selection.components.iter().any(|component| {
+            component.mode == ProgramSelectionModeV1::JointPointV1
+                && !component.choices.is_empty()
+                && component
+                    .targets
+                    .iter()
+                    .any(|&i| selection.targets[i].exact_visible_goal())
+        }) {
+            selection.execution_profile = contextual::profile_with_policy(
+                selection.execution_profile,
+                b"labcolors.material.exact-visible-rgb-bounds.v1\0",
+            );
+        }
     }
     Ok(())
 }

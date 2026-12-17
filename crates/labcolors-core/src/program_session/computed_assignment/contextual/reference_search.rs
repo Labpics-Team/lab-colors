@@ -1529,7 +1529,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let domain_at = |index| domains[self.context.target_representative(index)];
         let possible =
-            bounds.may_pass_domains(&self.context, runtime, epoch, scenarios, domain_at)?;
+            bounds.may_pass_domains(&self.context, runtime, epoch, scenarios, false, domain_at)?;
         self.evidence.endpoint_evaluations = bounds.evaluations;
         if !possible {
             return Ok(false);

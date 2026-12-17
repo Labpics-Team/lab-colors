@@ -25,8 +25,10 @@ test("a wide material range reaches the first paint that can match the visible c
       assert.equal(frame.state, "ready");
       const {rgb, opacity} = frame.values.film;
       assert.equal(opacity, 235 / 255);
-      assert.deepEqual(rgb.map((value, i) => Math.round(value * opacity + [240, 212, 182][i] * (1 - opacity))), [19, 93, 117]);
-      assert.equal(evaluateWcag22(frame.values.label.rgb, visible, "sc-1.4.3-text-default").decision, "pass");
+      const composite = rgb.map((value, i) => Math.round(value * opacity + [240, 212, 182][i] * (1 - opacity)));
+      assert.deepEqual(composite, [19, 93, 117]);
+      const ink = "#" + Buffer.from(frame.values.label.rgb).toString("hex");
+      assert.equal(evaluateWcag22(ink, visible, "sc-1.4.3-text-default").decision, "pass");
     } finally { program.dispose(); }
   }
 });

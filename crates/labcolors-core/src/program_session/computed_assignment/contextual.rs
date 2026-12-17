@@ -1368,7 +1368,7 @@ impl BoundsV1 {
         node: RegionNodeV1,
         values: &[Srgb8],
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-        self.may_pass_domains(context, runtime, epoch, scenarios, |index| {
+        self.may_pass_domains(context, runtime, epoch, scenarios, false, |index| {
             prefix_domain(context, node, values, index)
         })
     }
@@ -1379,6 +1379,7 @@ impl BoundsV1 {
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
+        exact_material: bool,
         domain_at: impl Fn(usize) -> AssignmentDomainV1<'a>,
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let count = context.targets.len();
@@ -1471,7 +1472,10 @@ impl BoundsV1 {
                             }
                             let domain = AssignmentDomainV1::Cube { lower, upper: rgb };
                             let delta = f64::from_bits(target.declaration.max_delta_bits);
-                            if delta == 0.0 && !domain.contains(target.effective_anchor()) {
+                            if exact_material
+                                && target.exact_visible_goal()
+                                && !domain.contains(target.effective_anchor())
+                            {
                                 return None;
                             }
                             (domain.lower_score(target.anchor_lab) <= delta * delta).then(|| {
