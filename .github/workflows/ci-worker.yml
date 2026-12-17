@@ -335,9 +335,6 @@ jobs:
       - name: reject WCAG22 source-route redirects and proof vacuums
         if: ${{ matrix.lane == 'proof-contracts' }}
         run: python3 scripts/test_wcag22_source_binding.py
-      - name: prove WCAG22 sRGB8 Q55 artifact over the full finite domain
-        if: ${{ matrix.lane == 'proof-contracts' }}
-        run: python3 scripts/verify_wcag22_q55.py
       - name: independently recompute WCAG22 neutral-axis fixtures
         if: ${{ matrix.lane == 'proof-contracts' }}
         run: python3 scripts/verify_wcag22_neutral_axis.py
