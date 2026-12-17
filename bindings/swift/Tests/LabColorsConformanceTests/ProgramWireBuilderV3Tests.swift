@@ -221,8 +221,29 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
                 options: .init(appearance: 61, character: character), prefer: .hueAndChroma))
         }
         XCTAssertThrowsError(try builder.colorTarget(21, anchor: pigment,
-            options: .init(appearance: 61, character: .init(strength: 0.12))))
+            options: .init(character: .init(strength: 0.12))))
         XCTAssertEqual(try builder.finish(), before)
+    }
+
+    func testSampledFilmMatchesItsCompositeInTheAuthoredScene() throws {
+        let sample: [UInt8] = [100, 150, 160], compensation: [UInt8] = [160, 250, 220]
+        let wire = try ProgramWireBuilderV3().colorTarget(21, anchor: [170, 120, 170],
+            options: .init(domain: .palette([sample, compensation]), maxChange: 0, referenceAppearance: 61),
+            character: .init(sample: sample), tone: .reference, prefer: nil)
+            .composeReference([21], reference: [.init(port: 31, rgb: [180, 180, 180])])
+            .surfaceInputPort(31).inputSurface(51, input: 31)
+            .solidPaint(41, target: 21).opacityInput(42, value: 0.5).opacityPaint(43, source: 41, opacity: 42)
+            .pointOccurrence(61, paint: 43, surface: 51).output(91, paint: 43).finish()
+        let runtime = try compileProgramWire(bytes: wire, streamId: 1)
+        for (index, paper) in [[180, 180, 180] as [UInt8], [120, 80, 120]].enumerated() {
+            let frame = try runtime.updateObserved(revision: UInt64(index + 1), scenarioIds: [1], surfaces: Data(paper), surfaceCount: 1)
+            XCTAssertEqual(frame.state(), "ready")
+            XCTAssertEqual(try frame.outputRgb(index: 0), Data(index == 0 ? sample : compensation))
+            XCTAssertEqual(try frame.outputOpacity(index: 0), 0.5)
+            let observed = try XCTUnwrap(frame.referenceSelections()?.first?.cases.first)
+            XCTAssertEqual(observed.referenceVisible, ProgramRgb8(red: 140, green: 165, blue: 170))
+            XCTAssertEqual(observed.actualVisible, observed.referenceVisible)
+        }
     }
 
     func testBackdropToneMatchesSharedWireAndFollowsTheObservedSurface() throws {

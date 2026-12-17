@@ -504,16 +504,7 @@ fn decode_body(
                     5 => Some(ColorAppearanceV1::PhysicalHueChroma),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
-                if character.is_some()
-                    && !matches!(
-                        kind,
-                        Some(
-                            ColorAppearanceV1::AuthoredHueChroma
-                                | ColorAppearanceV1::ReferenceHueChroma
-                                | ColorAppearanceV1::PhysicalHueChroma
-                        )
-                    )
-                {
+                if character.is_some() && kind.is_none() {
                     return Err(reader.declaration_error(entry_offset));
                 }
                 let appearance = kind
