@@ -68,7 +68,8 @@ final class RasterReferenceTests: XCTestCase {
         let ink = try system.fixed(name: "ink", anchor: black)
             .on(surface: base.surface(), opacity: system.opacity(preferred: 0.5, alternatives: [1]))
         let program = try system.compile(outputs: [ink], materialField: ColorMaterialField(coordinate: "transition", direct: [phase]))
-        let result = try program.compareMaterialRaster(surfaces: ["paper": white], sameViewingContext: true) { sample, reference, byte in
+        let draft = try program.preview(anchors: [:])
+        let result = try draft.compareMaterialRaster(surfaces: ["paper": white], sameViewingContext: true) { sample, reference, byte in
             let paint = try sample.paint(application: ink)
             XCTAssertEqual(try sample.opacity(handle: phase), Double(byte) / 255)
             let actualFilm = try sample.paint(application: base)
