@@ -895,7 +895,7 @@ impl ComputedSelectionV1 {
             ProgramResolutionGoalV1::Quality => self.execution_profile,
             ProgramResolutionGoalV1::FirstFrame => {
                 let mut hash = crate::sha256::Hasher::new();
-                hash.update(b"labcolors.composition.initial-proposals.v2");
+                hash.update(b"labcolors.composition.initial-proposals.v3");
                 hash.update(&self.execution_profile);
                 *hash.finalize().as_bytes()
             }
@@ -1379,6 +1379,20 @@ struct PointEquivalenceV1 {
 }
 
 impl ComputedComponentV1 {
+    fn uses_reference_search(&self, selection: &ComputedSelectionV1) -> bool {
+        match self.mode {
+            ProgramSelectionModeV1::JointReferencePeersV1 => true,
+            ProgramSelectionModeV1::JointPointV1 => self
+                .targets
+                .iter()
+                .any(|&index| selection.targets[index].declaration.prefer_hue_chroma()),
+            _ => self
+                .targets
+                .iter()
+                .any(|&index| selection.targets[index].declaration.reference_appearance()),
+        }
+    }
+
     fn bind_choice(
         &self,
         bindings: &mut AdmittedAppearanceBindings,
