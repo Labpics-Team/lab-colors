@@ -1144,9 +1144,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             .physical_values(case)
             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
         for batch in dependency_batches(order, self.mode) {
-            if runtime.goal == ProgramResolutionGoalV1::FirstFrame
-                && !self.reserve_projection(work, runtime, epoch, 1, batch.len())
-            {
+            if !self.reserve_projection(work, runtime, epoch, 1, batch.len()) {
                 return Ok(None);
             }
             self.context.expand_sources(proposal);
@@ -2489,20 +2487,9 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                         CompiledPreferredIntentV1::ImplicitReference
                     ))
         });
-        let relative_separation = search.context.constraint_indices.is_some_and(|indices| {
-            indices.iter().any(|&index| {
-                let constraint = &epoch.constraints[index];
-                constraint.derived_from_reference
-                    && matches!(
-                        constraint.body,
-                        CompiledProgramConstraintBodyV1::VisibleUnary { .. }
-                    )
-            })
-        });
-        if dependent_preference || (relative_separation && search.best.is_none()) {
-            // Build one proposal along the physical dependencies. When the
-            // reference polarity clips, try its attainable opposite locally.
-            // The candidate still goes through the joint objective and all constraints.
+        if *work != 0 && (dependent_preference || search.best.is_none()) {
+            // A shared pigment may be constrained on its support and on another
+            // surface. Repair both uses in physical order when no tuple is viable.
             proposal.copy_from_slice(&authored);
             if let Some(failures) = search.project_start(
                 &mut proposal,

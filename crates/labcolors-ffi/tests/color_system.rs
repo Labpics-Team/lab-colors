@@ -1174,6 +1174,93 @@ fn reused_paint_has_one_selected_rgb_and_a_local_material_and_witness() -> TestR
 }
 
 #[test]
+fn quality_finds_readable_text_when_its_fill_is_also_text_on_a_card() -> TestResult {
+    let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
+    let page_rgb = rgb(248, 246, 242);
+    let card_rgb = rgb(245, 234, 209);
+    let context = HashMap::from([("page".into(), page_rgb), ("card".into(), card_rgb)]);
+    let c = colors(None);
+    let page = c.clone().surface("page".into())?;
+    let card = c.clone().surface("card".into())?;
+    let hard = Wcag22Criterion::Sc143TextDefault;
+    let brand = role_with_preference(
+        c.clone(),
+        "brand".into(),
+        rgb(228, 155, 0),
+        false,
+        ColorRolePreference::HueAndChroma,
+    )?;
+    let fill = brand.on(page, 1., None, None)?;
+    let label = c.clone().role("ink".into(), rgb(56, 56, 64), false)?.on(
+        fill.surface(),
+        1.,
+        Some(hard),
+        None,
+    )?;
+    let link = reapply_color(c.clone(), fill, card, None, Some(hard))?;
+    let hex = |rgb: ProgramRgb8| format!("#{:02x}{:02x}{:02x}", rgb.red, rgb.green, rgb.blue);
+    for early in [true, false] {
+        let program = c.compile(vec![link.clone(), label.clone()])?;
+        if early {
+            let frame = resolve_point_colors(
+                program.clone(),
+                context.clone(),
+                ColorResolutionPriority::FirstFrame,
+                None,
+            )?;
+            assert_eq!(frame.state(), "ready");
+        }
+        let frame = program.resolve(context.clone())?;
+        assert_eq!(frame.state(), "ready", "Quality after early frame: {early}");
+        let paints = frame.copy_paints()?.ok_or("missing accepted paints")?;
+        for (foreground, background) in [(paints[1].rgb, paints[0].rgb), (paints[0].rgb, card_rgb)]
+        {
+            assert_eq!(
+                evaluate_wcag22(hex(foreground), hex(background), hard)?.decision,
+                Wcag22Decision::Pass
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fixed_white_type_is_readable_on_a_bright_blue_fill_on_the_first_frame() -> TestResult {
+    let canvas_rgb = ProgramRgb8 {
+        red: 16,
+        green: 16,
+        blue: 18,
+    };
+    let context = HashMap::from([("canvas".into(), canvas_rgb)]);
+    let c = colors(Some(context.clone()));
+    let canvas = c.clone().surface("canvas".into())?;
+    let fill = c
+        .clone()
+        .role(
+            "fill".into(),
+            ProgramRgb8 {
+                red: 64,
+                green: 156,
+                blue: 255,
+            },
+            false,
+        )?
+        .on(canvas, 1., None, None)?;
+    let white = c.clone().fixed("white".into(), gray(255))?.on(
+        fill.surface(),
+        1.,
+        Some(Wcag22Criterion::Sc143TextDefault),
+        None,
+    )?;
+    let program = c.compile(vec![fill, white])?;
+    let frame = resolve_point_colors(program, context, ColorResolutionPriority::FirstFrame, None)?;
+    assert_eq!(frame.state(), "ready");
+    let paints = frame.copy_paints()?.ok_or("missing first paints")?;
+    assert_eq!(paints[1].rgb, gray(255));
+    Ok(())
+}
+
+#[test]
 fn a_reapplied_material_keeps_the_original_roles_character_preference() -> TestResult {
     let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
     let c = colors(Some(context(255, 230)));

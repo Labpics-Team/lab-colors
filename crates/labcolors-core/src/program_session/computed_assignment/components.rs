@@ -1413,6 +1413,20 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
             b"labcolors.reference-backdrop-separation.composed-local-repair.v1\0",
         );
     }
+    if selection.components.iter().any(|component| {
+        component.mode == ProgramSelectionModeV1::JointReferencePeersV1
+            || component.targets.iter().any(|&index| {
+                let target = &selection.targets[index].declaration;
+                target.reference_appearance()
+                    || (component.mode == ProgramSelectionModeV1::JointPointV1
+                        && target.prefer_hue_chroma())
+            })
+    }) {
+        selection.execution_profile = contextual::profile_with_policy(
+            selection.execution_profile,
+            b"labcolors.reference.physical-start-without-incumbent.v1\0",
+        );
+    }
     if selection.has_material_choices() {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,

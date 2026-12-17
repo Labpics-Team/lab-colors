@@ -101,11 +101,19 @@ impl ContextV1<'_> {
         }
         let domain = self.domains[0];
         let anchor = target.declaration.anchor;
+        let identity = target.effective_intent().map(|intent| intent.identity);
+        // Quantizing a gamut-mapped tone can take it outside the authored
+        // character. Skip it while the next tone can still meet every use.
+        let source_identity = target.opaque || target.declaration.source_identity();
+        let source_displacement = target.opaque || target.declaration.measures_source();
         let candidate =
             tonal_ray::source_on_tonal_ray(anchor, target.character_source(), domain, |source| {
                 *work = work.checked_sub(conditions.len() as u64 + 1)?;
                 Some(
                     domain.contains(source)
+                        && (!source_identity
+                            || identity.is_none_or(|identity| identity.contains(source)))
+                        && (!source_displacement || target.admits_displacement(lab(source)))
                         && conditions.iter().all(|&(fixed_rgb, criterion)| {
                             matches!(
                                 evaluate_wcag22_srgb8(source.bytes(), fixed_rgb, criterion),
