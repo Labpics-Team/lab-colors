@@ -751,7 +751,7 @@ private fun verifyJointOpacityChoices() {
                 }
             }
         }
-        val text = c.role("text", gray(102u)).on(paper, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        val text = c.role("text", gray(102u)).on(paper, opacity = 0.98, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
         c.compile(listOf(text)).use { program ->
             program.resolve(white, priority = ColorResolutionPriority.FIRST_FRAME).close()
             val context = mapOf("paper" to gray(102u))

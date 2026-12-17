@@ -234,7 +234,7 @@ final class ColorSystemTests: XCTestCase {
             XCTAssertTrue(try ambiguous.violations().isEmpty)
         }
 
-        let text = try c.role(name: "text", anchor: gray(102)).on(surface: paper, contrast: .sc143TextDefault)
+        let text = try c.role(name: "text", anchor: gray(102)).on(surface: paper, opacity: 0.98, contrast: .sc143TextDefault)
         let program = try c.compile(outputs: [text])
         _ = try program.resolve(surfaces: white, priority: .firstFrame)
         let stopped = try program.resolve(surfaces: ["paper": gray(102)], priority: .firstFrame)

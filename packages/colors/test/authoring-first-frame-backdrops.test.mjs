@@ -44,6 +44,22 @@ test("fixed lettering can keep its color on adaptive opaque fills in the first f
   }
 });
 
+test("a transparent coating preserves the first frame of the visible opaque pair", async () => {
+  for (const options of [{}, {reference: {page: "#ffffff"}}]) {
+    const c = colors(options), page = c.surface("page");
+    const brand = c.role("brand", "#fcee21"), letters = c.fixed("letters", "#ffffff");
+    const bare = brand.on(page), coated = brand.on(page);
+    const clear = c.fixed("clear", "#000000").on(coated, {opacity: 0});
+    const p = await c.compile({bare, coated, a: letters.on(bare, hard), b: letters.on(clear, hard)});
+    try {
+      const f = p.resolve({page: "#ffffff"}, firstFrame);
+      assert.equal(f.state, "ready");
+      assert.deepEqual(f.values.bare.rgb, f.values.coated.rgb);
+      readable(f.values.b.rgb, f.values.coated.rgb);
+    } finally { p.dispose(); }
+  }
+});
+
 test("one adaptive fill must support both polarities of fixed lettering", async () => {
   const c = colors(), paper = c.surface("paper");
   const fill = c.role("ground", gray(240), {domain: "neutral"}).on(paper);

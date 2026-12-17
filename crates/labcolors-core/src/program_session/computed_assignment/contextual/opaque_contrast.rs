@@ -69,22 +69,28 @@ impl ContextV1<'_> {
                 continue;
             }
             let foreground = epoch.graph.occurrence_source_input(occurrence) == Some(port);
-            let mut coats = view.backdrop_paints(slot);
-            let fixed_rgb = if foreground {
-                // A repeated application can paint its own background.
-                if coats.any(|(source, alpha)| source == port && alpha.value() > 0.0) {
+            let mut fixed_rgb = foreground.then(|| certificate.backdrop_rgb());
+            for (source, alpha) in view.backdrop_paints(slot) {
+                let Some(left) = work.checked_sub(1) else {
+                    return Ok(None);
+                };
+                *work = left;
+                if alpha.value() == 0.0 {
                     continue;
                 }
-                certificate.backdrop_rgb()
-            } else {
-                if !coats
-                    .next()
-                    .is_some_and(|(source, alpha)| source == port && alpha.value() == 1.0)
-                {
-                    continue;
+                if !foreground {
+                    // The nearest visible coat must itself supply the opaque background.
+                    fixed_rgb =
+                        (source == port && alpha.value() == 1.0).then(|| certificate.subject_rgb());
+                    break;
                 }
-                certificate.subject_rgb()
-            };
+                if source == port {
+                    // Changing this pigment would also change its own visible backdrop.
+                    fixed_rgb = None;
+                    break;
+                }
+            }
+            let Some(fixed_rgb) = fixed_rgb else { continue };
             conditions
                 .try_reserve(1)
                 .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;

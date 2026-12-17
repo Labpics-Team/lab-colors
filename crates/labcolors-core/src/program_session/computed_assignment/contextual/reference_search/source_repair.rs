@@ -2,6 +2,7 @@
 //! misses a condition. A pigment is tested against all its registered uses
 //! on the proposed backdrops. Only the subsequent joint V3 evaluation can
 //! accept the assignment, including when a repaired pigment changes a backdrop.
+use super::super::tonal_ray::{source_on_tonal_ray, tone_position, tone_source};
 use super::*;
 use crate::appearance::PaintOnBackdrop;
 
@@ -56,8 +57,6 @@ impl BackdropSeparationHint<'_> {
 
 type Uses<'g, I> = Vec<(PaintOnBackdrop<'g>, Condition<I>)>;
 type Placement<I> = (CompiledOccurrenceSlotV1, Condition<I>);
-
-use super::super::tonal_ray::{source_on_tonal_ray, tone_position, tone_source};
 
 enum Repair<'a> {
     Projected(bool),
