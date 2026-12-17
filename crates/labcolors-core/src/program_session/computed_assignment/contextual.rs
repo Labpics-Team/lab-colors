@@ -2079,10 +2079,12 @@ fn select_component_inner<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 mod conditional;
+mod opaque_contrast;
 pub(super) mod point_search;
 pub(crate) mod reference_completion;
 pub(super) mod reference_search;
 mod refinement;
+mod tonal_ray;
 
 #[cfg(test)]
 mod case_refinement_tests;

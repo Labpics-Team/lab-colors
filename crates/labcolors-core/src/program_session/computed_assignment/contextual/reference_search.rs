@@ -2400,6 +2400,15 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                 source_repair::RepairStart::Assessed { failures },
             )?;
         }
+        if search.best.is_none() && search.evidence.visited < search.budget {
+            if let Some(source) = search
+                .context
+                .opaque_contrast_source(runtime, epoch, scenarios, work)?
+            {
+                working[0] = source;
+                search.assess_tuple(runtime, epoch, scenarios, &mut working, arena)?;
+            }
+        }
         if !used_retained_fallback && !search.authored_exact() && *work != 0 {
             search.polish_character(&mut working, work, runtime, epoch, scenarios, arena)?;
         }

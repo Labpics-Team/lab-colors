@@ -428,7 +428,7 @@ fn first_frame_refusal_keeps_outputs_and_host_bound_to_the_right_observation() -
     let map = c.clone().surface("map".into())?;
     let ink = c.clone().role("ink".into(), gray(102), false)?.on(
         map,
-        1.0,
+        0.98,
         Some(Wcag22Criterion::Sc143TextDefault),
         None,
     )?;
