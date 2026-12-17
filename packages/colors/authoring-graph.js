@@ -99,7 +99,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       if (role.adaptive || policy.character !== undefined) {
         const character = policy.character?.sample === undefined
           ? policy.character : {...policy.character, from: policy.character.from ?? role.anchor};
-        const prefer = role.options.prefer ?? (character === undefined ? undefined : "hue-and-chroma");
+        const { prefer } = policy;
         builder.colorTarget(target, anchor, {
           ...role.options,
           character, prefer,

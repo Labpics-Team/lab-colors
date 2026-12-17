@@ -61,7 +61,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     payload.u8(character === undefined ? 4 : sample === undefined ? 5 : 6);
     payload.rgb24(checkedAnchor);
     if (character !== undefined) {
-      if (prefer === undefined || visible === undefined) invalid("derived character requires a color preference and occurrence");
+      if (visible === undefined) invalid("derived character requires an appearance occurrence");
       const strength = inputProperty(character, "strength", "character");
       const at = inputProperty(character, "at", "character");
       const from = inputProperty(character, "from", "character");

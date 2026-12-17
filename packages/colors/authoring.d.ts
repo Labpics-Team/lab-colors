@@ -263,6 +263,8 @@ export interface ColorCharacterSample {
 export type ColorSeparation = readonly [number, number] | Readonly<{ reference: readonly [number, number] }>;
 
 export interface ColorUsePolicy {
+  /** visible подбирает цвет после наложения; в утверждённой сцене целью служит вид исходного нанесения. */
+  readonly match?: "visible" | "pigment";
   readonly character?: ColorCharacter | ColorCharacterSample;
   readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic"
     | "wcag22-enhanced-text" | "wcag22-enhanced-large-text";
@@ -274,13 +276,14 @@ export interface ColorUsePolicy {
   readonly separation?: ColorSeparation;
 }
 
-export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character"> {
+export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character" | "match"> {
+  readonly match?: never;
   readonly tone?: never;
   readonly character?: never;
 }
 
 /** An explicit character derives an adaptive paint from the fixed authored pigment. */
-export type ColorFixedUsePolicy = ColorMaterialPolicy | (ColorUsePolicy & {readonly character: ColorCharacter | ColorCharacterSample});
+export type ColorFixedUsePolicy = (Omit<ColorMaterialPolicy, "match"> & {readonly match?: "pigment"}) | (ColorUsePolicy & {readonly character: ColorCharacter | ColorCharacterSample});
 
 export type ColorRole = ColorAdaptiveRole | ColorFixedRole;
 

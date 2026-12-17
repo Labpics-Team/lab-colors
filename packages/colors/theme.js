@@ -111,7 +111,7 @@ export function colorFamily(members, variants, options = {}) {
         insert(tokens, name, expand(rule, member, path), "family.tokens");
         continue;
       }
-      const spec = properties(rule, path, ["color", "paint", "on", "as", "opacity", "tone", "separation", "character"]);
+      const spec = properties(rule, path, ["color", "paint", "on", "as", "opacity", "tone", "separation", "character", "match"]);
       const on = expand(spec.on, member, path + ".on");
       const shared = Object.hasOwn(spec, "paint");
       if (shared && Object.hasOwn(spec, "color")) authoringError(path, "choose color or shared paint");
@@ -129,7 +129,7 @@ export function colorFamily(members, variants, options = {}) {
   });
 }
 
-/** Compile a single named declaration; palette colors always mean physical paints. */
+/** Compile one declaration of palette anchors, applications and their environment. */
 export async function createColors(definition) {
   const d = properties(definition, "createColors", ["surfaces", "palette", "tokens", "families", "materials", "distinct", "hierarchy", "lightness", "contrastOrder", "outputs"]);
   const reference = Array.isArray(d.surfaces) ? undefined : Object.fromEntries(entries(d.surfaces, "surfaces")
@@ -186,7 +186,7 @@ export async function createColors(definition) {
     const at = "tokens." + name;
     if (surfaces.has(name) || materials.has(name)) authoringError(at, "name already identifies an input");
     if (typeof value === "string") return [name, {alias: value}];
-    const spec = properties(value, at, ["color", "paint", "on", "as", "opacity", "tone", "separation", "character"]);
+    const spec = properties(value, at, ["color", "paint", "on", "as", "opacity", "tone", "separation", "character", "match"]);
     if (typeof spec.on !== "string" || (Object.hasOwn(spec, "color") === Object.hasOwn(spec, "paint"))) {
       authoringError(at, "declare one color or shared paint and its surface");
     }
@@ -235,6 +235,7 @@ export async function createColors(definition) {
       const policy = { ...(contrast === undefined ? {} : {contrast}),
         ...(opacity === undefined ? {} : {opacity}), ...(tone === undefined ? {} : {tone}),
         ...(spec.character === undefined ? {} : {character: spec.character}),
+        ...(spec.match === undefined ? {} : {match: spec.match}),
         ...(spec.separation === undefined ? {} : {separation: spec.separation}) };
       try {
         tokens.set(name, { use: shared ? graph.reapply(shared.use, on, policy) : role.on(on, policy), usage });

@@ -83,7 +83,7 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
     if (options.encoding === "compact" && node.source && !options.reference) {
       const original = repeated.get(node.source) ?? node.source;
       repeated.set(node, original);
-      if (original.role.adaptive && !original.role.options.prefer && original.policy.character === undefined && !opaque.has(original)) {
+      if (original.role.adaptive && !original.policy.prefer && !opaque.has(original)) {
         if (changes) varyingExposure.add(original);
         else if (alwaysOpaque) opaqueRepeats.add(original);
       }
