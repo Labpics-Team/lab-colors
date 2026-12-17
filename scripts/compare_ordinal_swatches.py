@@ -18,15 +18,15 @@ SWATCHES = {
     "white": "#FFFFFF", "yellow": "#FEF200",
 }
 
-# Figure 3: Clean or Dirty, printed percent, scanline, left edge, strict divider, right edge.
+# Figure 3: pole, printed percent, scanline, left edge, strict divider, right edge, 75% tick.
 BARS = {
-    "blue":   ("Clean", 81,  64,  20,  85, 164),
-    "white":  ("Clean", 86,  44, 219, 232, 372),
-    "purple": ("Clean", 55, 106, 417, 478, 515),
-    "green":  ("Clean", 70,  86, 615, 681, 741),
-    "yellow": ("Clean", 77, 264,  20,  83, 158),
-    "pink":   ("Clean", 64, 305, 417, 475, 531),
-    "brown":  ("Dirty", 65, 264, 813, 883, 930),
+    "blue":   ("Clean", 81,  64,  20,  85, 164, 154),
+    "white":  ("Clean", 86,  44, 219, 232, 372, 352),
+    "purple": ("Clean", 55, 106, 417, 478, 515, 551),
+    "green":  ("Clean", 70,  86, 615, 681, 741, 749),
+    "yellow": ("Clean", 77, 264,  20,  83, 158, 154),
+    "pink":   ("Clean", 64, 305, 417, 475, 531, 551),
+    "brown":  ("Dirty", 65, 264, 813, 883, 930, 947),
 }
 
 
@@ -35,12 +35,14 @@ def read_bounds(figure):
     if (figure.width, figure.height, figure.n) != (991, 359, 3):
         raise ValueError("Unexpected Figure 3 raster")
     bounds = {name: ((0,) * 4, (1,) * 4) for name in SWATCHES}
-    for name, (pole, percent, y, left, divider, right) in BARS.items():
+    for name, (pole, percent, y, left, divider, right, tick75) in BARS.items():
         # Each hand-read boundary must agree with the local dark stroke.
         for x in (left, divider, right):
             stroke = min(range(x - 2, x + 3), key=lambda j: sum(figure.pixel(j, y)))
             if abs(stroke - x) > 1:
                 raise ValueError(f"Figure 3 boundary differs for {name} at x={x}")
+        if abs(75 * (right - left) / (tick75 - left) - percent) > 1.5:
+            raise ValueError(f"Figure 3 bar length disagrees with the printed percentage for {name}")
 
         # The total has ±0.5 percentage point uncertainty. With ±2 pixels at
         # each boundary the extrema of (right-divider)/(right-left) occur
@@ -110,7 +112,7 @@ def main():
     table = render_rust(pairs).encode("utf-8")
     if args.write_rust:
         RUST_DATA.write_bytes(table)
-    elif args.check_rust and RUST_DATA.read_bytes() != table:
+    elif args.check_rust and RUST_DATA.read_text(encoding="utf-8") != table.decode("utf-8"):
         raise ValueError("Embedded order differs from the publisher-derived comparisons")
 
 
