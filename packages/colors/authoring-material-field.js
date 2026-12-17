@@ -1,4 +1,4 @@
-import { authoringError } from "./authoring.js";
+import { authoringError, isAdaptiveUse } from "./authoring.js";
 import { MAX_SECTION_ENTRIES_V1, PROGRAM_WIRE_TOO_MANY_ENTRIES, ProgramWireError } from "./program-wire/encoding.js";
 
 /** The LCMF document binds the coordinate before a runtime can open its V3 graph. */
@@ -83,7 +83,7 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
     if (options.encoding === "compact" && node.source && !options.reference) {
       const original = repeated.get(node.source) ?? node.source;
       repeated.set(node, original);
-      if (original.role.adaptive && !original.role.options.prefer && original.policy.character === undefined && !opaque.has(original)) {
+      if (isAdaptiveUse(original) && !original.policy.prefer && !opaque.has(original)) {
         if (changes) varyingExposure.add(original);
         else if (alwaysOpaque) opaqueRepeats.add(original);
       }
@@ -99,7 +99,7 @@ export function analyzeMaterialField(nodes, relations, entries, field, options) 
     // V3 reapplication shares physical RGB. Opaque adaptive pigments retain
     // exactly their own identity and displacement at every occurrence. A
     // changing visible target or tone would require a per-state objective.
-    if (node.source === undefined && (node.role.adaptive || node.policy.character !== undefined) &&
+    if (node.source === undefined && isAdaptiveUse(node) &&
         (!alwaysOpaque || options.reference !== undefined || node.policy.tone !== undefined)) {
       authoringError("materialField", "a varying adaptive appearance requires a per-state selection objective", "color_unsupported_context");
     }

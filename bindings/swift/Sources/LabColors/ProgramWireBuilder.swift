@@ -422,7 +422,13 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
 
     @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
                                                character: ProgramWireCharacterSampleV3, tone: ColorTone? = nil) throws -> Self {
-        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil, prefer: .hueAndChroma,
+        try colorTarget(id, anchor: anchor, options: options, character: character, tone: tone, prefer: .hueAndChroma)
+    }
+
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               character: ProgramWireCharacterSampleV3, tone: ColorTone? = nil,
+                                               prefer: ProgramWireColorPreferenceV3?) throws -> Self {
+        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil, prefer: prefer,
                               toneMode: tone, sampled: character)
     }
 
@@ -430,8 +436,15 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
                                                character: ProgramWireCharacterSampleV3,
                                                tone: [(ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3)],
                                                from: UInt32? = nil) throws -> Self {
+        try colorTarget(id, anchor: anchor, options: options, character: character, tone: tone, from: from, prefer: .hueAndChroma)
+    }
+
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               character: ProgramWireCharacterSampleV3,
+                                               tone: [(ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3)],
+                                               from: UInt32? = nil, prefer: ProgramWireColorPreferenceV3?) throws -> Self {
         try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil, coordinates: tone,
-                              from: from, prefer: .hueAndChroma, sampled: character)
+                              from: from, prefer: prefer, sampled: character)
     }
 
     private func appendColorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
@@ -445,10 +458,8 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
                 throw ProgramWireError.invalidDeclaration("a character sample supplies its own chroma and tone")
             }
             b.u32(id); b.u8(sampled != nil ? 6 : character == nil ? 4 : 5); try b.rgb(anchor)
-            if character != nil || sampled != nil {
-                guard prefer != nil, options.appearance != nil || options.referenceAppearance != nil else {
-                    throw ProgramWireError.invalidDeclaration("derived character requires a color preference and occurrence")
-                }
+            if (character != nil || sampled != nil) && options.appearance == nil && options.referenceAppearance == nil {
+                throw ProgramWireError.invalidDeclaration("derived character requires an appearance occurrence")
             }
             if let sampled {
                 try b.rgb(sampled.from ?? anchor)

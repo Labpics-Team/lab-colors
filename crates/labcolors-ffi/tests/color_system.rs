@@ -728,6 +728,82 @@ fn native_backdrop_separation_rejects_a_rebrand_without_rewriting_the_original_c
 }
 
 #[test]
+fn one_pigment_can_match_the_visible_film_and_the_source_independently() -> TestResult {
+    let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
+    let pigment = rgb(100, 150, 160);
+    let new_pigment = rgb(110, 145, 155);
+    let compensation = rgb(80, 220, 200);
+    let new_compensation = rgb(100, 210, 190);
+    let reference_compensation = rgb(160, 250, 220);
+    let surface = |color| HashMap::from([("paper".into(), color)]);
+    for source_scene in [false, true] {
+        let c = colors(source_scene.then(|| surface(gray(180))));
+        let paper = c.clone().surface("paper".into())?;
+        let role = c.clone().role_from_palette(
+            "ink".into(),
+            pigment,
+            vec![
+                pigment,
+                new_pigment,
+                compensation,
+                new_compensation,
+                reference_compensation,
+            ],
+            ColorRoleOptions {
+                max_change: Some(0.),
+                prefer: Some(ColorRolePreference::Pigment),
+                ..Default::default()
+            },
+        )?;
+        let visible = matching_color(role.clone(), ColorMatch::Visible)
+            .with_character(1., None)?
+            .on(paper.clone(), 0.5, None, None)?;
+        let sampled = matching_color(
+            role.with_character_sample(pigment, None),
+            ColorMatch::Visible,
+        )
+        .on(paper.clone(), 0.5, None, None)?;
+        let physical = role.on(paper, 0.5, None, None)?;
+        let program = c.compile(vec![visible.clone(), sampled.clone(), physical.clone()])?;
+        let observed = || surface(rgb(120, 80, 120));
+        let frame = program.resolve(observed())?;
+        for application in [visible.clone(), sampled] {
+            let paint = frame.paint(application)?.ok_or("missing film")?;
+            assert_eq!(
+                paint.rgb,
+                if source_scene {
+                    reference_compensation
+                } else {
+                    compensation
+                }
+            );
+            assert_eq!(paint.opacity, 0.5);
+        }
+        assert_eq!(
+            frame.paint(physical.clone())?.ok_or("missing pigment")?.rgb,
+            pigment
+        );
+        if !source_scene {
+            let edited = program.resolve_anchors(
+                observed(),
+                HashMap::from([("ink".into(), new_pigment)]),
+                None,
+                None,
+            )?;
+            assert_eq!(
+                edited.paint(visible)?.ok_or("missing edited film")?.rgb,
+                new_compensation
+            );
+            assert_eq!(
+                edited.paint(physical)?.ok_or("missing edited pigment")?.rgb,
+                new_pigment
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_pigment_role_retains_the_source_at_every_opacity() -> TestResult {
     let c = colors(Some(HashMap::from([("paper".into(), gray(255))])));
     let paper = c.clone().surface("paper".into())?;

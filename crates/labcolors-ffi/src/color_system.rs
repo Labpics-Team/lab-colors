@@ -88,6 +88,26 @@ pub struct ColorRole {
     system: Arc<ColorSystem>,
     role: usize,
     character: Option<core::AuthoredColorCharacter>,
+    target: Option<ColorMatch>,
+}
+
+pub use core::ColorMatch;
+
+#[uniffi::remote(Enum)]
+pub enum ColorMatch {
+    Visible,
+    Pigment,
+}
+
+/// Selects what this role will match on its next original applications.
+#[uniffi::export]
+pub fn matching_color(role: Arc<ColorRole>, target: ColorMatch) -> Arc<ColorRole> {
+    Arc::new(ColorRole {
+        system: role.system.clone(),
+        role: role.role,
+        character: role.character,
+        target: Some(target),
+    })
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
@@ -348,6 +368,7 @@ impl ColorSystem {
             system: self.clone(),
             role,
             character: None,
+            target: None,
         }))
     }
 }
@@ -648,6 +669,7 @@ impl ColorRole {
             system: self.system.clone(),
             role: self.role,
             character: Some(character),
+            target: self.target,
         }))
     }
 
@@ -665,6 +687,7 @@ impl ColorRole {
                 sample.into(),
                 from.map(Into::into),
             )),
+            target: self.target,
         })
     }
 
@@ -713,7 +736,7 @@ impl ColorRole {
         let binding = opacity.resolve(&self.system, op)?;
         let opacity = binding.reference;
         let mut draft = self.system.edit(op)?;
-        if !matches!(tone, ApplicationTone::Automatic)
+        if (!matches!(tone, ApplicationTone::Automatic) || self.target == Some(ColorMatch::Visible))
             && draft.graph.roles[self.role].fixed
             && self.character.is_none()
         {
@@ -726,10 +749,13 @@ impl ColorRole {
                 if self.system.reference.is_none() {
                     return Err(LabColorsError::new("color_invalid_definition", op));
                 }
-                if matches!(
-                    draft.options.role_preferences.get(&self.role),
-                    Some(core::ColorRolePreference::Pigment)
-                ) {
+                if self.target == Some(ColorMatch::Pigment)
+                    || (self.target.is_none()
+                        && matches!(
+                            draft.options.role_preferences.get(&self.role),
+                            Some(core::ColorRolePreference::Pigment)
+                        ))
+                {
                     return Err(LabColorsError::new(
                         "color_invalid_definition",
                         "on_reference_tone: pigment role",
@@ -759,6 +785,9 @@ impl ColorRole {
             }
         };
         binding.bind(&mut draft.options, node);
+        if let Some(target) = self.target {
+            draft.options.application_matches.insert(node, target);
+        }
         if let Some(character) = self.character {
             draft.options.characters.insert(node, character);
         }

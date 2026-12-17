@@ -30,10 +30,10 @@ type CommonToken<Surface extends string, Material extends string> = Readonly<{
 export type ThemeToken<Palette extends string, Surface extends string, Token extends string, Material extends string> =
   | Token
   | (CommonToken<Surface | Token, Material> & Readonly<{
-      color: Palette; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"];
+      color: Palette; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"]; match?: ColorUsePolicy["match"];
       tone?: "reference" | (Omit<ColorTonePolicy,"from"> & {readonly from?: Surface});
     }>)
-  | (CommonToken<Surface | Token, Material> & Readonly<{paint: Token; color?: never; tone?: never; character?: never}>);
+  | (CommonToken<Surface | Token, Material> & Readonly<{paint: Token; color?: never; tone?: never; character?: never; match?: never}>);
 
 // Keep reference names inferred from the map keys, not from typos inside tokens.
 // This conditional tuple works on the supported TypeScript 5.2 consumer floor.
@@ -42,10 +42,10 @@ type Key<T extends string> = [T][T extends string ? 0 : never];
 /** One reusable token recipe. Patterns have one * for the member name. */
 export type ColorFamilyVariant = string
   | (CommonToken<string, string> & Readonly<{
-      color?: string; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"];
+      color?: string; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"]; match?: ColorUsePolicy["match"];
       tone?: "reference" | (Omit<ColorTonePolicy,"from"> & {readonly from?: string});
     }>)
-  | (CommonToken<string, string> & Readonly<{paint: string; color?: never; tone?: never; character?: never}>);
+  | (CommonToken<string, string> & Readonly<{paint: string; color?: never; tone?: never; character?: never; match?: never}>);
 
 type FamilyName<Pattern extends string, Member extends string> =
   Pattern extends `${infer Prefix}*${infer Suffix}` ? `${Prefix}${Member}${Suffix}` : never;

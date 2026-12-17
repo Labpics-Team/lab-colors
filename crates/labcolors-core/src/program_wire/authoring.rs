@@ -18,6 +18,15 @@ pub enum ColorRolePreference {
     Pigment,
 }
 
+/// Where an original application matches its authored color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorMatch {
+    /// Match the resulting color of this application over its backdrop.
+    Visible,
+    /// Match the physical paint before applying coverage.
+    Pigment,
+}
+
 /// Обязательные границы характера и расстояния от опоры для всех применений роли.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct AuthoredRoleLimits {
@@ -284,6 +293,8 @@ pub struct AuthoredColorOptions {
     pub stable_relations: bool,
     /// Рецепты производного характера по индексам исходных применений (не повторных нанесений).
     pub characters: HashMap<usize, AuthoredColorCharacter>,
+    /// Original applications that explicitly choose visible color or physical pigment.
+    pub application_matches: HashMap<usize, ColorMatch>,
     /// Явные границы выбора по индексам адаптивных ролей.
     pub role_limits: HashMap<usize, AuthoredRoleLimits>,
     /// Допустимые физические RGB8 исходной краски роли.

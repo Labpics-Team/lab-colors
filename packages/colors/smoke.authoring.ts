@@ -8,7 +8,7 @@ async function contextualProgram(element: HTMLElement): Promise<void> {
   const label = neutral.on(fill, { contrast: "wcag22-text" });
   const [body, quote] = neutral.on([canvas, fill], {contrast: "wcag22-text"});
   c.separate(body, quote, [0, 2]);
-  const pane = accent.on(canvas, { opacity: 0.8, tone: { from: canvas,
+  const pane = accent.on(canvas, { match: "visible", opacity: 0.8, tone: { from: canvas,
     curve: [[0, 0.2], [[255, 0, 0], "#222222"], ["#ffffff", 0.95]] } });
   const fixed: ColorFixedRole = c.fixed("paper", "#f4eadb");
   const selected = c.opacity({ fromByte: 38, throughByte: 255 });
@@ -258,7 +258,7 @@ async function simpleColors(element: HTMLElement) {
     materials: { tint: 0.2, coating: {preferred: 0.6, alternatives: [0.8]} },
     tokens: {
       text: { color: "ink", on: "button", as: "text" },
-      button: { color: "brand", on: "canvas", as:"surface" },
+      button: { color: "brand", on: "canvas", as:"surface", match: "pigment" },
       badge: { paint: "button", on: "card", opacity: "tint" },
       glaze: { paint: "button", on: "canvas", opacity: "coating" },
       alias: "button",

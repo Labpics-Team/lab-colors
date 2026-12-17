@@ -1001,6 +1001,36 @@ private fun verifyDerivedCharacterWire(fixtures: Map<String, String>) {
     }
 }
 
+private fun verifyDerivedVisibleFilm() {
+    val paper = rgb(120, 80, 120)
+    val brand = rgb(100, 150, 160)
+    val replacement = rgb(110, 145, 155)
+    val originalPaint = rgb(80, 220, 200)
+    // At half chromatic strength the visible samples are (126,144,148) and (127,141,145).
+    // Each paint below reproduces its sample at 50% over paper.
+    val halfPaint = rgb(132, 208, 176)
+    val reboundHalfPaint = rgb(134, 202, 170)
+    fun wire(character: ProgramWireColorCharacterV3?) = ProgramWireBuilderV3().apply {
+        colorTarget(21u, brand, ProgramWireColorOptionsV3(appearance = 61u, maxChange = 0.0,
+            character = character, palette = listOf(originalPaint, halfPaint, reboundHalfPaint)))
+        compose(listOf(21u)); surfaceInputPort(31u); inputSurface(51u, 31u)
+        solidPaint(41u, 21u); opacityInput(42u, 0.5); opacityPaint(43u, 41u, 42u)
+        pointOccurrence(61u, 43u, 51u); output(91u, 43u)
+    }.finish()
+    fun checkFilm(runtime: ProgramRuntime, paint: ByteArray) {
+        runtime.updateObserved(1uL, listOf(1u), paper, 1u).use { frame ->
+            check(frame.state() == "ready")
+            bytesEqual(paint, frame.outputRgb(0u))
+            check(frame.outputOpacity(0u) == 0.5)
+        }
+    }
+    compileProgramWire(wire(null), 1u).use { checkFilm(it, originalPaint) }
+    compileProgramWire(wire(ProgramWireColorCharacterV3(0.5)), 1u).use { runtime ->
+        checkFilm(runtime, halfPaint)
+        requireNotNull(runtime.withAnchors(listOf(21u), replacement)).use { edited -> checkFilm(edited, reboundHalfPaint) }
+    }
+}
+
 fun verifyReferenceBackdropSeparationWire(fixture: String) {
     val builder = ProgramWireBuilderV3()
         .referenceBackdropSeparationHard(0x01020304u, 0x10203040u, 0.375, 3.25)
@@ -1038,6 +1068,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     verifyExactPigmentDomains(fixtures.getValue("pigmentSets"))
     verifyReferenceBackdropSeparationWire(fixtures.getValue("referenceBackdropSeparation"))
     verifyDerivedCharacterWire(fixtures)
+    verifyDerivedVisibleFilm()
     verifyStableReferenceRelations()
     verifyDerivedCharacterUsesTheCurrentPigment()
     verifyContinuousComposition()
@@ -1207,7 +1238,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
         rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(appearance = 61u, character = recipe),
             ProgramWireColorPreferenceV3.HUE_AND_CHROMA) }
     }
-    rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(appearance = 61u,
+    rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(
         character = ProgramWireColorCharacterV3(0.12))) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(), backdropTone = inverseTone) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), contextualOptions(), backdropTone = inverseTone) }

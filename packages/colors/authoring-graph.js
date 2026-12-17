@@ -7,7 +7,7 @@ import {
   WCAG22_SC146_TEXT_DEFAULT_V1,
   WCAG22_SC146_TEXT_LARGE_SCALE_V1,
 } from "./program-wire/abi-v3.js";
-import { authoringError } from "./authoring.js";
+import { authoringError, isAdaptiveUse } from "./authoring.js";
 import { analyzeMaterialField, encodeMaterialField, expandMaterialField } from "./authoring-material-field.js";
 
 const criteria = Object.freeze({
@@ -96,10 +96,10 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       relationReference?.push([target, role.anchor]);
       basePaint = id();
       occurrence = id();
-      if (role.adaptive || policy.character !== undefined) {
+      if (isAdaptiveUse(node)) {
         const character = policy.character?.sample === undefined
           ? policy.character : {...policy.character, from: policy.character.from ?? role.anchor};
-        const prefer = role.options.prefer ?? (character === undefined ? undefined : "hue-and-chroma");
+        const { prefer } = policy;
         builder.colorTarget(target, anchor, {
           ...role.options,
           character, prefer,

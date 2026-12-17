@@ -305,6 +305,61 @@ test("a material reads the actual backdrop for tone and keeps contrast on its vi
   } finally { ui.dispose(); }
 });
 
+test("a translucent use can match a visible swatch or the pigment before mixing", async () => {
+  const paper = [240, 212, 182];
+  const swatch = [185, 193, 196];
+  const brand = [19, 93, 117];
+  const opacity = 0.238;
+  const application = {color: "brand", on: "paper", as: "surface", opacity};
+  const declaration = {
+    surfaces: ["paper"],
+    palette: {brand: {color: swatch, input: true, maxChange: 0}},
+    tokens: {film: {...application, match: "visible"}, pigment: {...application, match: "pigment"}},
+  };
+  const ui = await createColors(declaration);
+  try {
+    const actual = ui.resolve({surfaces: {paper}});
+    assert.equal(actual.ok, true);
+    assert.deepEqual(composite(actual.values.film, paper), swatch);
+    assert.deepEqual(actual.values.pigment.rgb, swatch);
+    const unreachable = ui.resolve({surfaces: {paper}, palette: {brand}});
+    assert.equal(unreachable.frame.state, "conflict");
+  } finally { ui.dispose(); }
+
+  const reference = await createColors({...declaration, surfaces: {paper},
+    palette: {brand: {color: brand, maxChange: 0}}, tokens: {film: {...application, match: "visible"}}});
+  try {
+    const approved = composite({rgb: brand, opacity}, paper);
+    for (const ground of [paper, [245, 217, 187]]) {
+      const actual = reference.resolve({surfaces: {paper: ground}});
+      assert.equal(actual.ok, true);
+      assert.deepEqual(composite(actual.values.film, ground), approved);
+    }
+  } finally { reference.dispose(); }
+});
+
+test("a visible film follows the rebranded character at its authored tone", async () => {
+  const paper = [240, 212, 182];
+  const film = {color: "brand", on: "paper", as: "surface", opacity: 0.238,
+    match: "visible", tone: {curve: [[0, 0.16], [1, 0.9]]}};
+  // On this paper these coatings can show a neutral, a muted or a full tint of either brand.
+  const coatings = ["#308aea", "#208cf0", "#0090ff", "#5084c0", "#ff5000"];
+  const ui = await createColors({surfaces: ["paper"],
+    palette: {brand: {color: "#135d75", input: true, domain: {palette: coatings}}},
+    tokens: {muted: {...film, character: {strength: 0.15}}, full: film}});
+  try {
+    for (const [brand, muted, full] of [
+      ["#135d75", "#bec3c4", "#b7c4c7"],
+      ["#c57121", "#cac1b8", "#f4b58b"],
+    ]) {
+      const actual = ui.resolve({surfaces: {paper}, palette: {brand}});
+      assert.equal(actual.ok, true);
+      assert.equal(hex(composite(actual.values.muted, paper)), muted);
+      assert.equal(hex(composite(actual.values.full, paper)), full);
+    }
+  } finally { ui.dispose(); }
+});
+
 test("moving a translucent pigment to another part of the same image changes its local tone", async () => {
   const ui = await createColors({
     surfaces: ["paper"], palette: {ink: "#808080"}, materials: {coat: 1},
@@ -360,6 +415,8 @@ test("named declaration rejects cycles, unknown references, duplicate physical m
     {one:{color:"ink",on:"pag", as:"surface"}},
     {page:{color:"ink",on:"page", as:"surface"}},
     {one:{color:"ink",on:"page",as:"tex"}},
+    {one:{color:"ink",on:"page",as:"surface",match:"opaque"}},
+    {one:{color:"ink",on:"page",as:"surface"},two:{paint:"one",on:"page",match:"visible"}},
   ]) await assert.rejects(createColors({...base,tokens}),{code:"color_invalid_definition"});
   await assert.rejects(createColors({...base,tokens:{one:{color:"ink",on:"page", as:"surface"},alias:"one"},distinct:[["one","alias"]]}),{code:"color_invalid_definition"});
   const f=await createColors({...base,tokens:{label:{color:"ink",on:"panel",as:"text"},panel:{color:"ink",on:"page", as:"surface"}}});

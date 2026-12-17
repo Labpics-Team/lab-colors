@@ -1,5 +1,8 @@
 package pics.lab.colors
 
+/** Chooses what this application matches before it is placed on its surface. */
+fun ColorRole.matching(target: ColorMatch): ColorRole = matchingColor(this, target)
+
 /** Объявляет характер краски один раз для всех применений роли. */
 fun ColorSystem.role(name: String, anchor: ProgramRgb8, options: ColorRoleOptions): ColorRole =
     roleWithOptions(name, anchor, options)
