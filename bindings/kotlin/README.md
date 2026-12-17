@@ -173,15 +173,23 @@ c.compile(listOf(stroke), materialField = field).use { program ->
 образец и карточку, используя те же применения красок.
 
 ```kotlin
-program.preview(mapOf("brand" to pigment)).use { draft ->
+val draft = program.preview(mapOf("brand" to pigment))
+try {
     val choice = draft.preferCleaner(current, ColorFieldPresentation.ISOLATED_SWATCH, draw)
-    try { choice.image?.let(::showPreview) } finally { choice.destroy() }
+    val image = try { choice.image } finally { choice.destroy() }
+    if (image != null && confirmPreview(image)) {
+        val previous = program
+        program = draft
+        previous.close()
+    }
+} finally {
+    if (program !== draft) draft.close()
 }
 ```
 
-При отмене освободите черновик. Чтобы принять новую палитру, сохраните
-черновик как программу редактора. Выбранное покрытие показывает `choice.image`,
-обычный `resolve` подбирает материал по декларации.
+`confirmPreview` показывает выбранное покрытие и возвращает решение пользователя.
+Редактор владеет текущей `program` и закрывает её при выходе. Обычный
+`resolve` подбирает материал по декларации.
 
 ### Сравнить две текстуры в одном кадре
 
