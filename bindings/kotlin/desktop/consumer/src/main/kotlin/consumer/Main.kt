@@ -15,6 +15,8 @@ fun main(args: Array<String>) {
     }
     // Only the installed Maven package is on this application's classpath.
     // No jna.library.path, Rust checkout, generated source or local native library.
+    val source = decodeCertificateEnvelope(issueSourceCertificateEnvelope())
+    check(source.producerRevision == expectedCoreTree) { "Unexpected producer revision: ${source.producerRevision}" }
     val held = mutableListOf<ProgramSnapshot>()
     val tables = mutableListOf<List<Double>>()
     compileProgramWire(adaptiveWire.hex(), UInt.MAX_VALUE).use { runtime ->
