@@ -12,6 +12,63 @@ const hard = { contrast: "wcag22-text" };
 const readable = (ink, backdrop) =>
   assert.equal(evaluateWcag22(hex(ink), hex(backdrop), "sc-1.4.3-text-default").decision, "pass");
 const layerStep = 0.078;
+
+test("fixed lettering can keep its color on adaptive opaque fills in the first frame", async () => {
+  const anchors = ["#ff3b30", "#ed6e00", "#ffd000", "#34c759", "#5ac8fa",
+    "#00c7be", "#1f6ded", "#5856d6", "#af52de", "#ff2d55"];
+  for (const options of [{}, {reference: {paper: "#ffffff"}}]) {
+    const c = colors(options);
+    const paper = c.surface("paper"), initials = c.fixed("initials", "#ffffff");
+    const outputs = {};
+    for (const [i, anchor] of anchors.entries()) {
+      const fill = outputs["fill" + i] = c.role("family" + i, anchor).on(paper);
+      outputs["text" + i] = initials.on(fill, hard);
+    }
+    const p = await c.compile(outputs);
+    try {
+      const f = p.resolve({paper: "#ffffff"}, firstFrame);
+      assert.equal(f.state, "ready");
+      for (const [i, anchor] of anchors.entries()) {
+        const fill = f.values["fill" + i], text = f.values["text" + i];
+        assert.equal(fill.opacity, 1);
+        assert.deepEqual(text.rgb, gray(255));
+        readable(text.rgb, fill.rgb);
+        // An already legible opaque pigment should retain its authored identity.
+        if (evaluateWcag22("#ffffff", anchor, "sc-1.4.3-text-default").decision === "pass") {
+          assert.equal(hex(fill.rgb), anchor);
+        } else {
+          assert.ok(new Set(fill.rgb).size > 1);
+        }
+      }
+    } finally { p.dispose(); }
+  }
+});
+
+test("one adaptive fill must support both polarities of fixed lettering", async () => {
+  const c = colors(), paper = c.surface("paper");
+  const fill = c.role("ground", gray(240), {domain: "neutral"}).on(paper);
+  const black = c.fixed("black", gray(0)).on(fill, hard);
+  const white = c.fixed("white", gray(255)).on(fill, hard);
+  const p = await c.compile({fill, black, white});
+  try {
+    const f = p.resolve({paper: "#ffffff"}, firstFrame);
+    assert.equal(f.state, "ready");
+    readable(gray(0), f.values.fill.rgb);
+    readable(gray(255), f.values.fill.rgb);
+  } finally { p.dispose(); }
+});
+
+test("opaque-pair contrast cannot certify a translucent foreground or backdrop", async () => {
+  for (const [fillOpacity, textOpacity] of [[0.25, 1], [1, 0.25]]) {
+    const c = colors(), page = c.surface("page");
+    const fill = c.role("paper", gray(245)).on(page, {opacity: fillOpacity});
+    const ink = c.fixed("ink", gray(255)).on(fill, {...hard, opacity: textOpacity});
+    const p = await c.compile({fill, ink});
+    try {
+      assert.notEqual(p.resolve({page: "#ffffff"}, firstFrame).state, "ready");
+    } finally { p.dispose(); }
+  }
+});
 const curve = (step) => ({
   curve: [
     [0, step],

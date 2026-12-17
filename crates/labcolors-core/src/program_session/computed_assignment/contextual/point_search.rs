@@ -709,7 +709,7 @@ fn projected_source<E: ProgramConstraintEvaluatorSetV1>(
 #[allow(clippy::too_many_arguments)]
 fn search<E: ProgramConstraintEvaluatorSetV1>(
     selection: &ComputedSelectionV1,
-    observation: LocalObservationV1<'_, '_>,
+    mut observation: LocalObservationV1<'_, '_>,
     runtime: &mut ProgramEvaluationRuntimeV1<'_>,
     epoch: &ProgramEpochV1<E>,
     arena: &mut ProgramEvaluationArenaV1<E>,
@@ -717,6 +717,11 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
     buffers: &mut BuffersV1,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
     let budget = selection.budget.min(observation.work_limit);
+    let mut standalone_work = budget.min(EXECUTION_NODE_LIMIT_V1);
+    let proposal_work = observation
+        .proposal_work
+        .take()
+        .unwrap_or(&mut standalone_work);
     let retained = observation.retained;
     let component = observation.component;
     let scenarios = observation.scenarios;
@@ -861,6 +866,14 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             }
         }
         if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
+            if !state.incumbent.has_value() && state.evidence.visited < budget {
+                if let Some(source) =
+                    context.opaque_contrast_source(runtime, epoch, scenarios, proposal_work)?
+                {
+                    state.buffers.values[0] = source;
+                    state.assess(runtime, epoch, scenarios, arena)?;
+                }
+            }
             return finish(state, runtime, epoch, scenarios, false);
         }
         if !state.incumbent.has_value() && variables >= 2 {
