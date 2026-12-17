@@ -1225,42 +1225,6 @@ fn quality_finds_readable_text_when_its_fill_is_also_text_on_a_card() -> TestRes
 }
 
 #[test]
-fn fixed_white_type_is_readable_on_a_bright_blue_fill_on_the_first_frame() -> TestResult {
-    let canvas_rgb = ProgramRgb8 {
-        red: 16,
-        green: 16,
-        blue: 18,
-    };
-    let context = HashMap::from([("canvas".into(), canvas_rgb)]);
-    let c = colors(Some(context.clone()));
-    let canvas = c.clone().surface("canvas".into())?;
-    let fill = c
-        .clone()
-        .role(
-            "fill".into(),
-            ProgramRgb8 {
-                red: 64,
-                green: 156,
-                blue: 255,
-            },
-            false,
-        )?
-        .on(canvas, 1., None, None)?;
-    let white = c.clone().fixed("white".into(), gray(255))?.on(
-        fill.surface(),
-        1.,
-        Some(Wcag22Criterion::Sc143TextDefault),
-        None,
-    )?;
-    let program = c.compile(vec![fill, white])?;
-    let frame = resolve_point_colors(program, context, ColorResolutionPriority::FirstFrame, None)?;
-    assert_eq!(frame.state(), "ready");
-    let paints = frame.copy_paints()?.ok_or("missing first paints")?;
-    assert_eq!(paints[1].rgb, gray(255));
-    Ok(())
-}
-
-#[test]
 fn a_reapplied_material_keeps_the_original_roles_character_preference() -> TestResult {
     let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
     let c = colors(Some(context(255, 230)));

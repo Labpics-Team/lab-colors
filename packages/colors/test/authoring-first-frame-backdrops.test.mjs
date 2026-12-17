@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import init, { colors, evaluateWcag22 } from "../index.js";
+import init, { colors, compileProgramWire, evaluateWcag22 } from "../index.js";
 import { oklab, oklabDistance } from "./helpers/oklab.mjs";
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
@@ -41,6 +41,27 @@ test("fixed lettering can keep its color on adaptive opaque fills in the first f
         }
       }
     } finally { p.dispose(); }
+  }
+});
+
+test("encoded first-frame updates keep fixed white type on a readable blue in its authored family", () => {
+  const canvas = [16, 16, 18];
+  for (const options of [{}, {reference: {canvas}}]) {
+    const c = colors(options);
+    const fill = c.role("fill", "#409cff").on(c.surface("canvas"));
+    const label = c.fixed("white", "#ffffff").on(fill, hard);
+    const encoded = c.encode({fill, label});
+    const program = compileProgramWire(encoded.bytes, 1);
+    try {
+      const frame = program.updateObserved(1n, Uint32Array.of(1), Uint8Array.from(canvas), 1, undefined, "first-frame");
+      try {
+        assert.equal(frame.state, "ready");
+        const background = [...frame.outputRgb(0)], lettering = [...frame.outputRgb(1)];
+        assert.deepEqual(lettering, gray(255));
+        assert.ok(background[2] > background[1] && background[1] > background[0]);
+        readable(lettering, background);
+      } finally { frame.free(); }
+    } finally { program.free(); }
   }
 });
 
