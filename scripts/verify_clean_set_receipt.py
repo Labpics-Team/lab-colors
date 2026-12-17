@@ -45,8 +45,22 @@ def product(root):
     pin = f"{digest(data)}  {RECEIPT.name}\n".encode()
     check((root / PIN).read_bytes() == pin, str(PIN))
     receipt = json.loads(data)
-    for item in receipt["artifacts"] + receipt["license_scope"]["legal_files"]:
+    check(receipt["schema"] == "labcolors-exact-point-clean-set-product-receipt/2", "receipt schema")
+    entries = receipt["artifacts"] + receipt["license_scope"]["legal_files"]
+    required = {
+        "runtime_codec": CODEC_PATH, "srgb_decode_source": CORE / "src/spaces/srgb/gamma_data.rs",
+        "srgb_matrix_source": CORE / "src/spaces/srgb.rs", "attribution_notice": CORE / "NOTICE.md",
+        "cc_by_4_0_text": CORE / "LICENSES/CC-BY-4.0.txt",
+        "cc_by_sa_4_0_text": CORE / "LICENSES/CC-BY-SA-4.0.txt", "mit_text": Path("LICENSE"),
+    }
+    check(len(entries) == len(required) and
+          {r["role"]: Path(r["path"]) for r in entries} == required, "shipped scientific data and licenses")
+    for item in entries:
         checked((root / item["path"]).read_bytes(), item)
+    contract = receipt["runtime_contract"]
+    checked((root / CODEC_PATH).read_bytes(), dict(contract["codec"], path=CODEC_PATH))
+    check(contract["domain_points"] == 256 ** 3 and contract["raw"]["bytes"] == 256 * 256 * 2,
+          "nominal sRGB8 domain")
     license_id = receipt["license_scope"]["core_package_spdx"]
     manifest = tomllib.loads((root / CORE / "Cargo.toml").read_text("utf-8"))
     check(manifest["package"]["license"] == license_id, "core Cargo SPDX")
@@ -125,6 +139,13 @@ def derive(root, read, output, release_sha):
     release = verified_source(read, capsule, release_sha)
     for name in (RATINGS / "primary/original-sato-data.zip", RATINGS / "STIMULUS-JOIN.json"):
         check((root / SOURCE / name).read_bytes() == (capsule / name).read_bytes(), str(name))
+    for left, right in (
+        ("audits/bridge/input/bridge.json", "geometry/input/bridge.json"),
+        ("audits/join/input/STIMULUS-JOIN.json", "geometry/input/join.json"),
+        ("audits/join/input/article.xml", RATINGS / "primary/article.xml"),
+        ("audits/join/input/original-sato-data.zip", RATINGS / "primary/original-sato-data.zip"),
+    ):
+        check((capsule / left).read_bytes() == (capsule / right).read_bytes(), f"{left} differs from {right}")
     bridge = json.loads((capsule / "geometry/input/bridge.json").read_bytes())
     for item in bridge["bindings"]:
         check(digest((root / item["path"]).read_bytes()) == item["sha256"], item["path"])
@@ -172,7 +193,15 @@ def update(root, receipt, commit, output):
             "object_format": "sha1", "commit": commit,
             "release_path": f"{SOURCE.as_posix()}/release-v2.json", "release_sha256": release_sha,
         }
-    for key in ("admission", "excluded_claims", "release_id", "runtime_contract"):
+    # Updating an edition changes data. A different classifier or admission
+    # requires implementing its behavior in Rust and choosing its license.
+    check(receipt["admission"] == release["admission"], "unsupported admission")
+    current, updated = receipt["runtime_contract"], release["runtime_contract"]
+    for key in ("domain_id", "neutral_axis_id", "law_id"):
+        check(current[key] == updated[key], f"unsupported {key}")
+    for key in ("codec", "raw"):
+        check(current[key]["id"] == updated[key]["id"], f"unsupported {key}")
+    for key in ("excluded_claims", "release_id", "runtime_contract"):
         receipt[key] = release[key]
     for item in receipt["artifacts"] + receipt["license_scope"]["legal_files"]:
         data = codec if item["role"] == "runtime_codec" else (root / item["path"]).read_bytes()
@@ -238,4 +267,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, IncompleteRead) as error:
+        sys.exit(f"clean-set: {error}")
