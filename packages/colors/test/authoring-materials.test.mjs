@@ -5,6 +5,32 @@ import init, { colors, compileProgramWire, evaluateWcag22, pixelGrid } from "../
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
 
+test("a wide material range reaches the first paint that can match the visible card", async () => {
+  const paper = "#f0d4b6", visible = "#135d75";
+  for (const throughByte of [255, 234]) {
+    const c = colors();
+    const opacity = c.opacity({fromByte: 61, throughByte});
+    const film = c.role("card", visible, {maxChange: 0}).on(c.surface("paper"), {opacity});
+    const label = c.role("type", "#808080").on(film, {
+      contrast: "wcag22-text", tone: {curve: [[0, 0.93], [1, 0.18]]},
+    });
+    const program = await c.compile({film, label});
+    try {
+      const frame = program.resolve({paper});
+      if (throughByte === 234) {
+        // Even a black source leaves a red channel of 20, above the required 19.
+        assert.equal(frame.state, "conflict");
+        continue;
+      }
+      assert.equal(frame.state, "ready");
+      const {rgb, opacity} = frame.values.film;
+      assert.equal(opacity, 235 / 255);
+      assert.deepEqual(rgb.map((value, i) => Math.round(value * opacity + [240, 212, 182][i] * (1 - opacity))), [19, 93, 117]);
+      assert.equal(evaluateWcag22(frame.values.label.rgb, visible, "sc-1.4.3-text-default").decision, "pass");
+    } finally { program.dispose(); }
+  }
+});
+
 test("one selected Separator material adapts to its second backdrop and returns to the authored paint", async () => {
   for (const domain of [
     {fromByte: 38, throughByte: 255},

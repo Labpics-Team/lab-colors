@@ -876,6 +876,32 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             }
             return finish(state, runtime, epoch, scenarios, false);
         }
+        let constraints = region_constraints(epoch, context.constraint_indices)
+            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        let mut bounds = BoundsV1::new(count, constraints)
+            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        // At fixed opacity the two physical endpoint tuples enclose every visible
+        // paint. Rule out a material before spending its successors' point budget.
+        if !state.incumbent.has_value()
+            && !component.choices.is_empty()
+            && epoch.graph.supports_rgb_box_endpoints()
+            && context.targets.iter().any(|target| {
+                !target.opaque
+                    && !target.declaration.measures_source()
+                    && target.declaration.max_delta_bits == 0
+            })
+        {
+            let possible =
+                bounds.may_pass_domains(&context, runtime, epoch, scenarios, |local| {
+                    context.domains[local]
+                })?;
+            state.evidence.endpoint_evaluations = bounds.evaluations;
+            if !possible {
+                state.evidence.completion = CompletionV1::Complete;
+                return finish(state, runtime, epoch, scenarios, false);
+            }
+            apply_targets::<E>(context.targets, runtime, &state.buffers.values)?;
+        }
         if !state.incumbent.has_value() && variables >= 2 {
             let proposals = component
                 .point_constraints()
@@ -1025,27 +1051,6 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             0
         };
         let tree_limit = budget - polish_work.min(budget / COORDINATE_BUDGET_DIVISOR);
-        let constraints = region_constraints(epoch, context.constraint_indices)
-            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-        let mut bounds = BoundsV1 {
-            constraint_memo: buffer(constraints.len(), BoundMemo::new())
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            target_memo: buffer(count, BoundMemo::new())
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            constraint_lower: buffer(constraints.len(), None)
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            constraints,
-            lower: buffer(count, [0; 3])
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            scores: buffer(count, 0.0)
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            changes_min: buffer(count, false)
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            tuple_min: buffer(count, Srgb8::new([0; 3]))
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            evaluations: 0,
-            appearance: None,
-        };
         let mut stack = Vec::new();
         let capacity = context
             .domains
