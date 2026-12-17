@@ -169,6 +169,28 @@ c.compile(listOf(stroke), materialField = field).use { program ->
 [Пример Java2D](desktop/consumer/src/main/kotlin/consumer/Composition.kt) ·
 [Измеренные номиналы и область модели](../../docs/explanation/cleanliness-ordinal-swatches.md)
 
+В редакторе откройте черновик от текущей палитры. На нём можно сравнивать
+образец и карточку, используя те же применения красок.
+
+```kotlin
+val draft = program.preview(mapOf("brand" to pigment))
+try {
+    val choice = draft.preferCleaner(current, ColorFieldPresentation.ISOLATED_SWATCH, draw)
+    val image = try { choice.image } finally { choice.destroy() }
+    if (image != null && confirmPreview(image)) {
+        val previous = program
+        program = draft
+        previous.close()
+    }
+} finally {
+    if (program !== draft) draft.close()
+}
+```
+
+`confirmPreview` показывает выбранное покрытие и возвращает решение пользователя.
+Редактор владеет текущей `program` и закрывает её при выходе. Обычный
+`resolve` подбирает материал по декларации.
+
 ### Сравнить две текстуры в одном кадре
 
 Снимите обе видимые подложки в одной системе координат устройства, с одинаковой

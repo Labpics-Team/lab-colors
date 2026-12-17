@@ -2696,6 +2696,18 @@ where
 
 pub(crate) type CompiledCoreProgramV1 = CompiledProgram<CoreProgramEvaluatorsV1>;
 
+impl<Evaluation> Clone for CompiledProgram<Evaluation>
+where
+    Evaluation: ProgramConstraintEvaluatorSetV1,
+    ProgramConstraintInvocationOf<Evaluation>: Copy,
+{
+    fn clone(&self) -> Self {
+        Self {
+            owner_generation: Shared::clone(&self.owner_generation),
+        }
+    }
+}
+
 impl<Evaluation> CompiledProgram<Evaluation>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,

@@ -2446,6 +2446,33 @@ impl ProgramSessionV1 {
         Ok(Some(next))
     }
 
+    /// Start an independent session on the edited declaration, or share the current
+    /// compiled graph when the requested pigments already match.
+    pub fn preview_anchors(
+        &self,
+        changes: &[(u32, crate::Srgb8)],
+    ) -> Result<Self, ProgramRuntimeErrorV1> {
+        if let Some(edited) = self.with_anchors(changes)? {
+            return Ok(edited);
+        }
+        let template = self.scenes.as_ref().ok_or(ProgramRuntimeErrorV1::Update)?;
+        let compiled = CompiledProgramV1 {
+            owner: self.owner.clone(),
+            material_field: self.material_field.clone(),
+            placement: self.placement.clone(),
+            scene_bytes: None,
+        };
+        let mut preview = compiled.instantiate(template.stream_id)?;
+        preview.scenes = Some(Box::new(scene_session::ScenePrograms {
+            bytes: template.bytes.clone(),
+            stream_id: template.stream_id,
+            trial: template.trial.clone(),
+            anchor_offsets: template.anchor_offsets.clone(),
+            sessions: Default::default(),
+        }));
+        Ok(preview)
+    }
+
     /// Authored applications of adjustable source pigments outside exact palettes.
     #[must_use]
     pub fn raster_visible_occurrences(&self) -> Vec<u32> {
