@@ -1375,6 +1375,20 @@ struct PointEquivalenceV1 {
 }
 
 impl ComputedComponentV1 {
+    fn uses_reference_search(&self, selection: &ComputedSelectionV1) -> bool {
+        match self.mode {
+            ProgramSelectionModeV1::JointReferencePeersV1 => true,
+            ProgramSelectionModeV1::JointPointV1 => self
+                .targets
+                .iter()
+                .any(|&index| selection.targets[index].declaration.prefer_hue_chroma()),
+            _ => self
+                .targets
+                .iter()
+                .any(|&index| selection.targets[index].declaration.reference_appearance()),
+        }
+    }
+
     fn bind_choice(
         &self,
         bindings: &mut AdmittedAppearanceBindings,

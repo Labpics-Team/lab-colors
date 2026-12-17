@@ -1413,15 +1413,11 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
             b"labcolors.reference-backdrop-separation.composed-local-repair.v1\0",
         );
     }
-    if selection.components.iter().any(|component| {
-        component.mode == ProgramSelectionModeV1::JointReferencePeersV1
-            || component.targets.iter().any(|&index| {
-                let target = &selection.targets[index].declaration;
-                target.reference_appearance()
-                    || (component.mode == ProgramSelectionModeV1::JointPointV1
-                        && target.prefer_hue_chroma())
-            })
-    }) {
+    if selection
+        .components
+        .iter()
+        .any(|component| component.uses_reference_search(selection))
+    {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
             b"labcolors.reference.physical-start-without-incumbent.v1\0",
@@ -2060,34 +2056,24 @@ fn search_colors<E: ProgramConstraintEvaluatorSetV1>(
         prepared
             .bind_choice(component, ranks)
             .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
-        match component.mode {
-            ProgramSelectionModeV1::JointPointV1
-                if !component
-                    .targets
-                    .iter()
-                    .any(|&index| selection.targets[index].declaration.prefer_hue_chroma()) =>
-            {
-                contextual::point_search::select_component(
-                    selection,
-                    local_observation,
-                    runtime,
-                    epoch,
-                    arena,
-                    &mut prepared,
-                )?
-            }
-            ProgramSelectionModeV1::JointPointV1
-            | ProgramSelectionModeV1::JointReferencePeersV1 => {
-                contextual::reference_search::select_component(
-                    selection,
-                    local_observation,
-                    runtime,
-                    epoch,
-                    arena,
-                    Some(&mut prepared),
-                )?
-            }
-            _ => unreachable!("joint composition mode"),
+        if component.uses_reference_search(selection) {
+            contextual::reference_search::select_component(
+                selection,
+                local_observation,
+                runtime,
+                epoch,
+                arena,
+                Some(&mut prepared),
+            )?
+        } else {
+            contextual::point_search::select_component(
+                selection,
+                local_observation,
+                runtime,
+                epoch,
+                arena,
+                &mut prepared,
+            )?
         }
     } else if component
         .targets

@@ -1478,12 +1478,7 @@ pub(super) fn select_component<E: ProgramConstraintEvaluatorSetV1>(
     epoch: &ProgramEpochV1<E>,
     arena: &mut ProgramEvaluationArenaV1<E>,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-    if observation
-        .component
-        .targets
-        .iter()
-        .any(|&index| selection.targets[index].declaration.reference_appearance())
-    {
+    if observation.component.uses_reference_search(selection) {
         return reference_search::select_component(
             selection,
             observation,

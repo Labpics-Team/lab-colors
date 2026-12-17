@@ -1120,9 +1120,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             .len()
             .saturating_add(cases.saturating_mul(nodes.saturating_add(uses_per_case)))
             as u64;
-        let enough = *work >= charge;
-        *work = work.saturating_sub(charge);
-        enough
+        let Some(remaining) = work.checked_sub(charge) else {
+            return false;
+        };
+        *work = remaining;
+        true
     }
 
     // Siblings at one known dependency level cannot change each other's
