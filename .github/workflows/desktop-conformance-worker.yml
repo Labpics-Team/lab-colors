@@ -54,6 +54,18 @@ jobs:
           fi
           apt-get update
           exec apt-get -y install "$@"
+      - name: install Git with offline source verification on Ubuntu 20.04
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          keyring=/usr/share/keyrings/git-core-ppa.asc
+          fingerprint=F911AB184317630C59970973E363C90F8F1B6217
+          curl --proto '=https' --connect-timeout 10 --max-time 30 --retry 3 -fsSL \
+            "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$fingerprint" -o "$keyring"
+          echo "deb [signed-by=$keyring,$fingerprint] https://ppa.launchpadcontent.net/git-core/ppa/ubuntu focal main" > /etc/apt/sources.list.d/git-core.list
+          apt-get -o Dir::Etc::sourcelist=sources.list.d/git-core.list -o Dir::Etc::sourceparts=- update
+          apt-get -y --no-install-recommends install git
+          git --no-lazy-fetch --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
