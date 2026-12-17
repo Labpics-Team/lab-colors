@@ -131,7 +131,7 @@ console.log(frame.css["--caption"]); // rgb(104 108 110 / 1)
 же текст на 48 вариантах белого фона. В темноте наиболее нейтральным сочли
 белый при 7200 K, предпочли более тёплый при 6000 K. Для выбора более чистой
 экранной панели нужны сопоставимые оценки чистоты самих полей.
-[Ayama и соавторы, 2003](https://doi.org/10.1002/col.10129) · [Peng и соавторы, 2018](https://doi.org/10.1109/IFWS.2018.8587407) · [Сравнения Clean–Dirty на физических образцах](cleanliness-measured-paint.md)
+[Ayama и соавторы, 2003](https://doi.org/10.1002/col.10129) · [Peng и соавторы, 2018](https://doi.org/10.1109/IFWS.2018.8587407) · [Сравнения Clean–Dirty на физических образцах](https://github.com/Labpics-Team/lab-colors/blob/32d2e12ab81d407043ea666cb06689298d791948/docs/explanation/cleanliness-measured-paint.md)
 
 ## Адаптация и прозрачность
 
