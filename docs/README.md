@@ -5,6 +5,7 @@
 ## Выполнить задачу
 
 - [Перенести тему Radix](how-to/radix-themes.md)
+- [Связать MaterialTheme с Lab Colors](how-to/compose-material3.md)
 - [Выбрать одну краску для нескольких фонов](reference/javascript-program.md#роли-и-локальные-применения)
 - [Ограничить выбор заданными вариантами](how-to/adapt-contrast.md)
 - [Оценить цвет через CLI](../crates/labcolors-evaluate-cli/README.md)
