@@ -1034,7 +1034,32 @@ private fun verifyExactPigmentDomains(fixture: String) {
     bytesEqual(encoded, exact.finish())
 }
 
+private fun verifyTranslucentPigment(expected: String) {
+    val pigment = rgb(68, 68, 68)
+    val wire = ProgramWireBuilderV3().apply {
+        colorTarget(21u, pigment, ProgramWireColorOptionsV3(maxChange = 0.0, appearance = 61u),
+            prefer = ProgramWireColorPreferenceV3.PIGMENT)
+        compose(listOf(21u)); surfaceInputPort(31u); opacityInput(32u, 0.75)
+        solidPaint(41u, 21u); opacityPaint(42u, 41u, 32u); inputSurface(51u, 31u)
+        pointOccurrence(61u, 42u, 51u)
+        wcag22VisibleUnary(true, 81u, 61u, Wcag22Criterion.SC143_TEXT_DEFAULT); output(91u, 42u)
+    }.finish()
+    bytesEqual(expected.wireBytes(), wire)
+    compileProgramWire(wire, 1u).use { runtime ->
+        runtime.updateObserved(1uL, listOf(1u), rgb(255, 255, 255), 1u).use { white ->
+            check(white.state() == "ready")
+            bytesEqual(pigment, white.outputRgb(0u))
+            check(white.outputOpacity(0u) == 0.75)
+        }
+        // Opaque #444 passes on #bbb, but this translucent lettering falls below 4.5:1.
+        runtime.updateObserved(2uL, listOf(1u), rgb(187, 187, 187), 1u).use {
+            check(it.state() == "unsatisfied")
+        }
+    }
+}
+
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+    verifyTranslucentPigment(fixtures.getValue("translucentPigment"))
     verifyExactPigmentDomains(fixtures.getValue("pigmentSets"))
     verifyReferenceBackdropSeparationWire(fixtures.getValue("referenceBackdropSeparation"))
     verifyDerivedCharacterWire(fixtures)

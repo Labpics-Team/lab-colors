@@ -6,6 +6,15 @@ import { ProgramWireBuilderV3, WCAG22_SC143_TEXT_DEFAULT_V1 } from "../program-w
 
 const fixture = JSON.parse(readFileSync(new URL("../../../conformance/program-authoring-v3.json", import.meta.url), "utf8"));
 const hex = (builder) => Buffer.from(builder.finish()).toString("hex");
+test("the physical pigment of translucent text matches the native wire", () => {
+  const builder = new ProgramWireBuilderV3()
+    .colorTarget(21, [68, 68, 68], { appearance: 61, prefer: "pigment", maxChange: 0 })
+    .compose([21]).surfaceInputPort(31).opacityInput(32, 0.75)
+    .solidPaint(41, 21).opacityPaint(42, 41, 32).inputSurface(51, 31).pointOccurrence(61, 42, 51)
+    .wcag22VisibleUnary(true, 81, 61, WCAG22_SC143_TEXT_DEFAULT_V1).output(91, 42);
+  assert.equal(hex(builder), fixture.translucentPigment);
+});
+
 function graph(builder, contrast = true) {
   builder.surfaceInputPort(31).solidPaint(41, 21).inputSurface(51, 31).pointOccurrence(61, 41, 51);
   if (contrast) builder.wcag22VisibleUnary(true, 81, 61, WCAG22_SC143_TEXT_DEFAULT_V1);

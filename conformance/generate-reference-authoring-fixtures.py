@@ -111,6 +111,20 @@ def tone_program(tone, appearance=1, character=None, sample=None):
     return encode(sections)
 
 
+def translucent_pigment():
+    sections = [[] for _ in range(14)]
+    sections[1].append(u32(21) + bytes([4, 68, 68, 68, 0, 0]) + struct.pack("<dBIB", 0, 5, 61, 0))
+    sections[3].append(struct.pack("<HII", 5, 1, 21))
+    sections[4].append(u32(31))
+    sections[5].append(struct.pack("<Id", 32, 0.75))
+    sections[6].extend([struct.pack("<IBI", 41, 1, 21), struct.pack("<IBII", 42, 2, 41, 32)])
+    sections[7].append(struct.pack("<IBI", 51, 1, 31))
+    sections[8].append(struct.pack("<IIIddB", 61, 42, 51, 0, 0, 0))
+    sections[11].append(struct.pack("<IBIB", 81, 9, 61, 1))
+    sections[13].append(struct.pack("<II", 91, 42))
+    return encode(sections)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="compare committed vectors without rewriting them")
@@ -171,6 +185,7 @@ if __name__ == "__main__":
     fixture["backdropTone"] = tone_program(bytes([2]) + u32(2) + struct.pack("<dddd", 0, 1, 1, 0)).hex()
     fixture["referenceVisibleTone"] = tone_program(bytes([5]), appearance=2).hex()
     fixture["referenceVisibleToneHueChroma"] = tone_program(bytes([5]), appearance=4).hex()
+    fixture["translucentPigment"] = translucent_pigment().hex()
     fixture["derivedCharacter"] = tone_program(bytes([0]), appearance=3, character=(0.12, [16, 16, 18])).hex()
     fixture["sampledCharacter"] = tone_program(bytes([0]), appearance=3,
         sample=([36, 101, 169], [255, 59, 48], [247, 204, 200])).hex()

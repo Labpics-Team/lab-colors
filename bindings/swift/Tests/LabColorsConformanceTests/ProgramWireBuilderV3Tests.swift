@@ -13,6 +13,7 @@ struct AuthoringV3Fixture: Decodable {
     let backdropTone: String
     let referenceVisibleTone: String
     let referenceVisibleToneHueChroma: String
+    let translucentPigment: String
     let sampledCharacter: String
     let derivedCharacter: String
     let derivedCharacterReferenceTone: String
@@ -63,6 +64,25 @@ func fixtureV3() throws -> AuthoringV3Fixture {
 }
 
 final class ProgramWireBuilderV3Tests: XCTestCase {
+    func testTranslucentPigmentKeepsPhysicalRgbAndChecksVisibleContrast() throws {
+        let pigment: [UInt8] = [68, 68, 68]
+        let wire = try ProgramWireBuilderV3()
+            .colorTarget(21, anchor: pigment, options: .init(maxChange: 0, appearance: 61), prefer: .pigment)
+            .compose([21]).surfaceInputPort(31).opacityInput(32, value: 0.75)
+            .solidPaint(41, target: 21).opacityPaint(42, source: 41, opacity: 32).inputSurface(51, input: 31)
+            .pointOccurrence(61, paint: 42, surface: 51)
+            .wcag22VisibleUnary(true, id: 81, occurrence: 61, criterion: .sc143TextDefault)
+            .output(91, paint: 42).finish()
+        XCTAssertEqual(wire, try bytes(fixtureV3().translucentPigment))
+        let runtime = try compileProgramWire(bytes: wire, streamId: 1)
+        let white = try runtime.updateObserved(revision: 1, scenarioIds: [1], surfaces: Data(repeating: 255, count: 3), surfaceCount: 1)
+        XCTAssertEqual(white.state(), "ready")
+        XCTAssertEqual(try white.outputRgb(index: 0), Data(pigment))
+        XCTAssertEqual(try white.outputOpacity(index: 0), 0.75)
+        let gray = try runtime.updateObserved(revision: 2, scenarioIds: [1], surfaces: Data(repeating: 187, count: 3), surfaceCount: 1)
+        XCTAssertEqual(gray.state(), "unsatisfied")
+    }
+
     private func graph(_ builder: ProgramWireBuilderV3, contrast: Bool = true) throws -> ProgramWireBuilderV3 {
         try builder.surfaceInputPort(31).solidPaint(41, target: 21).inputSurface(51, input: 31)
             .pointOccurrence(61, paint: 41, surface: 51)
