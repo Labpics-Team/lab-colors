@@ -118,6 +118,13 @@ if __name__ == "__main__":
     path = ROOT / "conformance/program-authoring-v3.json"
     fixture = json.loads(path.read_text(encoding="utf-8"))
     original = fixture.copy()
+    # Same contextual target and field order, with fractions of the current pigment's chroma.
+    contextual = bytes.fromhex(fixture["contextual"])
+    absolute = struct.pack("<B5d", 0x07, 12, 0.02, 0.35, 0.2, 0.9)
+    relative = struct.pack("<B5d", 0x0D, 12, 2 / 3, 1, 0.2, 0.9)
+    if contextual.count(absolute) != 1:
+        raise SystemExit("contextual vector needs one absolute chroma identity")
+    fixture["relativeChroma"] = contextual.replace(absolute, relative).hex()
     pigment_sets = [[] for _ in range(14)]
     palette = u32(3) + bytes([1, 128, 255, 128, 1, 255, 128, 255, 1])
     pigment_sets[1] = [

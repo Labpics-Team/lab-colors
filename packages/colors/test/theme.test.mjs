@@ -467,6 +467,34 @@ test("one authored chromatic character drives related text, icons and links acro
   }
 });
 
+test("one chroma fraction follows the current brand through muted and achromatic rebrands", async () => {
+  const ui = await createColors({
+    surfaces: ["page"],
+    palette: {brand: {color: "#1fc0ff", input: true, identity: {chroma: {relative: [2 / 3, 1]}}}, ink: "#222222"},
+    tokens: {
+      action: {color: "brand", on: "page", as: "ui", tone: {curve: [[0, 1], [.25, 1], [1, 0]]}},
+      label: {color: "ink", on: "action", as: "text"},
+    },
+  });
+  try {
+    for (const brand of [[31, 192, 255], [170, 185, 192], [119, 119, 119]]) {
+      for (const page of ["#16191e", "#f3f4f6"]) {
+        const frame = ui.resolve({palette: {brand}, surfaces: {page}});
+        assert.equal(frame.ok, true);
+        const action = frame.values.action.rgb;
+        if (new Set(brand).size === 1) {
+          assert.equal(new Set(action).size, 1);
+        } else {
+          assert.ok(chroma(action) >= chroma(brand) * 2 / 3 - 1e-7);
+          assert.ok(chroma(action) <= chroma(brand) + 1e-7);
+        }
+        assert.equal(evaluateWcag22(hex(action), page, "sc-1.4.11-graphical-object").decision, "pass");
+        readable(frame.values.label, action);
+      }
+    }
+  } finally { ui.dispose(); }
+});
+
 test("one approved pigment and sample carry a family across brand edits", async () => {
   const blue = "#0090ff", plum = "#ab4aba", ink = "#113264";
   const ui = await createColors({
