@@ -197,7 +197,8 @@ export class ColorAuthoringError extends Error {
 /** Геометрическая политика идентичности, а не категория человеческого восприятия. */
 export interface ColorIdentity {
   readonly maxHueDeviation?: number;
-  readonly chroma?: readonly [number, number];
+  /** Диапазон Oklch C. relative задаёт доли цветности текущего пигмента после применения character. */
+  readonly chroma?: readonly [number, number] | Readonly<{relative: readonly [number, number]}>;
   readonly lightness?: readonly [number, number];
 }
 

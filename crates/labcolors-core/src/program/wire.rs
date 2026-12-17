@@ -413,8 +413,8 @@ fn decode_body(
             }
             tag @ (4..=6) if version == PROGRAM_WIRE_VERSION_V3 => {
                 use crate::color_intent::{
-                    ColorIdentityDomainV1, DerivedCharacterV1, IdentityOptionsV1, ToneCurveV1,
-                    ToneIntentV1,
+                    AuthoredChroma, ColorIdentityDomainV1, DerivedCharacterV1, IdentityOptionsV1,
+                    ToneCurveV1, ToneIntentV1,
                 };
                 if let Some(layout) = anchors.as_deref_mut() {
                     layout.targets.insert(id, reader.offset);
@@ -450,7 +450,7 @@ fn decode_body(
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
                 let mask = reader.read_u8()?;
-                if mask & !7 != 0 {
+                if mask & !15 != 0 || mask & 10 == 10 {
                     return Err(reader.declaration_error(entry_offset));
                 }
                 let hue_deviation = if mask & 1 != 0 {
@@ -458,8 +458,13 @@ fn decode_body(
                 } else {
                     None
                 };
-                let chroma = if mask & 2 != 0 {
-                    Some([reader.read_f64_bits()?, reader.read_f64_bits()?])
+                let chroma = if mask & 10 != 0 {
+                    let range = [reader.read_f64_bits()?, reader.read_f64_bits()?];
+                    Some(if mask & 8 != 0 {
+                        AuthoredChroma::Relative(range)
+                    } else {
+                        AuthoredChroma::Absolute(range)
+                    })
                 } else {
                     None
                 };

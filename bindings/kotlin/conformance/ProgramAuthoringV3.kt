@@ -1085,11 +1085,14 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     val gray = graph(ProgramWireBuilderV3().apply {
         computedTarget(21u, ProgramWireDomainV3.Gray(0u, 255u), rgb(128, 128, 128), 2.0)
     }).assignment(listOf(21u)).finish()
-    val contextual = graph(ProgramWireBuilderV3().apply {
-        colorTarget(21u, rgb(0, 103, 244), contextualOptions())
+    fun colorWire(options: ProgramWireColorOptionsV3) = graph(ProgramWireBuilderV3().apply {
+        colorTarget(21u, rgb(0, 103, 244), options)
     }, contrast = false).apply {
         visibleSeparationHard(81u, 61u, 0.05, 0.8)
     }.assignment(listOf(21u)).finish()
+    val contextual = colorWire(contextualOptions())
+    val relative = ProgramWireColorIdentityV3(maxHueDeviation = 12.0, chromaRelative = 2.0 / 3.0 to 1.0, lightness = 0.2 to 0.9)
+    val relativeChroma = colorWire(contextualOptions().copy(identity = relative))
     val inverseTone = listOf(0.0 to 1.0, 1.0 to 0.0)
     val backdropTone = graph(ProgramWireBuilderV3().apply {
         colorTarget(21u, rgb(68, 68, 68), ProgramWireColorOptionsV3(appearance = 61u), backdropTone = inverseTone)
@@ -1172,7 +1175,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
         bytesEqual(ProgramWireBuilderV3().assignment(members, ProgramWireAssignmentOptionsV3(inputs)).finish(), composition)
     }
     for ((name, actual) in mapOf("computedBox" to box, "computedGray" to gray,
-        "contextual" to contextual, "backdropTone" to backdropTone, "fixedOnly" to fixed, "encodingOnly" to encodingOnly,
+        "contextual" to contextual, "relativeChroma" to relativeChroma, "backdropTone" to backdropTone, "fixedOnly" to fixed, "encodingOnly" to encodingOnly,
         "visiblePairSeparation" to ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304u,
             0x10203040u, UInt.MAX_VALUE, -0.0, 0.75).finish(),
         "referencePairSeparation" to ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304u,
@@ -1215,6 +1218,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(appearance = 0u, referenceAppearance = 0u)) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(identity = ProgramWireColorIdentityV3(maxHueDeviation = 181.0))) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(identity = ProgramWireColorIdentityV3(chroma = 0.6 to 0.2))) }
+    rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(identity = relative.copy(chroma = 0.0 to 0.5))) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(identity = ProgramWireColorIdentityV3(lightness = 0.0 to Double.POSITIVE_INFINITY))) }
     for (curve in listOf(emptyList(), listOf(0.0 to 0.5), listOf(0.1 to 0.5, 1.0 to 0.9),
         listOf(0.0 to 0.5, 0.0 to 0.7, 1.0 to 0.9), listOf(0.0 to 0.5, 1.0 to 1.1))) {

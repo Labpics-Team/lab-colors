@@ -1,4 +1,4 @@
-import { MAX_SECTION_ENTRIES_V1 } from "./program-wire/encoding.js";
+import { isInputArray, MAX_SECTION_ENTRIES_V1 } from "./program-wire/encoding.js";
 import { lowerColorSystem } from "./authoring-graph.js";
 export { pixelGrid } from "./authoring-pixels.js";
 
@@ -133,10 +133,7 @@ function number(value, path, min, max) {
 }
 
 function array(value, path, minLength, maxLength) {
-  let valid;
-  try { valid = Array.isArray(value); }
-  catch { valid = false; }
-  if (!valid) authoringError(path, "expected an array");
+  if (!isInputArray(value)) authoringError(path, "expected an array");
   const length = read(value, "length", path);
   if (!Number.isInteger(length) || length < minLength || length > maxLength) {
     authoringError(path, "array length is outside the declared domain");
@@ -165,6 +162,13 @@ function range(value, path, min, max) {
   return Object.freeze(bounds);
 }
 
+function chromaRange(value, path) {
+  if (isInputArray(value)) return range(value, path, 0, 1);
+  allowedKeys(value, ["relative"], path);
+  const relative = read(value, "relative", path);
+  return Object.freeze({relative: range(relative, path + ".relative", 0, 1)});
+}
+
 function roleOptions(value = {}) {
   const path = "role.options";
   allowedKeys(value, ["domain", "identity", "maxChange", "prefer"], path);
@@ -188,7 +192,7 @@ function roleOptions(value = {}) {
     const lightness = read(identity, "lightness", path);
     copiedIdentity = Object.freeze({
       ...(maxHueDeviation === undefined ? {} : { maxHueDeviation: number(maxHueDeviation, `${path}.identity.maxHueDeviation`, 0, 180) }),
-      ...(chroma === undefined ? {} : { chroma: range(chroma, `${path}.identity.chroma`, 0, 1) }),
+      ...(chroma === undefined ? {} : { chroma: chromaRange(chroma, `${path}.identity.chroma`) }),
       ...(lightness === undefined ? {} : { lightness: range(lightness, `${path}.identity.lightness`, 0, 1) }),
     });
   }

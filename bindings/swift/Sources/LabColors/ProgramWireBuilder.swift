@@ -283,8 +283,12 @@ public struct ProgramWireColorIdentityV3 {
     public let maxHueDeviation: Double?
     public let chroma: [Double]?
     public let lightness: [Double]?
+    public let chromaRelative: [Double]?
     public init(maxHueDeviation: Double? = nil, chroma: [Double]? = nil, lightness: [Double]? = nil) {
-        self.maxHueDeviation = maxHueDeviation; self.chroma = chroma; self.lightness = lightness
+        self.maxHueDeviation = maxHueDeviation; self.chroma = chroma; self.lightness = lightness; self.chromaRelative = nil
+    }
+    public init(maxHueDeviation: Double? = nil, chromaRelative: [Double], lightness: [Double]? = nil) {
+        self.maxHueDeviation = maxHueDeviation; self.chromaRelative = chromaRelative; self.lightness = lightness; self.chroma = nil
     }
 }
 
@@ -460,11 +464,14 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             case .palette(let colors): b.u8(2); try writePalette(colors, to: &b)
             }
             let identity = options.identity
+            let chromaFlag: UInt8 = identity?.chromaRelative != nil ? 8 : (identity?.chroma != nil ? 2 : 0)
             let flags: UInt8 = (identity?.maxHueDeviation == nil ? 0 : 1)
-                | (identity?.chroma == nil ? 0 : 2) | (identity?.lightness == nil ? 0 : 4)
+                | chromaFlag | (identity?.lightness == nil ? 0 : 4)
             b.u8(flags)
             if let hue = identity?.maxHueDeviation { b.f64(try bounded(hue, maximum: 180)) }
-            if let chroma = identity?.chroma { for value in try pair(chroma) { b.f64(value) } }
+            if let chroma = identity?.chroma ?? identity?.chromaRelative {
+                for value in try pair(chroma) { b.f64(value) }
+            }
             if let lightness = identity?.lightness { for value in try pair(lightness) { b.f64(value) } }
             b.f64(try bounded(options.maxChange, maximum: 2))
             guard options.appearance == nil || options.referenceAppearance == nil else {

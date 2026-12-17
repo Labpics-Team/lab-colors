@@ -25,7 +25,17 @@ data class ProgramWireColorIdentityV3(
     val maxHueDeviation: Double? = null,
     val chroma: Pair<Double, Double>? = null,
     val lightness: Pair<Double, Double>? = null,
-)
+    val chromaRelative: Pair<Double, Double>? = null,
+) {
+    @Deprecated("Binary compatibility before relative chroma", level = DeprecationLevel.HIDDEN)
+    constructor(maxHueDeviation: Double? = null, chroma: Pair<Double, Double>? = null,
+                lightness: Pair<Double, Double>? = null) : this(maxHueDeviation, chroma, lightness, null)
+
+    @Deprecated("Binary compatibility before relative chroma", level = DeprecationLevel.HIDDEN)
+    fun copy(maxHueDeviation: Double? = this.maxHueDeviation, chroma: Pair<Double, Double>? = this.chroma,
+             lightness: Pair<Double, Double>? = this.lightness) =
+        ProgramWireColorIdentityV3(maxHueDeviation, chroma, lightness, chromaRelative)
+}
 data class ProgramWireToneV3(val from: UInt, val curve: List<Pair<Double, Double>>)
 sealed interface ProgramWireToneCoordinateV3 {
     data class Lightness(val value: Double) : ProgramWireToneCoordinateV3
@@ -352,6 +362,10 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         val identity = options.identity
         val hue = identity?.maxHueDeviation
         val chroma = identity?.chroma
+        val relative = identity?.chromaRelative
+        if (chroma != null && relative != null) {
+            throw ProgramWireException.InvalidDeclaration("choose absolute or relative chroma")
+        }
         val lightness = identity?.lightness
         val character = options.character
         if (sampled != null && character != null) {
@@ -381,9 +395,10 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             out.u8(2)
             writePalette(out, options.palette)
         }
-        out.u8((if (hue != null) 1 else 0) or (if (chroma != null) 2 else 0) or (if (lightness != null) 4 else 0))
+        val chromaFlag = if (relative != null) 8 else if (chroma != null) 2 else 0
+        out.u8((if (hue != null) 1 else 0) or chromaFlag or (if (lightness != null) 4 else 0))
         if (hue != null) out.f64(bounded(hue, 180.0, "identity maxHueDeviation"))
-        if (chroma != null) writeRange(out, chroma, "identity chroma")
+        (chroma ?: relative)?.let { writeRange(out, it, "identity chroma") }
         if (lightness != null) writeRange(out, lightness, "identity lightness")
         // Omitted identity fields remain absent; Core owns the color defaults.
         out.f64(bounded(options.maxChange ?: 2.0, 2.0, "color maxChange"))

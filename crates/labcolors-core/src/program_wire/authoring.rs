@@ -2,7 +2,7 @@
 use super::ProgramRuntimeErrorV1;
 use crate::Srgb8;
 use crate::color_intent::ColorIdentityDomainV1;
-pub use crate::color_intent::IdentityOptionsV1 as AuthoredColorIdentity;
+pub use crate::color_intent::{AuthoredChroma, IdentityOptionsV1 as AuthoredColorIdentity};
 use crate::composition::AdmittedOpacityV1;
 use crate::program_session::OpacityAlternativesV1;
 use crate::wcag22::Wcag22CriterionV1;
@@ -49,6 +49,8 @@ impl AuthoredRoleLimits {
         {
             return Err(ProgramRuntimeErrorV1::Compile);
         }
+        // Relative chroma can only conflict with a neutral domain once the application supplies its character.
+        let neutral = neutral && !matches!(self.identity.chroma, Some(AuthoredChroma::Relative(_)));
         ColorIdentityDomainV1::from_source_domain(anchor, neutral, self.identity, explicit_palette)
             .map(|_| ())
             .map_err(|_| ProgramRuntimeErrorV1::Compile)
@@ -451,6 +453,16 @@ mod sampled_family_tests {
             });
         }
         let mut options = AuthoredColorOptions::default();
+        options.role_limits.insert(
+            0,
+            AuthoredRoleLimits {
+                identity: AuthoredColorIdentity {
+                    chroma: Some(AuthoredChroma::Relative([1.0, 1.0])),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
         options.characters.insert(
             1,
             AuthoredColorCharacter::from_sample(light_blue, Some(blue)),
@@ -503,6 +515,77 @@ mod sampled_family_tests {
             .ok_or("missing V3 sampled target")?;
         bad[start + 4..start + 7].copy_from_slice(&paper.bytes());
         assert!(compile_color_program(&bad).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn relative_chroma_rebinds_a_finite_palette_to_gray() -> Result<(), ProgramRuntimeErrorV1> {
+        let black = Srgb8::new([0; 3]);
+        let blue = Srgb8::new([22, 138, 242]);
+        let graph = AuthoredColorGraph {
+            roles: vec![AuthoredColorRole {
+                name: "ink".into(),
+                anchor: blue,
+                fixed: false,
+                neutral: false,
+            }],
+            nodes: vec![
+                AuthoredColorNode::Input {
+                    name: "paper".into(),
+                    reference: None,
+                },
+                AuthoredColorNode::Use {
+                    role: 0,
+                    backdrop: 0,
+                    opacity: 1.0,
+                    contrast: None,
+                    tone: None,
+                },
+            ],
+            relations: vec![],
+        };
+        let mut options = AuthoredColorOptions::default();
+        let low = 2.0_f64 / 3.0;
+        options.role_limits.insert(
+            0,
+            AuthoredRoleLimits {
+                identity: AuthoredColorIdentity {
+                    chroma: Some(AuthoredChroma::Relative([low, 1.0])),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        options
+            .role_palettes
+            .insert(0, AuthoredPigmentPalette::new(vec![black])?);
+        options
+            .characters
+            .insert(1, AuthoredColorCharacter::new(1.0, None)?);
+        options
+            .role_preferences
+            .insert(0, ColorRolePreference::Pigment);
+        let encoded = graph.encode_with_options(&[1], false, &options)?;
+        let mut bytes = encoded.composition.bytes;
+        let mut original = compile_color_program(&bytes)?.instantiate(1)?;
+        let paper = [ProgramScenarioV1::new(1, vec![Srgb8::new([255; 3])])];
+        assert_eq!(
+            original.update_observed(1, &paper)?.state(),
+            ProgramSnapshotStateV1::Unsatisfied
+        );
+        let mut gray = original
+            .with_anchors(&[(encoded.anchor_targets[0].1, Srgb8::new([119; 3]))])?
+            .ok_or(ProgramRuntimeErrorV1::Compile)?;
+        let ready = gray.update_observed(1, &paper)?;
+        assert_eq!(ready.state(), ProgramSnapshotStateV1::Ready);
+        assert_eq!(ready.outputs()[0].source(), black);
+
+        let at = bytes
+            .windows(9)
+            .position(|v| v[0] == 8 && v[1..] == low.to_le_bytes())
+            .ok_or(ProgramRuntimeErrorV1::Compile)?;
+        bytes[at] |= 2;
+        assert!(compile_color_program(&bytes).is_err());
         Ok(())
     }
 }

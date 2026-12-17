@@ -2,7 +2,7 @@ import { colors, pixelGrid, type ColorProgram, type ColorView, type ColorUse, ty
 
 async function contextualProgram(element: HTMLElement): Promise<void> {
   const c = colors(), canvas = c.surface("canvas");
-  const accent: ColorAdaptiveRole = c.role("accent", "#0067F4");
+  const accent: ColorAdaptiveRole = c.role("accent", "#0067F4", {identity: {chroma: {relative: [2/3, 1]}}});
   const neutral = c.role("label", "#242424", { domain: "neutral", identity: { lightness: [0, 1] } });
   const fill = accent.on(canvas, { separation: [0.04, 0.4] });
   const label = neutral.on(fill, { contrast: "wcag22-text" });

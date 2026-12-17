@@ -61,7 +61,8 @@ const program = await c.compile({ sheet, panel, card });
 Эти настройки —
 открытый изменяемый выбор дизайна: `identity.maxHueDeviation`,
 `identity.chroma` и `identity.lightness` заменяют соответствующие границы.
-Chroma задаётся в абсолютных координатах Oklch, светлота — в `[0, 1]`.
+Для цветности можно задать диапазон Oklch C или его долю от текущей опоры
+через `chroma: {relative: [min, max]}`. Светлота задаётся в `[0, 1]`.
 В `createColors({ surfaces: ["paper"], … })` эти границы относятся к RGB8 самой
 краски. Серый пигмент может выглядеть по-разному на синей ткани и белой бумаге.
 В графе `colors()` тот же смысл задаёт `prefer: "pigment"`. Если автор задаёт
