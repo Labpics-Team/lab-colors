@@ -2686,7 +2686,6 @@ where
     ProgramConstraintInvocationOf<Evaluation>: Copy;
 
 /// Fully validated immutable Program, not yet attached to runtime.
-#[derive(Clone)]
 pub struct CompiledProgram<Evaluation>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,
@@ -2696,6 +2695,18 @@ where
 }
 
 pub(crate) type CompiledCoreProgramV1 = CompiledProgram<CoreProgramEvaluatorsV1>;
+
+impl<Evaluation> Clone for CompiledProgram<Evaluation>
+where
+    Evaluation: ProgramConstraintEvaluatorSetV1,
+    ProgramConstraintInvocationOf<Evaluation>: Copy,
+{
+    fn clone(&self) -> Self {
+        Self {
+            owner_generation: Shared::clone(&self.owner_generation),
+        }
+    }
+}
 
 impl<Evaluation> CompiledProgram<Evaluation>
 where

@@ -93,14 +93,17 @@ let frame = try program.resolve(surfaces: reference, anchors: ["brand": .init(re
 и для карточки.
 
 ```swift
-let draft = try program.preview(anchors: ["brand": pigment])
-let choice = try draft.preferCleaner(current: context, presentation: .isolatedSwatch, draw: draw)
-if let image = choice.image { showPreview(image) }
+func previewPigment(_ pigment: ProgramRgb8) throws {
+    let draft = try program.preview(anchors: ["brand": pigment])
+    let choice = try draft.preferCleaner(current: context, presentation: .isolatedSwatch, draw: draw)
+    guard let image = choice.image, confirmPreview(image) else { return }
+    program = draft
+}
 ```
 
-При отмене отпустите черновик. При принятии сохраните его как текущую
-программу. Выбранное покрытие показывает `choice.image`, обычный
-`resolve` подбирает материал по декларации.
+`confirmPreview` показывает выбранное покрытие и возвращает решение пользователя.
+При отмене ARC освобождает локальный черновик при выходе из функции.
+Обычный `resolve` подбирает материал по декларации.
 
 ### Сравнить совмещённые текстуры
 
