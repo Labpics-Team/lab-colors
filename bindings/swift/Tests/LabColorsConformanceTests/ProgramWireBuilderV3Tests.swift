@@ -8,6 +8,7 @@ struct AuthoringV3Fixture: Decodable {
     let computedGray: String
     let pigmentSets: String
     let contextual: String
+    let relativeChroma: String
     let sampledBackdropTone: String
     let sampledInputTone: String
     let backdropTone: String
@@ -70,9 +71,10 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         return try builder.output(91, paint: 41)
     }
 
-    private func contextual(_ domain: ProgramWireColorDomainV3 = .srgb) -> ProgramWireColorOptionsV3 {
+    private func contextual(_ domain: ProgramWireColorDomainV3 = .srgb,
+                            identity: ProgramWireColorIdentityV3 = .init(maxHueDeviation: 12, chroma: [0.02, 0.35], lightness: [0.2, 0.9])) -> ProgramWireColorOptionsV3 {
         ProgramWireColorOptionsV3(domain: domain,
-            identity: ProgramWireColorIdentityV3(maxHueDeviation: 12, chroma: [0.02, 0.35], lightness: [0.2, 0.9]),
+            identity: identity,
             maxChange: 1.5, appearance: 61,
             tone: ProgramWireToneV3(from: 31, curve: [[0, 0.25], [0.5, 0.55], [1, 0.9]]))
     }
@@ -129,9 +131,12 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         XCTAssertEqual(try graph(ProgramWireBuilderV3().computedTarget(21,
             domain: .gray(lower: 0, upper: 255), anchor: [128, 128, 128], maxDelta: 2))
             .assignment([21]).finish(), try bytes(expected.computedGray))
-        XCTAssertEqual(try graph(ProgramWireBuilderV3().colorTarget(21, anchor: [0, 103, 244], options: contextual()), contrast: false)
-            .visibleSeparationHard(81, occurrence: 61, minimum: 0.05, maximum: 0.8)
-            .assignment([21]).finish(), try bytes(expected.contextual))
+        let relative = ProgramWireColorIdentityV3(maxHueDeviation: 12, chromaRelative: [2.0 / 3.0, 1], lightness: [0.2, 0.9])
+        for (options, hex) in [(contextual(), expected.contextual), (contextual(identity: relative), expected.relativeChroma)] {
+            XCTAssertEqual(try graph(ProgramWireBuilderV3().colorTarget(21, anchor: [0, 103, 244], options: options), contrast: false)
+                .visibleSeparationHard(81, occurrence: 61, minimum: 0.05, maximum: 0.8)
+                .assignment([21]).finish(), try bytes(hex))
+        }
         XCTAssertEqual(try graph(ProgramWireBuilderV3().source(11, rgb: [0, 0, 0]).fixedTarget(21, source: 11))
             .assignment([]).finish(), try bytes(expected.fixedOnly))
         let all = try ProgramWireBuilderV3()

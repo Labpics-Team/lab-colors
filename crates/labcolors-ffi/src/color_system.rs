@@ -117,6 +117,24 @@ pub fn role_with_preference(
     )
 }
 
+/// Limits Oklch chroma as a fraction of this role's current authored character.
+#[uniffi::export(default(palette = None))]
+pub fn role_with_relative_chroma(
+    system: Arc<ColorSystem>,
+    name: String,
+    anchor: ProgramRgb8,
+    chroma_relative: ColorRange,
+    options: ColorRoleOptions,
+    palette: Option<Vec<ProgramRgb8>>,
+) -> Result<Arc<ColorRole>> {
+    system.declare_role(
+        name,
+        anchor,
+        RoleKind::Adaptive(options, Some(chroma_relative)),
+        palette,
+    )
+}
+
 /// Preserves the separation certified for these applications in the reference composition.
 #[uniffi::export]
 pub fn separate_reference_colors(
@@ -269,17 +287,31 @@ impl ColorSystem {
         name: String,
         anchor: ProgramRgb8,
         kind: RoleKind,
-        palette: Option<core::AuthoredPigmentPalette>,
+        palette: Option<Vec<ProgramRgb8>>,
     ) -> Result<Arc<ColorRole>> {
         let op = match kind {
             RoleKind::Fixed => "fixed",
-            RoleKind::Adaptive(_) => "role",
+            RoleKind::Adaptive(..) => "role",
         };
+        let palette = palette
+            .map(|colors| {
+                core::AuthoredPigmentPalette::new(colors.into_iter().map(Srgb8::from).collect())
+                    .map_err(|_| {
+                        LabColorsError::new("color_invalid_definition", "role_from_palette")
+                    })
+            })
+            .transpose()?;
         let source = Srgb8::from(anchor);
         let (neutral, prefer, limits) = match kind {
             RoleKind::Fixed => (false, None, None),
-            RoleKind::Adaptive(options) => {
-                let limits = options.limits();
+            RoleKind::Adaptive(options, relative) => {
+                if palette.is_some() && options.neutral {
+                    return Err(LabColorsError::new(
+                        "color_invalid_definition",
+                        "role_from_palette",
+                    ));
+                }
+                let limits = options.limits(relative)?;
                 if let Some(limits) = limits {
                     limits
                         .validate_for_domain(source, options.neutral, palette.is_some())
@@ -368,7 +400,7 @@ impl ColorSystem {
         anchor: ProgramRgb8,
         options: ColorRoleOptions,
     ) -> Result<Arc<ColorRole>> {
-        self.declare_role(name, anchor, RoleKind::Adaptive(options), None)
+        self.declare_role(name, anchor, RoleKind::Adaptive(options, None), None)
     }
     /// Limits the adaptive source to exact, authored RGB8 pigments.
     pub fn role_from_palette(
@@ -378,14 +410,12 @@ impl ColorSystem {
         colors: Vec<ProgramRgb8>,
         options: ColorRoleOptions,
     ) -> Result<Arc<ColorRole>> {
-        let invalid = || LabColorsError::new("color_invalid_definition", "role_from_palette");
-        if options.neutral {
-            return Err(invalid());
-        }
-        let palette =
-            core::AuthoredPigmentPalette::new(colors.into_iter().map(Srgb8::from).collect())
-                .map_err(|_| invalid())?;
-        self.declare_role(name, anchor, RoleKind::Adaptive(options), Some(palette))
+        self.declare_role(
+            name,
+            anchor,
+            RoleKind::Adaptive(options, None),
+            Some(colors),
+        )
     }
 
     pub fn fixed(self: Arc<Self>, name: String, anchor: ProgramRgb8) -> Result<Arc<ColorRole>> {

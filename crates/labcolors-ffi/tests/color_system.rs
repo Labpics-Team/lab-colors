@@ -527,6 +527,54 @@ fn role_character_applies_on_each_surface_without_a_text_requirement() -> TestRe
 }
 
 #[test]
+fn relative_chroma_of_a_rebranded_native_role_accepts_gray_from_its_palette() -> TestResult {
+    let system = colors(None);
+    let blue = ProgramRgb8 {
+        red: 31,
+        green: 192,
+        blue: 255,
+    };
+    let relative = ColorRange {
+        minimum: 2.0 / 3.0,
+        maximum: 1.0,
+    };
+    let options = ColorRoleOptions {
+        prefer: Some(ColorRolePreference::Pigment),
+        ..Default::default()
+    };
+    let role = |options| {
+        role_with_relative_chroma(
+            system.clone(),
+            "button".into(),
+            blue,
+            relative,
+            options,
+            Some(vec![gray(0)]),
+        )
+    };
+    assert!(
+        role(ColorRoleOptions {
+            chroma: Some(relative),
+            ..options
+        })
+        .is_err()
+    );
+    let button = role(options)?.on(system.clone().surface("page".into())?, 1.0, None, None)?;
+    let program = system.compile(vec![button.clone()])?;
+    let paper = || HashMap::from([("page".into(), gray(255))]);
+    assert_eq!(program.resolve(paper())?.state(), "unsatisfied");
+    let frame = program.resolve_anchors(
+        paper(),
+        HashMap::from([("button".into(), gray(128))]),
+        None,
+        None,
+    )?;
+    assert_eq!(frame.state(), "ready");
+    assert_eq!(frame.paint(button)?.ok_or("missing button")?.rgb, gray(0));
+    Ok(())
+}
+
+#[test]
 fn separate_anchor_edits_and_resets_keep_accepted_shared_native_pigments() -> TestResult {
     let paper = || HashMap::from([("paper".into(), gray(255))]);
     let system = colors(Some(paper()));
