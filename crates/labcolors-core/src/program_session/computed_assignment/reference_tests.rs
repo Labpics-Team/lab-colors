@@ -1,6 +1,6 @@
 use super::tests::{compile_assignment, program, update};
 use super::*;
-use crate::color_intent::IdentityOptionsV1;
+use crate::color_intent::{AuthoredChroma, IdentityOptionsV1};
 
 fn color(id: u32, occurrence: u32, gray: u8, preference: u64) -> Target {
     let anchor = Srgb8::new([gray; 3]);
@@ -854,7 +854,7 @@ fn independent_chromatic_reference_minima_keep_the_coupled_solution() {
                         false,
                         IdentityOptionsV1 {
                             hue_deviation: Some(180.0),
-                            chroma: Some([0.0, 0.5]),
+                            chroma: Some(AuthoredChroma::Absolute([0.0, 0.5])),
                             lightness: None,
                         },
                     )

@@ -685,15 +685,14 @@ impl ProgramWireBuilderV1 {
             out.push(u8::from(role.neutral));
         }
         let identity = limits.identity;
-        out.push(
-            u8::from(identity.hue_deviation.is_some())
-                | (u8::from(identity.chroma.is_some()) << 1)
-                | (u8::from(identity.lightness.is_some()) << 2),
-        );
+        out.push(identity.mask());
         if let Some(hue) = identity.hue_deviation {
             push_f64_bits(out, hue);
         }
-        for [low, high] in [identity.chroma, identity.lightness].into_iter().flatten() {
+        for [low, high] in [identity.chroma.map(|c| c.bounds()), identity.lightness]
+            .into_iter()
+            .flatten()
+        {
             push_f64_bits(out, low);
             push_f64_bits(out, high);
         }
