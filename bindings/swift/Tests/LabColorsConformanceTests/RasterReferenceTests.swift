@@ -8,10 +8,11 @@ final class RasterReferenceTests: XCTestCase {
         let brown = ProgramRgb8(red: 185, green: 122, blue: 87)
         for (pigment, backdrop, preferred) in [(white, brown, 0.0), (brown, white, 1.0)] {
             let system = colors()
-            let ink = try system.fixed(name: "pigment", anchor: pigment)
+            let ink = try system.fixed(name: "pigment", anchor: backdrop)
                 .on(surface: system.surface(name: "paper"),
                     opacity: system.opacity(preferred: preferred, alternatives: [1 - preferred]))
-            let program = try system.compile(outputs: [ink])
+            let live = try system.compile(outputs: [ink])
+            let program = try live.preview(anchors: ["pigment": pigment])
             let context = ColorCompositionContext(surfaces: ["paper": backdrop], gradients: [:], opacities: [:])
             let draw: @Sendable (ColorMaterialRenderInput) throws -> MaterialRasterImage = { input in
                 let paint = try input.paint(application: ink)
@@ -31,6 +32,8 @@ final class RasterReferenceTests: XCTestCase {
             XCTAssertEqual(result.image?.rgba, Data(repeating: 255, count: 4))
             XCTAssertEqual(try draw(XCTUnwrap(result.rendering)).rgba, result.image?.rgba)
             XCTAssertEqual(try result.frame.paint(application: ink)?.opacity, 1 - preferred)
+            let original = try live.resolve(surfaces: ["paper": backdrop])
+            XCTAssertEqual(try original.paint(application: ink)?.rgb, backdrop)
         }
     }
 

@@ -2686,6 +2686,7 @@ where
     ProgramConstraintInvocationOf<Evaluation>: Copy;
 
 /// Fully validated immutable Program, not yet attached to runtime.
+#[derive(Clone)]
 pub struct CompiledProgram<Evaluation>
 where
     Evaluation: ProgramConstraintEvaluatorSetV1,

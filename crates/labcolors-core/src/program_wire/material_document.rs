@@ -61,6 +61,7 @@ pub fn compile_color_program_with_byte_material(
     super::compile_program_wire_owned(document)
 }
 
+#[derive(Clone)]
 pub(super) struct BoundField {
     ports: Shared<[(OpacityInputId, ProgramByteOpacityV1)]>,
     pub(super) graph_start: usize,

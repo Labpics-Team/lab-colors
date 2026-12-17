@@ -628,9 +628,9 @@ impl ColorSystem {
         let session = owner.instantiate(1).map_err(|e| runtime_error(e, op))?;
         Ok(Arc::new(ColorProgram {
             session: Mutex::new((session, 0)),
-            outputs,
+            outputs: outputs.into(),
             raster,
-            opacity_inputs,
+            opacity_inputs: opacity_inputs.into(),
             applications: Arc::new(applications),
         }))
     }
@@ -794,9 +794,9 @@ impl ColorUse {
 #[derive(uniffi::Object)]
 pub struct ColorProgram {
     session: Mutex<(core::ProgramSessionV1, u64)>,
-    outputs: Vec<Arc<ColorUse>>,
+    outputs: Arc<[Arc<ColorUse>]>,
     raster: Option<Arc<ColorCompositionContext>>,
-    opacity_inputs: Vec<(String, u32)>,
+    opacity_inputs: Arc<[(String, u32)]>,
     applications: Arc<CompiledApplications>,
 }
 
@@ -1112,7 +1112,7 @@ impl ColorProgram {
         let mut fractions = Vec::with_capacity(self.opacity_inputs.len());
         let planes = pixels.and_then(pixels::PixelContext::opacity_planes);
         let mut coverage = Vec::with_capacity(planes.map_or(0, HashMap::len));
-        for (name, id) in &self.opacity_inputs {
+        for (name, id) in self.opacity_inputs.iter() {
             match (
                 opacities.and_then(|values| values.get(name)),
                 planes.and_then(|p| p.get(name)),
@@ -1252,6 +1252,23 @@ impl ColorProgram {
 
 #[uniffi::export]
 impl ColorProgram {
+    /// Try pigments from the current palette in a separate program with its own observations.
+    pub fn preview(&self, anchors: HashMap<String, ProgramRgb8>) -> Result<Arc<ColorProgram>> {
+        let op = "preview";
+        let edits = crate::program::palette_edits(&self.applications.anchor_targets, &anchors, op)?;
+        let session = enter(&self.session, op, "color_busy")?
+            .0
+            .preview_anchors(&edits)
+            .map_err(|error| runtime_error(error, op))?;
+        Ok(Arc::new(Self {
+            session: Mutex::new((session, 0)),
+            outputs: self.outputs.clone(),
+            raster: self.raster.clone(),
+            opacity_inputs: self.opacity_inputs.clone(),
+            applications: self.applications.clone(),
+        }))
+    }
+
     /// Propose new authored anchors and an observation in a single point update.
     #[uniffi::method(default(priority = None, opacities = None))]
     pub fn resolve_anchors(
