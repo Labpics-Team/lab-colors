@@ -30,7 +30,7 @@ function deferred() {
   return {promise, resolve, reject};
 }
 
-export async function attachThemeScope({element, options, graph, roles, tokens, scopes, reference, initial, proposal, outcome, operation, preview}) {
+export async function attachThemeScope({element, options, graph, tokens, scopes, reference, initial, proposal, outcome, operation, preview}) {
   let signal, observation, registration, authored;
   if (options && typeof options === "object" && !Array.isArray(options)) {
     const {signal: abort, preferCleaner, ...css} = options;
@@ -51,21 +51,24 @@ export async function attachThemeScope({element, options, graph, roles, tokens, 
   if (signal?.aborted) throw abortReason();
   if (typeof Worker !== "function") authoringError("attach", "a module Worker is required", "color_unsupported_context");
   const sink = createCssScope(element, options, preview ? "preview" : "attach");
-  let current, accepted = initial, settled, pending, worker, sendPixels, sentEndpoints, revision = 0n;
+  let current, accepted = initial, settled, pending, revision = 0n;
   let closed = false, busy = false;
+  // Each phase takes the latest revision when free. A synchronous WASM search
+  // can still consume a core after Worker.terminate(), so superseding an edit
+  // must not start another concurrent search.
+  const first = {phase: "first"}, quality = {phase: "quality"};
 
-  function stopWorker() {
-    worker?.terminate();
-    worker = undefined;
-    sendPixels = undefined;
-    sentEndpoints = false;
+  function stop(lane) {
+    lane.worker?.terminate();
+    lane.worker = lane.running = lane.sendPixels = undefined;
+    lane.sentEndpoints = false;
   }
 
   function abandon(error) {
     if (!pending) return;
     const task = pending;
     pending = undefined;
-    stopWorker();
+    if (observation && quality.running === task) quality.worker.postMessage({cancel: task.revision});
     task.controller?.abort(error);
     if (error?.name === "AbortError") task.quality.resolve(current);
     else task.quality.reject(error);
@@ -80,19 +83,30 @@ export async function attachThemeScope({element, options, graph, roles, tokens, 
       if (pending !== task) return;
       const {width, height, data} = readBitmap(result);
       // draw owns its bitmap. Structured clone snapshots it without detaching a reusable canvas buffer.
-      worker.postMessage({image: [width, height, data]});
+      quality.worker.postMessage({revision: task.revision, image: [width, height, data]});
     } catch (error) {
       if (pending === task) abandon(error);
     }
   }
 
-  function receive(task, message) {
-    if (pending !== task) return;
+  function receive(lane, message) {
+    const task = lane.running;
+    if (!task || message.revision !== task.revision) return;
+    if (message.done || message.error) lane.running = undefined;
+    if (pending !== task) { dispatch(lane); return; }
     if (message.draw) { void draw(task, message.draw); return; }
-    const {report, done, error} = message;
+    const {report, error} = message;
     busy = true;
     try {
       if (error) throw new ColorAuthoringError(error.code ?? "color_worker_error", "scope", error.message);
+      const refine = lane === first && (report.state === "incomplete" ||
+        report.state === "ready" && (preview || !task.context.fields.length) &&
+        (report.optimality === "unfinished" || observation));
+      if (refine && report.state === "incomplete") {
+        task.phase = quality;
+        return dispatch(quality);
+      }
+      const done = message.done && !refine;
       const frame = readFrame(report, graph, task.context);
       let result = outcome(frame, task.context, preview);
       // A fresh read of the same declaration may change the field decision.
@@ -114,9 +128,42 @@ export async function attachThemeScope({element, options, graph, roles, tokens, 
       if (done) {
         pending = undefined;
         task.quality.resolve(current);
+      } else if (refine) {
+        task.phase = quality;
+        dispatch(quality);
       }
     } catch (error) { abandon(error); }
     finally { busy = false; }
+  }
+
+  function dispatch(lane) {
+    const task = pending;
+    if (!task || task.phase !== lane || lane.running) return;
+    lane.running = task;
+    const {context, revision} = task;
+    const failed = error => {
+      stop(lane);
+      if (task === pending) abandon(error);
+      else dispatch(lane);
+    };
+    try {
+      let initialize;
+      if (!lane.worker) {
+        lane.worker = new Worker(new URL("./theme-worker.js", import.meta.url), {type: "module"});
+        lane.sendPixels = pixelSender();
+        initialize = {wire: graph.wire, module: compiledColorModule()};
+        if (lane === quality && observation) initialize.observation = {
+          rows: registration.rows, presentation: observation.presentation, sameViewingContext: observation.sameViewingContext,
+          authored: authored && {rgb: authored.rgb, opacities: authored.opacities, fields: []}};
+        lane.worker.onmessage = ({data}) => receive(lane, data);
+      }
+      lane.worker.onerror = event => failed(new ColorAuthoringError("color_worker_error", "scope", event.message || "worker failed"));
+      lane.worker.onmessageerror = () => failed(new ColorAuthoringError("color_worker_error", "scope", "could not read worker response"));
+      const endpoints = context.scene && !lane.sentEndpoints ? pixelDiagnosticEndpoints(graph) : undefined;
+      if (endpoints) lane.sentEndpoints = true;
+      lane.worker.postMessage({...initialize, phase: lane.phase, endpoints, revision, targets: task.targets, colors: task.colors,
+        rgb: context.rgb, opacities: context.opacities, fields: context.fields, pixels: lane.sendPixels(context), preview});
+    } catch (error) { failed(error); }
   }
 
   function apply(next, reread = false) {
@@ -124,42 +171,13 @@ export async function attachThemeScope({element, options, graph, roles, tokens, 
     abandon(new DOMException("Superseded by a newer color update", "AbortError"));
     revision += 2n;
     if (context.unknown.length) return Promise.resolve(outcome(unknownColorFrame(revision, context.unknown, context), context));
-    const task = {next, context, reread, first: deferred(), quality: deferred(), controller: observation && new AbortController()};
-    // Callers reading only CSS may leave an automatic refinement unobserved.
+    const {targets, colors} = colorAnchorEdits(graph, next.anchors, "scope.update.palette");
+    const task = {next, context, revision, targets, colors, reread, phase: reread ? quality : first,
+      first: deferred(), quality: deferred(), controller: observation && new AbortController()};
     task.quality.promise.catch(() => {});
     pending = task;
     if (reread) settled = task.quality.promise;
-    try {
-      // A new worker starts at the authored palette; an idle worker owns the
-      // last accepted runtime. Send removed overrides as their authored color.
-      const changes = Object.assign(Object.create(null), next.anchors);
-      if (worker) {
-        for (const [name, rgb] of Object.entries(accepted.anchors)) {
-          if (!Object.hasOwn(changes, name)) changes[name] = roles.get(name).anchor;
-          else if (changes[name] === rgb) delete changes[name];
-        }
-      }
-      const {targets, colors} = colorAnchorEdits(graph, changes, "scope.update.palette");
-      let initialize;
-      if (!worker) {
-        worker = new Worker(new URL("./theme-worker.js", import.meta.url), {type: "module"});
-        sendPixels = pixelSender();
-        initialize = {wire: graph.wire, module: compiledColorModule(),
-          observation: observation && {rows: registration.rows, presentation: observation.presentation, sameViewingContext: observation.sameViewingContext,
-            authored: authored && {rgb: authored.rgb, opacities: authored.opacities, fields: []}}};
-      }
-      worker.onmessage = ({data}) => receive(task, data);
-      worker.onerror = event => {
-        if (pending === task) abandon(new ColorAuthoringError("color_worker_error", "scope", event.message || "worker failed"));
-      };
-      worker.onmessageerror = () => {
-        if (pending === task) abandon(new ColorAuthoringError("color_worker_error", "scope", "could not read worker response"));
-      };
-      const endpoints = context.scene && !sentEndpoints ? pixelDiagnosticEndpoints(graph) : undefined;
-      if (endpoints) sentEndpoints = true;
-      worker.postMessage({...initialize, endpoints, revision, targets, colors, authoredPalette: !Object.keys(next.anchors).length, rgb: context.rgb, opacities: context.opacities,
-        fields: context.fields, pixels: sendPixels(context), preview});
-    } catch (error) { abandon(error); }
+    dispatch(task.phase);
     return task.first.promise;
   }
 
@@ -176,13 +194,15 @@ export async function attachThemeScope({element, options, graph, roles, tokens, 
       try {
         return operation(() => {
           const next = proposal(accepted.context, changes, accepted.anchors);
-          if (current?.observation && next.context === accepted.context && next.anchors === accepted.anchors) {
-            if (next.reread) return apply(next, true);
+          if (current && next.context === accepted.context && next.anchors === accepted.anchors) {
+            if (observation && next.reread) return apply(next, true);
             try {
               const context = parseColorContext(graph, accepted.context);
               sink.install(sink.prepare(context, current.frame));
             } catch (error) { return Promise.reject(error); }
-            if (pending && !pending.reread) abandon(new DOMException("Superseded by a newer color update", "AbortError"));
+            if (pending && (pending.next.context !== next.context || pending.next.anchors !== next.anchors)) {
+              abandon(new DOMException("Superseded by a newer color update", "AbortError"));
+            }
             return Promise.resolve(current);
           }
           return apply(next);
@@ -194,7 +214,8 @@ export async function attachThemeScope({element, options, graph, roles, tokens, 
       if (busy) authoringError("scope", "scope is already updating", "color_busy");
       closed = true;
       abandon(new DOMException("Color scope disposed", "AbortError"));
-      stopWorker();
+      stop(first);
+      stop(quality);
       sink.dispose();
       scopes.delete(scope);
     },
