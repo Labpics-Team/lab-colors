@@ -101,7 +101,7 @@ def held_observations(source, evaluation):
         responses = []
         for session in (1, 2):
             name = f"dataset_ver2/affective/cleanliness/{group}/{group}subject{person:03d}_{session}_cleanness.txt"
-            records, _ = parse_responses(source.read(name))
+            records = parse_responses(source.read(name))
             responses.append([records[i] for i in range(32)])
         people.append({"group": group, "naming": naming(source, group, person), "dirty_centipoints": responses})
     return people

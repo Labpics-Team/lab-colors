@@ -1,23 +1,24 @@
 use crate::Srgb8;
 use crate::clean_set::{
-    EXACT_NOMINAL_SRGB8_CLEAN_SET_ACCEPTED_COUNT_V2, EXACT_NOMINAL_SRGB8_CLEAN_SET_CODEC_SHA256_V2,
-    EXACT_NOMINAL_SRGB8_CLEAN_SET_RAW_TABLE_SHA256_V2,
     EXACT_NOMINAL_SRGB8_CLEAN_SET_RELEASE_SHA256_V2, ExactNominalSrgb8CleanSetDecisionV1,
     ExactNominalSrgb8CleanSetV2, RejectedBlueIntervalV1, exact_nominal_srgb8_clean_set_codec_v1,
 };
 use crate::sha256::Hasher;
 
-#[test]
-fn runtime_release_selector_matches_the_receipt_scientific_source() {
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
+fn receipt() -> serde_json::Value {
+    serde_json::from_str(include_str!(
         "../contracts/clean-set-srgb8-v2/receipt-v2.json"
     ))
-    .expect("the admitted product receipt is valid JSON");
+    .expect("valid scientific receipt")
+}
+
+#[test]
+fn runtime_release_selector_matches_the_receipt_scientific_source() {
     let release = EXACT_NOMINAL_SRGB8_CLEAN_SET_RELEASE_SHA256_V2
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    assert_eq!(receipt["research"]["release_sha256"], release);
+    assert_eq!(receipt()["research"]["release_sha256"], release);
 }
 
 #[test]
@@ -93,8 +94,8 @@ fn embedded_codec_has_the_package_pinned_content_identity() {
     let mut digest = Hasher::new();
     digest.update(codec);
     assert_eq!(
-        digest.finalize().as_bytes(),
-        &EXACT_NOMINAL_SRGB8_CLEAN_SET_CODEC_SHA256_V2,
+        receipt()["runtime_contract"]["codec"]["sha256"],
+        digest.finalize().to_hex(),
     );
 }
 
@@ -139,10 +140,10 @@ fn runtime_classifier_matches_the_content_bound_total_table() {
     }
 
     assert_eq!(
-        raw_table.finalize().as_bytes(),
-        &EXACT_NOMINAL_SRGB8_CLEAN_SET_RAW_TABLE_SHA256_V2,
+        receipt()["runtime_contract"]["raw"]["sha256"],
+        raw_table.finalize().to_hex(),
     );
-    assert_eq!(accepted, EXACT_NOMINAL_SRGB8_CLEAN_SET_ACCEPTED_COUNT_V2,);
+    assert_eq!(receipt()["runtime_contract"]["accepted_points"], accepted);
 }
 
 #[test]

@@ -300,7 +300,7 @@ Lab Colors должна сохранять и улучшать целую цве
   установите `numpy` и `pymupdf` для Python 3.11+ и запустите из корня проекта
   `python scripts/compare_cleanliness_studies.py <путь-к-PDF>`.
   [Скрипт](../../scripts/compare_cleanliness_studies.py) читает ответы Sato из
-  [архива в репозитории](../../proof/clean-set-srgb8/v2/NOMINAL-SPEC.md) и загружает
+  [архива исследования](../../proof/clean-set-srgb8/v2/primary/colors-sato-input-identity-20261002/primary/original-sato-data.zip) и загружает
   два CSV фиксированной версии Jiang. В JSON `as_printed.counts` показывает
   результаты для прямоугольников (`area`) и силуэтов (`garment`), а
   `both_studies` — выбор при согласии пяти групп. С флагом `--details` видны
