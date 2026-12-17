@@ -13,7 +13,7 @@ use crate::program_wire::ProgramRuntimeErrorV1 as Error;
 use crate::program_wire::{
     AuthoredCharacterKind, AuthoredColorCharacter, AuthoredColorGraph, AuthoredColorNode,
     AuthoredColorOptions, AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole,
-    AuthoredRoleLimits, AuthoredToneCurve, ColorRolePreference, ColorToneCoordinate,
+    AuthoredRoleLimits, AuthoredToneCurve, ColorMatch, ColorRolePreference, ColorToneCoordinate,
     EncodedColorComposition, EncodedColorGraph,
 };
 use crate::wcag22::Wcag22CriterionV1;
@@ -173,6 +173,16 @@ impl AuthoredColorGraph {
         include_occurrences: bool,
     ) -> Result<EncodedColorGraph, Error> {
         let shared_paints = options.map(|options| &options.shared_paints);
+        let preference = |node, role, derived: bool| match options
+            .and_then(|o| o.application_matches.get(&node))
+        {
+            Some(ColorMatch::Visible) => None,
+            Some(ColorMatch::Pigment) => Some(ColorRolePreference::Pigment),
+            None => preferences
+                .and_then(|p| p.get(&role))
+                .copied()
+                .or(derived.then_some(ColorRolePreference::HueAndChroma)),
+        };
         if let Some(options) = options {
             for &index in options.role_palettes.keys() {
                 if !self
@@ -202,6 +212,20 @@ impl AuthoredColorGraph {
                     return Err(Error::Compile);
                 }
             }
+            for (node, target) in &options.application_matches {
+                let Some(AuthoredColorNode::Use { role, .. }) = self.nodes.get(*node) else {
+                    return Err(Error::Compile);
+                };
+                if options.shared_paints.contains_key(node)
+                    || (*target == ColorMatch::Visible
+                        && self
+                            .roles
+                            .get(*role)
+                            .is_none_or(|r| r.fixed && !options.characters.contains_key(node)))
+                {
+                    return Err(Error::Compile);
+                }
+            }
             for node in &options.reference_tones {
                 let Some(AuthoredColorNode::Use {
                     role, tone: None, ..
@@ -211,7 +235,7 @@ impl AuthoredColorGraph {
                 };
                 if !reference
                     || matches!(
-                        preferences.and_then(|p| p.get(role)),
+                        preference(*node, *role, false),
                         Some(ColorRolePreference::Pigment)
                     )
                     || self
@@ -342,14 +366,16 @@ impl AuthoredColorGraph {
                                     occurrence,
                                     kind: ColorAppearanceV1::new(
                                         reference,
-                                        preferences.and_then(|p| p.get(role)).copied().or_else(
-                                            || character.map(|_| ColorRolePreference::HueAndChroma),
-                                        ),
+                                        preference(node, *role, character.is_some()),
                                     ),
                                     character,
-                                    tone: if options
-                                        .is_some_and(|o| o.reference_tones.contains(&node))
-                                    {
+                                    tone: if options.is_some_and(|o| {
+                                        o.reference_tones.contains(&node)
+                                            || (reference
+                                                && tone.is_none()
+                                                && o.application_matches.get(&node)
+                                                    == Some(&ColorMatch::Visible))
+                                    }) {
                                         ApplicationTone::Reference
                                     } else {
                                         tone.as_ref().map_or(

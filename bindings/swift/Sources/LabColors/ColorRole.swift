@@ -31,3 +31,8 @@ public extension ColorSystem {
         try roleWithPreference(system: self, name: name, anchor: anchor, neutral: neutral, prefer: prefer)
     }
 }
+
+public extension ColorRole {
+    /// Chooses what this application matches before it is placed on its surface.
+    func matching(_ target: ColorMatch) -> ColorRole { matchingColor(role: self, target: target) }
+}
