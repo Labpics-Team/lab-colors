@@ -861,6 +861,16 @@ impl CompiledComputedTargetV1 {
     }
 
     fn search_domain(&self) -> AssignmentDomainV1<'_> {
+        let domain = self.declaration.source_domain();
+        let anchor = self.declaration.anchor;
+        // The RGB8 → Oklab projection is injective. At zero physical displacement
+        // only the authored paint can pass, including through a transparent layer.
+        if self.declaration.measures_source()
+            && f64::from_bits(self.declaration.max_delta_bits) == 0.0
+            && domain.contains(anchor)
+        {
+            return AssignmentDomainV1::Palette(std::slice::from_ref(&self.declaration.anchor));
+        }
         if (self.opaque || self.declaration.source_identity())
             && self
                 .effective_intent()
@@ -868,12 +878,9 @@ impl CompiledComputedTargetV1 {
         {
             // Source identity remains neutral through a transparent use.
             // Explicit visible identity narrows the source only if opaque.
-            self.declaration
-                .source_domain()
-                .gray_intersection()
-                .unwrap_or_else(|| self.declaration.source_domain())
+            domain.gray_intersection().unwrap_or(domain)
         } else {
-            self.declaration.source_domain()
+            domain
         }
     }
 }

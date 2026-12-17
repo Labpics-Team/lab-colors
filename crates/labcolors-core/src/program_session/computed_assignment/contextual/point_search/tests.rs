@@ -828,6 +828,46 @@ fn small_alpha_program() -> Program<Wcag22Srgb8V1> {
 }
 
 #[test]
+fn zero_change_pins_only_a_physical_pigment_in_its_authored_domain() {
+    let anchor = Srgb8::new([100; 3]);
+    let other = Srgb8::new([101; 3]);
+    for (appearance, colors, expected) in [
+        (
+            ColorAppearanceV1::PhysicalHueChroma,
+            vec![anchor, other],
+            vec![anchor],
+        ),
+        (
+            ColorAppearanceV1::AuthoredHueChroma,
+            vec![anchor, other],
+            vec![anchor, other],
+        ),
+        (
+            ColorAppearanceV1::PhysicalHueChroma,
+            vec![other],
+            vec![other],
+        ),
+    ] {
+        let mut program = small_alpha_program();
+        let TargetIntentV1::Computed(target) = &mut program.targets[0].intent else {
+            unreachable!()
+        };
+        target.domain = SourceDomainV1::Palette(colors.into());
+        target.appearance = Some(appearance);
+        target.max_delta_bits = 0.0f64.to_bits();
+        let owner = compile(program, 256, false);
+        let CompiledTargetSelectionV1::Computed(selection) =
+            &owner.owner_generation.target_selection
+        else {
+            unreachable!()
+        };
+        let domain = selection.targets[0].search_domain();
+        assert_eq!(domain.cardinality(), Some(expected.len() as u64));
+        assert!(expected.into_iter().all(|rgb| domain.contains(rgb)));
+    }
+}
+
+#[test]
 fn physical_pigment_tone_follows_backdrop_even_at_zero_coverage() -> Result<(), String> {
     let mut program = small_alpha_program();
     program.opacities[0] = OpacityInput::new(OpacityInputId::new(1), 0.0);
