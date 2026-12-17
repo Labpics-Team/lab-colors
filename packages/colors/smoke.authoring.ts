@@ -302,6 +302,7 @@ async function simpleColors(element: HTMLElement) {
     return new ImageData(2, 2);
   }}});
   (await observedScope.settled).observation?.decision;
+  await observedScope.update({}, {sameViewingContext: false});
   observedScope.dispose();
   await scope.update({placements:{text:glyphs}});
   // @ts-expect-error placement must name a declared token

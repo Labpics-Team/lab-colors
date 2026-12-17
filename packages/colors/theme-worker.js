@@ -87,7 +87,7 @@ async function observe(runtime, data, pixels, ordinary) {
       try {
         if (original.snapshot) {
           field = runtime.captureCompositionReference(...await readField(data.revision, original, true), original.snapshot, ordinary.snapshot,
-            data.opacities, observation.sameViewingContext, trials.restore);
+            data.opacities, data.sameViewingContext, trials.restore);
           referencePaints = [rows, original.rows, ordinary.rows];
         }
       } finally { original.snapshot?.free(); }

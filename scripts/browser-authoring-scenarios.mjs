@@ -437,6 +437,8 @@ async function verifyObservedTheme(api, host) {
     const accepted = await scope.settled;
     if (accepted !== scope.current || accepted.observation?.decision !== "improved" ||
         accepted.values.fill.rgb.join() !== "0,163,232" || getComputedStyle(element).backgroundColor !== blue) return false;
+    try { await scope.update({}, {sameViewingContext: false}); return false; }
+    catch (error) { if (error.code !== "color_invalid_context" || scope.current !== accepted) return false; }
 
     const before = draws;
     const same = await scope.update({surfaces:{desk:[0,128,128]},palette:{ink:[185,122,87]}});
@@ -570,9 +572,34 @@ async function verifyJointAuthoredRestoration(api, host) {
     const equal = image => image.data.every((value, i) => value === expected[i]);
     const restored = capture.resolve(current, same);
     if (restored.fieldRelation !== "not-dirtier" || !equal(restored.image)) return false;
-    scope = await ui.attach(element, {}, {preferCleaner: observation});
+    let drawFailure;
+    scope = await ui.attach(element, {}, {preferCleaner: {...observation, draw(input) {
+      if (drawFailure) throw drawFailure;
+      return draw(input);
+    }}});
     if ((await scope.settled).observation.fieldRelation !== "not-dirtier") return false;
-    await scope.update({surfaces});
+    for (const invalid of [{sameViewingContext: "yes"}, {sameViewingContexts: true}]) {
+      try { await scope.update({}, invalid); return false; }
+      catch (error) { if (error.code !== "color_invalid_context") return false; }
+    }
+    await scope.update({}, {sameViewingContext: false});
+    if ((await scope.settled).observation.fieldRelation !== "unavailable") return false;
+
+    // An ordinary color frame can be installed before the renderer accepts its comparison.
+    drawFailure = new Error("field renderer failed");
+    await scope.update({surfaces}, same);
+    try { await scope.settled; return false; }
+    catch (error) { if (error !== drawFailure) return false; }
+    drawFailure = undefined;
+    for (const pendingViewing of [true, false]) {
+      const superseded = scope.update({}, {sameViewingContext: pendingViewing}).then(() => "", error => error.name);
+      await scope.update({surfaces}); // No-op color edit withdraws the pending viewing claim.
+      if (await superseded !== "AbortError" ||
+          (await scope.settled).observation.fieldRelation !== (pendingViewing ? "unavailable" : "not-dirtier")) return false;
+      await scope.update({}, {sameViewingContext: pendingViewing});
+    }
+
+    await scope.update({surfaces}, same);
     for (const result of [ui.preferCleaner({surfaces}, observation), await scope.settled]) {
       const verdict = result.observation ?? result, {film, stamp} = result.frame.values;
       if (verdict.decision !== "restored" || verdict.fieldRelation !== "not-dirtier" ||
