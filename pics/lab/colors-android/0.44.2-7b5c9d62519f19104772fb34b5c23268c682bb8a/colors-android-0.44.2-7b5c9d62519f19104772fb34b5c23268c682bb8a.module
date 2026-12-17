@@ -1,0 +1,136 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "pics.lab",
+    "module": "colors-android",
+    "version": "0.44.2-7b5c9d62519f19104772fb34b5c23268c682bb8a",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "8.13"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "net.java.dev.jna",
+          "module": "jna",
+          "version": {
+            "requires": "5.19.1"
+          },
+          "excludes": [
+            {
+              "group": "*",
+              "module": "*"
+            }
+          ],
+          "thirdPartyCompatibility": {
+            "artifactSelector": {
+              "name": "jna",
+              "type": "aar",
+              "extension": "aar"
+            }
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.2.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "colors-android-0.44.2-7b5c9d62519f19104772fb34b5c23268c682bb8a.aar",
+          "url": "colors-android-0.44.2-7b5c9d62519f19104772fb34b5c23268c682bb8a.aar",
+          "size": 8276321,
+          "sha512": "f0abe3d13afba8ddea0a44f0ff00c62624b631a5b4abc990680be1d2607c6b284c49d80a1b9aba69d6ed0689f59db6aa8704f6258ebcccf7a681a30479a0e110",
+          "sha256": "bee20362b2a4b14a0aa44286233450c560890496287c77c767dc024d96d6aa08",
+          "sha1": "83bcd3976c25d0279af1b3f10a7a868d9a4a4239",
+          "md5": "592331b7f4cdeae5ddf2c248579635c1"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "net.java.dev.jna",
+          "module": "jna",
+          "version": {
+            "requires": "5.19.1"
+          },
+          "excludes": [
+            {
+              "group": "*",
+              "module": "*"
+            }
+          ],
+          "thirdPartyCompatibility": {
+            "artifactSelector": {
+              "name": "jna",
+              "type": "aar",
+              "extension": "aar"
+            }
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.2.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "colors-android-0.44.2-7b5c9d62519f19104772fb34b5c23268c682bb8a.aar",
+          "url": "colors-android-0.44.2-7b5c9d62519f19104772fb34b5c23268c682bb8a.aar",
+          "size": 8276321,
+          "sha512": "f0abe3d13afba8ddea0a44f0ff00c62624b631a5b4abc990680be1d2607c6b284c49d80a1b9aba69d6ed0689f59db6aa8704f6258ebcccf7a681a30479a0e110",
+          "sha256": "bee20362b2a4b14a0aa44286233450c560890496287c77c767dc024d96d6aa08",
+          "sha1": "83bcd3976c25d0279af1b3f10a7a868d9a4a4239",
+          "md5": "592331b7f4cdeae5ddf2c248579635c1"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "colors-android-0.44.2-7b5c9d62519f19104772fb34b5c23268c682bb8a-sources.jar",
+          "url": "colors-android-0.44.2-7b5c9d62519f19104772fb34b5c23268c682bb8a-sources.jar",
+          "size": 91076,
+          "sha512": "2ba019b59d0d16925a36f1c280ac20f741b6257c3754893ae7d204823ed6d596d65c085fec7524330d2f2b2849aa9845e1494027940c9fbb1a586ea2c958b878",
+          "sha256": "cd05d0232a7a5647bcf19159e8fa70101200497c446afa7d50ffcfaffa6b4710",
+          "sha1": "f3939ba8ed3ba98cf698041b9f2119385017df5d",
+          "md5": "b63068a164cc31d7af298f121105abeb"
+        }
+      ]
+    }
+  ]
+}
