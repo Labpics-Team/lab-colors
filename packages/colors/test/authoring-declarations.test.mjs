@@ -105,6 +105,13 @@ test("references from another declaration and fabricated references are rejected
   }
 });
 
+test("a physical role explains a visible reference tone at declaration", () => {
+  const c = colors({reference:{paper:"#5577aa"}});
+  const pigment = c.role("ink", "#808080", {prefer:"pigment"});
+  assert.throws(() => pigment.on(c.surface("paper"), {tone:"reference", opacity:.5}),
+    (error) => error.path === "role.on.policy.tone" && /visible composition.*pigment role/u.test(error.message));
+});
+
 test("an explicitly fixed source rejects an adaptation preference", () => {
   const c = colors(), canvas = c.surface("canvas");
   const fixed = c.fixed("print", "#f1ede7");

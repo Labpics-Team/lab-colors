@@ -696,6 +696,15 @@ impl ColorRole {
                 if self.system.reference.is_none() {
                     return Err(LabColorsError::new("color_invalid_definition", op));
                 }
+                if matches!(
+                    draft.options.role_preferences.get(&self.role),
+                    Some(core::ColorRolePreference::Pigment)
+                ) {
+                    return Err(LabColorsError::new(
+                        "color_invalid_definition",
+                        "on_reference_tone: pigment role",
+                    ));
+                }
                 draft.options.reference_tones.insert(node);
                 None
             }

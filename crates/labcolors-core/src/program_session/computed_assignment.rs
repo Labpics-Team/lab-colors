@@ -374,7 +374,7 @@ impl ComputedTargetV1 {
         self.appearance == Some(ColorAppearanceV1::PhysicalHueChroma)
     }
 
-    /// Select the operand of the point objective and maxChange; constraints still see the composition.
+    /// Point preference and maxChange share an operand. Identity uses identity_point; contrast uses the composite.
     fn operand<T>(&self, source: T, visible: T) -> T {
         if self.measures_source() {
             source

@@ -508,6 +508,9 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
         if (copiedPolicy.tone === "reference" && reference === undefined) {
           authoringError("role.on.policy.tone", "reference tone requires an authored reference context");
         }
+        if (copiedPolicy.tone === "reference" && copiedOptions.prefer === "pigment") {
+          authoringError("role.on.policy.tone", 'reference tone follows the visible composition; a pigment role accepts a tone curve');
+        }
         if (!grouped) return declareUse(handle, against, parents[0], copiedPolicy);
         const companions = [];
         const first = declareUse(handle, grounds[0], parents[0], copiedPolicy, undefined, companions);

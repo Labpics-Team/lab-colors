@@ -443,7 +443,7 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             b.u32(id); b.u8(sampled != nil ? 6 : character == nil ? 4 : 5); try b.rgb(anchor)
             if character != nil || sampled != nil {
                 guard prefer != nil, options.appearance != nil || options.referenceAppearance != nil else {
-                    throw ProgramWireError.invalidDeclaration("derived character requires a hue-and-chroma preference and occurrence")
+                    throw ProgramWireError.invalidDeclaration("derived character requires a color preference and occurrence")
                 }
             }
             if let sampled {

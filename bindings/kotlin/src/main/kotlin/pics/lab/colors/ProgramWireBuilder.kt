@@ -361,7 +361,7 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         if (character != null || sampled != null) {
             if (prefer == null ||
                 (options.appearance == null && options.referenceAppearance == null)) {
-                throw ProgramWireException.InvalidDeclaration("derived character requires a hue-and-chroma preference and occurrence")
+                throw ProgramWireException.InvalidDeclaration("derived character requires a color preference and occurrence")
             }
         }
         if (sampled != null) {

@@ -836,7 +836,11 @@ fn physical_pigment_tone_follows_backdrop_even_at_zero_coverage() -> Result<(), 
     };
     target.appearance = Some(ColorAppearanceV1::PhysicalHueChroma);
     target.max_delta_bits = 0.1f64.to_bits();
-    target.intent.as_mut().unwrap().tone = Some(ToneIntentV1::Curve(
+    target
+        .intent
+        .as_mut()
+        .ok_or("fixture needs a color intent")?
+        .tone = Some(ToneIntentV1::Curve(
         ToneCurveV1::with_source(
             ToneSourceV1::Backdrop,
             vec![

@@ -680,6 +680,40 @@ fn native_backdrop_separation_rejects_a_rebrand_without_rewriting_the_original_c
 }
 
 #[test]
+fn a_pigment_role_retains_the_source_at_every_opacity() -> TestResult {
+    let c = colors(Some(HashMap::from([("paper".into(), gray(255))])));
+    let paper = c.clone().surface("paper".into())?;
+    let role = c.clone().role_with_options(
+        "ink".into(),
+        gray(128),
+        ColorRoleOptions {
+            max_change: Some(0.),
+            prefer: Some(ColorRolePreference::Pigment),
+            ..Default::default()
+        },
+    )?;
+    assert!(role.on_reference_tone(paper.clone(), 0.5, None).is_err());
+    let role = role.with_character(1., None)?;
+    let mut films = Vec::new();
+    for opacity in [0., 0.5, 1.] {
+        films.push(role.on(paper.clone(), opacity, None, None)?);
+    }
+    let program = c.compile(films.clone())?;
+    let paper = ProgramRgb8 {
+        red: 85,
+        green: 119,
+        blue: 170,
+    };
+    let frame = program.resolve(HashMap::from([("paper".into(), paper)]))?;
+    for (film, opacity) in films.into_iter().zip([0., 0.5, 1.]) {
+        let paint = frame.paint(film)?.ok_or("missing pigment on blue paper")?;
+        assert_eq!(paint.rgb, gray(128));
+        assert_eq!(paint.opacity, opacity);
+    }
+    Ok(())
+}
+
+#[test]
 fn contrast_order_follows_each_local_backdrop_without_a_reference() -> TestResult {
     for allow_ties in [false, true] {
         let c = colors(None);
