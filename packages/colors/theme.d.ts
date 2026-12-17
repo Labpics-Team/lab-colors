@@ -175,7 +175,10 @@ export interface ColorTheme<Surface extends string, Palette extends string, Toke
   /** Also displays a complete nominal gradient model. The frame retains its rendering coverage. */
   preview(element: HTMLElement, ...args: [...InitialArgs<Surface, ObservedChanges<Surface, Palette, Material, Placement>, NeedsSurfaces>, options?: ThemeAttachOptions<Token, Placement, Strength>]):
     Promise<ColorThemeScope<Surface, Palette, Token, Material, DisplayableState, Placement, Strength>>;
-  encode(): EncodedPointColorSystem<Token> & ([Strength] extends [never] ? {} : {
+  encode(): EncodedPointColorSystem<Token> & {
+    /** Reachable paint applications for pixel masks. Aliases share the same occurrence. */
+    readonly placements: Readonly<Partial<Record<Placement, number>>>;
+  } & ([Strength] extends [never] ? {} : {
     /** Read the opacity of each slot from the same ready portable snapshot as the paints. */
     readonly materialOutputs: readonly Readonly<{name: Strength; slot: number}>[];
   });

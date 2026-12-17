@@ -55,15 +55,17 @@ test("selected material outputs preserve the constraints above their coatings an
     palette:{white:{color:"#ffffff",fixed:true}}, materials:{shape:.2, strength:{preferred:1, alternatives:[.5,0]}},
     tokens:{
       coat:{color:"white",on:"paper",as:"surface",opacity:["shape","strength"]},
-      title:{color:"white",on:"coat",as:"text"}, alias:"title",
+      title:{color:"white",on:"coat",as:"text"}, toString:"title",
       unrelated:{color:"white",on:"other",as:"text"},
     }};
-  for (const outputs of [["strength"],["alias","strength"]]) {
+  for (const outputs of [["strength"],["toString","strength"]]) {
     const ui = await createColors({...definition, outputs});
     const wire = ui.encode();
     const runtime = compileProgramWire(wire.bytes, 1);
     try {
       assert.deepEqual(wire.outputs.map(({name}) => name), outputs.filter(name => name !== "strength"));
+      assert.deepEqual(Object.keys(wire.placements).sort(), ["coat", "title", "toString"]);
+      assert.equal(wire.placements.toString, wire.placements.title);
       const [{name,slot}] = wire.materialOutputs;
       assert.equal(name, "strength");
       assert.deepEqual(wire.inputs.map(({name}) => name), ["paper"]);

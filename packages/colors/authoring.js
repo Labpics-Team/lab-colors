@@ -609,8 +609,16 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
       for (const name of names) {
         if (!targets.has(name)) authoringError(path + "." + name, "unknown or unreachable role", "color_invalid_context");
       }
+      const placements = Object.create(null);
+      if (namedUses) {
+        for (const [name, {use}] of namedUses) {
+          const occurrence = graph.occurrenceByUse.get(use);
+          if (occurrence !== undefined) placements[name] = occurrence;
+        }
+      }
       return Object.freeze({
         bytes: graph.wire,
+        ...(namedUses ? {placements: Object.freeze(placements)} : {}),
         ...(options.materialField ? {materialField: options.materialField} : {}),
         ...(options.materialField && !compact ? {materialConstraintBytes:
           Object.freeze([...graph.constraints].flatMap(([id, constraint]) => {
