@@ -337,6 +337,9 @@ async function selectedMaterialOutput(element: HTMLElement) {
   const strength: number = scope.current.materials.strength;
   const outputName: "strength" = ui.encode().materialOutputs[0].name;
   const paintName: "label" = ui.encode().outputs[0].name;
+  const coatOccurrence: number | undefined = ui.encode().placements.coat;
+  // @ts-expect-error a selected material is not a paint application
+  ui.encode().placements.strength;
   const css: string = scope.current.css["--strength"];
   ui.preferCleaner({}, {draw(input) {
     const prospective: number = input.materials.strength;
@@ -347,7 +350,7 @@ async function selectedMaterialOutput(element: HTMLElement) {
   scope.current.values.strength;
   // @ts-expect-error observed coverage is an input, not a selected scalar output
   await createColors({...definition,outputs:["shape"]});
-  void strength; void outputName; void paintName; void css;
+  void strength; void outputName; void paintName; void coatOccurrence; void css;
   scope.dispose();
   ui.dispose();
 }
