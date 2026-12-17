@@ -30,6 +30,23 @@ function deferred() {
   return {promise, resolve, reject};
 }
 
+function updatedViewingContext(options, observation, previous) {
+  if (options === undefined) return previous;
+  const path = "scope.update.options";
+  if (options === null || typeof options !== "object" || Array.isArray(options)) {
+    authoringError(path, "expected an options object", "color_invalid_context");
+  }
+  for (const key of Object.keys(options)) {
+    if (key !== "sameViewingContext") authoringError(path + "." + key, "unknown option", "color_invalid_context");
+  }
+  const value = options.sameViewingContext;
+  if (value === undefined) return previous;
+  if (!observation?.reference || typeof value !== "boolean") {
+    authoringError(path + ".sameViewingContext", "expected a boolean for an authored field", "color_invalid_context");
+  }
+  return value;
+}
+
 export async function attachThemeScope({element, options, graph, tokens, scopes, reference, initial, proposal, outcome, operation, preview}) {
   let signal, observation, registration, authored;
   if (options && typeof options === "object" && !Array.isArray(options)) {
@@ -52,6 +69,7 @@ export async function attachThemeScope({element, options, graph, tokens, scopes,
   if (typeof Worker !== "function") authoringError("attach", "a module Worker is required", "color_unsupported_context");
   const sink = createCssScope(element, options, preview ? "preview" : "attach");
   let current, accepted = initial, settled, pending, revision = 0n;
+  let acceptedViewing = observation?.sameViewingContext;
   let closed = false, busy = false;
   // Each phase takes the latest revision when free. A synchronous WASM search
   // can still consume a core after Worker.terminate(), so superseding an edit
@@ -122,6 +140,7 @@ export async function attachThemeScope({element, options, graph, tokens, scopes,
         operation(() => sink.install(sink.prepare(task.context, frame)));
         current = result;
         accepted = task.next;
+        if (message.observation) acceptedViewing = task.sameViewingContext;
         settled = task.quality.promise;
       }
       task.first.resolve(result);
@@ -153,7 +172,7 @@ export async function attachThemeScope({element, options, graph, tokens, scopes,
         lane.sendPixels = pixelSender();
         initialize = {wire: graph.wire, module: compiledColorModule()};
         if (lane === quality && observation) initialize.observation = {
-          rows: registration.rows, presentation: observation.presentation, sameViewingContext: observation.sameViewingContext,
+          rows: registration.rows, presentation: observation.presentation,
           authored: authored && {rgb: authored.rgb, opacities: authored.opacities, fields: []}};
         lane.worker.onmessage = ({data}) => receive(lane, data);
       }
@@ -162,17 +181,18 @@ export async function attachThemeScope({element, options, graph, tokens, scopes,
       const endpoints = context.scene && !lane.sentEndpoints ? pixelDiagnosticEndpoints(graph) : undefined;
       if (endpoints) lane.sentEndpoints = true;
       lane.worker.postMessage({...initialize, phase: lane.phase, endpoints, revision, targets: task.targets, colors: task.colors,
+        sameViewingContext: task.sameViewingContext,
         rgb: context.rgb, opacities: context.opacities, fields: context.fields, pixels: lane.sendPixels(context), preview});
     } catch (error) { failed(error); }
   }
 
-  function apply(next, reread = false) {
+  function apply(next, sameViewingContext, reread = false) {
     const context = parseColorContext(graph, next.context);
     abandon(new DOMException("Superseded by a newer color update", "AbortError"));
     revision += 2n;
     if (context.unknown.length) return Promise.resolve(outcome(unknownColorFrame(revision, context.unknown, context), context));
     const {targets, colors} = colorAnchorEdits(graph, next.anchors, "scope.update.palette");
-    const task = {next, context, revision, targets, colors, reread, phase: reread ? quality : first,
+    const task = {next, context, revision, targets, colors, sameViewingContext, reread, phase: reread ? quality : first,
       first: deferred(), quality: deferred(), controller: observation && new AbortController()};
     task.quality.promise.catch(() => {});
     pending = task;
@@ -187,15 +207,18 @@ export async function attachThemeScope({element, options, graph, tokens, scopes,
   const scope = Object.freeze({
     get current() { ensureLive(); return current; },
     get settled() { ensureLive(); return settled; },
-    update(changes) {
+    update(changes, options) {
       ensureLive();
       if (busy) authoringError("scope", "scope is already updating", "color_busy");
       busy = true;
       try {
         return operation(() => {
           const next = proposal(accepted.context, changes, accepted.anchors);
+          const viewing = updatedViewingContext(options, observation, acceptedViewing);
           if (current && next.context === accepted.context && next.anchors === accepted.anchors) {
-            if (observation && next.reread) return apply(next, true);
+            if (observation && (next.reread || viewing !== acceptedViewing || pending && pending.sameViewingContext !== viewing)) {
+              return apply(next, viewing, true);
+            }
             try {
               const context = parseColorContext(graph, accepted.context);
               sink.install(sink.prepare(context, current.frame));
@@ -205,7 +228,7 @@ export async function attachThemeScope({element, options, graph, tokens, scopes,
             }
             return Promise.resolve(current);
           }
-          return apply(next);
+          return apply(next, viewing);
         });
       } finally { busy = false; }
     },
@@ -225,7 +248,7 @@ export async function attachThemeScope({element, options, graph, tokens, scopes,
   try {
     signal?.addEventListener("abort", onAbort, {once: true});
     if (signal?.aborted) throw abortReason();
-    const first = await apply(initial);
+    const first = await apply(initial, acceptedViewing);
     if (signal?.aborted) throw abortReason();
     ensureLive();
     if (first.ok) return scope;

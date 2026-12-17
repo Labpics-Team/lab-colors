@@ -149,8 +149,10 @@ export interface ColorThemeScope<Surface extends string, Palette extends string,
   readonly settled: Promise<ColorThemeReady<Surface, Token, State, Strength>>;
   /** Resolves with the first admissible frame or a diagnosed refusal. Superseded requests reject with AbortError.
    * After a field decision, repeated input values retain the selected paint. Call update() without a patch
-   * to observe a change in external drawing. The accepted paint stays visible during that read. */
-  update(changes?: ObservedChanges<Surface, Palette, Material, Placement>): Promise<ColorThemeResult<Surface, Token, State, Strength>>;
+   * to observe a change in external drawing. For an authored field, update({}, {sameViewingContext})
+   * compares it again under the reported conditions. Later edits inherit the last completed comparison's setting. */
+  update(changes?: ObservedChanges<Surface, Palette, Material, Placement>,
+    options?: {readonly sameViewingContext?: boolean}): Promise<ColorThemeResult<Surface, Token, State, Strength>>;
   dispose(): void;
 }
 // Core knows which declared surfaces reach the requested outputs.
