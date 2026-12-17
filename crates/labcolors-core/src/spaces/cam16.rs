@@ -226,7 +226,7 @@ pub(crate) fn gray_y_bisect(j: f64, vc: &ViewingConditions) -> f64 {
 /// `h` is the CAM16 hue angle in **degrees** `[0, 360)`. This is the single
 /// CIECAM16 forward pass: [`crate::lcs::LcsColor::from_xyz_with_hok`] applies the
 /// CAM16-UCS rescale ([`ucs_j`] / [`ucs_m`]) on top of it, and
-/// [`crate::lpc::cam16_jch_from_xyz`] is a thin re-export. Keeping one copy makes
+/// [`crate::lpc`] uses this same forward transform. Keeping one copy makes
 /// a CAM16 matrix or surround change land in exactly one place (issue #19).
 ///
 /// Каждый вызов использует собственные условия просмотра без глобального кэша.
