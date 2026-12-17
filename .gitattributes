@@ -29,13 +29,9 @@ bindings/swift/ci/*.sh text eol=lf
 
 # Точные идентичности clean-set считаются по байтам репозитория. Кодек бинарный;
 # юридические тексты, происхождение и receipt канонизированы как UTF-8 с LF.
-crates/labcolors-core/contracts/clean-set-srgb8-v1/*.bin binary
-crates/labcolors-core/contracts/clean-set-srgb8-v1/*.json text eol=lf
-crates/labcolors-core/contracts/clean-set-srgb8-v1/*.sha256 text eol=lf
 crates/labcolors-core/LICENSES/*.txt text eol=lf whitespace=-blank-at-eof
 crates/labcolors-core/NOTICE.md text eol=lf
 scripts/verify_clean_set_receipt.py text eol=lf
-scripts/test_verify_clean_set_receipt.py text eol=lf
 # Formula releases are identified by their exact repository bytes. They remain
 # human-readable, but Git must never rewrite line endings before admission.
 crates/labcolors-core/contracts/*.lcir -text !eol
@@ -70,7 +66,4 @@ scripts/test_artifact_matrix.py text eol=lf
 
 # Versioned scientific inputs preserve original, hash-bound source bytes.
 /proof/clean-set-srgb8/v2/** -text
-/proof/clean-set-srgb8/v2/geometry/input/** -diff
 /proof/clean-set-srgb8/v2/primary/** -diff
-/proof/clean-set-srgb8/v2/audits/*/input/** -diff
-/proof/clean-set-srgb8/v2/LICENSES/** -diff
