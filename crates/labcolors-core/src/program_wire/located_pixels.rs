@@ -550,19 +550,32 @@ pub(super) fn sample_coverage(
             let i = members[0];
             let slot = uses[i].1[0];
             // One surface on one footprint is the common glyph/rectangle path.
-            // Keep each distinct color inline; allocate no tuple per device pixel.
-            let mut seen = HashSet::new();
+            // Keep the first RGB in each bucket inline. Only colliding colors
+            // need a hash set; a bucket hit always compares all three bytes.
+            let mut buckets = [None; 256];
+            let mut overflow = HashSet::new();
             for ordinal in uses[i].0.iter().cloned().flatten() {
                 let color = inputs[slot].at(ordinal);
-                if !seen.contains(&color) {
-                    seen.try_reserve(1).map_err(|_| Error::ResourceExhausted)?;
-                    sites[i]
-                        .first_pixels
-                        .try_reserve(1)
-                        .map_err(|_| Error::ResourceExhausted)?;
-                    seen.insert(color);
-                    sites[i].first_pixels.push(ordinal);
+                let [r, g, b] = color.bytes();
+                let bucket = usize::from(r ^ g.rotate_left(3) ^ b.rotate_left(5));
+                match buckets[bucket] {
+                    None => buckets[bucket] = Some(color),
+                    Some(first) if first == color => continue,
+                    Some(_) => {
+                        if overflow.contains(&color) {
+                            continue;
+                        }
+                        overflow
+                            .try_reserve(1)
+                            .map_err(|_| Error::ResourceExhausted)?;
+                        overflow.insert(color);
+                    }
                 }
+                sites[i]
+                    .first_pixels
+                    .try_reserve(1)
+                    .map_err(|_| Error::ResourceExhausted)?;
+                sites[i].first_pixels.push(ordinal);
             }
             continue;
         }
@@ -797,6 +810,44 @@ impl ProgramSnapshotV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_color_uses_its_first_point_in_the_renderers_order() -> Result<(), Error> {
+        let grid = Arc::new(ProgramPixelGridV1::new(0, 0, 8, 1)?);
+        let area = grid.points(&[7, 0, 2, 0, 7, 0, 0, 0, 5, 0, 1, 0, 4, 0, 3, 0, 6, 0, 2, 0])?;
+        let layout = ProgramPlacementV1 {
+            inputs: vec![ProgramPlacementInputV1::Surface {
+                source_index: 0,
+                site: 1,
+            }],
+            source_count: 1,
+            pixel_materials: Default::default(),
+            material_sources: Default::default(),
+            occurrences: Arc::from([]),
+            groups: vec![vec![0]],
+        };
+        // A, B and C collide in the short index but occupy distinct scenarios.
+        let a = [11, 11, 11, 255];
+        let b = [218, 5, 6, 255];
+        let c = [202, 7, 6, 255];
+        let original = grid.own_rgba8([a, a, b, c, [44, 44, 44, 255], a, b, a].concat())?;
+        let moved = original.patch_rgba8(7, 0, 1, 1, &b)?;
+        let earlier = moved.patch_rgba8(2, 0, 1, 1, &c)?;
+        let added = earlier.patch_rgba8(0, 0, 1, 1, &[55, 55, 55, 255])?;
+        for (plane, expected) in [
+            (&original, &[7, 2, 4, 3][..]),
+            (&moved, &[7, 0, 4, 3]),
+            (&earlier, &[7, 2, 0, 4]),
+            (&added, &[7, 2, 0, 5, 4]),
+        ] {
+            let coverage = sample_coverage(&layout, &grid, &[plane.input()], &[(1, &area)])?;
+            let witnesses: Vec<_> = (0..coverage.segments[0].end)
+                .map(|row| coverage.ordinal(row, 0))
+                .collect();
+            assert_eq!(witnesses, expected);
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_the_occupied_dependency_can_require_all_pixels_of_a_source() -> Result<(), Error> {
