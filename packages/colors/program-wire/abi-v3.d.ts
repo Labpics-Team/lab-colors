@@ -20,7 +20,7 @@ export interface ProgramWireColorOptionsV3 {
   readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly ProgramWireRgbV1[]}>;
   readonly identity?: Readonly<{
     maxHueDeviation?: number;
-    chroma?: readonly [number, number];
+    chroma?: readonly [number, number] | Readonly<{relative: readonly [number, number]}>;
     lightness?: readonly [number, number];
   }>;
   readonly maxChange?: number;
