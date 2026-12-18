@@ -132,16 +132,6 @@ jobs:
               key: "native",
               file: "native-conformance.yml",
               path: ".github/workflows/native-conformance.yml",
-              worker: {
-                path: `Labpics-Team/lab-colors/.github/workflows/native-conformance-worker.yml@${expectedSha}`,
-                sha: expectedSha,
-              },
-              requiredJobs: [
-                "swift package (Linux)",
-                "swift package (macOS and iOS)",
-                "android package",
-                "desktop package",
-              ],
             },
           ];
 
@@ -195,6 +185,7 @@ jobs:
             if (!(run.status === "completed" && run.conclusion === "success")) {
               throw new Error(`${spec.path} run ${run.id}: ${run.status}/${run.conclusion ?? "none"}`);
             }
+            if (spec.key === "native") return run; // Shared with the native release.
             const references = run.referenced_workflows;
             if (!Array.isArray(references) || references.length === 0 || references.length > 16) {
               throw new Error(`${spec.path} run ${run.id}: immutable workflow references are incomplete`);
@@ -249,7 +240,14 @@ jobs:
             const outputs = [];
             for (const spec of workflows) {
               const run = await canonicalRun(spec);
-              await requireSuccessfulJobs(spec, run);
+              if (spec.key === "native") {
+                require("node:child_process").execFileSync(
+                  "python3", ["scripts/publish-native.py", "qualification", String(run.id)],
+                  { env: { ...process.env, GH_TOKEN: token }, stdio: "inherit" },
+                );
+              } else {
+                await requireSuccessfulJobs(spec, run);
+              }
               outputs.push(`${spec.key}_run_id=${run.id}`);
               if (spec.key === "ci") {
                 if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) {

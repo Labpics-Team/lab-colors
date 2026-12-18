@@ -110,14 +110,20 @@ function producerGraph(entry, readWorkflow = workflow) {
 }
 
 function evidence(readWorkflow = workflow) {
-  const ciGraph = producerGraph("ci.yml", readWorkflow), nativeGraph = producerGraph("native-conformance.yml", readWorkflow);
+  const ciGraph = producerGraph("ci.yml", readWorkflow);
+  const primary = "native-conformance-worker.yml";
+  const nativeCallers = Object.values(parseAllDocuments(readWorkflow("native-conformance.yml"))[0].toJS().jobs)
+    .filter((job) => job.uses === "./.github/workflows/" + primary);
+  assert.equal(nativeCallers.length, 1, "full push must call the actual native worker");
+  const nativeGraph = producerGraph(primary, readWorkflow);
+  nativeGraph.references.unshift(primary);
   for (const id of ["core-tests-worker", "authority-mutation-worker"]) {
     assert.ok(ciGraph.jobKeys.has(`ci-worker.yml:${id}`), `healthy control lacks ${id}`);
   }
   assert.ok(ciGraph.names.some((name) => name.endsWith(" / test")), "healthy control lacks the full verification aggregate");
   const run = (id, file, references) => ({
     id, run_attempt: 1, path: ".github/workflows/" + file,
-    head_sha: sha, head_branch: "main", event: "push",
+    head_sha: sha, head_branch: "main", event: "push", head_repository: { full_name: repository },
     status: "completed", conclusion: "success", referenced_workflows: references,
   });
   const references = (graph) => graph.references.map((file) => ({
@@ -138,7 +144,7 @@ function evidence(readWorkflow = workflow) {
 async function admit(record, script = stepScript(publisher, "canonical-runs")) {
   const writes = [], errors = [], requests = [];
   const process = { env: {
-    GITHUB_REPOSITORY: repository, GITHUB_SHA: sha,
+    GITHUB_REPOSITORY: repository, GITHUB_REPOSITORY_ID: "29", GITHUB_SHA: sha,
     GITHUB_API_URL: "https://github-api.example.invalid", GITHUB_OUTPUT: "/fixture/output",
     GH_READ_TOKEN: "fixture-read-token",
   } };
@@ -162,7 +168,44 @@ async function admit(record, script = stepScript(publisher, "canonical-runs")) {
     }
     return { ok: true, json: async () => structuredClone(payload) };
   };
+  // The actual shared Python reader runs against bounded recorded API inputs;
+  // ZIP access on the npm path is deliberately not provided.
+  function nativeQualification(command, args) {
+    assert.equal(command, "python3");
+    assert.deepEqual(Array.from(args.slice(0, 2)), ["scripts/publish-native.py", "qualification"]);
+    const execution = spawnSync(globalThis.process.platform === "win32" ? "python" : "python3", ["-B", "-c", `
+import importlib.util, json, os, sys
+p = importlib.util.spec_from_file_location("publish_native", sys.argv[1])
+m = importlib.util.module_from_spec(p)
+p.loader.exec_module(m)
+record = json.load(sys.stdin)
+prefix = "repos/" + os.environ["GITHUB_REPOSITORY"]
+def api(path):
+    if path == prefix + "/actions/runs/" + sys.argv[2]:
+        return next(r for r in record["runs"]["native-conformance.yml"] if r["id"] == int(sys.argv[2]))
+    if path.startswith(prefix + "/actions/workflows/ci-gate.yml/runs?"):
+        assert "event=merge_group&head_sha=" + os.environ["GITHUB_SHA"] in path
+        return {"total_count": len(record["queues"]), "workflow_runs": record["queues"]}
+    if path == prefix + "/commits/" + os.environ["GITHUB_SHA"]:
+        return record["commit"]
+    for entry in record.get("queues", []):
+        if path == prefix + "/actions/runs/" + str(entry["id"]):
+            return entry
+    if path.startswith(prefix + "/actions/runs/") and path.partition("?")[0].endswith("/jobs"):
+        jobs = record["jobs"][path.split("/")[5]]
+        return {"total_count": len(jobs), "jobs": jobs}
+    raise AssertionError("Unexpected native qualification API: " + path)
+m.api = api
+m.qualification(sys.argv[2])
+`, fileURLToPath(new URL("../../../scripts/publish-native.py", import.meta.url)), args[2]], {
+      env: { ...globalThis.process.env, ...process.env },
+      input: JSON.stringify(record), encoding: "utf8", timeout: 5000,
+    });
+    if (execution.status !== 0) throw new Error(execution.stderr || String(execution.error));
+    return execution.stdout;
+  }
   const require = (name) => {
+    if (name === "node:child_process") return { execFileSync: nativeQualification };
     assert.equal(name, "node:fs");
     return { appendFileSync(path, value, encoding) {
       assert.equal(path, "/fixture/output");
@@ -188,6 +231,59 @@ test("publication admits successful current producer jobs at arbitrary caller de
   assert.equal(result.exitCode, 0, result.errors.join("\n"));
   assert.deepEqual(result.errors, []);
   assert.deepEqual(result.writes, ["ci_run_id=101\nci_run_attempt=1\nnative_run_id=202\n"]);
+});
+
+test("publication keeps a successful historical full retry without fetching any SDKs", async () => {
+  const record = evidence();
+  record.runs["native-conformance.yml"][0].run_attempt = 3;
+  const result = await admit(record);
+  assert.equal(result.exitCode, 0, result.errors.join("\n"));
+  assert.deepEqual(result.writes, ["ci_run_id=101\nci_run_attempt=1\nnative_run_id=202\n"]);
+});
+
+function promotedEvidence() {
+  const record = evidence();
+  const native = record.runs["native-conformance.yml"][0];
+  const repo = { id: 29, full_name: repository };
+  native.referenced_workflows = []; // Nothing from the skipped native worker is required here.
+  record.queues = [{ ...native, id: 303, path: ".github/workflows/ci-gate.yml",
+    event: "merge_group", head_branch: "gh-readonly-queue/main/pr-123-exact",
+    repository: repo, head_repository: repo,
+    referenced_workflows: evidence().runs["native-conformance.yml"][0].referenced_workflows }];
+  record.commit = { sha, parents: [{ sha: "1".repeat(40) }], commit: { tree: { sha: "2".repeat(40) } } };
+  record.jobs[303] = [...record.jobs[202].map((job) => ({ ...job, run_id: 303, head_sha: sha, run_attempt: 1 })),
+    { name: "CI", run_id: 303, head_sha: sha, run_attempt: 1, status: "completed", conclusion: "success",
+      completed_at: "2026-12-18T08:42:04Z" }];
+  record.jobs[202] = [
+    { name: "Native conformance", run_id: 202, head_sha: sha, run_attempt: 1, status: "completed", conclusion: "skipped" },
+    { name: "Resolve the tested native SDKs", run_id: 202, head_sha: sha, run_attempt: 1,
+      status: "completed", conclusion: "success", steps: [
+        { name: "Retain the selected queue origin", status: "completed", conclusion: "success",
+          started_at: "2026-12-18T08:42:23Z" }] },
+  ];
+  return record;
+}
+
+test("npm admits the exact retained queue qualification without requiring unexpired SDKs", async () => {
+  const result = await admit(promotedEvidence());
+  assert.equal(result.exitCode, 0, result.errors.join("\n"));
+  assert.deepEqual(result.writes, ["ci_run_id=101\nci_run_attempt=1\nnative_run_id=202\n"]);
+});
+
+test("npm refuses unrelated or unverified queue evidence, never writing partial authority", async () => {
+  for (const [change, reason] of [
+    [(record) => { record.jobs[202][1].steps[0].conclusion = "failure"; }, /did not retain/u],
+    [(record) => { record.queues[0].run_attempt = 2; }, /first-attempt queue/u],
+    [(record) => { record.jobs[303] = record.jobs[303].filter((j) => !j.name.endsWith(" / desktop package")); }, /desktop package/u],
+    [(record) => { record.jobs[303].at(-1).completed_at = "2026-12-18T08:42:24Z"; }, /at the time of selection/u],
+    [(record) => { record.queues.push({ ...record.queues[0], id: 304 }); }, /no unambiguous exact CI merge run/u],
+    [(record) => { record.jobs[202].push({ ...record.jobs[303].find((j) => j.name.endsWith(" / desktop package")),
+      run_id: 202, conclusion: "failure" }); }, /primary worker is missing/u],
+  ]) {
+    const record = promotedEvidence();
+    change(record);
+    assertRefused(await admit(record), reason);
+  }
 });
 
 test("producer fixture preserves YAML names, transitive calls and duplicate job suffixes", () => {
