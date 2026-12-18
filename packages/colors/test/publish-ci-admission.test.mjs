@@ -344,14 +344,45 @@ for (const condition of ["missing", "duplicate", "foreign-run", "failure", "canc
   });
 }
 
-test("publication does not fall back to an old successful run after a failed rerun", async () => {
-  const record = evidence();
-  record.runs["ci.yml"].push({ ...record.runs["ci.yml"][0], id: 303, conclusion: "failure" });
-  assertRefused(await admit(record), /303.*failure/u);
+test("publication does not fall back to an old successful run after a failed or pending rerun", async () => {
+  for (const [status, conclusion] of [["completed", "failure"], ["in_progress", null]]) {
+    const record = evidence();
+    record.runs["ci.yml"].push({ ...record.runs["ci.yml"][0], id: 303, status, conclusion });
+    assertRefused(await admit(record), /303.*(?:failure|in_progress)/u);
+  }
+});
+
+test("publication refuses a workflow record outside the exact main push", async () => {
+  for (const file of ["ci.yml", "native-conformance.yml"]) {
+    for (const [field, value] of Object.entries({
+      head_sha: "0".repeat(40), event: "pull_request", head_branch: "colors-v1.2.3",
+      path: ".github/workflows/other.yml",
+    })) {
+      const record = evidence();
+      record.runs[file][0][field] = value;
+      assertRefused(await admit(record), /no canonical push run/u);
+    }
+    const record = evidence();
+    record.runs[file][0].run_attempt = 0;
+    assertRefused(await admit(record), /invalid.*attempt/u);
+  }
+});
+
+test("publication never releases client bytes without the formal core check", async () => {
+  for (const conclusion of ["missing", "skipped"]) {
+    const record = evidence();
+    const jobs = record.jobs[101];
+    const index = jobs.findIndex((job) => job.name.endsWith(" / formal core (Kani)"));
+    assert.ok(index >= 0);
+    if (conclusion === "missing") jobs.splice(index, 1);
+    else jobs[index].conclusion = conclusion;
+    assertRefused(await admit(record), /formal core/u);
+  }
 });
 
 test("publication refuses workflow references from another source revision", async () => {
   for (const [file, index, reason] of [
+    ["ci.yml", 0, /primary worker is missing or repeated/u],
     ["ci.yml", 1, /escaped the admitted source revision/u],
     ["native-conformance.yml", 0, /primary worker is missing or repeated/u],
     ["native-conformance.yml", 1, /escaped the admitted source revision/u],
@@ -368,16 +399,42 @@ test("publication refuses workflow references from another source revision", asy
   }
 });
 
+test("publication rejects missing, ambiguous or unrelated workflow references", async () => {
+  for (const file of ["ci.yml", "native-conformance.yml"]) {
+    for (const edit of [
+      () => undefined,
+      (refs) => [...refs, refs[0]],
+      (refs) => [...refs, { path: "foreign/repo/.github/workflows/package-worker.yml@" + sha, sha }],
+      (refs) => [...refs, { path: repository + "/.github/workflows/../outside.yml@" + sha, sha }],
+    ]) {
+      const record = evidence();
+      const run = record.runs[file][0];
+      run.referenced_workflows = edit(run.referenced_workflows);
+      assertRefused(await admit(record), /references are incomplete|primary worker is missing|escaped the admitted source/u);
+    }
+  }
+});
+
 test("publication rejects a missing native result after a successful CI run", async () => {
   const record = evidence();
   record.jobs[202] = [];
   assertRefused(await admit(record), /swift package/u);
 });
 
-test("publication requires the desktop package and installed consumers aggregate", async () => {
-  const record = evidence();
-  record.jobs[202] = record.jobs[202].filter((job) => !job.name.endsWith(" / desktop package"));
-  assertRefused(await admit(record), /desktop package/u);
+test("publication requires each native terminal result even on the ordinary full push", async () => {
+  for (const terminal of ["swift package (Linux)", "swift package (macOS and iOS)", "android package", "desktop package"]) {
+    for (const conclusion of ["missing", "skipped", "failure"]) {
+      const record = evidence();
+      const jobs = record.jobs[202];
+      const index = jobs.findIndex((job) => job.name.endsWith(" / " + terminal));
+      assert.ok(index >= 0);
+      if (conclusion === "missing") jobs.splice(index, 1);
+      else jobs[index].conclusion = conclusion;
+      const result = await admit(record);
+      assertRefused(result, /expected one successful job/u);
+      assert.ok(result.errors.some((error) => error.includes(terminal)), result.errors.join("\n"));
+    }
+  }
 });
 
 test("publication inventory and exports match the source package contract", () => {
