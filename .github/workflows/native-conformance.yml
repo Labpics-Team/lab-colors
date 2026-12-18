@@ -19,8 +19,38 @@ permissions:
   contents: read
 
 jobs:
+  qualification:
+    name: Resolve the tested native SDKs
+    if: github.event_name == 'push' && github.ref_protected && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      source_id: ${{ steps.proof.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_BEFORE: ${{ github.event.before }}
+        run: python3 scripts/publish-native.py queue
+      - name: Retain the selected queue origin
+        id: proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-source-${{ github.sha }}
+          path: ${{ runner.temp }}/native-source.json
+          if-no-files-found: error
+          retention-days: 1
+
   # Имя `Native conformance / <worker job>` входит в publish gate и меняется вместе с ним.
   worker:
+    needs: qualification
+    if: ${{ !cancelled() && !needs.qualification.outputs.source_id }}
     name: Native conformance
     permissions:
       contents: read

@@ -38,11 +38,13 @@ jobs:
         with:
           github-token: ${{ github.token }}
           run-id: ${{ steps.source.outputs.run_id }}
-          pattern: '*-sdk-${{ steps.source.outputs.sha }}'
+          artifact-ids: ${{ steps.source.outputs.artifact_ids }}
+          pattern: ${{ !steps.source.outputs.artifact_ids && format('*-sdk-{0}', steps.source.outputs.sha) || '' }}
           path: ${{ runner.temp }}/native-artifacts
       - name: publish those exact SDKs and Maven repository
         env:
           NATIVE_SOURCE_SHA: ${{ steps.source.outputs.sha }}
           NATIVE_SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
           NATIVE_SOURCE_RUN_ATTEMPT: ${{ steps.source.outputs.attempt }}
+          NATIVE_QUEUE_PROOF: ${{ steps.source.outputs.queue_proof }}
         run: python3 scripts/publish-native.py publish "$RUNNER_TEMP/native-artifacts" "$RUNNER_TEMP/native-publication"

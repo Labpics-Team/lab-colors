@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -37,6 +39,163 @@ def verified_native_run(repository, run_id):
     return build
 
 
+SOURCE_FILE = "native-source.json"
+SDK_NAMES = ("android", "apple", "desktop")
+SOURCE_LIMIT = 65536
+NATIVE_TERMINALS = ("swift package (Linux)", "swift package (macOS and iOS)", "android package", "desktop package")
+
+
+def worker_name(job):
+    return job["name"].rsplit(" / ", 1)[-1]
+
+
+def require_native_terminals(repository, run, jobs):
+    sha = run["head_sha"]
+    references = run.get("referenced_workflows") or []
+    prefix = f"{repository}/.github/workflows/"
+    primary = f"{prefix}native-conformance-worker.yml@{sha}"
+    paths = [reference.get("path") for reference in references]
+    if (paths.count(primary) != 1 or len(paths) != len(set(paths))
+            or len(paths) > 16 or not any(r.get("path") == primary and r.get("sha") == sha for r in references)):
+        raise ValueError("primary worker is missing or repeated")
+    allowed = rf"{re.escape(prefix)}[A-Za-z0-9_-]+\.ya?ml@{sha}"
+    if any(not re.fullmatch(allowed, ref.get("path") or "") or ref.get("sha") != sha for ref in references):
+        raise ValueError("workflow escaped the admitted source revision")
+    for name in NATIVE_TERMINALS:
+        found = [job for job in jobs if worker_name(job) == name and job["run_id"] == run["id"]]
+        if len(found) != 1 or (found[0]["status"], found[0]["conclusion"]) != ("completed", "success"):
+            raise ValueError(f"{name}: expected one successful job in run {run['id']}")
+
+
+def run_inventory(repository, run, resource, key):
+    answer = api(f"repos/{repository}/actions/runs/{run['id']}/{resource}?per_page=100")
+    entries = answer[key]
+    if answer["total_count"] != len(entries):
+        raise ValueError(f"incomplete {key} for native run {run['id']}")
+    return entries
+
+
+def native_artifact(run, entries, name):
+    items = [item for item in entries if item["name"] == name]
+    if len(items) != 1:
+        raise ValueError(f"missing or ambiguous native artifact: {name}")
+    item = items[0]
+    origin = item.get("workflow_run") or {}
+    if (item.get("expired") is not False or type(item.get("id")) is not int or item["id"] <= 0
+            or item["size_in_bytes"] <= 0 or not re.fullmatch(r"sha256:[0-9a-f]{64}", item.get("digest") or "")
+            or (origin.get("id"), origin.get("head_sha"), origin.get("head_branch")) !=
+            (run["id"], run["head_sha"], run["head_branch"])
+            or any(origin.get(key) != int(os.environ["GITHUB_REPOSITORY_ID"])
+                   for key in ("repository_id", "head_repository_id"))):
+        raise ValueError(f"expired or foreign native artifact: {name}")
+    return item
+
+
+def queue_qualification(repository, sha, run_id):
+    if not re.fullmatch(r"[1-9][0-9]*", str(run_id)):
+        raise ValueError("invalid native merge run ID")
+    endpoint = f"repos/{repository}/actions/runs/{run_id}"
+    run = api(endpoint)
+    commit = api(f"repos/{repository}/commits/{sha}")
+    parents = commit["parents"]
+    if (run["id"] != int(run_id) or run["head_sha"] != sha or commit["sha"] != sha or len(parents) != 1
+            or not run["head_branch"].startswith("gh-readonly-queue/main/")
+            or (run["path"], run["event"], run["status"], run["conclusion"], run["run_attempt"]) !=
+            (".github/workflows/ci-gate.yml", "merge_group", "completed", "success", 1)
+            or any(run.get(key, {}).get("id") != int(os.environ["GITHUB_REPOSITORY_ID"])
+                   or run.get(key, {}).get("full_name") != repository for key in ("repository", "head_repository"))):
+        raise ValueError("not a successful first-attempt queue build of this exact main transition")
+    jobs = run_inventory(repository, run, "attempts/1/jobs", "jobs")
+    gate = [job for job in jobs if job["name"] == "CI"]
+    if len(gate) != 1 or (gate[0]["run_id"], gate[0]["head_sha"], gate[0]["run_attempt"],
+                          gate[0]["status"], gate[0]["conclusion"]) != (run["id"], sha, 1, "completed", "success"):
+        raise ValueError("required CI did not qualify the queue build")
+    require_native_terminals(repository, run, jobs)
+    return run, {"sha": sha, "tree": commit["commit"]["tree"]["sha"], "before": parents[0]["sha"],
+                 "run": run["id"], "attempt": 1}, gate[0]["completed_at"]
+
+
+def queue_source(repository, sha, run_id):
+    run, proof, _ = queue_qualification(repository, sha, run_id)
+    found = run_inventory(repository, run, "artifacts", "artifacts")
+    sdk = [native_artifact(run, found, f"{platform}-sdk-{sha}") for platform in SDK_NAMES]
+    current = api(f"repos/{repository}/actions/runs/{run_id}")
+    if (len({item["id"] for item in sdk}) != len(SDK_NAMES)
+            or (current["head_sha"], current["run_attempt"], current["conclusion"]) != (sha, 1, "success")):
+        raise ValueError("native queue changed while selecting its SDKs")
+    return dict(proof, sdk=[[item["id"], item["digest"]] for item in sdk])
+
+
+def sole_queue_run(repository, sha):
+    runs = api(f"repos/{repository}/actions/workflows/ci-gate.yml/runs"
+               f"?event=merge_group&head_sha={sha}&per_page=2")
+    if runs["total_count"] != 1 or len(runs["workflow_runs"]) != 1:
+        raise ValueError("no unambiguous exact CI merge run")
+    return runs["workflow_runs"][0]["id"]
+
+
+def choose_queue():
+    repository, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
+    proof = queue_source(repository, sha, sole_queue_run(repository, sha))
+    if proof["before"] != os.environ["NATIVE_BEFORE"]:
+        raise ValueError("main push does not match the queue transition")
+    proof["mainRun"] = int(os.environ["GITHUB_RUN_ID"])
+    (Path(os.environ["RUNNER_TEMP"]) / SOURCE_FILE).write_text(json.dumps(proof, sort_keys=True))
+    print(f"Native SDKs retained by merge run {proof['run']}.")
+
+
+def recorded_queue(repository, build):
+    sha = build["head_sha"]
+    receipt = native_artifact(build, run_inventory(repository, build, "artifacts", "artifacts"),
+                              f"native-source-{sha}")
+    if receipt["size_in_bytes"] > SOURCE_LIMIT:
+        raise ValueError("oversized native source receipt")
+    raw = subprocess.check_output(["gh", "api", f"repos/{repository}/actions/artifacts/{receipt['id']}/zip"])
+    if len(raw) > SOURCE_LIMIT or "sha256:" + hashlib.sha256(raw).hexdigest() != receipt["digest"]:
+        raise ValueError("native source receipt changed")
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        if archive.namelist() != [SOURCE_FILE] or archive.getinfo(SOURCE_FILE).file_size > SOURCE_LIMIT:
+            raise ValueError("invalid native source receipt")
+        proof = json.loads(archive.read(SOURCE_FILE))
+    if dict(queue_source(repository, sha, proof["run"]), mainRun=build["id"]) != proof:
+        raise ValueError("recorded native source no longer matches the queue SDKs")
+    return proof
+
+
+def main_native_qualification(repository, build, *, retain_sdk=False):
+    """Return the queue evidence, or None when the existing full push qualified."""
+    sha = build["head_sha"]
+    if (sha, build["event"], build["head_branch"]) != (os.environ["GITHUB_SHA"], "push", "main"):
+        raise ValueError("native qualification needs the exact main push")
+    jobs = run_inventory(repository, build, "jobs", "jobs")  # Latest jobs preserve the full rerun path.
+    if any((worker_name(job) in NATIVE_TERMINALS or job["name"].startswith("Native conformance / "))
+           and job["conclusion"] != "skipped" for job in jobs):
+        require_native_terminals(repository, build, jobs)
+        return None
+    selected = [job for job in jobs if job["name"] == "Resolve the tested native SDKs"
+                and (job["run_id"], job["head_sha"], job["run_attempt"], job["status"], job["conclusion"]) ==
+                (build["id"], sha, 1, "completed", "success")]
+    if build["run_attempt"] != 1 or len(selected) != 1:
+        raise ValueError(f"{NATIVE_TERMINALS[0]}: missing full or queue native qualification")
+    steps = [step for step in selected[0]["steps"] if step["name"] == "Retain the selected queue origin"]
+    if len(steps) != 1 or (steps[0]["status"], steps[0]["conclusion"]) != ("completed", "success"):
+        raise ValueError("main did not retain the selected native queue origin")
+    if retain_sdk:
+        return recorded_queue(repository, build)
+    # npm consumes the source qualification, not the SDK artifacts or their retention window.
+    _, proof, finished = queue_qualification(repository, sha, sole_queue_run(repository, sha))
+    if datetime.fromisoformat(finished) > datetime.fromisoformat(steps[0]["started_at"]):
+        raise ValueError("native merge qualification was not available at the time of selection")
+    return proof
+
+
+def qualification(run_id):
+    repository = os.environ["GITHUB_REPOSITORY"]
+    build = verified_native_run(repository, run_id)
+    proof = main_native_qualification(repository, build)
+    print(f"Native source qualified by run {proof['run'] if proof else build['id']}.")
+
+
 def identify():
     repository = os.environ["GITHUB_REPOSITORY"]
     run_id = os.environ.get("NATIVE_RUN_ID", "")
@@ -62,7 +221,12 @@ def identify():
     comparison = api(f"repos/{repository}/compare/{sha}...main")
     if comparison["status"] not in ("ahead", "identical") or comparison["merge_base_commit"]["sha"] != sha:
         raise ValueError("native source revision is not in main history")
+    proof = main_native_qualification(repository, build, retain_sdk=True) if source is not None else None
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        if proof is not None:
+            run_id = str(proof["run"])
+            ids = ",".join(str(item[0]) for item in proof["sdk"])
+            output.write(f"artifact_ids={ids}\nqueue_proof={json.dumps(proof, separators=(',', ':'))}\n")
         output.write(f"sha={sha}\nrun_id={run_id}\nattempt={build['run_attempt']}\n")
     print(f"Native conformance {run_id} verified source {sha}")
 
@@ -88,9 +252,18 @@ def publish(artifacts, output):
     # The verified archive has been downloaded. A retry between selection and
     # retrieval cannot silently replace the attempt chosen for this release.
     run_id = os.environ["NATIVE_SOURCE_RUN_ID"]
-    current = verified_native_run(repository, run_id)
-    if current["head_sha"] != sha or str(current["run_attempt"]) != os.environ["NATIVE_SOURCE_RUN_ATTEMPT"]:
-        raise ValueError("Native conformance changed while downloading the SDKs")
+    queue = os.environ.get("NATIVE_QUEUE_PROOF")
+    if queue:
+        proof = json.loads(queue)
+        if os.environ.get("NATIVE_RUN_ID") or dict(queue_source(repository, sha, run_id), mainRun=proof["mainRun"]) != proof:
+            raise ValueError("queued native SDKs changed while downloading")
+        push = verified_native_run(repository, str(proof["mainRun"]))
+        if (push["head_sha"], push["event"], push["head_branch"], push["run_attempt"]) != (sha, "push", "main", 1):
+            raise ValueError("protected main qualification changed while downloading")
+    else:
+        current = verified_native_run(repository, run_id)
+        if current["head_sha"] != sha or str(current["run_attempt"]) != os.environ["NATIVE_SOURCE_RUN_ATTEMPT"]:
+            raise ValueError("Native conformance changed while downloading the SDKs")
     maven = output / "maven"
     assets = output / "assets"
     maven.mkdir(parents=True)
@@ -183,7 +356,11 @@ def publish(artifacts, output):
 if __name__ == "__main__":
     if sys.argv[1] == "identify":
         identify()
+    elif sys.argv[1] == "qualification":
+        qualification(sys.argv[2])
+    elif sys.argv[1] == "queue":
+        choose_queue()
     elif sys.argv[1] == "publish":
         publish(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve())
     else:
-        raise SystemExit("usage: publish-native.py identify | publish ARTIFACTS NEW_OUTPUT")
+        raise SystemExit("usage: publish-native.py identify | qualification PUSH_RUN | queue | publish ARTIFACTS NEW_OUTPUT")
