@@ -28,6 +28,7 @@ def load(name):
 
 consumer = load("prepare-consumer")
 elf = load("test-consumer")
+producer = load("build")
 
 
 PREFIX = "10-24 12:34:56.789  1234  1234 E AndroidRuntime: "
@@ -68,6 +69,47 @@ class PipeProcess:
 
 
 class AndroidReadinessTests(unittest.TestCase):
+    def test_android_build_retries_only_unreadable_ndk_preparation(self):
+        unreadable = (f"Warning: An error occurred while preparing SDK package NDK (Side by side) {producer.NDK}: "
+                      "Error reading Zip content from a SeekableByteChannel.")
+        for label, replies, expected_exit, attempts in (
+            ("ready", [(0, "")], 37, 1),
+            ("recovered", [(1, unreadable), (0, "")], 37, 2),
+            ("still damaged", [(1, unreadable), (1, unreadable), (0, "")], 1, 2),
+            ("license required", [(1, "License required"), (0, "")], 1, 1),
+            ("different exit", [(2, unreadable), (0, "")], 2, 1),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                sdk = Path(directory) / "sdk"
+                installer = str(sdk / "cmdline-tools/latest/bin/sdkmanager")
+                acquisitions = []
+
+                def execute(command, *, check=False, **kwargs):
+                    if command[0] == "git":
+                        return subprocess.CompletedProcess(command, 0, stdout="")
+                    if command[0] == "rustc":
+                        return subprocess.CompletedProcess(command, 0, stdout="rustc 1.94.0")
+                    if command[0] == "rustup":
+                        self.assertEqual(replies[len(acquisitions) - 1][0], 0)
+                        raise subprocess.CalledProcessError(37, command)
+                    self.assertEqual(command[0:2], (installer, "--install"))
+                    self.assertIn("ndk;" + producer.NDK, command)
+                    code, warning = replies[len(acquisitions)]
+                    acquisitions.append(command)
+                    result = subprocess.CompletedProcess(command, code, stderr=warning)
+                    if check:
+                        result.check_returncode()
+                    return result
+
+                with patch.dict(os.environ, {"ANDROID_HOME": str(sdk)}), \
+                     patch.object(producer.sys, "platform", "linux"), \
+                     patch.object(producer.subprocess, "run", side_effect=execute), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(subprocess.CalledProcessError) as caught:
+                        producer.main(Path(directory) / "distribution")
+                self.assertEqual(caught.exception.returncode, expected_exit)
+                self.assertEqual(caught.exception.cmd[0], "rustup" if expected_exit == 37 else installer)
+                self.assertEqual(acquisitions, [acquisitions[0]] * attempts)
+
     def test_package_service_must_be_ready_again_after_successful_debug_tests(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
