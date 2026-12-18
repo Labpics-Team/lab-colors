@@ -146,7 +146,8 @@ def action_inputs(source, name, action):
 def validate_native_release(source):
     inputs = action_inputs(source, "publish", "actions/download-artifact")
     for name, expected in {
-        "pattern": "*-sdk-${{ steps.source.outputs.sha }}",
+        "artifact-ids": "${{ steps.source.outputs.artifact_ids }}",
+        "pattern": "${{ !steps.source.outputs.artifact_ids && format('*-sdk-{0}', steps.source.outputs.sha) || '' }}",
         "run-id": "${{ steps.source.outputs.run_id }}",
     }.items():
         if inputs.get(name) != expected:
@@ -298,13 +299,13 @@ def validate_release_sdk_routes(workflows):
             for worker in (native, desktop):
                 if target == "./.github/workflows/" + worker:
                     actual = value.get("with", {}).get(role, "false")
-                    expected = ("true" if caller == release and worker == native else
+                    expected = ("true" if caller in (release, "ci-gate.yml") and worker == native else
                                 "${{ inputs.retain_release_sdk }}" if caller == native and worker == desktop
                                 else "false")
                     if actual != expected:
                         raise AssertionError("release SDK role leaked or was lost: " + caller)
                     calls[caller, worker] = calls.get((caller, worker), 0) + 1
-    if calls.get((release, native)) != 1 or calls.get((native, desktop)) != 1:
+    if any(calls.get(edge) != 1 for edge in ((release, native), ("ci-gate.yml", native), (native, desktop))):
         raise AssertionError("native release SDK handoff missing")
     # Desktop has both a release archive and mandatory in-run handoffs.
     transfers = {}
@@ -426,8 +427,7 @@ class NativeStorageTests(unittest.TestCase):
         validate_release_sdk_routes(workflows)
         for file, before, after in (
             ("native-conformance.yml", "retain_release_sdk: true", "retain_release_sdk: false"),
-            ("ci-gate.yml", "uses: ./.github/workflows/native-conformance-worker.yml",
-             "uses: ./.github/workflows/native-conformance-worker.yml\n    with:\n      retain_release_sdk: true"),
+            ("ci-gate.yml", "retain_release_sdk: true", "retain_release_sdk: false"),
             ("native-conformance-worker.yml", "retain_release_sdk: ${{ inputs.retain_release_sdk }}",
              "retain_release_sdk: true"),
             ("desktop-conformance-worker.yml", "if: inputs.retain_release_sdk", "if: false"),
@@ -451,7 +451,7 @@ class NativeStorageTests(unittest.TestCase):
 
     def test_native_download_parameters_cannot_be_satisfied_by_comments(self):
         release = (ROOT / ".github/workflows/release-native.yml").read_text()
-        for name, value in (("pattern", "'*-sdk-${{ steps.source.outputs.sha }}'"),
+        for name, value in (("artifact-ids", "${{ steps.source.outputs.artifact_ids }}"),
                             ("run-id", "${{ steps.source.outputs.run_id }}")):
             with self.subTest(name=name):
                 before = "          " + name + ": " + value

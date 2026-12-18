@@ -48,6 +48,8 @@ jobs:
     name: Native SDKs in the merge queue
     if: ${{ always() && github.event_name != 'pull_request' }}
     uses: ./.github/workflows/native-conformance-worker.yml
+    with:
+      retain_release_sdk: true
 
   admission:
     name: Security
