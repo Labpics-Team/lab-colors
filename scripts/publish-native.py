@@ -162,25 +162,32 @@ def recorded_queue(repository, build):
     return proof
 
 
-def main_native_qualification(repository, build, *, retain_sdk=False):
-    """Return the queue evidence, or None when the existing full push qualified."""
+def main_native_qualification(repository, build, *, retain_sdk=False, explicit=False):
+    """Return recorded queue evidence, or None for a full native run."""
     sha = build["head_sha"]
-    if (sha, build["event"], build["head_branch"]) != (os.environ["GITHUB_SHA"], "push", "main"):
+    ref = (build["event"], build["head_branch"])
+    if explicit and (ref != ("push", "main") or build["run_attempt"] != 1):
+        return None  # The explicitly selected dispatch or rerun owns its own SDKs.
+    if not explicit and (sha != os.environ["GITHUB_SHA"] or ref != ("push", "main")):
         raise ValueError("native qualification needs the exact main push")
     jobs = run_inventory(repository, build, "jobs", "jobs")  # Latest jobs preserve the full rerun path.
     if any((worker_name(job) in NATIVE_TERMINALS or job["name"].startswith("Native conformance / "))
            and job["conclusion"] != "skipped" for job in jobs):
-        require_native_terminals(repository, build, jobs)
+        if not explicit:
+            require_native_terminals(repository, build, jobs)
         return None
-    selected = [job for job in jobs if job["name"] == "Resolve the tested native SDKs"
-                and (job["run_id"], job["head_sha"], job["run_attempt"], job["status"], job["conclusion"]) ==
-                (build["id"], sha, 1, "completed", "success")]
-    if build["run_attempt"] != 1 or len(selected) != 1:
+    selected = [job for job in jobs if job["name"] == "Resolve the tested native SDKs"]
+    if explicit and not selected:
+        return None  # A legacy run cannot have selected a queue origin.
+    if (build["run_attempt"] != 1 or len(selected) != 1
+            or (selected[0]["run_id"], selected[0]["head_sha"], selected[0]["run_attempt"],
+                selected[0]["status"], selected[0]["conclusion"]) !=
+            (build["id"], sha, 1, "completed", "success")):
         raise ValueError(f"{NATIVE_TERMINALS[0]}: missing full or queue native qualification")
     steps = [step for step in selected[0]["steps"] if step["name"] == "Retain the selected queue origin"]
     if len(steps) != 1 or (steps[0]["status"], steps[0]["conclusion"]) != ("completed", "success"):
         raise ValueError("main did not retain the selected native queue origin")
-    if retain_sdk:
+    if retain_sdk or explicit:
         return recorded_queue(repository, build)
     # npm consumes the source qualification, not the SDK artifacts or their retention window.
     _, proof, finished = queue_qualification(repository, sha, sole_queue_run(repository, sha))
@@ -221,7 +228,7 @@ def identify():
     comparison = api(f"repos/{repository}/compare/{sha}...main")
     if comparison["status"] not in ("ahead", "identical") or comparison["merge_base_commit"]["sha"] != sha:
         raise ValueError("native source revision is not in main history")
-    proof = main_native_qualification(repository, build, retain_sdk=True) if source is not None else None
+    proof = main_native_qualification(repository, build, retain_sdk=True, explicit=source is None)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         if proof is not None:
             run_id = str(proof["run"])
@@ -255,7 +262,10 @@ def publish(artifacts, output):
     queue = os.environ.get("NATIVE_QUEUE_PROOF")
     if queue:
         proof = json.loads(queue)
-        if os.environ.get("NATIVE_RUN_ID") or dict(queue_source(repository, sha, run_id), mainRun=proof["mainRun"]) != proof:
+        requested = os.environ.get("NATIVE_RUN_ID")
+        if requested and requested != str(proof["mainRun"]):
+            raise ValueError("recorded native SDKs do not match the selected main push")
+        if dict(queue_source(repository, sha, run_id), mainRun=proof["mainRun"]) != proof:
             raise ValueError("queued native SDKs changed while downloading")
         push = verified_native_run(repository, str(proof["mainRun"]))
         if (push["head_sha"], push["event"], push["head_branch"], push["run_attempt"]) != (sha, "push", "main", 1):

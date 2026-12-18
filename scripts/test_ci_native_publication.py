@@ -97,6 +97,16 @@ class NativeRunTest(unittest.TestCase):
         self.assertTrue(calls[0].endswith(f"?branch=main&event=push&head_sha={self.sha}&per_page=2"))
         self.assertTrue(calls[1].endswith("/actions/runs/41"))
 
+    def test_explicit_full_push_keeps_its_sdk_selection(self):
+        promotion = {"name": "Resolve the tested native SDKs", "conclusion": "success"}
+        for jobs in (self.native_jobs(), [*self.native_jobs(), promotion], []):
+            chosen, calls = self.identify([
+                self.build, {"status": "ahead", "merge_base_commit": {"sha": self.sha}},
+                {"total_count": len(jobs), "jobs": jobs},
+            ], requested="41")
+            self.assertEqual(chosen, f"sha={self.sha}\nrun_id=41\nattempt=1\n")
+            self.assertEqual(len(calls), 3)  # No queue search or pointer download.
+
     def test_queue_requires_the_first_attempt_and_all_sealed_sdk_artifacts(self):
         before = "b" * 40
         repository = {"id": 29, "full_name": self.repository}
@@ -150,7 +160,7 @@ class NativeRunTest(unittest.TestCase):
         proof = dict(run=56, attempt=1, mainRun=41, sha=self.sha, before="b" * 40, tree="c" * 40,
                      sdk=[[item["id"], item["digest"]] for item in sdk])
         receipt_origin = dict(origin, id=41, head_branch="main")
-        for changed in ("none", "expired-sdk", "different-id", "expired-proof", "different-push"):
+        for changed in ("none", "expired-sdk", "different-id", "expired-proof", "different-push", "upload-skipped"):
             current = dict(proof, mainRun=42) if changed == "different-push" else proof
             raw = publisher.io.BytesIO()
             with zipfile.ZipFile(raw, "w") as archive:
@@ -162,8 +172,16 @@ class NativeRunTest(unittest.TestCase):
             entries = [dict(sdk[0], expired=changed == "expired-sdk", id=77 if changed == "different-id" else 100),
                        *sdk[1:]]
             def results(path):
+                if path.endswith("/runs/41"):
+                    return self.build
+                if "/actions/workflows/native-conformance.yml/runs?" in path:
+                    self.assertFalse(requested, "an explicit selection must not search other runs")
+                    return {"total_count": 1, "workflow_runs": [{"id": 41}]}
+                if path.endswith(f"compare/{self.sha}...main"):
+                    return {"status": "ahead", "merge_base_commit": {"sha": self.sha}}
                 if path.endswith("/runs/41/jobs?per_page=100"):
-                    return {"total_count": 1, "jobs": [job]}
+                    observed = dict(job, steps=[dict(step, conclusion="skipped")]) if changed == "upload-skipped" else job
+                    return {"total_count": 1, "jobs": [observed]}
                 if path.endswith("/runs/41/artifacts?per_page=100"):
                     return {"total_count": 1, "artifacts": [receipt]}
                 if path.endswith(f"commits/{self.sha}"):
@@ -175,15 +193,24 @@ class NativeRunTest(unittest.TestCase):
                 if path.endswith("/runs/56/artifacts?per_page=100"):
                     return {"total_count": len(entries), "artifacts": entries}
                 raise AssertionError(path)
-            with self.subTest(changed=changed), mock.patch.dict(os.environ, self.env, clear=True), \
-                    mock.patch.object(publisher, "api", side_effect=results), \
-                    mock.patch.object(subprocess, "check_output", return_value=data):
-                if changed == "none":
-                    self.assertEqual(publisher.main_native_qualification(
-                        self.repository, self.build, retain_sdk=True), proof)
-                else:
-                    with self.assertRaises(ValueError):
-                        publisher.main_native_qualification(self.repository, self.build, retain_sdk=True)
+            for requested in ("", "41"):
+                output = mock.mock_open()
+                env = dict(self.env, NATIVE_RUN_ID=requested, GITHUB_SHA="f" * 40 if requested else self.sha)
+                with self.subTest(changed=changed, requested=requested), \
+                        mock.patch.dict(os.environ, env, clear=True), \
+                        mock.patch.object(publisher, "api", side_effect=results), \
+                        mock.patch.object(subprocess, "check_output", return_value=data), \
+                        mock.patch("builtins.open", output):
+                    if changed == "none":
+                        publisher.identify()
+                        selected = dict(line.split("=", 1) for call in output().write.call_args_list
+                                        for line in call.args[0].splitlines())
+                        self.assertEqual((selected["run_id"], selected["artifact_ids"]), ("56", "100,101,102"))
+                        self.assertEqual(json.loads(selected["queue_proof"]), proof)
+                    else:
+                        with self.assertRaises(ValueError):
+                            publisher.identify()
+                        output.assert_not_called()
 
     def test_an_ambiguous_or_repeated_run_requires_an_explicit_id(self):
         for ids in ([], [41, 42]):
@@ -219,13 +246,39 @@ class NativeRunTest(unittest.TestCase):
         queue = {"run": 56, "attempt": 1}
         env = dict(self.env, NATIVE_SOURCE_SHA=self.sha, NATIVE_SOURCE_RUN_ID="56",
                    NATIVE_QUEUE_PROOF=json.dumps(dict(queue, mainRun=41)))
-        with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch.object(publisher, "queue_source", return_value=queue), \
-                mock.patch.object(publisher, "api", return_value=dict(self.build, run_attempt=2)), \
-                mock.patch.object(Path, "mkdir") as mkdir:
-            with self.assertRaisesRegex(ValueError, "protected main qualification changed"):
-                publisher.publish(Path("sdk"), Path("publication"))
-            mkdir.assert_not_called()
+        for requested in ("", "41"):
+            with self.subTest(requested=requested), \
+                    mock.patch.dict(os.environ, dict(env, NATIVE_RUN_ID=requested), clear=True), \
+                    mock.patch.object(publisher, "queue_source", return_value=queue), \
+                    mock.patch.object(publisher, "api", return_value=dict(self.build, run_attempt=2)), \
+                    mock.patch.object(Path, "mkdir") as mkdir:
+                with self.assertRaisesRegex(ValueError, "protected main qualification changed"):
+                    publisher.publish(Path("sdk"), Path("publication"))
+                mkdir.assert_not_called()
+
+    def test_queue_publish_keeps_the_explicit_request_bound_to_its_main_push(self):
+        class BeginLocalAssembly(Exception):
+            pass
+
+        queue = {"run": 56, "attempt": 1}
+        env = dict(self.env, NATIVE_SOURCE_SHA=self.sha, NATIVE_SOURCE_RUN_ID="56",
+                   NATIVE_QUEUE_PROOF=json.dumps(dict(queue, mainRun=41)))
+        for requested in ("", "41", "56"):
+            with self.subTest(requested=requested), \
+                    mock.patch.dict(os.environ, dict(env, NATIVE_RUN_ID=requested), clear=True), \
+                    mock.patch.object(publisher, "queue_source", return_value=queue) as resolve, \
+                    mock.patch.object(publisher, "api", return_value=self.build), \
+                    mock.patch.object(Path, "mkdir", side_effect=BeginLocalAssembly) as mkdir:
+                if requested == "56":
+                    with self.assertRaisesRegex(ValueError, "selected main push"):
+                        publisher.publish(Path("sdk"), Path("publication"))
+                    resolve.assert_not_called()
+                    mkdir.assert_not_called()
+                else:
+                    with self.assertRaises(BeginLocalAssembly):
+                        publisher.publish(Path("sdk"), Path("publication"))
+                    resolve.assert_called_once_with(self.repository, self.sha, "56")
+                    mkdir.assert_called_once()
 
     def test_published_notes_name_the_verified_run_with_the_form_left_blank(self):
         env = dict(self.env, NATIVE_RUN_ID="", NATIVE_SOURCE_SHA=self.sha,
