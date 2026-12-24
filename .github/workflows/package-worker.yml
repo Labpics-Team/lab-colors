@@ -20,6 +20,9 @@ on:
       tarball_sha256:
         description: SHA-256 of the verified npm archive
         value: ${{ jobs.wasm.outputs.tarball_sha256 }}
+      artifact_id:
+        description: Artifact ID of the verified npm archive and manifest
+        value: ${{ jobs.wasm.outputs.artifact_id }}
 permissions:
   contents: read
 
@@ -40,6 +43,7 @@ jobs:
       node: ${{ steps.packer.outputs.node }}
       npm: ${{ steps.packer.outputs.npm }}
       tarball_sha256: ${{ steps.verified-release-identity.outputs.sha256 }}
+      artifact_id: ${{ steps.upload-verified-release.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -397,6 +401,7 @@ jobs:
           test "$(sha256sum --binary -- "$VERIFIED_TARBALL" | cut --delimiter=' ' --fields=1)" = "$VERIFIED_TARBALL_SHA256"
           node scripts/verify-package-release.mjs --package-smoke "$VERIFIED_TARBALL"
       - name: upload verified npm tarball and manifest
+        id: upload-verified-release
         if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'colors-v')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
