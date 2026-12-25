@@ -69,10 +69,30 @@ jobs:
           docker_path="$(realpath "$(command -v docker)")"
           test -f "$docker_path"
           test ! -L "$docker_path"
-          "$docker_path" image inspect "$SWIFT_IMAGE_V1" >/dev/null 2>&1 ||
-            /usr/bin/timeout --signal=TERM --kill-after=30s 15m \
-              "$docker_path" pull "$SWIFT_IMAGE_V1"
-          echo "LABCOLORS_SWIFT_DOCKER=$docker_path" >> "$GITHUB_ENV"
+          # ECR Public и Docker Hub обслуживают один официальный OCI digest.
+          fallback="docker.io/library/swift@${SWIFT_IMAGE_V1#*@}"
+          image=
+          for candidate in "$SWIFT_IMAGE_V1" "$fallback"; do
+            if "$docker_path" image inspect "$candidate" >/dev/null 2>&1; then
+              image="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$image" ]]; then
+            for candidate in "$SWIFT_IMAGE_V1" "$fallback"; do
+              if /usr/bin/timeout --signal=TERM --kill-after=30s 7m \
+                  "$docker_path" pull "$candidate" &&
+                "$docker_path" image inspect "$candidate" >/dev/null 2>&1; then
+                image="$candidate"
+                break
+              fi
+            done
+          fi
+          if [[ -z "$image" ]]; then
+            echo "Could not acquire the pinned Swift image from ECR Public or Docker Hub." >&2
+            exit 1
+          fi
+          printf 'LABCOLORS_SWIFT_DOCKER=%s\nSWIFT_IMAGE_V1=%s\n' "$docker_path" "$image" >> "$GITHUB_ENV"
       - name: swift conformance against the compiled native library
         run: bash bindings/swift/ci/run-conformance.sh
 
