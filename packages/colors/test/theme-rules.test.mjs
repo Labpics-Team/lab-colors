@@ -177,6 +177,25 @@ test("a button keeps its brand while the label and a link from the same color ad
   } finally { ui.dispose(); }
 });
 
+test("a movable panel gives way to accents that must stay themselves", async () => {
+  const marks = { blue: "#0090ff", red: "#e5484d", orange: "#f76b15", green: "#30a46c" };
+  const ui = await createColors({ surfaces: ["page"], palette: { panel: { color: "#ffffff", input: true }, ...marks },
+    tokens: {
+      panel: { color: "panel", on: "page", as: "surface" },
+      ...Object.fromEntries(Object.keys(marks).map(name => [name, { color: name, on: "panel", as: "graphic", maxChange: 0 }])),
+    } });
+  try {
+    for (const gray of ["#7c7c7c", "#5a5a5a", "#a0a0a0"]) {
+      const { ok, values } = ui.resolve({ surfaces: { page: gray }, palette: { panel: gray } });
+      assert.ok(ok);
+      for (const [name, hex] of Object.entries(marks)) {
+        assert.deepEqual(values[name].rgb, [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
+        assert.ok(contrast(values[name].rgb, values.panel.rgb) >= 3, `${name} on ${values.panel.rgb}`);
+      }
+    }
+  } finally { ui.dispose(); }
+});
+
 test("a kept paint stays the same through any opacity and backdrop", async () => {
   const ui = await createColors({ surfaces: { page: "#ffffff" }, palette: { brand: { color: "#007aff", input: true } }, tokens: {
     veil: { color: "brand", on: "page", as: "surface", opacity: 0.5, maxChange: 0 },
