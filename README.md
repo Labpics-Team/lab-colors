@@ -25,25 +25,27 @@ const ui = await createColors({
     title: { color: "ink", on: "card", as: "text" },
     hint: { color: "ink", on: "card", as: "text", lpc: [60, 75] },
     line: { color: "ink", on: "card", as: "decorative", separation: { jnd: [3, 6] } },
-    button: { color: "brand", on: "card", as: "surface", maxChange: 0 },
+    button: { color: "brand", on: "card", as: "surface", match: "pigment" },
     label: { color: "onBrand", on: "button", as: "large-text", lpc: [60, 108] },
     link: { color: "brand", on: "card", as: "text" },
   },
+  contrastOrder: [["title", "hint"]],
+  distinct: [{ members: ["title", "hint"], jnd: [4, 30] }],
 });
 
 const view = await ui.attach(document.querySelector(".app"));
-await view.update({ surfaces: { page: "#101012" } });
-await view.update({ palette: { brand: "#ffd000" } });
+const next = await view.update({ surfaces: { page: "#101012" }, palette: { brand: "#ffd000" } });
+if (!next.ok) console.warn(next.frame.state, next.frame.diagnostics);
 ```
 
 В CSS остаются обычные переменные: `var(--card)`, `var(--title)`, `var(--button)`.
 
 ## Что здесь объявлено
 
-- **Кнопка всегда фирменного цвета.** `maxChange: 0` запрещает его менять. Подстраивается надпись.
+- **Кнопка сохраняет фирменный цвет, пока на нём читается надпись.** `match: "pigment"` ставит в приоритет саму краску. Если её менять нельзя даже ради читаемости, задайте `maxChange: 0`. Когда условия несовместимы, `update` оставит предыдущую тему.
 - **Ссылка того же оттенка, но читается.** Она берёт тот же `brand`, а `as: "text"` требует контраста с карточкой.
 - **Слои ведут себя по-разному в светлой и тёмной теме.** В `layers` перечислены образцы снизу вверх. На светлом они чередуются, на тёмном становятся светлее. Для фона, которого нет в списке, шаг берётся между соседними образцами.
-- **Подпись тише заголовка.** `lpc` задаёт силу контраста сверху и снизу, одинаково для тёмного на светлом и светлого на тёмном.
+- **Подпись тише заголовка.** `contrastOrder` задаёт порядок, `distinct` — насколько должны отличаться два цвета с одной опорой. `lpc` ограничивает силу контраста подписи.
 - **Линия едва отделена от карточки.** `separation` задаёт расстояние в шагах CSS Color 4.
 
 Одно правило можно применить ко всем статусам или категориям через `colorFamily`. Различие между ними сохраняет `distinct`, порядок — `hierarchy` и `lightness`.

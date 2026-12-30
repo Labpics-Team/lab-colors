@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import init, { createColors, evaluateWcag22 } from "../index.js";
+import { oklabDistance } from "./helpers/oklab.mjs";
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
@@ -47,6 +48,8 @@ test("the repository front page declares what its picture shows", async () => {
       const ground = [1, 3, 5].map(i => Number.parseInt(surface.slice(i, i + 2), 16));
       const card = values.card.rgb.map((v, i) => Math.round(ground[i] + values.card.opacity * (v - ground[i])));
       assert.deepEqual(values.button.rgb, brand);
+      const gap = oklabDistance(values.title.rgb, values.hint.rgb);
+      assert.ok(gap >= 0.08 && gap <= 0.6);
       for (const name of ["title", "hint", "link"]) assert.equal(textPasses(values[name].rgb, card), true, name);
       assert.deepEqual(values.label.rgb, brand[2] === 255 ? [255, 255, 255] : [16, 16, 18]);
     }
