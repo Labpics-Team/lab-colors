@@ -1,6 +1,6 @@
 import { authoringError, ColorAuthoringError, colorAnchorEdits } from "./authoring.js";
 import { createCssScope } from "./authoring-css.js";
-import { copyColorFrame, parseColorContext, pixelDiagnosticEndpoints, unknownColorFrame } from "./authoring-frame.js";
+import { copyColorFrame, describeUnavailableFrame, parseColorContext, pixelDiagnosticEndpoints, unknownColorFrame } from "./authoring-frame.js";
 import { pixelSender } from "./authoring-pixels.js";
 import { authoredContext, fieldObservation, fieldRenderInput, rasterLayout, readBitmap } from "./authoring-raster.js";
 import { compiledColorModule } from "./pkg/labcolors.js";
@@ -252,10 +252,8 @@ export async function attachThemeScope({element, options, graph, tokens, scopes,
     if (signal?.aborted) throw abortReason();
     ensureLive();
     if (first.ok) return scope;
-    const reason = first.frame.diagnostics?.find(d => d.kind === "requirement" || d.kind === "relation" || d.kind === "unknown-input");
-    const detail = reason?.kind === "requirement" ? reason.requirement + " for " + (reason.outputs.join(", ") || reason.role)
-      : reason?.kind === "unknown-input" ? "missing input " + reason.input : reason?.requirement ?? first.frame.state;
-    throw new ColorAuthoringError("color_unavailable", "attach", "no admissible initial frame: " + detail, {cause: first.frame});
+    throw new ColorAuthoringError("color_unavailable", preview ? "preview" : "attach",
+      "initial frame unavailable: " + describeUnavailableFrame(first.frame), {cause: first.frame});
   } catch (error) {
     scope.dispose();
     throw signal?.aborted ? abortReason() : error;

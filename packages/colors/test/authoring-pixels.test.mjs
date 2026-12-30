@@ -316,6 +316,10 @@ test("renderer areas preserve independent and ordered pairs through material and
     const shifted = grid.mask(Uint8Array.of(0, 0, 255, 0, 0));
     assert.equal(program.resolve(place(left, right, shifted, changed)).state, "ready");
     assert.equal(program.resolve(accepted.context).state, "ready");
+    for (const inputs of [[], new Map([["paper", captured]]), new Uint8Array(), new Date()]) {
+      assert.throws(() => program.resolve(inputs), {code: "color_invalid_context", path: "context"});
+      assert.throws(() => grid.scene(inputs, [[text, left]]), {code: "color_invalid_context", path: "pixelGrid.scene"});
+    }
     assert.throws(() => grid.scene({paper: captured}, null), {code: "color_invalid_context"});
     assert.throws(() => grid.correspond(null), {code: "color_invalid_context"});
 

@@ -295,6 +295,7 @@ async function verifySimpleTheme(api, host) {
     let failed;
     try { await ui.attach(c, {surfaces:{canvas:"#000000"}}); } catch (error) { failed = error; }
     if (failed?.code !== "color_unavailable" || failed.cause?.state !== "conflict" ||
+        !failed.message.includes("conflict") || failed.message.includes("for ink") ||
         c.hasAttribute("data-lab-colors-scope")) return false;
     const rejected = await first.update({surfaces:{canvas:"#000000"},palette:{accent:"#8855dd"}});
     const diagnostic = rejected.frame.diagnostics.find(d => d.kind === "requirement" && d.outputs.includes("ink"));

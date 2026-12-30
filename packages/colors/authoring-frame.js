@@ -1,5 +1,5 @@
 import { authoringError, authoredRgb, observationInputs, snapshotOpacities } from "./authoring.js";
-import { observedPixelScope, pixelCoverage, pixelObservation, pixelScene, retainPixelScene, updateObservedPixels } from "./authoring-pixels.js";
+import { isInputMap, observedPixelScope, pixelCoverage, pixelObservation, pixelScene, retainPixelScene, updateObservedPixels } from "./authoring-pixels.js";
 
 export function contextValue(value, path) {
   try {
@@ -78,7 +78,7 @@ function packScalarOpacities(materials, values) {
 }
 
 export function parseColorContext(graph, values) {
-  if (values === null || typeof values !== "object") authoringError("context", "expected an input map", "color_invalid_context");
+  if (!isInputMap(values)) authoringError("context", "expected an object with named inputs", "color_invalid_context");
   const placed = pixelScene(values);
   let keys;
   try {
@@ -424,6 +424,21 @@ export function copyColorFrame(snapshot, graph, context) {
       ...(graph.materialField ? {materialField: graph.materialField} : {}), ...declaredContext(context), ...fieldScope(field, "violated"), ...pixelScope });
   }
   authoringError("resolution.state", "Core returned an unknown lifecycle state", "color_core_contract");
+}
+
+// The state describes the whole search. A witness describes just one candidate.
+export function describeUnavailableFrame(frame) {
+  switch (frame.state) {
+    case "unresolved": return frame.reason === "search-limit"
+      ? "search-limit reached before finding a solution; requirements may still be compatible"
+      : "ambiguous-preference: no unique choice";
+    case "unknown": return "missing input " + frame.diagnostics.map(d => d.input).join(", ");
+    case "modeled": return "gradient model only; use preview() to display it";
+    case "conflict": return frame.diagnostics.length
+      ? "conflicting requirements; error.cause.diagnostics shows a rejected candidate, not the cause of the conflict"
+      : "conflicting requirements";
+    default: return frame.state;
+  }
 }
 
 const pixelEndpoints = new WeakMap();
