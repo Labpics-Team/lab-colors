@@ -46,16 +46,23 @@ exec docker run --rm "${options[@]}" --workdir "$GITHUB_WORKSPACE" \
     }
     read -ra packages <<< "$PACKAGES"
     sources=/etc/apt/sources.list
+    downloaded=
     if [ "$(dpkg --print-architecture)" = amd64 ]; then
       cp "$sources" "$sources.image"
       sed -i -E "s@(archive|security)\.ubuntu\.com/ubuntu@azure.archive.ubuntu.com/ubuntu@g" "$sources"
       # Bound the whole download. A slow mirror can keep every HTTP connection alive.
-      if ! timeout -k 5s 120s sh -ec "apt-get update && apt-get -y --no-install-recommends --download-only install \"\$@\"" sh "${packages[@]}"; then
+      if timeout -k 5s 120s sh -ec "apt-get update && apt-get -y --no-install-recommends --download-only install \"\$@\"" sh "${packages[@]}"; then
+        downloaded=1
+      else
         echo "Retrying the download from the Ubuntu image archives" >&2
         mv "$sources.image" "$sources"
       fi
     fi
-    install_packages "${packages[@]}"
+    if [ -n "$downloaded" ]; then
+      apt-get -y --no-install-recommends --no-download install "${packages[@]}"
+    else
+      install_packages "${packages[@]}"
+    fi
     if [ -n "$NEW_GIT" ]; then
       # Ubuntu 20.04 ships a Git without offline source verification.
       keyring=/usr/share/keyrings/git-core-ppa.asc
