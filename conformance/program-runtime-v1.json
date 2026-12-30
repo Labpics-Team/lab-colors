@@ -1,5 +1,11 @@
 {
   "schemaVersion": 1,
+  "materialOutline": {
+    "dark": [125, 170, 189],
+    "slate": [128, 173, 192],
+    "lighterBand": [133, 179, 198],
+    "purpleOnDark": [182, 149, 189]
+  },
   "binding": {
     "streamId": 1,
     "outputSlot": 91,

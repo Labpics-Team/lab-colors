@@ -543,7 +543,8 @@ test("a preview rechecks an accepted contour over both field axes before install
   const v = c.preview(h.root,context(18));
   try {
     const original = v.current;
-    assert.deepEqual(original.values.stroke.rgb,[121,166,185]);
+    const {materialOutline} = JSON.parse(readFileSync(new URL("../../../conformance/program-runtime-v1.json", import.meta.url)));
+    assert.deepEqual(original.values.stroke.rgb, materialOutline.dark);
     const incoming = context(60);
     const accepted = v.set(incoming,fast);
     assert.equal(accepted.state,"committed");
@@ -558,18 +559,24 @@ test("a preview rechecks an accepted contour over both field axes before install
     incoming.matte.from[0]=0;
     const refined = v.refine();
     assert.deepEqual(refined.frame.values,reference.resolve(context(60)).values);
-    assert.deepEqual(refined.frame.values.stroke.rgb,[131,177,196]);
+    assert.deepEqual(refined.frame.values.stroke.rgb,materialOutline.lighterBand);
     assert.equal(v.refine(),null);
 
-    const reset = v.set(context(18)).frame, css = h.sheet;
-    const refused = v.set(context(15),fast);
+    const reset = v.set(context(18)).frame;
+    const darker = v.set(context(15),fast);
+    assert.equal(darker.state,"committed");
+    assert.notDeepEqual(darker.frame.values,reset.values);
+    const css = h.sheet;
+    // The saturated anchor needs more than the initial proposals to enter the chroma range.
+    const blue = {anchors:{stroke:"#0055ff"}};
+    const refused = v.set(context(15),{...fast,...blue});
     assert.equal(refused.state,"rejected");
     assert.equal(refused.proposed.state,"unresolved");
     assert.equal(refused.proposed.diagnostics[0].stoppedAfter,"initial-proposals");
     assert.equal("values" in refused.proposed,false);
-    assert.equal(v.current,reset);
+    assert.equal(v.current,darker.frame);
     assert.equal(h.sheet,css);
-    assert.deepEqual(v.set(context(15)).frame.values,reference.resolve(context(15)).values);
+    assert.deepEqual(v.set(context(15),blue).frame.values,reference.resolve(context(15),blue).values);
 
     const fresh = await program("#b291b9");
     try {

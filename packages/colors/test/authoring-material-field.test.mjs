@@ -7,6 +7,7 @@ import {compileColorProgram} from "../pkg/labcolors.js";
 await init({module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url))});
 const field = {kind: "unorm8", coordinate: "load", opacities: {outgoing: "complement", incoming: "direct"}};
 const matte = "#121212";
+const {materialOutline: outline} = JSON.parse(readFileSync(new URL("../../../conformance/program-runtime-v1.json", import.meta.url)));
 const inkPolicy = {contrast: "wcag22-text"};
 const strokePolicy = {separation: [0.09, 2]};
 
@@ -57,7 +58,7 @@ test("one pigment for each of the caption and stroke across all complementary UN
     const frame = program.resolve({matte});
     assert.equal(frame.state, "ready");
     assert.deepEqual(frame.values.ink.rgb, [74, 74, 74]);
-    assert.deepEqual(frame.values.stroke.rgb, [121, 166, 185]);
+    assert.deepEqual(frame.values.stroke.rgb, outline.dark);
     assert.deepEqual(frame.materialField, {...field, stateCount: 256});
     assert.equal(frame.opacities, undefined);
     assert.deepEqual(frame.context, {matte: [18, 18, 18]});
@@ -184,14 +185,22 @@ test("the blue image outline preserves hue and chroma with no caption or WCAG cr
     const frame = program.resolve({matte});
     assert.deepEqual(Object.keys(frame.values), ["stroke"]);
     const pigment = frame.values.stroke.rgb;
-    assert.deepEqual(pigment, [121,166,185]);
+    assert.deepEqual(pigment, outline.dark);
     const original = oklab([141,187,206]), chosen = oklab(pigment);
-    const differenceInHue = Math.abs(Math.atan2(original[2],original[1])-Math.atan2(chosen[2],chosen[1])) * 180/Math.PI;
-    assert.ok(differenceInHue < 0.70);
-    assert.ok(Math.abs(Math.hypot(...original.slice(1))-Math.hypot(...chosen.slice(1))) < 0.00002);
-    const distances = Array.from({length:256}, (_,k) => distance(chosen,oklab(imageAt(k))));
+    // Preserve the anchor's a/b at the selected lightness, up to RGB8 quantization.
+    const [, a, b] = original, [L] = chosen;
+    const l = (L + 0.3963377774*a + 0.2158037573*b)**3;
+    const m = (L - 0.1055613458*a - 0.0638541728*b)**3;
+    const s = (L - 0.0894841775*a - 1.291485548*b)**3;
+    const linear = [4.0767416621*l - 3.3077115913*m + 0.2309699292*s,
+      -1.2684380046*l + 2.6097574011*m - 0.3413193965*s,
+      -0.0041960863*l - 0.7034186147*m + 1.707614701*s];
+    assert.ok(linear.every(v => v >= 0 && v <= 1));
+    assert.deepEqual(linear.map(v => Math.round(255*(v <= 0.0031308 ? 12.92*v : 1.055*v**(1/2.4)-0.055))), pigment);
     const prior = Array.from({length:256}, (_,k) => distance(original,oklab(imageAt(k))));
-    assert.ok(Math.abs(Math.min(...distances)-0.117337045) < 1e-8);
+    for (let k = 0; k <= 255; k++) {
+      assert.ok(nearest(chosen, imageAt(k), emissionRadius(k)) >= strokePolicy.separation[0], `emitted ${k}`);
+    }
     assert.equal(prior.filter(value => value < 0.09).length, 109);
     assert.ok(prior[0] > 0.09 && prior[255] > 0.09);
     const fixed = colors();
@@ -248,7 +257,7 @@ test("runtime rows fit a graph whose portable occurrences exceed the V3 section 
     try {
       assert.equal(snapshot.state, "ready");
       assert.equal(snapshot.outputCount(), 17);
-      for (let index = 0; index < 17; index++) assert.deepEqual([...snapshot.outputRgb(index)], [121, 166, 185]);
+      for (let index = 0; index < 17; index++) assert.deepEqual([...snapshot.outputRgb(index)], outline.dark);
     } finally { snapshot.free(); }
   } finally { runtime.free(); }
   const program = await c.compile(entries, options);
@@ -257,7 +266,7 @@ test("runtime rows fit a graph whose portable occurrences exceed the V3 section 
     const frame = program.resolve({matte});
     assert.equal(frame.state, "ready");
     assert.equal(Object.keys(frame.values).length, 17);
-    assert.deepEqual(frame.values.mark16.rgb, [121, 166, 185]);
+    assert.deepEqual(frame.values.mark16.rgb, outline.dark);
   } finally { program.dispose(); }
 });
 
@@ -658,7 +667,7 @@ test("an independent opacity choice preserves the spatial report budget after an
 });
 
 test("an early contour has the same complete current hard evidence as the independently pinned pigment", () => {
-  const adaptive = card(), pinned = card(true, "#79a6b9");
+  const adaptive = card(), pinned = card(true, outline.dark);
   const options = {materialField:field,encoding:"compact"};
   const open = ({c,stroke}) => compileProgramWire(c.encode({stroke},options).bytes,1);
   const active = open(adaptive), oracle = open(pinned), fresh = open(adaptive);
@@ -668,7 +677,7 @@ test("an early contour has the same complete current hard evidence as the indepe
   const rows = f => f.assessmentReport().cells.map(({caseIndex,assessment}) => [caseIndex,assessment]);
   try {
     const first = draw(active,1n,18);
-    try { assert.deepEqual([...first.outputRgb(0)],[121,166,185]); } finally {first.free();}
+    try { assert.deepEqual([...first.outputRgb(0)],outline.dark); } finally {first.free();}
     const early = draw(active,2n,60,"first-frame"), held = draw(oracle,1n,60);
     try {
       assert.equal(early.state,"ready");

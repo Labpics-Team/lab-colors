@@ -66,7 +66,7 @@ fun main(args: Array<String>) {
     val afterClose = runCatching { closed.updateUnknown(2uL, 7u) }
     afterClose.getOrNull()?.close()
     check(afterClose.exceptionOrNull() is IllegalStateException) { "disposed Program was usable" }
-    verifyProgramAuthoringV3(authoringV3Wires)
+    verifyProgramAuthoringV3(authoringV3Wires, materialOutline)
     verifyCompositionReplay()
     verifyCleanerSwatch()
     verifyLcsPalette()

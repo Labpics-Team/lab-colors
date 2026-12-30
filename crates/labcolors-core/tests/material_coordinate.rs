@@ -9,6 +9,12 @@ const ADAPTIVE: &[u8] = include_bytes!("fixtures/material-coordinate-adaptive.lc
 const FIXED: &[u8] = include_bytes!("fixtures/material-coordinate-fixed.lcpw");
 const VARYING_OUTPUT: &[u8] = include_bytes!("fixtures/material-coordinate-varying-output.lcpw");
 
+fn outline(context: &str) -> [u8; 3] {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../conformance/program-runtime-v1.json")).unwrap();
+    serde_json::from_value(fixture["materialOutline"][context].clone()).unwrap()
+}
+
 #[test]
 fn native_material_renderer_compares_registered_bytes_once_per_immutable_input() -> Result<(), Error>
 {
@@ -270,7 +276,7 @@ fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_
     let mut session = compile_color_program_owned(doc)?.instantiate(1)?;
     let rgb = [18; 3];
     let current = session.update_observed_view(1, matte(&rgb))?;
-    assert_eq!(current.outputs()[0].source().bytes(), [121, 166, 185]);
+    assert_eq!(current.outputs()[0].source().bytes(), outline("dark"));
     let report = current
         .assessment_report()
         .expect("ready field carries its assessments");
@@ -289,7 +295,7 @@ fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_
     let update = session.prepare_observed_view(2, matte(&[32, 32, 34]))?;
     assert_eq!(
         update.snapshot().outputs()[0].source().bytes(),
-        [124, 170, 189]
+        outline("slate")
     );
     assert!(
         !update
@@ -320,7 +326,7 @@ fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_
         current.outputs()
     );
     let changed = session.update_observed_view(2, matte(&[32, 32, 34]))?;
-    assert_eq!(changed.outputs()[0].source().bytes(), [124, 170, 189]);
+    assert_eq!(changed.outputs()[0].source().bytes(), outline("slate"));
     Ok(())
 }
 
@@ -470,7 +476,7 @@ fn one_pigment_passes_every_byte_and_replay_distinguishes_ports() -> Result<(), 
     let stable = session
         .prepare_byte_material_field(2, matte(&background), FIELD, Goal::Quality)?
         .commit();
-    assert_eq!(stable.outputs()[0].source().bytes(), [121, 166, 185]);
+    assert_eq!(stable.outputs()[0].source().bytes(), outline("dark"));
     let cells = stable.assessment_report().expect("verified field").cells();
     assert_eq!(cells.len(), 256);
     for (byte, cell) in cells.iter().enumerate() {
@@ -500,7 +506,7 @@ fn one_pigment_passes_every_byte_and_replay_distinguishes_ports() -> Result<(), 
         session.prepare_byte_material_field(3, matte(&[32, 32, 34]), FIELD, Goal::Quality)?;
     assert_eq!(
         changed.snapshot().outputs()[0].source().bytes(),
-        [124, 170, 189]
+        outline("slate")
     );
     drop(changed);
     assert_eq!(

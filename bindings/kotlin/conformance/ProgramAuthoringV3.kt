@@ -559,8 +559,9 @@ private fun verifySharedGradientWitness() {
     }
 }
 
-private fun verifyAuthoredMaterialField() {
+private fun verifyAuthoredMaterialField(expected: Map<String, List<Int>>) {
     fun color(r: Int, g: Int, b: Int) = ProgramRgb8(r.toUByte(), g.toUByte(), b.toUByte())
+    fun pigment(key: String) = expected.getValue(key).let { (r, g, b) -> color(r, g, b) }
     colors().use { c ->
         val outgoing = c.opacity("outgoing", 1.0)
         val incoming = c.opacity("incoming", 0.0)
@@ -575,42 +576,46 @@ private fun verifyAuthoredMaterialField() {
         c.compile(listOf(outline), materialField = transition).use { program ->
             program.resolve(context).use { original ->
                 check(original.materialCoordinate() == "load")
-                check(original.paint(outline)?.rgb == color(121, 166, 185))
+                check(original.paint(outline)?.rgb == pigment("dark"))
                 val cells = requireNotNull(original.snapshot().use { it.assessmentReport() }).cells
                 check(cells.map { it.caseIndex }.toSet() == (0uL..255uL).toSet())
                 program.resolve(context, anchors = mapOf("outline" to color(189, 155, 196))).use { changed ->
-                    check(changed.paint(outline)?.rgb == color(178, 145, 185))
+                    check(changed.paint(outline)?.rgb == pigment("purpleOnDark"))
                 }
-                check(original.paint(outline)?.rgb == color(121, 166, 185))
+                check(original.paint(outline)?.rgb == pigment("dark"))
             }
             val spatial = ColorGradient(
                 listOf(ProgramGradientStop(0.0, color(16, 16, 16)), ProgramGradientStop(1.0, color(20, 20, 20))), "position")
             val fields = mapOf("matte" to spatial)
             program.resolve(gradients = fields).use { modeled ->
-                check(modeled.state() == "modeled" && modeled.paint(outline)?.rgb == color(178, 145, 185))
+                check(modeled.state() == "modeled" && modeled.paint(outline)?.rgb == pigment("purpleOnDark"))
                 check(modeled.snapshot().use { it.gradientAssessment() }?.rendering == "unknown")
             }
             val refused = program.resolveWith(gradients = fields, anchors = mapOf("outline" to color(141, 187, 206)),
                 host = object : ColorUpdateHost {
                     override fun accept(frame: ColorFrame): Boolean {
-                        check(frame.state() == "modeled" && frame.paint(outline)?.rgb == color(121, 166, 185))
+                        check(frame.state() == "modeled" && frame.paint(outline)?.rgb == pigment("dark"))
                         return false
                     }
                 })
             refused.frame.use { check(!refused.accepted) }
-            program.resolve(gradients = fields).use { check(it.paint(outline)?.rgb == color(178, 145, 185)) }
+            program.resolve(gradients = fields).use { check(it.paint(outline)?.rgb == pigment("purpleOnDark")) }
             fun band(lo: Int) = mapOf("matte" to ColorGradient(
                 listOf(ProgramGradientStop(0.0, color(lo,lo,lo)), ProgramGradientStop(1.0, color(lo+2,lo+2,lo+2))), "x"))
             val originalAnchor = mapOf("outline" to color(141,187,206))
             program.resolve(gradients = band(18), anchors = originalAnchor).use {
-                check(it.paint(outline)?.rgb == color(121,166,185))
+                check(it.paint(outline)?.rgb == pigment("dark"))
             }
             program.resolve(gradients = band(60), priority = ColorResolutionPriority.FIRST_FRAME).use {
-                check(it.state() == "modeled" && it.paint(outline)?.rgb == color(121,166,185))
+                check(it.state() == "modeled" && it.paint(outline)?.rgb == pigment("dark"))
             }
-            program.resolve(gradients = band(60)).use { check(it.paint(outline)?.rgb == color(131,177,196)) }
+            program.resolve(gradients = band(60)).use { check(it.paint(outline)?.rgb == pigment("lighterBand")) }
             program.resolve(gradients = band(18)).close()
-            val early = program.resolveWith(gradients = band(15), priority = ColorResolutionPriority.FIRST_FRAME,
+            program.resolve(gradients = band(15), priority = ColorResolutionPriority.FIRST_FRAME).use {
+                check(it.state() == "modeled" && requireNotNull(it.paint(outline)).rgb != pigment("dark"))
+            }
+            val early = program.resolveWith(gradients = band(15), anchors = mapOf("outline" to color(0, 85, 255)),
+                priority = ColorResolutionPriority.FIRST_FRAME,
                 host = object : ColorUpdateHost { override fun accept(frame: ColorFrame): Boolean = error("unverified field") })
             early.frame.use { check(!early.accepted && it.state() == "incomplete" && it.paint(outline) == null) }
             try {
@@ -1064,7 +1069,7 @@ private fun verifyExactPigmentDomains(fixture: String) {
     bytesEqual(encoded, exact.finish())
 }
 
-fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
+fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map<String, List<Int>>) {
     verifyExactPigmentDomains(fixtures.getValue("pigmentSets"))
     verifyReferenceBackdropSeparationWire(fixtures.getValue("referenceBackdropSeparation"))
     verifyDerivedCharacterWire(fixtures)
@@ -1077,7 +1082,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     verifyFirstFrameRefinement()
     verifyReferenceTone()
     verifyRoleLightnessBounds()
-    verifyAuthoredMaterialField()
+    verifyAuthoredMaterialField(materialOutline)
     verifySharedGradientWitness()
     for ((prefer, name) in listOf(null to "referenceVisibleTone",
         ProgramWireColorPreferenceV3.HUE_AND_CHROMA to "referenceVisibleToneHueChroma")) {

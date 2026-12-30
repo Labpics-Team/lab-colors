@@ -40,6 +40,8 @@ def build_consumer(distribution, output, executable=None):
         raise ValueError("unknown Program authoring fixture")
     authoring_rows = [f'    "{name}" to "{wire}"' for name, wire in authoring.items()
                       if name not in ("schemaVersion", "provenance")]
+    outlines = [f'    "{name}" to listOf({r}, {g}, {b})'
+                for name, (r, g, b) in vectors["materialOutline"].items()]
     authoring_tests = project / "src/main/kotlin/pics/lab/colors/conformance"
     authoring_tests.mkdir(parents=True)
     shutil.copy2(ROOT / "bindings/kotlin/conformance/ProgramAuthoringV3.kt", authoring_tests)
@@ -58,6 +60,7 @@ def build_consumer(distribution, output, executable=None):
               'val reason: UInt?, val state: String, val rgb: ByteArray?)\n'
               f'val fixedWire = "{vectors["fixed"]}"\nval adaptiveWire = "{vectors["adaptive"]}"\n'
               'val history = listOf(\n' + ',\n'.join(rows) + '\n)\n'
+              'val materialOutline = mapOf(\n' + ',\n'.join(outlines) + '\n)\n'
               'val authoringV3Wires = mapOf(\n' + ',\n'.join(authoring_rows) + '\n)\n')
     (project / "src/main/kotlin/consumer/Vectors.kt").write_text(source, encoding="utf-8")
     if executable is None:

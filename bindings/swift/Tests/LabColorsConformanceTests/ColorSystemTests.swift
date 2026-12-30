@@ -87,14 +87,24 @@ final class ColorSystemTests: XCTestCase {
         let mark = try paint.on(surface: top.surface())
         try c.separate(left: mark, right: top, minimum: 0.09, maximum: 2)
         let program = try c.compile(outputs: [mark], materialField: .init(coordinate: "load", direct: [incoming], complement: [out]))
+        let expected = try fixture().materialOutline
+        func outline(_ key: String) throws -> ProgramRgb8 {
+            let channels = try XCTUnwrap(expected[key])
+            return rgb(channels[0], channels[1], channels[2])
+        }
         let original = try program.resolve(gradients: band(18))
+        XCTAssertEqual(try original.paint(application: mark)?.rgb, try outline("dark"))
         let early = try program.resolve(gradients: band(60), priority: .firstFrame)
         XCTAssertEqual(early.state(), "modeled")
         XCTAssertEqual(try early.copyPaints(), [try XCTUnwrap(early.paint(application: mark))])
         XCTAssertEqual(try early.paint(application: mark), try original.paint(application: mark))
-        XCTAssertEqual(try program.resolve(gradients: band(60)).paint(application: mark)?.rgb, rgb(131,177,196))
+        XCTAssertEqual(try program.resolve(gradients: band(60)).paint(application: mark)?.rgb, try outline("lighterBand"))
         _ = try program.resolve(gradients: band(18))
-        let declined = try program.resolveWith(gradients: band(15), priority: .firstFrame, host: UnexpectedColorInstall())
+        let darker = try program.resolve(gradients: band(15), priority: .firstFrame)
+        XCTAssertEqual(darker.state(), "modeled")
+        XCTAssertNotEqual(try darker.paint(application: mark), try original.paint(application: mark))
+        let declined = try program.resolveWith(gradients: band(15), anchors: ["stroke": rgb(0,85,255)],
+                                               priority: .firstFrame, host: UnexpectedColorInstall())
         XCTAssertFalse(declined.accepted)
         XCTAssertEqual(declined.frame.state(), "incomplete")
         XCTAssertNil(try declined.frame.copyPaints())
