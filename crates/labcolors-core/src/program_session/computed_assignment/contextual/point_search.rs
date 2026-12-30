@@ -64,7 +64,7 @@ pub(super) fn measured<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 pub(in crate::program_session) fn execution_profile_identity(budget: u64) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.composition-point.v19.tone-grounds.visible-source-order.authored-range-start.transparent-primary.independent-neutral-tone-traversal.bounded-opaque-backdrop-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
+    const DOMAIN: &[u8] = b"labcolors.composition-point.v20.dependent-tones.visible-source-order.authored-range-start.transparent-primary.independent-neutral-tone-traversal.bounded-opaque-backdrop-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
     execution_identity_with_budget(DOMAIN, budget)
 }
 
@@ -208,10 +208,9 @@ fn compare_primary<E: ProgramConstraintEvaluatorSetV1>(
     buffers: &mut BuffersV1,
     region: Option<PointRegionV1<'_>>,
 ) -> Option<Ordering> {
-    // A plain ground sets the input to a local tone. Stacked tone curves
-    // remain peers, as do colors related only by a hard condition.
-    for (ground, explicit_tone) in [(true, false), (false, true), (false, false)] {
-        if !ground && !explicit_tone && !context.shared_characters.is_empty() {
+    // Defer a dependent curve, never promote its ground over its peers.
+    for (explicit_tone, dependent) in [(true, false), (false, false), (true, true)] {
+        if !explicit_tone && !context.shared_characters.is_empty() {
             let misses = if let Some(region) = region {
                 context.shared_character_misses(|local| {
                     region
@@ -232,7 +231,7 @@ fn compare_primary<E: ProgramConstraintEvaluatorSetV1>(
         // Matching non-singleton bounds never authorize cancellation.
         for variable in 0..component.point_variable_count() {
             let local = component.point_variable(variable);
-            if context.targets[local].tone_ground != ground
+            if context.targets[local].dependent_tone != dependent
                 || context.targets[local].has_explicit_tone() != explicit_tone
                 || buffers.constant_primary.get(local) == Some(&true)
                 || prepared.same_point_expression(

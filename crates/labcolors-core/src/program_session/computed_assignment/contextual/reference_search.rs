@@ -1945,7 +1945,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 })
                 .max_by_key(|(index, domain)| {
                     (
-                        self.context.targets[*index].tone_ground,
+                        !self.context.targets[*index].dependent_tone,
                         self.context.targets[*index].has_explicit_tone(),
                         domain.split_depth(),
                         std::cmp::Reverse(*index),

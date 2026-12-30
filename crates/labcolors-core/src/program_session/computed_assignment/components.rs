@@ -896,18 +896,6 @@ fn compile_backdrop_levels(
     {
         return Ok(());
     }
-    // A curve asks how to adapt to its ground, not how to recolor that
-    // ground to fit the curve. Curves stacked on one another still share
-    // their tone losses. A fixed or external input needs no priority.
-    for (local, objective) in objectives.iter().enumerate() {
-        if targets[local].backdrop_curve().is_some() {
-            for &source in &objective.targets {
-                if source != local && !targets[source].has_explicit_tone() {
-                    targets[source].tone_ground = true;
-                }
-            }
-        }
-    }
     let mut entered = false_slots(targets.len())?;
     let mut stack = Vec::new();
     stack
@@ -925,6 +913,15 @@ fn compile_backdrop_levels(
         while let Some((target, sources, level)) = stack.last_mut() {
             let Some((&source, rest)) = sources.split_first() else {
                 targets[*target].backdrop_level = *level;
+                // Curves above an ordinary paint adapt to its selected color.
+                // Keep stacked curves together; a cycle has no upstream side.
+                targets[*target].dependent_tone = level.is_some()
+                    && targets[*target].backdrop_curve().is_some()
+                    && objectives[*target].targets.iter().any(|&source| {
+                        source != *target
+                            && (!targets[source].has_explicit_tone()
+                                || targets[source].dependent_tone)
+                    });
                 stack.pop();
                 continue;
             };

@@ -59,6 +59,28 @@ test("a local tone fits the chosen surface; only a hard requirement forces the s
   }
 });
 
+test("a label that fits either fill cannot displace a neighboring independent tone", async () => {
+  const white = "#ffffff", black = "#000000", curve = [[0, 1], [1, 0]];
+  for (const options of [{}, { reference: { canvas: white } }]) {
+    for (const palette of [[white, black], [black, white]]) {
+      const c = colors(options), canvas = c.surface("canvas");
+      const paint = name => c.role(name, black, { domain: { palette } });
+      const fill = paint("fill").on(canvas);
+      const neighbor = paint("neighbor").on(canvas, { tone: { from: canvas, curve } });
+      c.separate(fill, neighbor, [0.5, 2]);
+      const label = paint("label").on(fill, { tone: { curve }, contrast: "wcag22-text" });
+      const program = await c.compile({ fill, neighbor, label });
+      try {
+        const { state, values } = program.resolve({ canvas: white });
+        assert.equal(state, "ready");
+        assert.deepEqual(values.neighbor.rgb, [0, 0, 0]);
+        assert.deepEqual(values.fill.rgb, [255, 255, 255]);
+        assert.deepEqual(values.label.rgb, [0, 0, 0]);
+      } finally { program.dispose(); }
+    }
+  }
+});
+
 test("backdrop tone follows the composed parent while explicit tone follows its input", async () => {
   const c = colors({ reference: { canvas: "#ffffff" } }), canvas = c.surface("canvas");
   const material = c.fixed("veil", "#ffffff").on(canvas, { opacity: 0.5 });

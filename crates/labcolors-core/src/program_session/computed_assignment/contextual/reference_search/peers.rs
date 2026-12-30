@@ -312,7 +312,7 @@ type CasePreferenceBounds = BoundMemo<(usize, [RegionPointV1; 2]), [f64; 3]>;
 pub(super) struct PeerProfiles<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1> {
     continuous: ContinuousProfiles<'a, 'p, 'program, 'scratch, E>,
     preferences: Vec<(usize, Preference)>,
-    has_tone_grounds: bool,
+    has_dependent_tones: bool,
     backdrop_tones: Vec<usize>,
     characters: Vec<(usize, HueChromaReferenceV1)>,
     clean: Vec<(usize, f64)>,
@@ -429,7 +429,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 refined: MeasuredDomains::default(),
             },
             preferences,
-            has_tone_grounds: context.targets.iter().any(|target| target.tone_ground),
+            has_dependent_tones: context.targets.iter().any(|target| target.dependent_tone),
             backdrop_tones,
             characters,
             clean,
@@ -684,26 +684,26 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         } else {
             &[0, 4, 1, 2]
         };
-        // Evaluate a curve's plain grounds by their own preferences first.
-        // This same comparison applies to tuples and to conservative bounds.
-        let grounds = if self.has_tone_grounds {
-            &visible_tiers[1..]
+        // Keep the original competition between paints. A local curve fits
+        // their result, including when bounding a whole region of candidates.
+        let deferred = if self.has_dependent_tones {
+            &visible_tiers[..visible_tiers.len() - 2]
         } else {
             &[]
         };
-        for (ground, tier) in grounds
+        for (dependent, tier) in visible_tiers
             .iter()
-            .map(|&tier| (true, tier))
-            .chain(visible_tiers.iter().map(|&tier| (false, tier)))
+            .map(|&tier| (false, tier))
+            .chain(deferred.iter().map(|&tier| (true, tier)))
             .chain(include_source.then_some((false, 3)))
         {
-            if !ground && (tier == 4 || tier == 1 && self.characters.is_empty()) {
+            if !dependent && (tier == 4 || tier == 1 && self.characters.is_empty()) {
                 let order = self.clean_misses.cmp(&self.best_clean_misses);
                 if order != Ordering::Equal {
                     return Some(order);
                 }
             }
-            if !ground && tier == 1 && !context.shared_characters.is_empty() {
+            if tier == 1 && !context.shared_characters.is_empty() {
                 let order = context
                     .shared_character_misses(domain_at)
                     .cmp(&context.shared_point_misses(&self.best_values));
@@ -713,7 +713,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
             let mut used = 0;
             for &(target, _) in &self.preferences {
-                if tier != 3 && context.targets[target].tone_ground != ground {
+                if tier != 3 && context.targets[target].dependent_tone != dependent {
                     continue;
                 }
                 let same = if tier >= 3 {
