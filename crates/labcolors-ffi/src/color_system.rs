@@ -83,8 +83,9 @@ pub struct ColorSurface {
     node: usize,
 }
 
-#[derive(uniffi::Object)]
+#[derive(Clone, uniffi::Object)]
 pub struct ColorRole {
+    clean_radius: Option<f64>,
     system: Arc<ColorSystem>,
     role: usize,
     character: Option<core::AuthoredColorCharacter>,
@@ -103,10 +104,8 @@ pub enum ColorMatch {
 #[uniffi::export]
 pub fn matching_color(role: Arc<ColorRole>, target: ColorMatch) -> Arc<ColorRole> {
     Arc::new(ColorRole {
-        system: role.system.clone(),
-        role: role.role,
-        character: role.character,
         target: Some(target),
+        ..(*role).clone()
     })
 }
 
@@ -368,6 +367,7 @@ impl ColorSystem {
             system: self.clone(),
             role,
             character: None,
+            clean_radius: None,
             target: None,
         }))
     }
@@ -659,6 +659,20 @@ impl ColorSystem {
 
 #[uniffi::export]
 impl ColorRole {
+    /// Prefer a clean paint within this Oklab distance without rejecting other feasible paints.
+    pub fn prefer_clean(&self, within: f64) -> Result<Arc<ColorRole>> {
+        if !(within > 0.0 && within <= 2.0) {
+            return Err(LabColorsError::new(
+                "color_invalid_definition",
+                "preferClean",
+            ));
+        }
+        Ok(Arc::new(Self {
+            clean_radius: Some(within),
+            ..self.clone()
+        }))
+    }
+
     /// Reuses the original pigment for subsequent applications without changing the role.
     /// `at` supplies only the reference lightness; the local tone policy still applies.
     #[uniffi::method(default(at = None))]
@@ -666,10 +680,8 @@ impl ColorRole {
         let character = core::AuthoredColorCharacter::new(strength, at.map(Into::into))
             .map_err(|_| LabColorsError::new("color_invalid_definition", "withCharacter"))?;
         Ok(Arc::new(Self {
-            system: self.system.clone(),
-            role: self.role,
             character: Some(character),
-            target: self.target,
+            ..self.clone()
         }))
     }
 
@@ -681,13 +693,11 @@ impl ColorRole {
         from: Option<ProgramRgb8>,
     ) -> Arc<ColorRole> {
         Arc::new(Self {
-            system: self.system.clone(),
-            role: self.role,
             character: Some(core::AuthoredColorCharacter::from_sample(
                 sample.into(),
                 from.map(Into::into),
             )),
-            target: self.target,
+            ..self.clone()
         })
     }
 
@@ -736,7 +746,9 @@ impl ColorRole {
         let binding = opacity.resolve(&self.system, op)?;
         let opacity = binding.reference;
         let mut draft = self.system.edit(op)?;
-        if (!matches!(tone, ApplicationTone::Automatic) || self.target == Some(ColorMatch::Visible))
+        if (!matches!(tone, ApplicationTone::Automatic)
+            || self.target == Some(ColorMatch::Visible)
+            || self.clean_radius.is_some())
             && draft.graph.roles[self.role].fixed
             && self.character.is_none()
         {
@@ -785,6 +797,9 @@ impl ColorRole {
             }
         };
         binding.bind(&mut draft.options, node);
+        if let Some(radius) = self.clean_radius {
+            draft.options.clean_radii.insert(node, radius);
+        }
         if let Some(target) = self.target {
             draft.options.application_matches.insert(node, target);
         }

@@ -330,6 +330,7 @@ public struct ProgramWireColorOptionsV3 {
     public let tone: ProgramWireToneV3?
     public let referenceAppearance: UInt32?
     public let character: ProgramWireColorCharacterV3?
+    public let cleanRadius: Double?
     public init(domain: ProgramWireColorDomainV3 = .srgb, identity: ProgramWireColorIdentityV3? = nil,
                 maxChange: Double = 2, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
                 referenceAppearance: UInt32? = nil) {
@@ -338,7 +339,9 @@ public struct ProgramWireColorOptionsV3 {
     }
     public init(domain: ProgramWireColorDomainV3 = .srgb, identity: ProgramWireColorIdentityV3? = nil,
                 maxChange: Double = 2, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
-                referenceAppearance: UInt32? = nil, character: ProgramWireColorCharacterV3?) {
+                referenceAppearance: UInt32? = nil, character: ProgramWireColorCharacterV3? = nil,
+                cleanRadius: Double? = nil) {
+        self.cleanRadius = cleanRadius
         self.domain = domain; self.identity = identity; self.maxChange = maxChange
         self.appearance = appearance; self.tone = tone; self.referenceAppearance = referenceAppearance
         self.character = character
@@ -478,12 +481,18 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             let chromaFlag: UInt8 = identity?.chromaRelative != nil ? 8 : (identity?.chroma != nil ? 2 : 0)
             let flags: UInt8 = (identity?.maxHueDeviation == nil ? 0 : 1)
                 | chromaFlag | (identity?.lightness == nil ? 0 : 4)
-            b.u8(flags)
+            b.u8(flags | (options.cleanRadius == nil ? 0 : 16))
             if let hue = identity?.maxHueDeviation { b.f64(try bounded(hue, maximum: 180)) }
             if let chroma = identity?.chroma ?? identity?.chromaRelative {
                 for value in try pair(chroma) { b.f64(value) }
             }
             if let lightness = identity?.lightness { for value in try pair(lightness) { b.f64(value) } }
+            if let radius = options.cleanRadius {
+                guard radius > 0, options.appearance != nil || options.referenceAppearance != nil else {
+                    throw ProgramWireError.invalidDeclaration("clean preference requires a positive radius and an appearance occurrence")
+                }
+                b.f64(try bounded(radius, maximum: 2))
+            }
             b.f64(try bounded(options.maxChange, maximum: 2))
             guard options.appearance == nil || options.referenceAppearance == nil else {
                 throw ProgramWireError.invalidDeclaration("appearance and referenceAppearance are mutually exclusive")

@@ -1069,7 +1069,30 @@ private fun verifyExactPigmentDomains(fixture: String) {
     bytesEqual(encoded, exact.finish())
 }
 
+private fun verifyCleanPreference(wire: ByteArray) {
+    val options = ProgramWireColorOptionsV3(appearance = 5u, cleanRadius = 0.01)
+    bytesEqual(wire, ProgramWireBuilderV3().apply {
+        colorTarget(3u, rgb(0, 199, 64), options)
+        surfaceInputPort(1u); solidPaint(4u, 3u); inputSurface(2u, 1u)
+        pointOccurrence(5u, 4u, 2u); output(6u, 4u); compose(listOf(3u))
+    }.finish())
+    colors().use { c ->
+        val page = c.surface("page")
+        val anchor = ProgramRgb8(0u, 199u, 64u)
+        val ink = c.role("ink", anchor)
+        val accent = ink.preferClean(within = 0.01).on(page)
+        val original = ink.on(page)
+        c.compile(listOf(accent, original)).use { program ->
+            program.resolve(mapOf("page" to ProgramRgb8(255u, 255u, 255u))).use { frame ->
+                check(frame.paint(original)?.rgb == anchor)
+                check(frame.paint(accent)?.rgb == ProgramRgb8(0u, 200u, 66u))
+            }
+        }
+    }
+}
+
 fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map<String, List<Int>>) {
+    verifyCleanPreference(fixtures.getValue("cleanPreference").wireBytes())
     verifyExactPigmentDomains(fixtures.getValue("pigmentSets"))
     verifyReferenceBackdropSeparationWire(fixtures.getValue("referenceBackdropSeparation"))
     verifyDerivedCharacterWire(fixtures)
@@ -1264,6 +1287,10 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
     rejects { builder.computedTarget(2u, ProgramWireDomainV3.Gray(30u, 20u), rgb(1, 2, 3), 2.0) }
     rejects { builder.computedTarget(2u, ProgramWireDomainV3.Gray(0u, 255u), rgb(1, 2, 3), Double.MAX_VALUE) }
     rejects { builder.visibleSeparationHard(3u, 61u, 0.5, 0.4) }
+    for (radius in listOf(0.0, -1.0, 2.01, Double.NaN, Double.POSITIVE_INFINITY)) {
+        rejects { builder.colorTarget(21u, rgb(0, 199, 64), ProgramWireColorOptionsV3(appearance = 61u, cleanRadius = radius)) }
+    }
+    rejects { builder.colorTarget(21u, rgb(0, 199, 64), ProgramWireColorOptionsV3(cleanRadius = 0.01)) }
     rejects { builder.visibleLpcHard(3u, 61u, 75.0, 60.0) }
     bytesEqual(requireNotNull(fixtures["visibleLpc"]).wireBytes(), ProgramWireBuilderV3()
         .visibleLpcHard(0x01020304u, 0x10203040u, 60.0, 75.5)

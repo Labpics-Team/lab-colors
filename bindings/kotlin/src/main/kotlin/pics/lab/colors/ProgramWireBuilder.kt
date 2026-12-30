@@ -55,7 +55,32 @@ data class ProgramWireColorOptionsV3(
     val character: ProgramWireColorCharacterV3? = null,
     /** An unordered exact sRGB source domain. */
     val palette: List<ByteArray>? = null,
+    val cleanRadius: Double? = null,
 ) {
+    @Deprecated("Binary compatibility before clean preferences", level = DeprecationLevel.HIDDEN)
+    constructor(
+        domain: ProgramWireColorDomainV3 = ProgramWireColorDomainV3.SRGB,
+        identity: ProgramWireColorIdentityV3? = null,
+        maxChange: Double? = null,
+        appearance: UInt? = null,
+        tone: ProgramWireToneV3? = null,
+        referenceAppearance: UInt? = null,
+        character: ProgramWireColorCharacterV3? = null,
+        palette: List<ByteArray>? = null,
+    ) : this(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette, null)
+
+    @Deprecated("Binary compatibility before clean preferences", level = DeprecationLevel.HIDDEN)
+    fun copy(
+        domain: ProgramWireColorDomainV3 = this.domain,
+        identity: ProgramWireColorIdentityV3? = this.identity,
+        maxChange: Double? = this.maxChange,
+        appearance: UInt? = this.appearance,
+        tone: ProgramWireToneV3? = this.tone,
+        referenceAppearance: UInt? = this.referenceAppearance,
+        character: ProgramWireColorCharacterV3? = this.character,
+        palette: List<ByteArray>? = this.palette,
+    ) = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette, cleanRadius)
+
     @Deprecated("Binary compatibility before exact palettes", level = DeprecationLevel.HIDDEN)
     constructor(
         domain: ProgramWireColorDomainV3 = ProgramWireColorDomainV3.SRGB,
@@ -76,7 +101,7 @@ data class ProgramWireColorOptionsV3(
         tone: ProgramWireToneV3? = this.tone,
         referenceAppearance: UInt? = this.referenceAppearance,
         character: ProgramWireColorCharacterV3? = this.character,
-    ) = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette)
+    ) = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette, cleanRadius)
 
     // Скомпилированные потребители вызывают эти JVM-сигнатуры вместе с default-mask bridges.
     @Deprecated("Binary compatibility before derived character", level = DeprecationLevel.HIDDEN)
@@ -97,7 +122,7 @@ data class ProgramWireColorOptionsV3(
         appearance: UInt? = this.appearance,
         tone: ProgramWireToneV3? = this.tone,
         referenceAppearance: UInt? = this.referenceAppearance,
-    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette)
+    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette, cleanRadius)
     @Deprecated("Binary compatibility with v0.3", level = DeprecationLevel.HIDDEN)
     constructor(
         domain: ProgramWireColorDomainV3 = ProgramWireColorDomainV3.SRGB,
@@ -114,7 +139,7 @@ data class ProgramWireColorOptionsV3(
         maxChange: Double? = this.maxChange,
         appearance: UInt? = this.appearance,
         tone: ProgramWireToneV3? = this.tone,
-    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette)
+    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette, cleanRadius)
 }
 
 data class ProgramWireReferenceInputV3(val port: UInt, val rgb: ByteArray)
@@ -393,10 +418,17 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             writePalette(out, options.palette)
         }
         val chromaFlag = if (relative != null) 8 else if (chroma != null) 2 else 0
-        out.u8((if (hue != null) 1 else 0) or chromaFlag or (if (lightness != null) 4 else 0))
+        val cleanFlag = if (options.cleanRadius != null) 16 else 0
+        out.u8((if (hue != null) 1 else 0) or chromaFlag or (if (lightness != null) 4 else 0) or cleanFlag)
         if (hue != null) out.f64(bounded(hue, 180.0, "identity maxHueDeviation"))
         (chroma ?: relative)?.let { writeRange(out, it, "identity chroma") }
         if (lightness != null) writeRange(out, lightness, "identity lightness")
+        options.cleanRadius?.let { radius ->
+            if (radius <= 0 || (options.appearance == null && options.referenceAppearance == null)) {
+                throw ProgramWireException.InvalidDeclaration("clean preference requires a positive radius and an appearance occurrence")
+            }
+            out.f64(bounded(radius, 2.0, "clean radius"))
+        }
         // Omitted identity fields remain absent; Core owns the color defaults.
         out.f64(bounded(options.maxChange ?: 2.0, 2.0, "color maxChange"))
         val appearance = options.appearance

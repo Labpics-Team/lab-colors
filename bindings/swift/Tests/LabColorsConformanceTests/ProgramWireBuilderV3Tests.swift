@@ -18,6 +18,7 @@ struct AuthoringV3Fixture: Decodable {
     let derivedCharacter: String
     let derivedCharacterReferenceTone: String
     let encodingOnly: String
+    let cleanPreference: String
     let visibleLpc: String
     let fixedOnly: String
     let referenceSingleton: String
@@ -70,6 +71,29 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             .pointOccurrence(61, paint: 41, surface: 51)
         if contrast { try builder.wcag22VisibleUnary(true, id: 81, occurrence: 61, criterion: .sc143TextDefault) }
         return try builder.output(91, paint: 41)
+    }
+
+    func testCleanPreferenceIsLocalToOneApplication() throws {
+        let wire = try ProgramWireBuilderV3().colorTarget(3, anchor: [0, 199, 64],
+            options: .init(appearance: 5, cleanRadius: 0.01)).surfaceInputPort(1)
+            .solidPaint(4, target: 3).inputSurface(2, input: 1).pointOccurrence(5, paint: 4, surface: 2)
+            .output(6, paint: 4).compose([3]).finish()
+        XCTAssertEqual(wire, try bytes(fixtureV3().cleanPreference))
+        let c = colors()
+        let page = try c.surface(name: "page")
+        let anchor = ProgramRgb8(red: 0, green: 199, blue: 64)
+        let ink = try c.role(name: "ink", anchor: anchor)
+        let accent = try ink.preferClean(within: 0.01).on(surface: page)
+        let original = try ink.on(surface: page)
+        let program = try c.compile(outputs: [accent, original])
+        let frame = try program.resolve(surfaces: ["page": ProgramRgb8(red: 255, green: 255, blue: 255)])
+        XCTAssertEqual(try frame.paint(application: original)?.rgb, anchor)
+        XCTAssertEqual(try frame.paint(application: accent)?.rgb, ProgramRgb8(red: 0, green: 200, blue: 66))
+        for radius in [0, -1, 2.01, Double.nan, .infinity] {
+            XCTAssertThrowsError(try ProgramWireBuilderV3().colorTarget(21, anchor: [0, 199, 64],
+                options: .init(appearance: 61, cleanRadius: radius)))
+        }
+        XCTAssertThrowsError(try ProgramWireBuilderV3().colorTarget(21, anchor: [0, 199, 64], options: .init(cleanRadius: 0.01)))
     }
 
     private func contextual(_ domain: ProgramWireColorDomainV3 = .srgb,

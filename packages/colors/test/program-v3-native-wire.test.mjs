@@ -67,6 +67,12 @@ test("V3 independent wire vectors cover native and JavaScript authoring", () => 
     .pointOccurrence(26, 27, 28).visibleSeparationHard(29, 26, 0, 2).assignment([])), fixture.encodingOnly);
 });
 
+test("a clean preference shares one native wire vector", () => {
+  const c = colors();
+  const mark = c.role("ink", [0, 199, 64]).on(c.surface("page"), {clean: {within: 0.01}});
+  assert.equal(Buffer.from(c.encode({mark}).bytes).toString("hex"), fixture.cleanPreference);
+});
+
 test("contrast ranges share one native wire vector", () => {
   assert.equal(hex(new ProgramWireBuilderV3().visibleLpcHard(0x01020304, 0x10203040, 60, 75.5)
     .visibleLpcHard(0xffffffff, 0x80706050, -0, 108)), fixture.visibleLpc);
