@@ -137,15 +137,14 @@ export function inputProperty(value, key, what) {
   }
 }
 
+// Array.isArray throws on a revoked Proxy. Each public reader reports its own input error.
+export function isInputArray(value) {
+  try { return Array.isArray(value); }
+  catch { return false; }
+}
+
 export function inputArrayLength(values, what) {
-  // Array.isArray тоже бросает TypeError на отозванном Proxy: это отказ входа.
-  let isArray;
-  try {
-    isArray = Array.isArray(values);
-  } catch {
-    invalid(`${what} must be a readable array`);
-  }
-  if (!isArray) invalid(`${what} must be an array`);
+  if (!isInputArray(values)) invalid(`${what} must be an array`);
   const length = inputProperty(values, "length", what);
   if (!Number.isInteger(length) || length < 0 || length > 0xffff_ffff) {
     invalid(`${what} must have a valid array length`);

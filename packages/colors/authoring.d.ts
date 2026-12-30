@@ -197,16 +197,18 @@ export class ColorAuthoringError extends Error {
 /** Геометрическая политика идентичности, а не категория человеческого восприятия. */
 export interface ColorIdentity {
   readonly maxHueDeviation?: number;
-  readonly chroma?: readonly [number, number];
+  /** Диапазон Oklch C. relative задаёт доли цветности текущего пигмента после применения character. */
+  readonly chroma?: readonly [number, number] | Readonly<{relative: readonly [number, number]}>;
   readonly lightness?: readonly [number, number];
 }
 
 export interface ColorRoleOptions {
   /** После обязательных условий и явной tone предпочитает оттенок и chroma исходной краски. */
-  readonly prefer?: "hue-and-chroma";
+  readonly prefer?: "hue-and-chroma" | "pigment";
   readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]}>;
   readonly identity?: ColorIdentity;
-  /** Максимальное расстояние Oklab final visible до исходного visible при reference, иначе до anchor, в [0, 2]. */
+  /** Максимальное расстояние Oklab [0, 2]. Для pigment сравниваются краска и опора.
+   * Для видимого применения сравниваются результат наложения и исходный вид либо опора. */
   readonly maxChange?: number;
 }
 
@@ -261,6 +263,8 @@ export interface ColorCharacterSample {
 export type ColorSeparation = readonly [number, number] | Readonly<{ reference: readonly [number, number] }>;
 
 export interface ColorUsePolicy {
+  /** visible подбирает цвет после наложения; в утверждённой сцене целью служит вид исходного нанесения. */
+  readonly match?: "visible" | "pigment";
   readonly character?: ColorCharacter | ColorCharacterSample;
   readonly contrast?: "wcag22-text" | "wcag22-large-text" | "wcag22-ui" | "wcag22-graphic"
     | "wcag22-enhanced-text" | "wcag22-enhanced-large-text";
@@ -272,13 +276,14 @@ export interface ColorUsePolicy {
   readonly separation?: ColorSeparation;
 }
 
-export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character"> {
+export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character" | "match"> {
+  readonly match?: never;
   readonly tone?: never;
   readonly character?: never;
 }
 
 /** An explicit character derives an adaptive paint from the fixed authored pigment. */
-export type ColorFixedUsePolicy = ColorMaterialPolicy | (ColorUsePolicy & {readonly character: ColorCharacter | ColorCharacterSample});
+export type ColorFixedUsePolicy = (Omit<ColorMaterialPolicy, "match"> & {readonly match?: "pigment"}) | (ColorUsePolicy & {readonly character: ColorCharacter | ColorCharacterSample});
 
 export type ColorRole = ColorAdaptiveRole | ColorFixedRole;
 

@@ -287,7 +287,7 @@ fn raw_authored_reference_restores_through_a_verified_independent_trial()
         .expect("physical program");
     let target = encoded.anchor_targets[0].1;
     let bytes = encoded.composition.bytes;
-    let runtime = compile_color_program(bytes, 1)?;
+    let runtime = compile_program_wire(bytes, 1)?;
     let authored = runtime
         .composition_trial(HashMap::from([(
             target,

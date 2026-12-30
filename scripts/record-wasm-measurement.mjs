@@ -77,7 +77,7 @@ export function createWasmMeasurement({ first, runtime, firstBuildBytes, buildBy
     recipe: { ...budget.recipe },
     build: { receiptSha256: sha256(buildBytes), compiledWithoutCargoReuse: true, profile: { ...build.profile } },
     inputs,
-    budget: { source: budget.measurement.source, maxRawBytes: budget.policy.maxRawBytes, passed: runtime.length <= budget.policy.maxRawBytes },
+    budget: { source: budget.measurement.source, maxRawBytes: budget.measurement.rawBytes, passed: runtime.length <= budget.measurement.rawBytes },
     // This receipt admits a measurement; the later size, package and consumer gates still decide release readiness.
     qualification: "measurement-only",
   };

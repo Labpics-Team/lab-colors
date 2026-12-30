@@ -255,8 +255,8 @@ mod tests {
     #[test]
     fn oklab_matmul_roundtrip_full_srgb8_domain_stays_within_bound() {
         use crate::Srgb8;
-        use crate::spaces::oklab::{oklab_to_srgb_linear, srgb_linear_to_oklab};
-        use crate::spaces::srgb::srgb_linear_from_srgb8;
+        use crate::spaces::oklab::{oklab_to_srgb_linear, srgb_linear_to_oklab, srgb8_to_oklab};
+        use crate::spaces::srgb::{srgb_linear_from_srgb8, srgb8_from_linear};
 
         // RED/falsifier предыдущей выборочной relative-метрики: этот допустимый
         // encoded stimulus не входил в старый корпус и пробивает ceiling 1e-6.
@@ -274,6 +274,7 @@ mod tests {
         let mut worst_source = [0u8; 3];
         let mut worst_channel = 0usize;
         let mut visited = 0u32;
+        let mut smallest_nonzero = f64::INFINITY;
 
         for packed in 0u32..=0x00ff_ffff {
             let source = [
@@ -281,7 +282,16 @@ mod tests {
                 ((packed >> 8) & 0xff) as u8,
                 (packed & 0xff) as u8,
             ];
-            let rgb = srgb_linear_from_srgb8(Srgb8::new(source));
+            let encoded = Srgb8::new(source);
+            let projected = srgb8_to_oklab(encoded);
+            // A left inverse on every RGB8 makes the solver's finite projection injective.
+            assert_eq!(srgb8_from_linear(oklab_to_srgb_linear(projected)), encoded);
+            for component in projected {
+                if component != 0.0 {
+                    smallest_nonzero = smallest_nonzero.min(component.abs());
+                }
+            }
+            let rgb = srgb_linear_from_srgb8(encoded);
             let roundtrip = oklab_to_srgb_linear(srgb_linear_to_oklab(rgb));
             for channel in 0..3 {
                 let error = (roundtrip[channel] - rgb[channel]).abs();
@@ -299,6 +309,9 @@ mod tests {
         }
 
         assert_eq!(visited, 16_777_216, "full sRGB8 domain must be visited");
+        // Even the smallest binary64 spacing between distinct coordinates survives squaring.
+        let spacing = smallest_nonzero - f64::from_bits(smallest_nonzero.to_bits() - 1);
+        assert!(spacing * spacing > 0.0);
         assert!(
             worst_abs <= OKLAB_MATMUL_ROUNDTRIP_MAX_ABS_ERROR_LINEAR,
             "Oklab round-trip worst abs error {worst_abs:e} at {worst_source:?} channel {worst_channel} exceeds bound {bound:e}",

@@ -2164,6 +2164,7 @@ impl Default for DraftV1 {
 /// Attachment атомарно удерживает собственный strong pin той же эпохи, поэтому
 /// уничтожение внешнего Owner не отзывает уже присоединённый runtime. Без такого
 /// pin исторические evidence остаются читаемыми, но новые обновления недоступны.
+#[derive(Clone)]
 pub(crate) struct OwnerV1 {
     compiled: CompiledCoreProgramV1,
 }

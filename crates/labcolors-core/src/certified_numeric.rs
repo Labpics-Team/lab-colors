@@ -151,15 +151,33 @@ impl PointTransformCache {
         Ok(result)
     }
 
-    fn oklab(
+    fn linear(
         &mut self,
         rgb: CertifiedRgbV1,
     ) -> Result<[CertifiedScalarV1; 3], NumericUncertaintyV1> {
-        let (decodes, roots) = self.entries.split_at_mut(TRANSFORM_SLOTS);
+        let decodes = &mut self.entries[..TRANSFORM_SLOTS];
         let mut linear = rgb.0;
         for channel in &mut linear {
             *channel = Self::cached_scalar(decodes, channel.bounds(), || model::decode(*channel))?;
         }
+        Ok(linear)
+    }
+
+    pub(crate) fn contrast(
+        &mut self,
+        color: CertifiedRgbV1,
+        backdrop: CertifiedRgbV1,
+    ) -> Result<CertifiedScalarV1, NumericUncertaintyV1> {
+        luminance_from_linear(self.linear(color)?)?
+            .contrast(luminance_from_linear(self.linear(backdrop)?)?)
+    }
+
+    fn oklab(
+        &mut self,
+        rgb: CertifiedRgbV1,
+    ) -> Result<[CertifiedScalarV1; 3], NumericUncertaintyV1> {
+        let linear = self.linear(rgb)?;
+        let roots = &mut self.entries[TRANSFORM_SLOTS..];
         model::oklab_from_linear(linear, |value| {
             value.root_with(|target| {
                 Self::cached_scalar(roots, [target.to_bits(), 0], || root_point(target, 3))
@@ -695,21 +713,12 @@ impl CertifiedRgbV1 {
         ]))
     }
 
-    fn linear(self) -> Result<[CertifiedScalarV1; 3], NumericUncertaintyV1> {
-        model::linear(self.0)
-    }
-
+    #[cfg(test)]
     pub(crate) fn relative_luminance(self) -> Result<CertifiedScalarV1, NumericUncertaintyV1> {
-        dot(
-            [
-                RELATIVE_LUMINANCE_RED_WEIGHT,
-                RELATIVE_LUMINANCE_GREEN_WEIGHT,
-                RELATIVE_LUMINANCE_BLUE_WEIGHT,
-            ],
-            self.linear()?,
-        )
+        luminance_from_linear(model::linear(self.0)?)
     }
 
+    #[cfg(test)]
     pub(crate) fn contrast(
         self,
         backdrop: Self,
@@ -721,6 +730,19 @@ impl CertifiedRgbV1 {
     pub(crate) fn oklab(self) -> Result<[CertifiedScalarV1; 3], NumericUncertaintyV1> {
         model::oklab(self.0)
     }
+}
+
+fn luminance_from_linear(
+    linear: [CertifiedScalarV1; 3],
+) -> Result<CertifiedScalarV1, NumericUncertaintyV1> {
+    dot(
+        [
+            RELATIVE_LUMINANCE_RED_WEIGHT,
+            RELATIVE_LUMINANCE_GREEN_WEIGHT,
+            RELATIVE_LUMINANCE_BLUE_WEIGHT,
+        ],
+        linear,
+    )
 }
 
 pub(crate) fn source_distance_squared(

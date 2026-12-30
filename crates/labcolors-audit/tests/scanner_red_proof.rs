@@ -25,8 +25,7 @@ fn parallel_ssot_covers_current_marker_sources() {
     let required = [
         ("crates/labcolors-core/src/lpc.rs", "grounded:"),
         ("crates/labcolors-core/src/lpc.rs", "ssot-tracked:"),
-        ("crates/labcolors-core/src/neutral.rs", "ssot-tracked:"),
-        ("crates/labcolors-core/src/scale.rs", "ssot-tracked:"),
+        ("crates/labcolors-core/src/lcs.rs", "ssot-tracked:"),
         ("crates/labcolors-core/src/solve.rs", "ssot-tracked:"),
     ];
     let complete = |rows: &[labcolors_audit::RawArtifact]| {

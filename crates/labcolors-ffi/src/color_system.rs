@@ -2,7 +2,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::program::{enter, runtime_error};
+use crate::program::{enter, runtime_error, storage};
 use crate::{LabColorsError, ProgramRgb8, ProgramSnapshot, Wcag22Criterion};
 use labcolors_core::{Srgb8, program_wire as core};
 mod cleanliness;
@@ -88,11 +88,32 @@ pub struct ColorRole {
     system: Arc<ColorSystem>,
     role: usize,
     character: Option<core::AuthoredColorCharacter>,
+    target: Option<ColorMatch>,
+}
+
+pub use core::ColorMatch;
+
+#[uniffi::remote(Enum)]
+pub enum ColorMatch {
+    Visible,
+    Pigment,
+}
+
+/// Selects what this role will match on its next original applications.
+#[uniffi::export]
+pub fn matching_color(role: Arc<ColorRole>, target: ColorMatch) -> Arc<ColorRole> {
+    Arc::new(ColorRole {
+        system: role.system.clone(),
+        role: role.role,
+        character: role.character,
+        target: Some(target),
+    })
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
 pub enum ColorRolePreference {
     HueAndChroma,
+    Pigment,
 }
 
 /// The Swift and Kotlin role overloads forward here. The earlier exported role
@@ -113,6 +134,24 @@ pub fn role_with_preference(
             prefer: Some(prefer),
             ..Default::default()
         },
+    )
+}
+
+/// Limits Oklch chroma as a fraction of this role's current authored character.
+#[uniffi::export(default(palette = None))]
+pub fn role_with_relative_chroma(
+    system: Arc<ColorSystem>,
+    name: String,
+    anchor: ProgramRgb8,
+    chroma_relative: ColorRange,
+    options: ColorRoleOptions,
+    palette: Option<Vec<ProgramRgb8>>,
+) -> Result<Arc<ColorRole>> {
+    system.declare_role(
+        name,
+        anchor,
+        RoleKind::Adaptive(options, Some(chroma_relative)),
+        palette,
     )
 }
 
@@ -268,17 +307,31 @@ impl ColorSystem {
         name: String,
         anchor: ProgramRgb8,
         kind: RoleKind,
-        palette: Option<core::AuthoredPigmentPalette>,
+        palette: Option<Vec<ProgramRgb8>>,
     ) -> Result<Arc<ColorRole>> {
         let op = match kind {
             RoleKind::Fixed => "fixed",
-            RoleKind::Adaptive(_) => "role",
+            RoleKind::Adaptive(..) => "role",
         };
+        let palette = palette
+            .map(|colors| {
+                core::AuthoredPigmentPalette::new(colors.into_iter().map(Srgb8::from).collect())
+                    .map_err(|_| {
+                        LabColorsError::new("color_invalid_definition", "role_from_palette")
+                    })
+            })
+            .transpose()?;
         let source = Srgb8::from(anchor);
         let (neutral, prefer, limits) = match kind {
             RoleKind::Fixed => (false, None, None),
-            RoleKind::Adaptive(options) => {
-                let limits = options.limits();
+            RoleKind::Adaptive(options, relative) => {
+                if palette.is_some() && options.neutral {
+                    return Err(LabColorsError::new(
+                        "color_invalid_definition",
+                        "role_from_palette",
+                    ));
+                }
+                let limits = options.limits(relative)?;
                 if let Some(limits) = limits {
                     limits
                         .validate_for_domain(source, options.neutral, palette.is_some())
@@ -301,6 +354,7 @@ impl ColorSystem {
         if let Some(prefer) = prefer {
             let value = match prefer {
                 ColorRolePreference::HueAndChroma => core::ColorRolePreference::HueAndChroma,
+                ColorRolePreference::Pigment => core::ColorRolePreference::Pigment,
             };
             draft.options.role_preferences.insert(role, value);
         }
@@ -314,6 +368,7 @@ impl ColorSystem {
             system: self.clone(),
             role,
             character: None,
+            target: None,
         }))
     }
 }
@@ -366,7 +421,7 @@ impl ColorSystem {
         anchor: ProgramRgb8,
         options: ColorRoleOptions,
     ) -> Result<Arc<ColorRole>> {
-        self.declare_role(name, anchor, RoleKind::Adaptive(options), None)
+        self.declare_role(name, anchor, RoleKind::Adaptive(options, None), None)
     }
     /// Limits the adaptive source to exact, authored RGB8 pigments.
     pub fn role_from_palette(
@@ -376,14 +431,12 @@ impl ColorSystem {
         colors: Vec<ProgramRgb8>,
         options: ColorRoleOptions,
     ) -> Result<Arc<ColorRole>> {
-        let invalid = || LabColorsError::new("color_invalid_definition", "role_from_palette");
-        if options.neutral {
-            return Err(invalid());
-        }
-        let palette =
-            core::AuthoredPigmentPalette::new(colors.into_iter().map(Srgb8::from).collect())
-                .map_err(|_| invalid())?;
-        self.declare_role(name, anchor, RoleKind::Adaptive(options), Some(palette))
+        self.declare_role(
+            name,
+            anchor,
+            RoleKind::Adaptive(options, None),
+            Some(colors),
+        )
     }
 
     pub fn fixed(self: Arc<Self>, name: String, anchor: ProgramRgb8) -> Result<Arc<ColorRole>> {
@@ -584,10 +637,11 @@ impl ColorSystem {
             encoded,
             coordinate,
             inputs,
+            &nodes,
         )?;
         drop(draft);
         let owner = if bindings.is_empty() {
-            core::compile_color_program_owned(bytes)
+            core::compile_program_wire_owned(bytes)
         } else {
             core::compile_color_program_with_byte_material(&bytes, &bindings)
         }
@@ -595,9 +649,9 @@ impl ColorSystem {
         let session = owner.instantiate(1).map_err(|e| runtime_error(e, op))?;
         Ok(Arc::new(ColorProgram {
             session: Mutex::new((session, 0)),
-            outputs,
+            outputs: outputs.into(),
             raster,
-            opacity_inputs,
+            opacity_inputs: opacity_inputs.into(),
             applications: Arc::new(applications),
         }))
     }
@@ -615,6 +669,7 @@ impl ColorRole {
             system: self.system.clone(),
             role: self.role,
             character: Some(character),
+            target: self.target,
         }))
     }
 
@@ -632,6 +687,7 @@ impl ColorRole {
                 sample.into(),
                 from.map(Into::into),
             )),
+            target: self.target,
         })
     }
 
@@ -680,7 +736,7 @@ impl ColorRole {
         let binding = opacity.resolve(&self.system, op)?;
         let opacity = binding.reference;
         let mut draft = self.system.edit(op)?;
-        if !matches!(tone, ApplicationTone::Automatic)
+        if (!matches!(tone, ApplicationTone::Automatic) || self.target == Some(ColorMatch::Visible))
             && draft.graph.roles[self.role].fixed
             && self.character.is_none()
         {
@@ -692,6 +748,18 @@ impl ColorRole {
             ApplicationTone::Reference => {
                 if self.system.reference.is_none() {
                     return Err(LabColorsError::new("color_invalid_definition", op));
+                }
+                if self.target == Some(ColorMatch::Pigment)
+                    || (self.target.is_none()
+                        && matches!(
+                            draft.options.role_preferences.get(&self.role),
+                            Some(core::ColorRolePreference::Pigment)
+                        ))
+                {
+                    return Err(LabColorsError::new(
+                        "color_invalid_definition",
+                        "on_reference_tone: pigment role",
+                    ));
                 }
                 draft.options.reference_tones.insert(node);
                 None
@@ -717,6 +785,9 @@ impl ColorRole {
             }
         };
         binding.bind(&mut draft.options, node);
+        if let Some(target) = self.target {
+            draft.options.application_matches.insert(node, target);
+        }
         if let Some(character) = self.character {
             draft.options.characters.insert(node, character);
         }
@@ -752,9 +823,9 @@ impl ColorUse {
 #[derive(uniffi::Object)]
 pub struct ColorProgram {
     session: Mutex<(core::ProgramSessionV1, u64)>,
-    outputs: Vec<Arc<ColorUse>>,
+    outputs: Arc<[Arc<ColorUse>]>,
     raster: Option<Arc<ColorCompositionContext>>,
-    opacity_inputs: Vec<(String, u32)>,
+    opacity_inputs: Arc<[(String, u32)]>,
     applications: Arc<CompiledApplications>,
 }
 
@@ -821,19 +892,44 @@ impl ColorFrame {
             .slots
             .get(&application.node)
             .ok_or_else(|| LabColorsError::new("color_unexported_use", op))?;
-        let snapshot = &self.snapshot.inner;
-        if snapshot.state() != core::ProgramSnapshotStateV1::Ready {
+        self.ready_outputs()
+            .map(|outputs| Self::paint_for_slot(outputs, *slot, op))
+            .transpose()
+    }
+
+    /// All paints in compile(outputs) order, including repeats, from this frame only.
+    pub fn copy_paints(&self) -> Result<Option<Vec<ColorPaint>>> {
+        let Some(outputs) = self.ready_outputs() else {
             return Ok(None);
+        };
+        let slots = &self.applications.ordered_slots;
+        let mut paints = storage(slots.len(), "copyPaints")?;
+        for &slot in slots {
+            paints.push(Self::paint_for_slot(outputs, slot, "copyPaints")?);
         }
-        let outputs = snapshot.outputs();
+        Ok(Some(paints))
+    }
+}
+
+impl ColorFrame {
+    fn ready_outputs(&self) -> Option<&[core::ProgramPaintOutputV1]> {
+        let snapshot = &self.snapshot.inner;
+        (snapshot.state() == core::ProgramSnapshotStateV1::Ready).then(|| snapshot.outputs())
+    }
+
+    fn paint_for_slot(
+        outputs: &[core::ProgramPaintOutputV1],
+        slot: u32,
+        op: &str,
+    ) -> Result<ColorPaint> {
         let i = outputs
-            .binary_search_by_key(slot, |p| p.slot())
+            .binary_search_by_key(&slot, |p| p.slot())
             .map_err(|_| LabColorsError::new("program_internal_invariant", op))?;
         let output = outputs[i];
-        Ok(Some(ColorPaint {
+        Ok(ColorPaint {
             rgb: output.source().into(),
             opacity: output.opacity(),
-        }))
+        })
     }
 }
 
@@ -1045,7 +1141,7 @@ impl ColorProgram {
         let mut fractions = Vec::with_capacity(self.opacity_inputs.len());
         let planes = pixels.and_then(pixels::PixelContext::opacity_planes);
         let mut coverage = Vec::with_capacity(planes.map_or(0, HashMap::len));
-        for (name, id) in &self.opacity_inputs {
+        for (name, id) in self.opacity_inputs.iter() {
             match (
                 opacities.and_then(|values| values.get(name)),
                 planes.and_then(|p| p.get(name)),
@@ -1185,6 +1281,23 @@ impl ColorProgram {
 
 #[uniffi::export]
 impl ColorProgram {
+    /// Try pigments from the current palette in a separate program with its own observations.
+    pub fn preview(&self, anchors: HashMap<String, ProgramRgb8>) -> Result<Arc<ColorProgram>> {
+        let op = "preview";
+        let edits = crate::program::palette_edits(&self.applications.anchor_targets, &anchors, op)?;
+        let session = enter(&self.session, op, "color_busy")?
+            .0
+            .preview_anchors(&edits)
+            .map_err(|error| runtime_error(error, op))?;
+        Ok(Arc::new(Self {
+            session: Mutex::new((session, 0)),
+            outputs: self.outputs.clone(),
+            raster: self.raster.clone(),
+            opacity_inputs: self.opacity_inputs.clone(),
+            applications: self.applications.clone(),
+        }))
+    }
+
     /// Propose new authored anchors and an observation in a single point update.
     #[uniffi::method(default(priority = None, opacities = None))]
     pub fn resolve_anchors(

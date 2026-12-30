@@ -575,7 +575,13 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     },
                 )
             });
-            (hue_chroma, squared_distance(visible_lab, preferred))
+            (
+                hue_chroma,
+                squared_distance(
+                    lab(compiled.declaration.operand(source, visible)),
+                    preferred,
+                ),
+            )
         };
         let mut best = anchor;
         let mut distance = distance_to(anchor);
@@ -1064,7 +1070,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
 
     fn guided_source(&self, target: usize, case: usize, backdrop: Srgb8, alpha: f64) -> Srgb8 {
         let compiled = &self.context.targets[target];
-        if alpha == 0.0 {
+        if alpha == 0.0 && !compiled.declaration.measures_source() {
             return compiled.declaration.anchor;
         }
         // The context selects a tone; the characterization of the paint is
@@ -1094,7 +1100,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         } else {
             self.context.preferred_rgb[case * self.context.targets.len() + target]
         };
-        inverse_hint(desired, backdrop.bytes(), alpha)
+        source_for_preference(compiled, desired, backdrop.bytes(), alpha)
     }
 
     fn reserve_projection(
@@ -1114,9 +1120,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             .len()
             .saturating_add(cases.saturating_mul(nodes.saturating_add(uses_per_case)))
             as u64;
-        let enough = *work >= charge;
-        *work = work.saturating_sub(charge);
-        enough
+        let Some(remaining) = work.checked_sub(charge) else {
+            return false;
+        };
+        *work = remaining;
+        true
     }
 
     // Siblings at one known dependency level cannot change each other's
@@ -1138,9 +1146,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             .physical_values(case)
             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
         for batch in dependency_batches(order, self.mode) {
-            if runtime.goal == ProgramResolutionGoalV1::FirstFrame
-                && !self.reserve_projection(work, runtime, epoch, 1, batch.len())
-            {
+            if !self.reserve_projection(work, runtime, epoch, 1, batch.len()) {
                 return Ok(None);
             }
             self.context.expand_sources(proposal);
@@ -1523,7 +1529,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let domain_at = |index| domains[self.context.target_representative(index)];
         let possible =
-            bounds.may_pass_domains(&self.context, runtime, epoch, scenarios, domain_at)?;
+            bounds.may_pass_domains(&self.context, runtime, epoch, scenarios, false, domain_at)?;
         self.evidence.endpoint_evaluations = bounds.evaluations;
         if !possible {
             return Ok(false);
@@ -2186,7 +2192,7 @@ fn reports(
             } else {
                 ProgramReferencePreferenceV1::ExplicitTone
             },
-            prefer_hue_chroma: compiled.declaration.prefer_hue_chroma,
+            prefer_hue_chroma: compiled.declaration.prefer_hue_chroma(),
             capacity,
             cases: cases.into(),
         });
@@ -2394,6 +2400,15 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                 source_repair::RepairStart::Assessed { failures },
             )?;
         }
+        if search.best.is_none() && search.evidence.visited < search.budget {
+            if let Some(source) = search
+                .context
+                .opaque_contrast_source(runtime, epoch, scenarios, work)?
+            {
+                working[0] = source;
+                search.assess_tuple(runtime, epoch, scenarios, &mut working, arena)?;
+            }
+        }
         if !used_retained_fallback && !search.authored_exact() && *work != 0 {
             search.polish_character(&mut working, work, runtime, epoch, scenarios, arena)?;
         }
@@ -2474,20 +2489,9 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                         CompiledPreferredIntentV1::ImplicitReference
                     ))
         });
-        let relative_separation = search.context.constraint_indices.is_some_and(|indices| {
-            indices.iter().any(|&index| {
-                let constraint = &epoch.constraints[index];
-                constraint.derived_from_reference
-                    && matches!(
-                        constraint.body,
-                        CompiledProgramConstraintBodyV1::VisibleUnary { .. }
-                    )
-            })
-        });
-        if dependent_preference || (relative_separation && search.best.is_none()) {
-            // Build one proposal along the physical dependencies. When the
-            // reference polarity clips, try its attainable opposite locally.
-            // The candidate still goes through the joint objective and all constraints.
+        if *work != 0 && (dependent_preference || search.best.is_none()) {
+            // A shared pigment may be constrained on its support and on another
+            // surface. Repair both uses in physical order when no tuple is viable.
             proposal.copy_from_slice(&authored);
             if let Some(failures) = search.project_start(
                 &mut proposal,
@@ -2557,7 +2561,8 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                             .source_hint(target, point, preferred, &mut source_tones[target])
                             .map_err(allocation)?
                     } else {
-                        inverse_hint(
+                        source_for_preference(
+                            &search.context.targets[target],
                             search.context.preferred_rgb[case * count + target],
                             point.backdrop.bytes(),
                             point.alpha,
@@ -2709,21 +2714,10 @@ pub(in crate::program_session::computed_assignment) fn select_component<
     } else if search.evidence.visited < search.budget {
         let constraints =
             region_constraints(epoch, search.context.constraint_indices).map_err(allocation)?;
-        let mut bounds = BoundsV1 {
-            constraint_memo: buffer(constraints.len(), BoundMemo::new()).map_err(allocation)?,
-            target_memo: buffer(count, BoundMemo::new()).map_err(allocation)?,
-            constraint_lower: buffer(constraints.len(), None).map_err(allocation)?,
-            constraints,
-            lower: buffer(count, [0; 3]).map_err(allocation)?,
-            scores: buffer(count, 0.0).map_err(allocation)?,
-            changes_min: buffer(count, false).map_err(allocation)?,
-            tuple_min: buffer(count, Srgb8::new([0; 3])).map_err(allocation)?,
-            evaluations: 0,
-            appearance: Some(
-                buffer(search.appearance.len(), [RegionPointV1::default(); 2])
-                    .map_err(allocation)?,
-            ),
-        };
+        let mut bounds = BoundsV1::new(count, constraints).map_err(allocation)?;
+        bounds.appearance = Some(
+            buffer(search.appearance.len(), [RegionPointV1::default(); 2]).map_err(allocation)?,
+        );
         if search.peers.is_some() {
             search.joint_search(&mut bounds, runtime, epoch, scenarios, arena, work)?;
         } else {

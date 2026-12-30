@@ -106,6 +106,51 @@ fn program(
 }
 
 #[test]
+fn a_pigment_preview_has_its_own_palette_and_observations() -> Result<(), LabColorsError> {
+    let CoatingProgram {
+        program: live, ink, ..
+    } = program(BROWN, 1., None)?;
+    let rgb = |frame: Arc<ColorFrame>| -> Result<_, LabColorsError> {
+        Ok(frame.paint(ink.clone())?.expect("ready coating").rgb)
+    };
+    let palette = |value| HashMap::from([("pigment".into(), value)]);
+    let on_paper = || context(BROWN).surfaces;
+    let base = live.resolve_anchors(on_paper(), palette(WHITE), None, None)?;
+    assert_eq!(rgb(base.clone())?, WHITE);
+    let blue = ProgramRgb8 {
+        red: 0,
+        green: 163,
+        blue: 232,
+    };
+    for (edit, expected) in [
+        (HashMap::new(), WHITE),
+        (palette(WHITE), WHITE),
+        (palette(blue), blue),
+    ] {
+        let draft = live.preview(edit)?;
+        assert_eq!(draft.resolve(HashMap::new())?.state(), "waiting");
+        let held = draft.resolve(on_paper())?;
+        assert_eq!(rgb(held.clone())?, expected);
+        assert_eq!(
+            rgb(draft.resolve_anchors(on_paper(), palette(BROWN), None, None)?)?,
+            BROWN
+        );
+        drop(draft);
+        assert_eq!(rgb(held)?, expected);
+        assert_eq!(rgb(live.resolve(on_paper())?)?, WHITE);
+    }
+    assert!(
+        live.preview(HashMap::from([("missing".into(), blue)]))
+            .is_err()
+    );
+    let accepted = live.preview(palette(blue))?;
+    drop(live);
+    assert_eq!(rgb(accepted.resolve(on_paper())?)?, blue);
+    assert_eq!(rgb(base)?, WHITE);
+    Ok(())
+}
+
+#[test]
 fn native_swatch_returns_the_drawn_image_and_its_admitted_frame() -> Result<(), LabColorsError> {
     for (pigment, backdrop, preferred, selected) in [(WHITE, BROWN, 0., 1.), (BROWN, WHITE, 1., 0.)]
     {

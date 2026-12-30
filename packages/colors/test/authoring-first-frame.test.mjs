@@ -283,7 +283,7 @@ test("a first frame and its refinement each return one shared physical RGBA", as
 
 test("a changed surface with no admissible initial proposal yields no outputs, and a quality update can recover", async () => {
   const c = colors(), map = c.surface("map");
-  const ink = c.role("ink", "#666666").on(map, { contrast: "wcag22-text" });
+  const ink = c.role("ink", "#666666").on(map, { contrast: "wcag22-text", opacity: 0.98 });
   const program = await c.compile({ ink });
   try {
     assert.equal(program.resolve({}, firstFrame).state, "unknown");
@@ -298,7 +298,8 @@ test("a changed surface with no admissible initial proposal yields no outputs, a
     assert.ok(stopped.visited > 0n && stopped.visited < stopped.budget);
     const refined = program.resolve({ map: "#666666" });
     assert.equal(refined.state, "ready");
-    const hex = "#" + refined.values.ink.rgb.map(byte => byte.toString(16).padStart(2, "0")).join("");
+    const hex = "#" + refined.values.ink.rgb.map(byte =>
+      Math.round(byte * 0.98 + 102 * 0.02).toString(16).padStart(2, "0")).join("");
     assert.equal(evaluateWcag22(hex, "#666666", "sc-1.4.3-text-default").decision, "pass");
     assert.deepEqual(accepted.values.ink.rgb, [102, 102, 102]);
     const stale = program.resolve({}, firstFrame);

@@ -364,14 +364,15 @@ impl CompiledPointAnchorsV1 {
         let mut certified_workspace = epoch.graph.new_certified_workspace()?;
         let bindings = &epoch.binding_template;
         let sources = bindings.paint_inputs_canonical();
+        let mut transforms = crate::certified_numeric::PointTransformCache::new()
+            .map_err(|_| Error::<E>::ResourceExhausted)?;
         let mut source_labs = reserve::<_, E>(selection.targets.len())?;
         for (index, target) in selection.targets.iter().enumerate() {
             source_labs.push(match previous.get(&index) {
                 Some((source, _)) => *source,
-                None => {
-                    CertifiedRgbV1::from_encoded(target.declaration.anchor.bytes().map(f64::from))?
-                        .oklab()?
-                }
+                None => transforms.evaluate(CertifiedRgbV1::from_encoded(
+                    target.declaration.anchor.bytes().map(f64::from),
+                )?)?,
             });
         }
         let mut references =
@@ -379,7 +380,7 @@ impl CompiledPointAnchorsV1 {
         if selection
             .targets
             .iter()
-            .any(|target| target.declaration.reference_appearance)
+            .any(|target| target.declaration.reference_appearance())
         {
             let inputs = epoch
                 .reference_inputs
@@ -402,7 +403,7 @@ impl CompiledPointAnchorsV1 {
                 CertifiedRgbV1::from_encoded(inputs[index].1.bytes().map(f64::from))
             });
             for (index, target) in selection.targets.iter().enumerate() {
-                if !target.declaration.reference_appearance {
+                if !target.declaration.reference_appearance() {
                     continue;
                 }
                 if let Some((_, Some(facts))) = previous.get(&index) {
@@ -412,10 +413,12 @@ impl CompiledPointAnchorsV1 {
                 let point = view
                     .occurrence_at(target.appearance.ok_or(Error::<E>::InvalidUse)?)
                     .ok_or(Error::<E>::InvalidUse)?;
+                let visible = point.visible?;
+                let backdrop = point.backdrop?;
                 references[index] = Some(ReferenceFactsV1 {
-                    visible_lab: point.visible?.oklab()?,
-                    backdrop_lab: point.backdrop?.oklab()?,
-                    contrast: point.visible?.contrast(point.backdrop?)?,
+                    visible_lab: transforms.evaluate(visible)?,
+                    backdrop_lab: transforms.evaluate(backdrop)?,
+                    contrast: transforms.contrast(visible, backdrop)?,
                 });
             }
         }
@@ -991,7 +994,12 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                                 [0])
                         },
                     )?;
-                    appearance.visible?
+                    if selection.targets[target].declaration.measures_source() {
+                        let (lo, hi) = bounds(local);
+                        CertifiedRgbV1::from_encoded_bounds(lo, hi)?
+                    } else {
+                        appearance.visible?
+                    }
                 } else {
                     // Source-only intents have no visible backdrop.
                     if let LocalToneV1::Prepared(lightness) = *tone {
@@ -1115,8 +1123,17 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedReferenceCompletionV1<'_, '_, E
                             point[0] =
                                 backdrop_lab.ok_or(Error::<E>::InvalidUse)?[0].map_tone(curve)?;
                         }
+                        let operand = if selection.targets[usage.target]
+                            .declaration
+                            .measures_source()
+                        {
+                            CertifiedRgbV1::from_encoded(values[usage.target].channels())?
+                                .oklab()?
+                        } else {
+                            visible_lab
+                        };
                         let distance = preferred
-                            .map(|point| source_distance_squared(visible_lab, point))
+                            .map(|point| source_distance_squared(operand, point))
                             .transpose()?;
                         preferences[usage_index].push(PreferenceMeasurementV1 {
                             target_id: selection.targets[usage.target].id,

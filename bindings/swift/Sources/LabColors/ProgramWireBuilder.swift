@@ -283,8 +283,12 @@ public struct ProgramWireColorIdentityV3 {
     public let maxHueDeviation: Double?
     public let chroma: [Double]?
     public let lightness: [Double]?
+    public let chromaRelative: [Double]?
     public init(maxHueDeviation: Double? = nil, chroma: [Double]? = nil, lightness: [Double]? = nil) {
-        self.maxHueDeviation = maxHueDeviation; self.chroma = chroma; self.lightness = lightness
+        self.maxHueDeviation = maxHueDeviation; self.chroma = chroma; self.lightness = lightness; self.chromaRelative = nil
+    }
+    public init(maxHueDeviation: Double? = nil, chromaRelative: [Double], lightness: [Double]? = nil) {
+        self.maxHueDeviation = maxHueDeviation; self.chromaRelative = chromaRelative; self.lightness = lightness; self.chroma = nil
     }
 }
 
@@ -418,7 +422,13 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
 
     @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
                                                character: ProgramWireCharacterSampleV3, tone: ColorTone? = nil) throws -> Self {
-        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil, prefer: .hueAndChroma,
+        try colorTarget(id, anchor: anchor, options: options, character: character, tone: tone, prefer: .hueAndChroma)
+    }
+
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               character: ProgramWireCharacterSampleV3, tone: ColorTone? = nil,
+                                               prefer: ProgramWireColorPreferenceV3?) throws -> Self {
+        try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil, prefer: prefer,
                               toneMode: tone, sampled: character)
     }
 
@@ -426,8 +436,15 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
                                                character: ProgramWireCharacterSampleV3,
                                                tone: [(ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3)],
                                                from: UInt32? = nil) throws -> Self {
+        try colorTarget(id, anchor: anchor, options: options, character: character, tone: tone, from: from, prefer: .hueAndChroma)
+    }
+
+    @discardableResult public func colorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
+                                               character: ProgramWireCharacterSampleV3,
+                                               tone: [(ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3)],
+                                               from: UInt32? = nil, prefer: ProgramWireColorPreferenceV3?) throws -> Self {
         try appendColorTarget(id, anchor: anchor, options: options, backdropTone: nil, coordinates: tone,
-                              from: from, prefer: .hueAndChroma, sampled: character)
+                              from: from, prefer: prefer, sampled: character)
     }
 
     private func appendColorTarget(_ id: UInt32, anchor: [UInt8], options: ProgramWireColorOptionsV3,
@@ -441,10 +458,8 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
                 throw ProgramWireError.invalidDeclaration("a character sample supplies its own chroma and tone")
             }
             b.u32(id); b.u8(sampled != nil ? 6 : character == nil ? 4 : 5); try b.rgb(anchor)
-            if character != nil || sampled != nil {
-                guard prefer == .hueAndChroma, options.appearance != nil || options.referenceAppearance != nil else {
-                    throw ProgramWireError.invalidDeclaration("derived character requires a hue-and-chroma preference and occurrence")
-                }
+            if (character != nil || sampled != nil) && options.appearance == nil && options.referenceAppearance == nil {
+                throw ProgramWireError.invalidDeclaration("derived character requires an appearance occurrence")
             }
             if let sampled {
                 try b.rgb(sampled.from ?? anchor)
@@ -460,22 +475,28 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             case .palette(let colors): b.u8(2); try writePalette(colors, to: &b)
             }
             let identity = options.identity
+            let chromaFlag: UInt8 = identity?.chromaRelative != nil ? 8 : (identity?.chroma != nil ? 2 : 0)
             let flags: UInt8 = (identity?.maxHueDeviation == nil ? 0 : 1)
-                | (identity?.chroma == nil ? 0 : 2) | (identity?.lightness == nil ? 0 : 4)
+                | chromaFlag | (identity?.lightness == nil ? 0 : 4)
             b.u8(flags)
             if let hue = identity?.maxHueDeviation { b.f64(try bounded(hue, maximum: 180)) }
-            if let chroma = identity?.chroma { for value in try pair(chroma) { b.f64(value) } }
+            if let chroma = identity?.chroma ?? identity?.chromaRelative {
+                for value in try pair(chroma) { b.f64(value) }
+            }
             if let lightness = identity?.lightness { for value in try pair(lightness) { b.f64(value) } }
             b.f64(try bounded(options.maxChange, maximum: 2))
             guard options.appearance == nil || options.referenceAppearance == nil else {
                 throw ProgramWireError.invalidDeclaration("appearance and referenceAppearance are mutually exclusive")
             }
             let appearance = options.referenceAppearance ?? options.appearance
+            guard prefer != .pigment || options.appearance != nil else {
+                throw ProgramWireError.invalidDeclaration("pigment requires an actual appearance occurrence")
+            }
             guard prefer == nil || appearance != nil else {
                 throw ProgramWireError.invalidDeclaration("hue-and-chroma requires an appearance")
             }
             let appearanceTag: UInt8 = options.referenceAppearance != nil ? 2 : options.appearance != nil ? 1 : 0
-            b.u8(appearanceTag + (prefer == .hueAndChroma ? 2 : 0))
+            b.u8(prefer == .pigment ? 5 : appearanceTag + (prefer == .hueAndChroma ? 2 : 0))
             if let appearance { b.u32(appearance) }
             if case .reference? = toneMode {
                 guard options.referenceAppearance != nil, options.tone == nil else {

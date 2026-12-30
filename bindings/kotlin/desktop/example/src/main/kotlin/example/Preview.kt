@@ -50,13 +50,11 @@ internal class Preview : JPanel(BorderLayout(0, 12)), AutoCloseable {
         check(SwingUtilities.isEventDispatchThread())
         val update = program.resolveWith(mapOf("page" to background), object : ColorUpdateHost {
             override fun accept(frame: ColorFrame) = frame.use {
-                val fill = checkNotNull(it.paint(cover)).rgb.awt()
-                val title = checkNotNull(it.paint(heading)).rgb.awt()
-                val label = checkNotNull(it.paint(caption)).rgb.awt()
+                val (fill, title, label) = checkNotNull(it.copyPaints())
                 this@Preview.background = background.awt()
-                headingLabel.foreground = title
-                coverLabel.background = fill
-                coverLabel.foreground = label
+                headingLabel.foreground = title.rgb.awt()
+                coverLabel.background = fill.rgb.awt()
+                coverLabel.foreground = label.rgb.awt()
                 true
             }
         })

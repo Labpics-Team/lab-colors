@@ -343,10 +343,14 @@ private fun verifyLocalColorApplications() {
             tone = ColorToneCurve(listOf(stop(0u, 240u), stop(255u, 32u))))
         c.separate(body, label, minimum = 0.05, maximum = 2.0)
         val tint = c.reapply(body, rail, opacity = 0.03)
-        c.compile(listOf(panel, body, label, label, tint)).use { program ->
+        val outputs = listOf(tint, label, panel, label, body)
+        c.compile(outputs).use { program ->
             program.resolve(day).use { light ->
                 program.resolve(night).use { dark ->
                     check(light.state() == "ready" && dark.state() == "ready")
+                    for (frame in listOf(light, dark)) {
+                        check(frame.copyPaints() == outputs.map { requireNotNull(frame.paint(it)) })
+                    }
                     check(light.paint(panel)?.opacity == 0.5)
                     light.snapshot().use { check(it.outputCount() == 4uL) }
                     val firstBody = requireNotNull(light.paint(body))
@@ -747,7 +751,7 @@ private fun verifyJointOpacityChoices() {
                 }
             }
         }
-        val text = c.role("text", gray(102u)).on(paper, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
+        val text = c.role("text", gray(102u)).on(paper, opacity = 0.98, contrast = Wcag22Criterion.SC143_TEXT_DEFAULT)
         c.compile(listOf(text)).use { program ->
             program.resolve(white, priority = ColorResolutionPriority.FIRST_FRAME).close()
             val context = mapOf("paper" to gray(102u))
@@ -942,6 +946,7 @@ private fun verifyUnavailableColorApplication() {
                     check(lost.state() == "stale" && lost.missingInputs() == listOf("tray"))
                     lost.snapshot().use { actual -> frame.snapshot().use { check(actual.revision() == it.revision()) } }
                     check(first.paint(label) != null && lost.paint(label) == null)
+                    check(lost.copyPaints() == null)
                 }
             }
         }
@@ -996,6 +1001,36 @@ private fun verifyDerivedCharacterWire(fixtures: Map<String, String>) {
     }
 }
 
+private fun verifyDerivedVisibleFilm() {
+    val paper = rgb(120, 80, 120)
+    val brand = rgb(100, 150, 160)
+    val replacement = rgb(110, 145, 155)
+    val originalPaint = rgb(80, 220, 200)
+    // At half chromatic strength the visible samples are (126,144,148) and (127,141,145).
+    // Each paint below reproduces its sample at 50% over paper.
+    val halfPaint = rgb(132, 208, 176)
+    val reboundHalfPaint = rgb(134, 202, 170)
+    fun wire(character: ProgramWireColorCharacterV3?) = ProgramWireBuilderV3().apply {
+        colorTarget(21u, brand, ProgramWireColorOptionsV3(appearance = 61u, maxChange = 0.0,
+            character = character, palette = listOf(originalPaint, halfPaint, reboundHalfPaint)))
+        compose(listOf(21u)); surfaceInputPort(31u); inputSurface(51u, 31u)
+        solidPaint(41u, 21u); opacityInput(42u, 0.5); opacityPaint(43u, 41u, 42u)
+        pointOccurrence(61u, 43u, 51u); output(91u, 43u)
+    }.finish()
+    fun checkFilm(runtime: ProgramRuntime, paint: ByteArray) {
+        runtime.updateObserved(1uL, listOf(1u), paper, 1u).use { frame ->
+            check(frame.state() == "ready")
+            bytesEqual(paint, frame.outputRgb(0u))
+            check(frame.outputOpacity(0u) == 0.5)
+        }
+    }
+    compileProgramWire(wire(null), 1u).use { checkFilm(it, originalPaint) }
+    compileProgramWire(wire(ProgramWireColorCharacterV3(0.5)), 1u).use { runtime ->
+        checkFilm(runtime, halfPaint)
+        requireNotNull(runtime.withAnchors(listOf(21u), replacement)).use { edited -> checkFilm(edited, reboundHalfPaint) }
+    }
+}
+
 fun verifyReferenceBackdropSeparationWire(fixture: String) {
     val builder = ProgramWireBuilderV3()
         .referenceBackdropSeparationHard(0x01020304u, 0x10203040u, 0.375, 3.25)
@@ -1033,6 +1068,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     verifyExactPigmentDomains(fixtures.getValue("pigmentSets"))
     verifyReferenceBackdropSeparationWire(fixtures.getValue("referenceBackdropSeparation"))
     verifyDerivedCharacterWire(fixtures)
+    verifyDerivedVisibleFilm()
     verifyStableReferenceRelations()
     verifyDerivedCharacterUsesTheCurrentPigment()
     verifyContinuousComposition()
@@ -1080,11 +1116,14 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     val gray = graph(ProgramWireBuilderV3().apply {
         computedTarget(21u, ProgramWireDomainV3.Gray(0u, 255u), rgb(128, 128, 128), 2.0)
     }).assignment(listOf(21u)).finish()
-    val contextual = graph(ProgramWireBuilderV3().apply {
-        colorTarget(21u, rgb(0, 103, 244), contextualOptions())
+    fun colorWire(options: ProgramWireColorOptionsV3) = graph(ProgramWireBuilderV3().apply {
+        colorTarget(21u, rgb(0, 103, 244), options)
     }, contrast = false).apply {
         visibleSeparationHard(81u, 61u, 0.05, 0.8)
     }.assignment(listOf(21u)).finish()
+    val contextual = colorWire(contextualOptions())
+    val relative = ProgramWireColorIdentityV3(maxHueDeviation = 12.0, chromaRelative = 2.0 / 3.0 to 1.0, lightness = 0.2 to 0.9)
+    val relativeChroma = colorWire(contextualOptions().copy(identity = relative))
     val inverseTone = listOf(0.0 to 1.0, 1.0 to 0.0)
     val backdropTone = graph(ProgramWireBuilderV3().apply {
         colorTarget(21u, rgb(68, 68, 68), ProgramWireColorOptionsV3(appearance = 61u), backdropTone = inverseTone)
@@ -1167,7 +1206,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
         bytesEqual(ProgramWireBuilderV3().assignment(members, ProgramWireAssignmentOptionsV3(inputs)).finish(), composition)
     }
     for ((name, actual) in mapOf("computedBox" to box, "computedGray" to gray,
-        "contextual" to contextual, "backdropTone" to backdropTone, "fixedOnly" to fixed, "encodingOnly" to encodingOnly,
+        "contextual" to contextual, "relativeChroma" to relativeChroma, "backdropTone" to backdropTone, "fixedOnly" to fixed, "encodingOnly" to encodingOnly,
         "visiblePairSeparation" to ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304u,
             0x10203040u, UInt.MAX_VALUE, -0.0, 0.75).finish(),
         "referencePairSeparation" to ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304u,
@@ -1199,7 +1238,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
         rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(appearance = 61u, character = recipe),
             ProgramWireColorPreferenceV3.HUE_AND_CHROMA) }
     }
-    rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(appearance = 61u,
+    rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(
         character = ProgramWireColorCharacterV3(0.12))) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(), backdropTone = inverseTone) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), contextualOptions(), backdropTone = inverseTone) }
@@ -1210,6 +1249,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(appearance = 0u, referenceAppearance = 0u)) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(identity = ProgramWireColorIdentityV3(maxHueDeviation = 181.0))) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(identity = ProgramWireColorIdentityV3(chroma = 0.6 to 0.2))) }
+    rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(identity = relative.copy(chroma = 0.0 to 0.5))) }
     rejects { builder.colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(identity = ProgramWireColorIdentityV3(lightness = 0.0 to Double.POSITIVE_INFINITY))) }
     for (curve in listOf(emptyList(), listOf(0.0 to 0.5), listOf(0.1 to 0.5, 1.0 to 0.9),
         listOf(0.0 to 0.5, 0.0 to 0.7, 1.0 to 0.9), listOf(0.0 to 0.5, 1.0 to 1.1))) {

@@ -80,7 +80,10 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                         }
                         continue;
                     }
-                    let visible = if let Some(slot) = storage.uses[target].slot {
+                    let visible = if let Some(slot) = storage.uses[target]
+                        .slot
+                        .filter(|_| !selection.targets[target].declaration.measures_source())
+                    {
                         view.occurrence_at(slot)
                             .ok_or(Error::<E>::InvalidUse)?
                             .visible?

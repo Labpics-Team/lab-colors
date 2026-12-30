@@ -135,6 +135,16 @@ def verify_publication_qualification(root: Path, path: str, jobs: dict, edges: d
     matches = [name for name, job in jobs.items() if "uses" in job and local_call(job["uses"]) == path]
     if len(matches) != 1:
         raise WorkflowError(f"{path}: publication lacks its full native qualification")
+    if path == ".github/workflows/native-conformance-worker.yml":
+        worker = matches[0]
+        if (edges[worker] != ["qualification"]
+                or jobs[worker].get("if") != "${{ !cancelled() && !needs.qualification.outputs.source_id }}"
+                or jobs[worker].get("continue-on-error", "false") != "false"
+                or jobs["qualification"].get("continue-on-error") != "true"
+                or jobs["qualification"].get("outputs", {}).get("source_id") != "${{ steps.proof.outputs.artifact-id }}"):
+            raise WorkflowError("native release requires a retained queue proof or full qualification")
+        shape(root, path)
+        return
     visited = set()
 
     def visit(name: str) -> None:

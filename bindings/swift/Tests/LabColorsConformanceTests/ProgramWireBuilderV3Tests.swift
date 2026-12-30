@@ -8,6 +8,7 @@ struct AuthoringV3Fixture: Decodable {
     let computedGray: String
     let pigmentSets: String
     let contextual: String
+    let relativeChroma: String
     let sampledBackdropTone: String
     let sampledInputTone: String
     let backdropTone: String
@@ -70,9 +71,10 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         return try builder.output(91, paint: 41)
     }
 
-    private func contextual(_ domain: ProgramWireColorDomainV3 = .srgb) -> ProgramWireColorOptionsV3 {
+    private func contextual(_ domain: ProgramWireColorDomainV3 = .srgb,
+                            identity: ProgramWireColorIdentityV3 = .init(maxHueDeviation: 12, chroma: [0.02, 0.35], lightness: [0.2, 0.9])) -> ProgramWireColorOptionsV3 {
         ProgramWireColorOptionsV3(domain: domain,
-            identity: ProgramWireColorIdentityV3(maxHueDeviation: 12, chroma: [0.02, 0.35], lightness: [0.2, 0.9]),
+            identity: identity,
             maxChange: 1.5, appearance: 61,
             tone: ProgramWireToneV3(from: 31, curve: [[0, 0.25], [0.5, 0.55], [1, 0.9]]))
     }
@@ -129,9 +131,12 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         XCTAssertEqual(try graph(ProgramWireBuilderV3().computedTarget(21,
             domain: .gray(lower: 0, upper: 255), anchor: [128, 128, 128], maxDelta: 2))
             .assignment([21]).finish(), try bytes(expected.computedGray))
-        XCTAssertEqual(try graph(ProgramWireBuilderV3().colorTarget(21, anchor: [0, 103, 244], options: contextual()), contrast: false)
-            .visibleSeparationHard(81, occurrence: 61, minimum: 0.05, maximum: 0.8)
-            .assignment([21]).finish(), try bytes(expected.contextual))
+        let relative = ProgramWireColorIdentityV3(maxHueDeviation: 12, chromaRelative: [2.0 / 3.0, 1], lightness: [0.2, 0.9])
+        for (options, hex) in [(contextual(), expected.contextual), (contextual(identity: relative), expected.relativeChroma)] {
+            XCTAssertEqual(try graph(ProgramWireBuilderV3().colorTarget(21, anchor: [0, 103, 244], options: options), contrast: false)
+                .visibleSeparationHard(81, occurrence: 61, minimum: 0.05, maximum: 0.8)
+                .assignment([21]).finish(), try bytes(hex))
+        }
         XCTAssertEqual(try graph(ProgramWireBuilderV3().source(11, rgb: [0, 0, 0]).fixedTarget(21, source: 11))
             .assignment([]).finish(), try bytes(expected.fixedOnly))
         let all = try ProgramWireBuilderV3()
@@ -216,8 +221,29 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
                 options: .init(appearance: 61, character: character), prefer: .hueAndChroma))
         }
         XCTAssertThrowsError(try builder.colorTarget(21, anchor: pigment,
-            options: .init(appearance: 61, character: .init(strength: 0.12))))
+            options: .init(character: .init(strength: 0.12))))
         XCTAssertEqual(try builder.finish(), before)
+    }
+
+    func testSampledFilmMatchesItsCompositeInTheAuthoredScene() throws {
+        let sample: [UInt8] = [100, 150, 160], compensation: [UInt8] = [160, 250, 220]
+        let wire = try ProgramWireBuilderV3().colorTarget(21, anchor: [170, 120, 170],
+            options: .init(domain: .palette([sample, compensation]), maxChange: 0, referenceAppearance: 61),
+            character: .init(sample: sample), tone: .reference, prefer: nil)
+            .composeReference([21], reference: [.init(port: 31, rgb: [180, 180, 180])])
+            .surfaceInputPort(31).inputSurface(51, input: 31)
+            .solidPaint(41, target: 21).opacityInput(42, value: 0.5).opacityPaint(43, source: 41, opacity: 42)
+            .pointOccurrence(61, paint: 43, surface: 51).output(91, paint: 43).finish()
+        let runtime = try compileProgramWire(bytes: wire, streamId: 1)
+        for (index, paper) in [[180, 180, 180] as [UInt8], [120, 80, 120]].enumerated() {
+            let frame = try runtime.updateObserved(revision: UInt64(index + 1), scenarioIds: [1], surfaces: Data(paper), surfaceCount: 1)
+            XCTAssertEqual(frame.state(), "ready")
+            XCTAssertEqual(try frame.outputRgb(index: 0), Data(index == 0 ? sample : compensation))
+            XCTAssertEqual(try frame.outputOpacity(index: 0), 0.5)
+            let observed = try XCTUnwrap(frame.referenceSelections()?.first?.cases.first)
+            XCTAssertEqual(observed.referenceVisible, ProgramRgb8(red: 140, green: 165, blue: 170))
+            XCTAssertEqual(observed.actualVisible, observed.referenceVisible)
+        }
     }
 
     func testBackdropToneMatchesSharedWireAndFollowsTheObservedSurface() throws {

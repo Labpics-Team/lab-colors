@@ -1,4 +1,4 @@
-import { MAX_SECTION_ENTRIES_V1 } from "./program-wire/encoding.js";
+import { isInputArray, MAX_SECTION_ENTRIES_V1 } from "./program-wire/encoding.js";
 import { lowerColorSystem } from "./authoring-graph.js";
 export { pixelGrid } from "./authoring-pixels.js";
 
@@ -133,10 +133,7 @@ function number(value, path, min, max) {
 }
 
 function array(value, path, minLength, maxLength) {
-  let valid;
-  try { valid = Array.isArray(value); }
-  catch { valid = false; }
-  if (!valid) authoringError(path, "expected an array");
+  if (!isInputArray(value)) authoringError(path, "expected an array");
   const length = read(value, "length", path);
   if (!Number.isInteger(length) || length < minLength || length > maxLength) {
     authoringError(path, "array length is outside the declared domain");
@@ -165,11 +162,18 @@ function range(value, path, min, max) {
   return Object.freeze(bounds);
 }
 
+function chromaRange(value, path) {
+  if (isInputArray(value)) return range(value, path, 0, 1);
+  allowedKeys(value, ["relative"], path);
+  const relative = read(value, "relative", path);
+  return Object.freeze({relative: range(relative, path + ".relative", 0, 1)});
+}
+
 function roleOptions(value = {}) {
   const path = "role.options";
   allowedKeys(value, ["domain", "identity", "maxChange", "prefer"], path);
   const prefer = read(value, "prefer", path);
-  if (prefer !== undefined && prefer !== "hue-and-chroma") authoringError(`${path}.prefer`, "expected hue-and-chroma");
+  if (prefer !== undefined && prefer !== "hue-and-chroma" && prefer !== "pigment") authoringError(`${path}.prefer`, "expected hue-and-chroma or pigment");
   let domain = read(value, "domain", path) ?? "srgb";
   if (domain !== "srgb" && domain !== "neutral") {
     const at = `${path}.domain`;
@@ -188,7 +192,7 @@ function roleOptions(value = {}) {
     const lightness = read(identity, "lightness", path);
     copiedIdentity = Object.freeze({
       ...(maxHueDeviation === undefined ? {} : { maxHueDeviation: number(maxHueDeviation, `${path}.identity.maxHueDeviation`, 0, 180) }),
-      ...(chroma === undefined ? {} : { chroma: range(chroma, `${path}.identity.chroma`, 0, 1) }),
+      ...(chroma === undefined ? {} : { chroma: chromaRange(chroma, `${path}.identity.chroma`) }),
       ...(lightness === undefined ? {} : { lightness: range(lightness, `${path}.identity.lightness`, 0, 1) }),
     });
   }
@@ -227,9 +231,18 @@ function separationPolicy(value, path, hasReference) {
   ]) });
 }
 
-function usePolicy(value, owner, path, defaultOpacity, hasReference) {
+export function isAdaptiveUse({role, policy}) {
+  return role.adaptive || policy.character !== undefined;
+}
+
+function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
   if (value === undefined) value = {};
-  allowedKeys(value, ["contrast", "opacity", "tone", "separation", "character"], path);
+  allowedKeys(value, ["contrast", "opacity", "tone", "separation", "character", "match"], path);
+  const match = read(value, "match", path);
+  if (match !== undefined && match !== "visible" && match !== "pigment") {
+    authoringError(path + ".match", "expected visible or pigment");
+  }
+  if (match !== undefined && !role) authoringError(path + ".match", "the original application chooses the shared paint");
   const contrast = read(value, "contrast", path);
   if (contrast !== undefined && !contrastCriteria.has(contrast)) authoringError(`${path}.contrast`, "unknown contrast criterion");
   const authoredOpacity = read(value, "opacity", path);
@@ -248,9 +261,17 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference) {
       opacity = factors.length === 1 ? factors[0] : Object.freeze(factors);
     } else opacity = factor(authoredOpacity, at);
   }
-  const tone = read(value, "tone", path);
+  const declaredTone = read(value, "tone", path);
+  const tone = declaredTone === undefined && match === "visible" && hasReference ? "reference" : declaredTone;
   const separation = read(value, "separation", path);
   const character = read(value, "character", path);
+  if (match === "visible" && !role.adaptive && character === undefined) {
+    authoringError(path + ".match", "a fixed paint cannot adapt to a visible color");
+  }
+  let prefer = role?.options.prefer;
+  if (match === "visible") prefer = undefined;
+  else if (match === "pigment") prefer = "pigment";
+  else if (prefer === undefined && character !== undefined) prefer = "hue-and-chroma";
   let copiedCharacter;
   if (character !== undefined) {
     const characterPath = path + ".character";
@@ -300,7 +321,7 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference) {
     }
     copiedTone = Object.freeze({ from, curve: Object.freeze(curve) });
   }
-  return Object.freeze({ contrast, opacity, tone: copiedTone, character: copiedCharacter,
+  return Object.freeze({ contrast, opacity, tone: copiedTone, character: copiedCharacter, prefer,
     separation: separationPolicy(separation, `${path}.separation`, hasReference) });
 }
 
@@ -352,7 +373,7 @@ function selectedMaterialUses(entries, namedUses, relationsByUse) {
   for (const node of occurrences) {
     const source = sources.get(node.source) ?? node;
     sources.set(node, source);
-    if (source.role.adaptive || source.policy.character !== undefined) {
+    if (isAdaptiveUse(source)) {
       variables.add(node);
       if (source !== node) connect(source, node);
     }
@@ -503,10 +524,13 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
         const grounds = grouped ? array(against, "role.on.surfaces", 1, MAX_SECTION_ENTRIES_V1) : [against];
         const parents = grounds.map((ground, index) => surface(ground, owner,
           grouped ? `role.on.surfaces[${index}]` : "role.on.surface"));
-        const copiedPolicy = usePolicy(policy, owner, "role.on.policy", 1, reference !== undefined);
+        const copiedPolicy = usePolicy(policy, owner, "role.on.policy", 1, reference !== undefined, roles.get(handle));
         if (!adaptive && copiedPolicy.character === undefined && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
         if (copiedPolicy.tone === "reference" && reference === undefined) {
           authoringError("role.on.policy.tone", "reference tone requires an authored reference context");
+        }
+        if (copiedPolicy.tone === "reference" && copiedPolicy.prefer === "pigment") {
+          authoringError("role.on.policy.tone", 'reference tone follows the visible composition; a pigment role accepts a tone curve');
         }
         if (!grouped) return declareUse(handle, against, parents[0], copiedPolicy);
         const companions = [];
@@ -602,8 +626,16 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
       for (const name of names) {
         if (!targets.has(name)) authoringError(path + "." + name, "unknown or unreachable role", "color_invalid_context");
       }
+      const placements = Object.create(null);
+      if (namedUses) {
+        for (const [name, {use}] of namedUses) {
+          const occurrence = graph.occurrenceByUse.get(use);
+          if (occurrence !== undefined) placements[name] = occurrence;
+        }
+      }
       return Object.freeze({
         bytes: graph.wire,
+        ...(namedUses ? {placements: Object.freeze(placements)} : {}),
         ...(options.materialField ? {materialField: options.materialField} : {}),
         ...(options.materialField && !compact ? {materialConstraintBytes:
           Object.freeze([...graph.constraints].flatMap(([id, constraint]) => {

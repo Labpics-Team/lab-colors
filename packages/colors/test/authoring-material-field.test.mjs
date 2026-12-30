@@ -399,8 +399,11 @@ test("explicit compact encoding refuses material choices and a varying pigment e
   const translucent = c.role("ink", "#222222", {domain: "neutral"}).on(s, {opacity: 0.5});
   const repeat = c.reapply(translucent, s, {opacity: drive});
   const below = c.fixed("label", "#eeeeee").on(repeat);
+  const derived = c.fixed("tinted", "#58798b").on(s, {opacity: 0.5, character: {strength: 0.5}, match: "visible"});
+  const reveal = c.reapply(derived, s, {opacity: drive});
+  const derivedLabel = c.fixed("caption", "#eeeeee").on(reveal);
   const options = {materialField: {kind: "unorm8", coordinate: "phase", opacities: {drive: "direct"}}};
-  for (const outputs of [{dot}, {below}]) {
+  for (const outputs of [{dot}, {below}, {derivedLabel}]) {
     assert.throws(() => c.encode(outputs, {...options, encoding: "compact"}), check("color_unsupported_context"));
     const runtime = compileProgramWire(c.encode(outputs, options).bytes, 1);
     runtime.free();

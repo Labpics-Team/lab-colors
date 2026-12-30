@@ -6,7 +6,6 @@ use super::raster_reference::{
     RasterPreparation,
 };
 use crate::Srgb8;
-use std::cmp::Ordering;
 
 mod pigment_choice;
 mod swatch_proposals;
@@ -52,7 +51,7 @@ impl<'a> From<CleanlinessPresentation> for MaterialFieldPreference<'a> {
 }
 
 enum Baseline<'a> {
-    Swatch(&'static Swatch),
+    Swatch(Srgb8),
     Field(&'a OpaqueRasterReference),
 }
 
@@ -78,7 +77,7 @@ impl<'a> MaterialFieldPreference<'a> {
 impl Baseline<'_> {
     fn rgb(&self) -> Option<Srgb8> {
         match self {
-            Self::Swatch(swatch) => Some(Srgb8::new(swatch.rgb)),
+            Self::Swatch(rgb) => Some(*rgb),
             Self::Field(_) => None,
         }
     }
@@ -97,16 +96,16 @@ impl Baseline<'_> {
                 let Some(sample) = trial.measured_swatch() else {
                     return (OutsideModel, None);
                 };
-                let decision = if sample.rgb == baseline.rgb {
+                let decision = if sample == *baseline {
                     Identical
-                } else if sample.dominates(baseline) {
+                } else if data::CLEANER_PAIRS.contains(&(sample, *baseline)) {
                     Improved
-                } else if baseline.dominates(sample) {
+                } else if data::CLEANER_PAIRS.contains(&(*baseline, sample)) {
                     OrdinaryPreferred
                 } else {
                     Incomparable
                 };
-                (decision, Some(Srgb8::new(sample.rgb)))
+                (decision, Some(sample))
             }
             Self::Field(reference) => (
                 registered_direction(reference.rgba(), &ordinary.rgba, &trial.rgba),
@@ -143,34 +142,8 @@ fn registered_direction(reference: &[u8], ordinary: &[u8], trial: &[u8]) -> Swat
     }
 }
 
-struct Swatch {
-    rgb: [u8; 3],
-    lower: [(u16, u16); 4],
-    upper: [(u16, u16); 4],
-}
-
 #[path = "ordinal_swatch_data.rs"]
 mod data;
-
-impl Swatch {
-    fn from_rgb(rgb: Srgb8) -> Option<&'static Self> {
-        data::SWATCHES.iter().find(|item| item.rgb == rgb.bytes())
-    }
-
-    fn dominates(&self, other: &Self) -> bool {
-        // Each denominator is a positive sample size <=304. Cross-products
-        // fit exactly in u32 even for the full u16 representation.
-        let mut strict = false;
-        for ((a, b), (c, d)) in self.lower.into_iter().zip(other.upper) {
-            match (u32::from(a) * u32::from(d)).cmp(&(u32::from(c) * u32::from(b))) {
-                Ordering::Less => return false,
-                Ordering::Greater => strict = true,
-                Ordering::Equal => {}
-            }
-        }
-        strict
-    }
-}
 
 /// Owned, complete, row-major sRGB RGBA8 renderer readback.
 pub struct SwatchRaster {
@@ -216,7 +189,7 @@ impl SwatchRaster {
             && match preference.into() {
                 MaterialFieldPreference::Presentation(CleanlinessPresentation::Scene) => false,
                 MaterialFieldPreference::Presentation(CleanlinessPresentation::IsolatedSwatch) => {
-                    Swatch::from_rgb(Srgb8::new([r, g, b])).is_some()
+                    data::SWATCHES.contains(&Srgb8::new([r, g, b]))
                 }
                 MaterialFieldPreference::TowardReference(_) => true,
             }
@@ -244,14 +217,13 @@ impl SwatchRaster {
         OpaqueRasterReference::capture(self.width, self.height, self.rgba).ok()
     }
 
-    fn measured_swatch(&self) -> Option<&'static Swatch> {
+    fn measured_swatch(&self) -> Option<Srgb8> {
         let mut pixels = self.rgba.chunks_exact(4);
         let [r, g, b, 255] = pixels.next()? else {
             return None;
         };
-        let sample = Swatch::from_rgb(Srgb8::new([*r, *g, *b]))?;
-        pixels
-            .all(|pixel| pixel == [*r, *g, *b, 255])
+        let sample = Srgb8::new([*r, *g, *b]);
+        (data::SWATCHES.contains(&sample) && pixels.all(|pixel| pixel == [*r, *g, *b, 255]))
             .then_some(sample)
     }
 }
@@ -544,7 +516,7 @@ mod tests {
     use crate::program_session::{OpacityAlternativesV1, OpacityInput};
 
     fn swatch(i: usize) -> SwatchRaster {
-        let [r, g, b] = data::SWATCHES[i].rgb;
+        let [r, g, b] = data::SWATCHES[i].bytes();
         SwatchRaster::new(2, 1, vec![r, g, b, 255, r, g, b, 255]).expect("two complete pixels")
     }
 
@@ -597,49 +569,40 @@ mod tests {
     }
 
     #[test]
-    fn dominance_requires_all_cut_points_and_one_strict_improvement() {
-        let a = Swatch {
-            rgb: [0; 3],
-            lower: [(1, 4), (1, 2), (6, 8), (1, 1)],
-            upper: [(1, 4), (1, 2), (6, 8), (1, 1)],
-        };
-        let b = Swatch {
-            rgb: [1; 3],
-            lower: [(0, 1), (2, 4), (3, 4), (1, 1)],
-            upper: [(0, 1), (2, 4), (3, 4), (1, 1)],
-        };
-        assert!(a.dominates(&b));
-        assert!(!b.dominates(&a));
-        assert!(!a.dominates(&a));
-        let c = Swatch {
-            upper: [(0, 1), (1, 2), (7, 8), (1, 1)],
-            ..b
-        };
-        assert!(!a.dominates(&c));
-        let mut pairs = Vec::new();
-        for clean in &data::SWATCHES {
-            for dirty in &data::SWATCHES {
-                if clean.dominates(dirty) {
-                    pairs.push((clean.rgb, dirty.rgb));
-                }
+    fn all_measured_pairs_match_the_published_order() {
+        use SwatchDecision::{Identical, Improved, Incomparable, OrdinaryPreferred};
+        let brown = Srgb8::new([185, 122, 87]);
+        let better = [[0, 163, 232], [254, 242, 0], [255; 3]].map(Srgb8::new);
+        for (i, from) in data::SWATCHES.into_iter().enumerate() {
+            let ordinary = swatch(i);
+            let baseline = Baseline::Swatch(from);
+            for (j, to) in data::SWATCHES.into_iter().enumerate() {
+                let expected = if from == to {
+                    Identical
+                } else if from == brown && better.contains(&to) {
+                    Improved
+                } else if to == brown && better.contains(&from) {
+                    OrdinaryPreferred
+                } else {
+                    Incomparable
+                };
+                assert_eq!(
+                    baseline.compare(&ordinary, &swatch(j)),
+                    (expected, Some(to))
+                );
             }
         }
-        pairs.sort_unstable();
-        assert_eq!(
-            pairs,
-            [[0, 163, 232], [254, 242, 0], [255; 3]].map(|rgb| (rgb, [185, 122, 87]))
-        );
     }
 
     #[test]
     fn partial_material_search_retains_the_ordinary_field() {
         let brown = data::SWATCHES
             .iter()
-            .position(|s| s.rgb == [185, 122, 87])
+            .position(|s| s.bytes() == [185, 122, 87])
             .expect("published brown");
         let blue = data::SWATCHES
             .iter()
-            .position(|s| s.rgb == [0, 163, 232])
+            .position(|s| s.bytes() == [0, 163, 232])
             .expect("published blue");
         // Two eight-value ports. [1, 0] improves the field, but [0, 7] may
         // also improve it by spending only on the other port.
@@ -697,11 +660,11 @@ mod tests {
     fn material_ports_select_a_jointly_preferred_improvement_or_retain_the_ordinary_frame() {
         let brown = data::SWATCHES
             .iter()
-            .position(|s| s.rgb == [185, 122, 87])
+            .position(|s| s.bytes() == [185, 122, 87])
             .expect("published nominal");
         let blue = data::SWATCHES
             .iter()
-            .position(|s| s.rgb == [0, 163, 232])
+            .position(|s| s.bytes() == [0, 163, 232])
             .expect("published nominal");
         // Every subset of the eight physical assignments. The independent
         // oracle takes coordinatewise material minima over the improving set.

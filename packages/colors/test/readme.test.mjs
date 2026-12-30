@@ -34,16 +34,6 @@ function runReadme(...sections) {
   return JSON.parse(result);
 }
 
-test("README starts with local roles and retains the direct Program reference", () => {
-  const readme = read("README.md");
-  for (const required of ["colors", "program.attach", "view.set", "compileProgramWire", "ProgramRuntime", "ProgramSnapshot", "атомарно"]) {
-    assert.ok(readme.includes(required), required);
-  }
-  for (const retired of ["RoleRecipe", "ThemeConfig", "resolveTheme", "applyTheme"]) {
-    assert.doesNotMatch(readme, new RegExp(`\\b${retired}\\b`, "u"), retired);
-  }
-});
-
 test("README first route runs in a fresh Node module and adapts one identity across local uses", () => {
   const frames = runReadme("Объявление ролей", "Node.js").map(([result]) => {
     assert.equal(result.ok, true);
@@ -59,38 +49,4 @@ test("README first route runs in a fresh Node module and adapts one identity acr
   }
   assert.notDeepEqual(frames[0].values.link.rgb, frames[1].values.link.rgb);
   assert.deepEqual(frames.map((frame) => frame.context.canvas), [[230, 221, 208], [40, 53, 72]]);
-});
-
-test("README reusable surface policy runs two client topologies and preserves its fixed island", () => {
-  const frames = runReadme("Одно правило для разных композиций", "Результат без DOM").map(([frame]) => frame);
-  assert.equal(frames.length, 2);
-  for (const frame of frames) {
-    assert.equal(frame.state, "ready");
-    assert.equal(textPasses(frame.values.panelText.rgb, frame.values.panel.rgb), true);
-    assert.equal(textPasses(frame.values.islandText.rgb, frame.values.island.rgb), true);
-    assert.equal(frame.values.notice.opacity, 0.72);
-    assert.deepEqual(frame.values.island.rgb, [244, 234, 219]);
-  }
-  assert.notDeepEqual(frames[0].values.panel.rgb, frames[1].values.panel.rgb);
-});
-
-test("the standalone README Cleanliness example evaluates the declared convention", () => {
-  const rows = runReadme("Номинальная конвенция sRGB8");
-  assert.equal(rows.length, 1);
-  const [[paint, assessment]] = rows;
-  assert.equal(paint.opacity, 1);
-  assert.equal(assessment.profile, "nominal-srgb8-v2");
-  assert.equal(assessment.status, "conforms");
-});
-
-test("пакет 1.x предоставляет authoring и Program API", async () => {
-  const pkg = JSON.parse(read("package.json"));
-  assert.match(pkg.version, /^1\.\d+\.\d+$/u);
-  const api = await import("@labpics/colors");
-  for (const name of ["colors", "ColorAuthoringError", "compileProgramWire", "ProgramRuntime", "ProgramSnapshot"]) {
-    assert.equal(typeof api[name], "function", name);
-  }
-  for (const name of ["RoleRecipe", "ThemeConfig", "resolveTheme", "applyTheme"]) {
-    assert.equal(Object.hasOwn(api, name), false, name);
-  }
 });

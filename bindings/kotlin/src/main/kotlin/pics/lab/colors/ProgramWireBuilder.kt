@@ -25,7 +25,17 @@ data class ProgramWireColorIdentityV3(
     val maxHueDeviation: Double? = null,
     val chroma: Pair<Double, Double>? = null,
     val lightness: Pair<Double, Double>? = null,
-)
+    val chromaRelative: Pair<Double, Double>? = null,
+) {
+    @Deprecated("Binary compatibility before relative chroma", level = DeprecationLevel.HIDDEN)
+    constructor(maxHueDeviation: Double? = null, chroma: Pair<Double, Double>? = null,
+                lightness: Pair<Double, Double>? = null) : this(maxHueDeviation, chroma, lightness, null)
+
+    @Deprecated("Binary compatibility before relative chroma", level = DeprecationLevel.HIDDEN)
+    fun copy(maxHueDeviation: Double? = this.maxHueDeviation, chroma: Pair<Double, Double>? = this.chroma,
+             lightness: Pair<Double, Double>? = this.lightness) =
+        ProgramWireColorIdentityV3(maxHueDeviation, chroma, lightness, chromaRelative)
+}
 data class ProgramWireToneV3(val from: UInt, val curve: List<Pair<Double, Double>>)
 sealed interface ProgramWireToneCoordinateV3 {
     data class Lightness(val value: Double) : ProgramWireToneCoordinateV3
@@ -341,8 +351,8 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
     internal fun sampledColorTargetV3(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
                                       character: ProgramWireCharacterSampleV3, tone: ColorTone?,
                                       coordinates: List<Pair<ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3>>? = null,
-                                      from: UInt? = null) =
-        appendColorTarget(id, anchor, options, null, coordinates, from, ProgramWireColorPreferenceV3.HUE_AND_CHROMA, tone, character)
+                                      from: UInt? = null, prefer: ProgramWireColorPreferenceV3? = ProgramWireColorPreferenceV3.HUE_AND_CHROMA) =
+        appendColorTarget(id, anchor, options, null, coordinates, from, prefer, tone, character)
 
     private fun appendColorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
                                   backdropTone: List<Pair<Double, Double>>?,
@@ -352,17 +362,18 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         val identity = options.identity
         val hue = identity?.maxHueDeviation
         val chroma = identity?.chroma
+        val relative = identity?.chromaRelative
+        if (chroma != null && relative != null) {
+            throw ProgramWireException.InvalidDeclaration("choose absolute or relative chroma")
+        }
         val lightness = identity?.lightness
         val character = options.character
         if (sampled != null && character != null) {
             throw ProgramWireException.InvalidDeclaration("a character sample supplies its own chroma and tone")
         }
         out.u32(id); out.u8(if (sampled != null) 6 else if (character != null) 5 else 4); out.rgb(anchor)
-        if (character != null || sampled != null) {
-            if (prefer != ProgramWireColorPreferenceV3.HUE_AND_CHROMA ||
-                (options.appearance == null && options.referenceAppearance == null)) {
-                throw ProgramWireException.InvalidDeclaration("derived character requires a hue-and-chroma preference and occurrence")
-            }
+        if ((character != null || sampled != null) && options.appearance == null && options.referenceAppearance == null) {
+            throw ProgramWireException.InvalidDeclaration("derived character requires an appearance occurrence")
         }
         if (sampled != null) {
             out.rgb(sampled.from ?: anchor)
@@ -381,9 +392,10 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             out.u8(2)
             writePalette(out, options.palette)
         }
-        out.u8((if (hue != null) 1 else 0) or (if (chroma != null) 2 else 0) or (if (lightness != null) 4 else 0))
+        val chromaFlag = if (relative != null) 8 else if (chroma != null) 2 else 0
+        out.u8((if (hue != null) 1 else 0) or chromaFlag or (if (lightness != null) 4 else 0))
         if (hue != null) out.f64(bounded(hue, 180.0, "identity maxHueDeviation"))
-        if (chroma != null) writeRange(out, chroma, "identity chroma")
+        (chroma ?: relative)?.let { writeRange(out, it, "identity chroma") }
         if (lightness != null) writeRange(out, lightness, "identity lightness")
         // Omitted identity fields remain absent; Core owns the color defaults.
         out.f64(bounded(options.maxChange ?: 2.0, 2.0, "color maxChange"))
@@ -393,11 +405,14 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             throw ProgramWireException.InvalidDeclaration("appearance and referenceAppearance are mutually exclusive")
         }
         val visible = referenceAppearance ?: appearance
+        if (prefer == ProgramWireColorPreferenceV3.PIGMENT && appearance == null) {
+            throw ProgramWireException.InvalidDeclaration("pigment requires an actual appearance occurrence")
+        }
         if (prefer != null && visible == null) {
             throw ProgramWireException.InvalidDeclaration("hue-and-chroma requires an appearance")
         }
         val appearanceTag = if (referenceAppearance != null) 2 else if (appearance != null) 1 else 0
-        out.u8(appearanceTag + if (prefer == ProgramWireColorPreferenceV3.HUE_AND_CHROMA) 2 else 0)
+        out.u8(if (prefer == ProgramWireColorPreferenceV3.PIGMENT) 5 else appearanceTag + if (prefer == null) 0 else 2)
         if (visible != null) out.u32(visible)
         val tone = options.tone
         if (toneMode == ColorTone.REFERENCE) {
@@ -624,7 +639,13 @@ class ProgramWireBuilderV2 : ProgramWireBuilderV1(2) {
 class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
     fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
                     character: ProgramWireCharacterSampleV3, tone: ColorTone? = null): ProgramWireBuilderV3 {
-        sampledColorTargetV3(id, anchor, options, character, tone)
+        return colorTarget(id, anchor, options, character, tone, ProgramWireColorPreferenceV3.HUE_AND_CHROMA)
+    }
+
+    fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                    character: ProgramWireCharacterSampleV3, tone: ColorTone? = null,
+                    prefer: ProgramWireColorPreferenceV3?): ProgramWireBuilderV3 {
+        sampledColorTargetV3(id, anchor, options, character, tone, prefer = prefer)
         return this
     }
 
@@ -632,7 +653,14 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
                     character: ProgramWireCharacterSampleV3,
                     tone: List<Pair<ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3>>,
                     from: UInt? = null): ProgramWireBuilderV3 {
-        sampledColorTargetV3(id, anchor, options, character, null, tone, from)
+        return colorTarget(id, anchor, options, character, tone, from, ProgramWireColorPreferenceV3.HUE_AND_CHROMA)
+    }
+
+    fun colorTarget(id: UInt, anchor: ByteArray, options: ProgramWireColorOptionsV3,
+                    character: ProgramWireCharacterSampleV3,
+                    tone: List<Pair<ProgramWireToneCoordinateV3, ProgramWireToneCoordinateV3>>,
+                    from: UInt? = null, prefer: ProgramWireColorPreferenceV3?): ProgramWireBuilderV3 {
+        sampledColorTargetV3(id, anchor, options, character, null, tone, from, prefer)
         return this
     }
 

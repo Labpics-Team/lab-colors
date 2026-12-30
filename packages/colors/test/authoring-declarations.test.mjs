@@ -105,6 +105,13 @@ test("references from another declaration and fabricated references are rejected
   }
 });
 
+test("a physical role explains a visible reference tone at declaration", () => {
+  const c = colors({reference:{paper:"#5577aa"}});
+  const pigment = c.role("ink", "#808080", {prefer:"pigment"});
+  assert.throws(() => pigment.on(c.surface("paper"), {tone:"reference", opacity:.5}),
+    (error) => error.path === "role.on.policy.tone" && /visible composition.*pigment role/u.test(error.message));
+});
+
 test("an explicitly fixed source rejects an adaptation preference", () => {
   const c = colors(), canvas = c.surface("canvas");
   const fixed = c.fixed("print", "#f1ede7");
@@ -148,6 +155,9 @@ test("malformed physical policies fail before compilation", () => {
   assert.throws(() => role.on(canvas, { contrast: "automatic-human-readability" }), ColorAuthoringError);
   assert.throws(() => c.role("unsafe", "#112233", { identity: { maxHueDeviation: 181 } }), ColorAuthoringError);
   assert.throws(() => c.role("unsafe", "#112233", { identity: { chroma: [0, 1.1] } }), ColorAuthoringError);
+  for (const relative of [[0.9, 0.2], [0, 1.1]]) {
+    assert.throws(() => c.role("unsafe", "#112233", { identity: { chroma: {relative} } }), ColorAuthoringError);
+  }
   assert.throws(() => c.role("unsafe", "#112233", { maxChange: Number.MAX_VALUE }), ColorAuthoringError);
   assert.throws(() => c.role("unsafe", "#112233", { saturation: 1 }), ColorAuthoringError);
   assert.doesNotThrow(() => c.role("unsafe", "#112233"));

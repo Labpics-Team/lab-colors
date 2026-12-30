@@ -86,6 +86,25 @@ let frame = try program.resolve(surfaces: reference, anchors: ["brand": .init(re
 без числовых границ и `preserveTonalHierarchy(uses:)`, даже когда меняются опоры.
 Обычный `colors(reference:)` сохраняет прежнее поведение: база следует палитре.
 
+### Попробовать другой пигмент
+
+Для предпросмотра нового пигмента откройте черновик от текущей палитры.
+Все применения сохраняются, поэтому один черновик подходит и для плашки,
+и для карточки.
+
+```swift
+func previewPigment(_ pigment: ProgramRgb8) throws {
+    let draft = try program.preview(anchors: ["brand": pigment])
+    let choice = try draft.preferCleaner(current: context, presentation: .isolatedSwatch, draw: draw)
+    guard let image = choice.image, confirmPreview(image) else { return }
+    program = draft
+}
+```
+
+`confirmPreview` показывает выбранное покрытие и возвращает решение пользователя.
+При отмене ARC освобождает локальный черновик при выходе из функции.
+Обычный `resolve` подбирает материал по декларации.
+
 ### Сравнить совмещённые текстуры
 
 Прочитайте обе видимые подложки из одного кадра, в единой системе координат

@@ -429,47 +429,10 @@ impl LcsColor {
         }
     }
 
-    /// Строит непрерывную физическую точку серой оси sRGB со светлотой
-    /// CAM16-UCS `jp` в условиях `vc`.
-    ///
-    /// Точка не привязывается к байту. Locus ограничивает только финальное
-    /// преобразование одним общим каналом перед обычным округлением sRGB.
-    pub(crate) fn from_srgb_gray_axis_jp(jp: f64, vc: &ViewingConditions) -> Self {
-        let y = srgb_gray_linear_at_jp(jp, vc);
-        let mut color = Self::from_xyz_with_hok(srgb_to_xyz([y; 3]), 0.0, vc);
-        // `y` — аналитическая инверсия запрошенной координаты. Сохраняем саму
-        // координату точно, не возвращая погрешность Newton/прямого хода в
-        // непрерывный каркас кривой.
-        color.jp = jp;
-        color.locus = PhysicalLocus::SrgbGrayAxis;
-        color
-    }
-
     /// CAM16-UCS colourfulness correlate `M'`, recovered through the analytical
     /// inverse of the stored reparameterisation (see the `s` field doc).
     pub(crate) fn mp(&self) -> f64 {
         self.s * (self.jp + 1.0)
-    }
-
-    /// The CAM16-UCS colourfulness `M'` of an in-gamut **linear** sRGB colour,
-    /// computed straight through the forward CAM16 path with no hex round-trip.
-    ///
-    /// `M'` does not depend on the Oklab hue carried alongside it, so this skips
-    /// the `oklab_hue` step too: it is purely `rgb → XYZ → CAM16 → M'`. It is the
-    /// allocation-free equivalent of `from_hex_with_vc(hex_from_srgb(rgb))?.mp()`
-    /// for callers that have already quantised `rgb` to the display grid.
-    #[cfg(test)]
-    pub(crate) fn mp_of_linear_srgb(rgb: [f64; 3], vc: &ViewingConditions) -> f64 {
-        let xyz = srgb_to_xyz(rgb);
-        // h_ok is irrelevant to M'; pass 0.0 to avoid the oklab_hue computation.
-        Self::from_xyz_with_hok(xyz, 0.0, vc).mp()
-    }
-
-    /// CAM16 hue in degrees. Field is private (accessor-only) so the two hue
-    /// spaces can't be mixed up: `h_ok` (Oklab) is the geometric hue, `h_cam`
-    /// feeds only CAM16 inverse/appearance maths.
-    pub(crate) fn h_cam(&self) -> f64 {
-        self.h_cam
     }
 
     pub(crate) fn from_xyz_with_hok(xyz: [f64; 3], h_ok: f64, vc: &ViewingConditions) -> Self {
@@ -636,7 +599,7 @@ mod tests {
         // CAM16 hue of sRGB red is tens of degrees; a value below 2π would
         // mean radians leaked into storage.
         let red = LcsColor::from_hex("#FF0000").expect("#FF0000 is a valid hex colour");
-        let h = red.h_cam();
+        let h = red.h_cam;
         assert!((0.0..360.0).contains(&h), "h_cam out of range: {}", h);
         assert!(
             h > 7.0,

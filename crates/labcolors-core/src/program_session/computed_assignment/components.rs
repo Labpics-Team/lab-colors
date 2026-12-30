@@ -588,8 +588,8 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         if own == occurrence
             || !visible.layers[own].backdrop
             || target.shared_paint == SharedPaintExposureV1::Always
-            || target.declaration.reference_appearance
-            || target.declaration.prefer_hue_chroma
+            || target.declaration.reference_appearance()
+            || target.declaration.prefer_hue_chroma()
         {
             continue;
         }
@@ -844,7 +844,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
             ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1
         ) && group.targets.iter().any(|&index| {
             let target = &selection.targets[index].declaration;
-            target.prefer_hue_chroma
+            target.prefer_hue_chroma()
                 || target
                     .intent
                     .as_ref()
@@ -1206,7 +1206,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
             let reference = component
                 .targets
                 .iter()
-                .any(|&target| selection.targets[target].declaration.reference_appearance);
+                .any(|&target| selection.targets[target].declaration.reference_appearance());
             let units = if component.mode != ProgramSelectionModeV1::JointPointV1
                 && !reference
                 && contextual
@@ -1371,11 +1371,11 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     if selection
         .targets
         .iter()
-        .any(|target| target.declaration.prefer_hue_chroma)
+        .any(|target| target.declaration.prefer_hue_chroma())
     {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
-            b"labcolors.role-preference.hue-and-chroma.v1.first-frame-refinement.v2.exact-source-boxes.v1\0",
+            b"labcolors.role-preference.hue-and-chroma.v1.first-frame-refinement.v2.exact-source-boxes.v2\0",
         );
     }
     if selection.components.iter().any(|component| {
@@ -1413,6 +1413,16 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
             b"labcolors.reference-backdrop-separation.composed-local-repair.v1\0",
         );
     }
+    if selection
+        .components
+        .iter()
+        .any(|component| component.uses_reference_search(selection))
+    {
+        selection.execution_profile = contextual::profile_with_policy(
+            selection.execution_profile,
+            b"labcolors.reference.physical-start-without-incumbent.v1\0",
+        );
+    }
     if selection.has_material_choices() {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
@@ -1422,6 +1432,19 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                 b"labcolors.material.ordered-physical-alpha.v1\0"
             },
         );
+        if selection.components.iter().any(|component| {
+            component.mode == ProgramSelectionModeV1::JointPointV1
+                && !component.choices.is_empty()
+                && component
+                    .targets
+                    .iter()
+                    .any(|&i| selection.targets[i].exact_visible_goal())
+        }) {
+            selection.execution_profile = contextual::profile_with_policy(
+                selection.execution_profile,
+                b"labcolors.material.exact-visible-rgb-bounds.v1\0",
+            );
+        }
     }
     Ok(())
 }
@@ -2046,34 +2069,24 @@ fn search_colors<E: ProgramConstraintEvaluatorSetV1>(
         prepared
             .bind_choice(component, ranks)
             .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
-        match component.mode {
-            ProgramSelectionModeV1::JointPointV1
-                if !component
-                    .targets
-                    .iter()
-                    .any(|&index| selection.targets[index].declaration.prefer_hue_chroma) =>
-            {
-                contextual::point_search::select_component(
-                    selection,
-                    local_observation,
-                    runtime,
-                    epoch,
-                    arena,
-                    &mut prepared,
-                )?
-            }
-            ProgramSelectionModeV1::JointPointV1
-            | ProgramSelectionModeV1::JointReferencePeersV1 => {
-                contextual::reference_search::select_component(
-                    selection,
-                    local_observation,
-                    runtime,
-                    epoch,
-                    arena,
-                    Some(&mut prepared),
-                )?
-            }
-            _ => unreachable!("joint composition mode"),
+        if component.uses_reference_search(selection) {
+            contextual::reference_search::select_component(
+                selection,
+                local_observation,
+                runtime,
+                epoch,
+                arena,
+                Some(&mut prepared),
+            )?
+        } else {
+            contextual::point_search::select_component(
+                selection,
+                local_observation,
+                runtime,
+                epoch,
+                arena,
+                &mut prepared,
+            )?
         }
     } else if component
         .targets

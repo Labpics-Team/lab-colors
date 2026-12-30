@@ -22,8 +22,7 @@ from urllib.request import urlopen
 from compare_cleanliness_shapes import (
     AMBIGUOUS_PAIR_PAINTS, GROUPS, PDF_SHA256, STUDY_SHAPES, agree, outcome, read_observations,
 )
-from extract_human_ratings import JOIN, load
-from sato_choice_inputs import lab, table_xyz
+from extract_human_ratings import load, stimulus_join
 
 # The upstream repository exposes these files but declares no license. Do not treat
 # this exploratory analysis as clearance for product training or redistribution.
@@ -134,8 +133,22 @@ def shirt_pair(palette, responses, before, after):
 
 
 def patches():
-    # Preserve the original point-catalog power operation for this experiment.
-    coordinates = {i: lab(row, lambda t: t ** (1 / 3)) for i, row in enumerate(table_xyz())}
+    def xyz(x, y, luminance):
+        return x * luminance / y, luminance, (1 - x - y) * luminance / y
+
+    # Sato & Inoue, Methods: measured display white (x, y, cd/m²).
+    white = xyz(0.31, 0.32, 99.93)
+    delta = 6 / 29
+
+    def lab_component(t):
+        return t ** (1 / 3) if t > delta ** 3 else t / (3 * delta ** 2) + 4 / 29
+
+    coordinates = {}
+    for row in sorted(stimulus_join(), key=lambda row: row["raw_stimulus_id"]):
+        tokens = row["xyY_decimal_tokens"]
+        stimulus = xyz(*(float(tokens[key]) for key in ("x", "y", "Y")))
+        x, y, z = (lab_component(v / w) for v, w in zip(stimulus, white))
+        coordinates[row["raw_stimulus_id"]] = 116 * y - 16, 500 * (x - y), 200 * (y - z)
     histograms = defaultdict(Counter)
     for response in load():
         if response.scale == "cleanliness":

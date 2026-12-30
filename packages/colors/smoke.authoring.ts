@@ -2,13 +2,13 @@ import { colors, pixelGrid, type ColorProgram, type ColorView, type ColorUse, ty
 
 async function contextualProgram(element: HTMLElement): Promise<void> {
   const c = colors(), canvas = c.surface("canvas");
-  const accent: ColorAdaptiveRole = c.role("accent", "#0067F4");
+  const accent: ColorAdaptiveRole = c.role("accent", "#0067F4", {identity: {chroma: {relative: [2/3, 1]}}});
   const neutral = c.role("label", "#242424", { domain: "neutral", identity: { lightness: [0, 1] } });
   const fill = accent.on(canvas, { separation: [0.04, 0.4] });
   const label = neutral.on(fill, { contrast: "wcag22-text" });
   const [body, quote] = neutral.on([canvas, fill], {contrast: "wcag22-text"});
   c.separate(body, quote, [0, 2]);
-  const pane = accent.on(canvas, { opacity: 0.8, tone: { from: canvas,
+  const pane = accent.on(canvas, { match: "visible", opacity: 0.8, tone: { from: canvas,
     curve: [[0, 0.2], [[255, 0, 0], "#222222"], ["#ffffff", 0.95]] } });
   const fixed: ColorFixedRole = c.fixed("paper", "#f4eadb");
   const selected = c.opacity({ fromByte: 38, throughByte: 255 });
@@ -258,7 +258,7 @@ async function simpleColors(element: HTMLElement) {
     materials: { tint: 0.2, coating: {preferred: 0.6, alternatives: [0.8]} },
     tokens: {
       text: { color: "ink", on: "button", as: "text" },
-      button: { color: "brand", on: "canvas", as:"surface" },
+      button: { color: "brand", on: "canvas", as:"surface", match: "pigment" },
       badge: { paint: "button", on: "card", opacity: "tint" },
       glaze: { paint: "button", on: "canvas", opacity: "coating" },
       alias: "button",
@@ -302,6 +302,7 @@ async function simpleColors(element: HTMLElement) {
     return new ImageData(2, 2);
   }}});
   (await observedScope.settled).observation?.decision;
+  await observedScope.update({}, {sameViewingContext: false});
   observedScope.dispose();
   await scope.update({placements:{text:glyphs}});
   // @ts-expect-error placement must name a declared token
@@ -337,6 +338,9 @@ async function selectedMaterialOutput(element: HTMLElement) {
   const strength: number = scope.current.materials.strength;
   const outputName: "strength" = ui.encode().materialOutputs[0].name;
   const paintName: "label" = ui.encode().outputs[0].name;
+  const coatOccurrence: number | undefined = ui.encode().placements.coat;
+  // @ts-expect-error a selected material is not a paint application
+  ui.encode().placements.strength;
   const css: string = scope.current.css["--strength"];
   ui.preferCleaner({}, {draw(input) {
     const prospective: number = input.materials.strength;
@@ -347,7 +351,7 @@ async function selectedMaterialOutput(element: HTMLElement) {
   scope.current.values.strength;
   // @ts-expect-error observed coverage is an input, not a selected scalar output
   await createColors({...definition,outputs:["shape"]});
-  void strength; void outputName; void paintName; void css;
+  void strength; void outputName; void paintName; void coatOccurrence; void css;
   scope.dispose();
   ui.dispose();
 }

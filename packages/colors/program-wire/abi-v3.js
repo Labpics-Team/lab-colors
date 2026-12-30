@@ -1,6 +1,6 @@
 import { ProgramWireBuilderV1 } from "./abi-v1.js";
 import { ByteSink, byteValue, candidateList, f64Value, inputProperty, invalid,
-  rgb24, u32Value, inputArrayLength, indexedValues, MAX_SECTION_ENTRIES_V1 } from "./encoding.js";
+  rgb24, u32Value, inputArrayLength, isInputArray, indexedValues, MAX_SECTION_ENTRIES_V1 } from "./encoding.js";
 
 export { ProgramWireError, PROGRAM_WIRE_INVALID_DECLARATION, PROGRAM_WIRE_TOO_MANY_ENTRIES,
   SURROUND_AVERAGE_V1, SURROUND_DIM_V1, SURROUND_DARK_V1,
@@ -35,6 +35,9 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     const identity = rawIdentity === undefined ? {} : rawIdentity;
     const hue = inputProperty(identity, "maxHueDeviation", "color identity");
     const chroma = inputProperty(identity, "chroma", "color identity");
+    const relativeChroma = chroma !== undefined && !isInputArray(chroma);
+    const chromaBounds = relativeChroma ? inputProperty(chroma, "relative", "identity chroma") : chroma;
+    if (relativeChroma && chromaBounds === undefined) invalid("identity chroma requires relative bounds");
     const lightness = inputProperty(identity, "lightness", "color identity");
     const rawDelta = inputProperty(options, "maxChange", "color options");
     const delta = bounded(rawDelta === undefined ? 2 : rawDelta, 2, "color maxChange");
@@ -45,7 +48,9 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     }
     const visible = referenceAppearance !== undefined ? referenceAppearance : appearance;
     const prefer = inputProperty(options, "prefer", "color options");
-    if (prefer !== undefined && (prefer !== "hue-and-chroma" || visible === undefined)) {
+    if (prefer === "pigment") {
+      if (appearance === undefined) invalid("pigment requires an actual appearance occurrence");
+    } else if (prefer !== undefined && (prefer !== "hue-and-chroma" || visible === undefined)) {
       invalid("hue-and-chroma preference requires a visible occurrence");
     }
     const tone = inputProperty(options, "tone", "color options");
@@ -56,7 +61,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     payload.u8(character === undefined ? 4 : sample === undefined ? 5 : 6);
     payload.rgb24(checkedAnchor);
     if (character !== undefined) {
-      if (prefer !== "hue-and-chroma" || visible === undefined) invalid("derived character requires a hue-and-chroma preference and occurrence");
+      if (visible === undefined) invalid("derived character requires an appearance occurrence");
       const strength = inputProperty(character, "strength", "character");
       const at = inputProperty(character, "at", "character");
       const from = inputProperty(character, "from", "character");
@@ -73,16 +78,17 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     }
     payload.u8(palette !== undefined ? 2 : domain === "neutral" ? 1 : 0);
     if (palette !== undefined) writePalette(payload, palette);
-    payload.u8((hue === undefined ? 0 : 1) | (chroma === undefined ? 0 : 2) | (lightness === undefined ? 0 : 4));
+    const chromaMask = relativeChroma ? 8 : chroma === undefined ? 0 : 2;
+    payload.u8((hue === undefined ? 0 : 1) | chromaMask | (lightness === undefined ? 0 : 4));
     if (hue !== undefined) payload.f64Bits(bounded(hue, 180, "identity maxHueDeviation"));
-    for (const [name, range] of [["chroma", chroma], ["lightness", lightness]]) {
+    for (const [name, range] of [["chroma", chromaBounds], ["lightness", lightness]]) {
       if (range === undefined) continue;
       const values = checkedPair(range, "identity " + name);
       for (const value of values) payload.f64Bits(value);
     }
     payload.f64Bits(delta);
     const appearanceTag = referenceAppearance !== undefined ? 2 : appearance === undefined ? 0 : 1;
-    payload.u8(appearanceTag + (prefer === undefined ? 0 : 2));
+    payload.u8(prefer === "pigment" ? 5 : appearanceTag + (prefer === undefined ? 0 : 2));
     if (visible !== undefined) payload.u32(u32Value(visible, "color appearance"));
     if (tone === undefined) {
       payload.u8(0);

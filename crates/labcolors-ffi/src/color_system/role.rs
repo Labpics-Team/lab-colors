@@ -1,5 +1,5 @@
-use super::ColorRolePreference;
-use labcolors_core::program_wire::{AuthoredColorIdentity, AuthoredRoleLimits};
+use super::{ColorRolePreference, LabColorsError, Result};
+use labcolors_core::program_wire::{AuthoredChroma, AuthoredColorIdentity, AuthoredRoleLimits};
 
 /// Обе границы включены.
 #[derive(Debug, Clone, Copy, uniffi::Record)]
@@ -32,20 +32,28 @@ pub struct ColorRoleOptions {
 }
 
 impl ColorRoleOptions {
-    pub(super) fn limits(self) -> Option<AuthoredRoleLimits> {
+    pub(super) fn limits(self, relative: Option<ColorRange>) -> Result<Option<AuthoredRoleLimits>> {
+        let chroma = match (self.chroma, relative) {
+            (Some(_), Some(_)) => {
+                return Err(LabColorsError::new("color_invalid_definition", "role"));
+            }
+            (Some(range), None) => Some(AuthoredChroma::Absolute(range.into())),
+            (None, Some(range)) => Some(AuthoredChroma::Relative(range.into())),
+            (None, None) => None,
+        };
         let limits = AuthoredRoleLimits {
             identity: AuthoredColorIdentity {
                 hue_deviation: self.max_hue_deviation,
-                chroma: self.chroma.map(Into::into),
+                chroma,
                 lightness: self.lightness.map(Into::into),
             },
             max_change: self.max_change,
         };
-        (limits != AuthoredRoleLimits::default()).then_some(limits)
+        Ok((limits != AuthoredRoleLimits::default()).then_some(limits))
     }
 }
 
 pub(super) enum RoleKind {
     Fixed,
-    Adaptive(ColorRoleOptions),
+    Adaptive(ColorRoleOptions, Option<ColorRange>),
 }

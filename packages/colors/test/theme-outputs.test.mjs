@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createColors, pixelGrid } from "../index.js";
+import { compileProgramWire, createColors, pixelGrid } from "../index.js";
+import { ColorPixelGrid } from "../pkg/labcolors.js";
 
 const fixed = color => ({color, fixed: true});
 const declaration = {
@@ -32,6 +33,49 @@ test("one named output keeps the physical placement of its hidden text requireme
   for (const outputs of [[], ["mark", "mark"], ["missing"]]) {
     await assert.rejects(createColors({...declaration, outputs}), {code: "color_invalid_definition"});
   }
+});
+
+test("a portable theme places hidden text and its shared paint by name", async () => {
+  const ui = await createColors({
+    surfaces: {paper: "#000000", card: "#000000"},
+    palette: {ink: fixed("#ffffff")},
+    tokens: {
+      line: {on: "paper", color: "ink", as: "text"}, caption: "line",
+      mark: {on: "card", paint: "line"}, unused: {on: "card", color: "ink", as: "text"},
+    },
+    outputs: ["mark"],
+  });
+  try {
+    const {bytes, inputs, outputs, placements} = ui.encode();
+    assert.deepEqual(outputs.map(({name}) => name), ["mark"]);
+    assert.deepEqual(Object.keys(placements).sort(), ["caption", "line", "mark"]);
+    assert.equal(placements.caption, placements.line);
+    assert.notEqual(placements.mark, placements.line);
+    assert.equal(placements.mark, outputs[0].occurrence);
+
+    const runtime = compileProgramWire(bytes, 1);
+    const grid = new ColorPixelGrid(0, 0, 2, 1);
+    const left = grid.rectangle(0, 0, 1, 1), right = grid.rectangle(1, 0, 1, 1);
+    const planes = {paper: grid.rgba8(Uint8Array.of(0,0,0,255, 255,255,255,255)),
+      card: grid.rgba8(Uint8Array.of(255,255,255,255, 0,0,0,255))};
+    try {
+      for (const [revision, area, state] of [[1n, left, "ready"], [2n, right, "unsatisfied"]]) {
+        const scene = grid.observation(new Uint8Array(3 * inputs.length));
+        try {
+          inputs.forEach(({name}, index) => scene.bind(index, planes[name]));
+          scene.place(placements.caption, area);
+          scene.place(placements.mark, right);
+          const snapshot = scene.update(runtime, revision);
+          try {
+            assert.equal(snapshot.state, state);
+            if (state === "ready") assert.equal(snapshot.outputCount(), 1);
+          } finally { snapshot.free(); }
+        } finally { scene.free(); }
+      }
+    } finally {
+      planes.paper.free(); planes.card.free(); left.free(); right.free(); grid.free(); runtime.free();
+    }
+  } finally { ui.dispose(); }
 });
 
 test("the named observed material samples the coat at each occupied letter", async () => {

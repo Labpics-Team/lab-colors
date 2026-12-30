@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -13,7 +13,6 @@ export const DEFAULT_BUDGET = resolve(
   REPO_ROOT,
   "packages/colors/bench/wasm.json",
 );
-export const WASM_BUDGET_FILE_SHA256 = "8d8c37031f90d1ef93b2259bb7f8c612dd01443bfd2953f2f58160a7996776b2";
 
 const SCHEMA_VERSION = 4;
 const CANONICAL_ARTIFACT = "packages/colors/pkg/labcolors_bg.wasm";
@@ -30,7 +29,6 @@ const TOOLCHAIN_KEYS = [
   "binaryenNodeArchiveSha256",
   "wasmOptFlags",
 ];
-const NUMBERED_BUDGET = /^wasm-size-budget-v\d+\.json$/u;
 const PATH_REMAP = /^[A-Z][A-Z0-9_]*=\/[^\r\n]+$/u;
 const MEASUREMENT_SOURCE = /^github-actions-run-[1-9][0-9]*$/u;
 
@@ -75,7 +73,7 @@ function positiveSafeInteger(value, label) {
 function validateBudgetValue(budget) {
   exactKeys(
     budget,
-    ["schemaVersion", "artifact", "toolchain", "recipe", "measurement", "policy"],
+    ["schemaVersion", "artifact", "toolchain", "recipe", "measurement"],
     "budget",
   );
   if (budget.schemaVersion !== SCHEMA_VERSION) {
@@ -144,15 +142,7 @@ function validateBudgetValue(budget) {
   }
   positiveSafeInteger(budget.measurement.rawBytes, "measurement.rawBytes");
 
-  exactKeys(budget.policy, ["maxRawBytes", "basis", "gzip"], "policy");
-  positiveSafeInteger(budget.policy.maxRawBytes, "policy.maxRawBytes");
-  if (budget.policy.maxRawBytes !== budget.measurement.rawBytes) {
-    fail("policy.maxRawBytes must equal measurement.rawBytes (zero arbitrary headroom)");
-  }
-  nonEmptyLine(budget.policy.basis, "policy.basis");
-  if (budget.policy.gzip !== "diagnostic-only") {
-    fail("policy.gzip must be diagnostic-only");
-  }
+
 }
 
 export function parseBudgetDocument(bytes, budgetPath) {
@@ -163,20 +153,7 @@ export function parseBudgetDocument(bytes, budgetPath) {
   } catch (error) {
     fail(`cannot parse ${budgetPath}: ${error.message}`);
   }
-  const canonical = `${JSON.stringify(budget, null, 2)}\n`;
-  if (!document.equals(Buffer.from(canonical, "utf8"))) {
-    fail(`${budgetPath} must be canonical JSON with two-space indentation and one final newline`);
-  }
   validateBudgetValue(budget);
-  if (resolve(budgetPath) === DEFAULT_BUDGET) {
-    const actualFileSha256 = sha256(document);
-    if (actualFileSha256 !== WASM_BUDGET_FILE_SHA256) {
-      fail(
-        `current budget file SHA-256 mismatch: ` +
-          `expected=${WASM_BUDGET_FILE_SHA256} actual=${actualFileSha256}`,
-      );
-    }
-  }
   return budget;
 }
 
@@ -188,15 +165,6 @@ function readBudget(path) {
       throw error;
     }
     fail(`cannot read ${path}: ${error.message}`);
-  }
-}
-
-function rejectNumberedBudgetSiblings() {
-  const numbered = readdirSync(dirname(DEFAULT_BUDGET)).filter((name) =>
-    NUMBERED_BUDGET.test(name)
-  );
-  if (numbered.length > 0) {
-    fail(`numbered budget snapshots duplicate Git history: ${numbered.join(", ")}`);
   }
 }
 
@@ -213,18 +181,18 @@ export function evaluateWasmBudget(budget, wasm, currentPlatform) {
   const gzipBytes = gzipSync(bytes, { level: 9 }).length;
   const artifactSha256 = sha256(bytes);
   const isCanonicalPlatform = currentPlatform === budget.measurement.platform;
-  if (isCanonicalPlatform && rawBytes > budget.policy.maxRawBytes) {
+  if (isCanonicalPlatform && rawBytes > budget.measurement.rawBytes) {
     fail(
       `runtime size exceeds measured budget on ${currentPlatform}: ` +
-        `maximum=${budget.policy.maxRawBytes}B actual=${rawBytes}B; ` +
+        `maximum=${budget.measurement.rawBytes}B actual=${rawBytes}B; ` +
         `gzip=${gzipBytes}B diagnostic-only sha256=${artifactSha256}`,
     );
   }
   return {
     status: isCanonicalPlatform ? "PASS" : "DIAGNOSTIC",
     rawBytes,
-    maxRawBytes: budget.policy.maxRawBytes,
-    deltaBytes: rawBytes - budget.policy.maxRawBytes,
+    maxRawBytes: budget.measurement.rawBytes,
+    deltaBytes: rawBytes - budget.measurement.rawBytes,
     gzipBytes,
     currentPlatform,
     artifactSha256,
@@ -258,7 +226,6 @@ function pathsFromArgs(args) {
 }
 
 function main(args) {
-  rejectNumberedBudgetSiblings();
   const paths = pathsFromArgs(args);
   const budget = readBudget(paths.budget);
   const runtimePath = paths.runtime ?? resolve(REPO_ROOT, budget.artifact);

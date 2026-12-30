@@ -1468,29 +1468,21 @@ impl ProgramSnapshot {
     }
 }
 
-pub fn compile_color_program(bytes: &[u8], stream_id: JsValue) -> Result<ProgramRuntime, JsValue> {
-    compile_runtime(stream_id, || core_wire::compile_color_program(bytes))
-}
-
-// wasm-bindgen owns the transferred buffer. Rust callers above can borrow one.
-mod color_program_ingress {
-    use super::*;
-
-    #[wasm_bindgen(js_name = compileColorProgram)]
-    pub fn compile_color_program(
-        bytes: Vec<u8>,
-        #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
-        material_bindings: Option<Vec<u32>>,
-    ) -> Result<ProgramRuntime, JsValue> {
-        // Older authoring glue can recover through its expanded V3 path.
-        if material_bindings.is_some() {
-            return Err(to_program_js_error(
-                core_wire::ProgramRuntimeErrorV1::UnsupportedMaterialField,
-                ProgramOperation::CompileProgramWire,
-            ));
-        }
-        compile_runtime(stream_id, || core_wire::compile_color_program_owned(bytes))
+/// Compatibility name for the same runtime returned by compileProgramWire.
+#[wasm_bindgen(js_name = compileColorProgram)]
+pub fn compile_color_program(
+    bytes: Vec<u8>,
+    #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
+    material_bindings: Option<Vec<u32>>,
+) -> Result<ProgramRuntime, JsValue> {
+    // Older authoring glue can recover through its expanded V3 path.
+    if material_bindings.is_some() {
+        return Err(to_program_js_error(
+            core_wire::ProgramRuntimeErrorV1::UnsupportedMaterialField,
+            ProgramOperation::CompileProgramWire,
+        ));
     }
+    compile_program_wire(bytes, stream_id)
 }
 
 /// Opens author-expanded material rows with the same spatial report budget as LCMF.
@@ -1507,10 +1499,10 @@ pub fn compile_expanded_material_program(
 /// Компилирует canonical Program wire bytes и создаёт одну runtime Session.
 #[wasm_bindgen(js_name = compileProgramWire)]
 pub fn compile_program_wire(
-    bytes: &[u8],
+    bytes: Vec<u8>,
     #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
 ) -> Result<ProgramRuntime, JsValue> {
-    compile_runtime(stream_id, || core_wire::compile_program_wire(bytes))
+    compile_runtime(stream_id, || core_wire::compile_program_wire_owned(bytes))
 }
 
 fn compile_runtime(
@@ -2230,7 +2222,7 @@ fn attachment_observation<'a>(
 /// Создаёт один публичный attachment и передаёт все внешние эффекты в `host`.
 #[wasm_bindgen(js_name = attachProgramWire)]
 pub fn attach_program_wire(
-    bytes: &[u8],
+    bytes: Vec<u8>,
     #[wasm_bindgen(unchecked_param_type = "number")] stream_id: JsValue,
     #[wasm_bindgen(unchecked_param_type = "number")] output_slot: JsValue,
     #[wasm_bindgen(unchecked_param_type = "number")] sink_output: JsValue,
@@ -2252,7 +2244,7 @@ pub fn attach_program_wire(
     let sink_output = parse(sink_output)?;
     let presentation_root = parse(presentation_root)?;
     let occurrence = parse(occurrence)?;
-    let compiled = labcolors_core::program_wire::compile_program_wire(bytes)
+    let compiled = core_wire::compile_program_wire_owned(bytes)
         .map_err(|error| to_program_js_error(error, ProgramOperation::AttachProgramWire))?;
     let inner = compiled
         .attach(
@@ -2877,14 +2869,13 @@ mod browser_tests {
 
     #[wasm_bindgen_test]
     fn terminal_program_wire_and_update_failures_keep_operation_context() {
-        let wire_error = match compile_program_wire(&[], 1.into()) {
+        let wire_error = match compile_program_wire(vec![], 1.into()) {
             Ok(_) => panic!("empty wire must fail"),
             Err(error) => error,
         };
         assert_program_error(wire_error, "program_wire", "compileProgramWire");
 
-        let mut runtime =
-            compile_program_wire(&reference_wire(), 7.into()).expect("canonical wire");
+        let mut runtime = compile_program_wire(reference_wire(), 7.into()).expect("canonical wire");
         let update_error =
             match runtime.update_observed(1_u64.into(), &[], &[], 1.into(), None, None) {
                 Ok(_) => panic!("empty scenario set must fail"),
@@ -2902,8 +2893,7 @@ mod browser_tests {
 
     #[wasm_bindgen_test]
     fn terminal_program_compiles_updates_and_projects_one_snapshot() {
-        let mut runtime =
-            compile_program_wire(&reference_wire(), 1.into()).expect("canonical wire");
+        let mut runtime = compile_program_wire(reference_wire(), 1.into()).expect("canonical wire");
         let snapshot = runtime
             .update_observed(1_u64.into(), &[1], &[255, 255, 255], 1.into(), None, None)
             .expect("observed update");
@@ -2920,8 +2910,7 @@ mod browser_tests {
 
     #[wasm_bindgen_test]
     fn rejected_surface_matrix_does_not_poison_the_next_atomic_update() {
-        let mut runtime =
-            compile_program_wire(&reference_wire(), 7.into()).expect("canonical wire");
+        let mut runtime = compile_program_wire(reference_wire(), 7.into()).expect("canonical wire");
         assert!(
             runtime
                 .update_observed(1_u64.into(), &[1], &[255, 255], 1.into(), None, None)

@@ -12,7 +12,6 @@ import json
 from math import comb
 from pathlib import Path
 import re
-from runpy import run_path
 from statistics import StatisticsError, correlation, median
 from zipfile import ZipFile
 
@@ -31,10 +30,6 @@ SCALES = {
     "warmth": ("tumetai-atatakai", "cool", "warm", "warmth"),
     "weight": ("karui-omoi", "light", "heavy", "weight"),
 }
-# Reuse the primary-byte parser. It is trusted repository code, never archive code.
-parse_responses = run_path(str(CAPSULE / "audit_primary_inputs.py"))["parse_responses"]
-
-
 @dataclass(frozen=True, order=True)
 class Rating:
     scale: str
@@ -48,6 +43,18 @@ class Rating:
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def parse_responses(data):
+    responses = {}
+    for line in data.decode("ascii").rstrip("\r\n").splitlines():
+        match = re.fullmatch(r"([0-9]{2})\t([0-9]{2})\.([0-9]{2})\t[0-9]+", line)
+        require(match is not None, "response structure")
+        stimulus, integer, decimals = map(int, match.groups())
+        require(stimulus not in responses, "duplicate stimulus")
+        responses[stimulus] = integer * 100 + decimals
+    require(responses.keys() == set(range(32)), "stimulus census")
+    return responses
 
 
 def stimulus_join():
@@ -96,7 +103,7 @@ def load(archive=ARCHIVE):
             require(match is not None, "response filename")
             scale, cohort, observer, session, suffix = match.groups()
             require(scale in SCALES and suffix == SCALES[scale][3], "word-scale identity")
-            responses, _ = parse_responses(source.read(name))
+            responses = parse_responses(source.read(name))
             ratings.extend(Rating(scale, cohort, int(observer), int(session), sid, value)
                            for sid, value in responses.items())
     return validate(ratings)

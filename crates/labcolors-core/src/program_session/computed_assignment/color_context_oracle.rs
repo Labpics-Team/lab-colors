@@ -1,6 +1,6 @@
 use super::tests::{compile_assignment, program, update};
 use super::*;
-use crate::color_intent::{ColorIdentityDomainV1, IdentityOptionsV1};
+use crate::color_intent::{AuthoredChroma, ColorIdentityDomainV1, IdentityOptionsV1};
 use crate::lcs_occurrence::{
     AdaptingLuminanceCdM2, AppearanceContextSchemaReleaseId, BackgroundLuminanceRatio,
     IEC_SRGB_D65_XYZ_FRAME_V1, SurroundProfileId,
@@ -120,7 +120,7 @@ fn color_target(index: usize) -> Result<Target, String> {
                 false,
                 IdentityOptionsV1 {
                     hue_deviation: Some(180.0),
-                    chroma: Some([0.0, 1.0]),
+                    chroma: Some(AuthoredChroma::Absolute([0.0, 1.0])),
                     lightness: None,
                 },
             )

@@ -5,7 +5,35 @@ use crate::program_wire::{
     ProgramPointSinkHostV1, ProgramPointSinkIntentV1, ProgramPointSinkStampV1,
     ProgramRuntimeErrorV1, ProgramScenarioV1, ProgramSnapshotStateV1, compile_program_wire_v1,
 };
-use crate::test_support::{AllocatorEvents, measured_allocator_events};
+use crate::test_support::{AllocatorEvents, current_allocator_bytes, measured_allocator_events};
+
+#[test]
+fn retained_pixel_edits_share_the_index_of_the_untouched_image() -> Result<(), ProgramRuntimeErrorV1>
+{
+    use crate::program_wire::ProgramPixelGridV1;
+    use std::sync::Arc;
+
+    let grid = Arc::new(ProgramPixelGridV1::new(0, 0, 1920, 1080)?);
+    let base = grid.own_rgba8(vec![255; 1920 * 1080 * 4])?;
+    let mut history = Vec::with_capacity(64);
+    let mut input = base.clone();
+    let (measured, _) = measured_allocator_events(|| -> Result<_, ProgramRuntimeErrorV1> {
+        for index in 0..64 {
+            let rgb = if index % 2 == 0 { 28 } else { 196 };
+            let next = input.patch_rgba8(1919, 1079, 1, 1, &[rgb, rgb, rgb, 255])?;
+            history.push(std::mem::replace(&mut input, next));
+        }
+        let retained = current_allocator_bytes().live_delta;
+        history.clear();
+        drop(input);
+        Ok((retained, current_allocator_bytes().live_delta))
+    });
+    let (retained, after_drop) = measured?;
+    // У плоского индекса одни указатели для этих правок занимали около 4 МиБ.
+    assert!(retained < 512 * 1024, "retained {retained} bytes");
+    assert_eq!(after_drop, 0);
+    Ok(())
+}
 
 fn wire() -> Vec<u8> {
     wire_with_outputs(1)

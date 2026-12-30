@@ -198,13 +198,14 @@ impl AssignmentDomainV1<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum ColorAppearanceV1 {
     Authored = 1,
     Reference = 2,
     AuthoredHueChroma = 3,
     ReferenceHueChroma = 4,
+    PhysicalHueChroma = 5,
 }
 
 impl ColorAppearanceV1 {
@@ -212,12 +213,13 @@ impl ColorAppearanceV1 {
         reference: bool,
         prefer: Option<crate::program_wire::ColorRolePreference>,
     ) -> Self {
-        use crate::program_wire::ColorRolePreference::HueAndChroma;
+        use crate::program_wire::ColorRolePreference::{HueAndChroma, Pigment};
         match (reference, prefer) {
             (false, None) => Self::Authored,
             (true, None) => Self::Reference,
             (false, Some(HueAndChroma)) => Self::AuthoredHueChroma,
             (true, Some(HueAndChroma)) => Self::ReferenceHueChroma,
+            (_, Some(Pigment)) => Self::PhysicalHueChroma,
         }
     }
 }
@@ -229,8 +231,7 @@ pub(crate) struct ComputedTargetV1 {
     max_delta_bits: u64,
     preference: u64,
     intent: Option<ColorUseIntentV1>,
-    reference_appearance: bool,
-    prefer_hue_chroma: bool,
+    appearance: Option<ColorAppearanceV1>,
     derived_character: Option<crate::color_intent::DerivedCharacterV1>,
 }
 
@@ -298,8 +299,7 @@ impl ComputedTargetV1 {
             max_delta_bits: self.max_delta_bits,
             preference: self.preference,
             intent,
-            reference_appearance: self.reference_appearance,
-            prefer_hue_chroma: self.prefer_hue_chroma,
+            appearance: self.appearance,
             derived_character: self.derived_character,
         })
     }
@@ -319,8 +319,7 @@ impl ComputedTargetV1 {
             },
             preference: u64::MAX,
             intent: None,
-            reference_appearance: false,
-            prefer_hue_chroma: false,
+            appearance: None,
             derived_character: None,
         }
     }
@@ -367,17 +366,43 @@ impl ComputedTargetV1 {
     }
 
     pub(crate) fn with_appearance(mut self, appearance: Option<ColorAppearanceV1>) -> Self {
-        if let Some(kind) = appearance {
-            self.reference_appearance = matches!(
-                kind,
-                ColorAppearanceV1::Reference | ColorAppearanceV1::ReferenceHueChroma
-            );
-            self.prefer_hue_chroma = matches!(
-                kind,
-                ColorAppearanceV1::AuthoredHueChroma | ColorAppearanceV1::ReferenceHueChroma
-            );
-        }
+        self.appearance = appearance;
         self
+    }
+
+    fn measures_source(&self) -> bool {
+        self.appearance == Some(ColorAppearanceV1::PhysicalHueChroma)
+    }
+
+    /// Point preference and maxChange share an operand. Identity uses identity_point; contrast uses the composite.
+    fn operand<T>(&self, source: T, visible: T) -> T {
+        if self.measures_source() {
+            source
+        } else {
+            visible
+        }
+    }
+
+    fn reference_appearance(&self) -> bool {
+        matches!(
+            self.appearance,
+            Some(ColorAppearanceV1::Reference | ColorAppearanceV1::ReferenceHueChroma)
+        )
+    }
+
+    fn source_identity(&self) -> bool {
+        self.measures_source() || self.reference_appearance()
+    }
+
+    fn prefer_hue_chroma(&self) -> bool {
+        matches!(
+            self.appearance,
+            Some(
+                ColorAppearanceV1::AuthoredHueChroma
+                    | ColorAppearanceV1::ReferenceHueChroma
+                    | ColorAppearanceV1::PhysicalHueChroma
+            )
+        )
     }
 
     pub(crate) fn with_derived_character(
@@ -421,13 +446,11 @@ impl ComputedTargetV1 {
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
         self.append_identity_bytes_for(&mut bytes, preference);
         bytes.extend_from_slice(&intent.identity.identity_bytes());
-        let appearance = if self.reference_appearance {
-            2
-        } else {
-            u8::from(intent.appearance.is_some())
-        };
-        bytes.push(appearance + 2 * u8::from(self.prefer_hue_chroma));
-        if self.reference_appearance {
+        let appearance = self
+            .appearance
+            .map_or(u8::from(intent.appearance.is_some()), |kind| kind as u8);
+        bytes.push(appearance);
+        if self.source_identity() {
             bytes.push(u8::from(intent.identity.force_neutral()));
         }
         // An admitted curve has at least two stops. One is reserved for the
@@ -711,11 +734,13 @@ struct EffectiveColorIntentV1<'a> {
 
 impl CompiledComputedTargetV1 {
     fn has_fixed_source_preference(&self) -> bool {
-        self.opaque && !self.declaration.reference_appearance && !self.has_explicit_tone()
+        (self.opaque || self.declaration.measures_source())
+            && !self.declaration.reference_appearance()
+            && !self.has_explicit_tone()
     }
 
     fn observes_backdrop(&self) -> bool {
-        self.declaration.reference_appearance || self.backdrop_curve().is_some()
+        self.declaration.reference_appearance() || self.backdrop_curve().is_some()
     }
 
     fn backdrop_curve(&self) -> Option<&ToneCurveV1> {
@@ -741,11 +766,11 @@ impl CompiledComputedTargetV1 {
             .intent
             .as_ref()
             .and_then(|intent| intent.tone.as_ref()?.curve().zip(self.tone_input));
-        if self.declaration.reference_appearance && !self.has_explicit_tone() {
+        if self.declaration.reference_appearance() && !self.has_explicit_tone() {
             CompiledPreferredIntentV1::ImplicitReference
         } else {
             CompiledPreferredIntentV1::Point {
-                anchor: if self.declaration.reference_appearance {
+                anchor: if self.declaration.reference_appearance() {
                     PreferredPointAnchorV1::ReferenceVisible
                 } else {
                     PreferredPointAnchorV1::AuthoredSource
@@ -828,27 +853,38 @@ impl CompiledComputedTargetV1 {
     // the material's authored source identity, even when compositing cancels
     // its hue. The older explicit-appearance mode keeps its visible contract.
     fn identity_point(&self, source: Srgb8, visible: Srgb8) -> Srgb8 {
-        if self.declaration.reference_appearance {
+        if self.declaration.source_identity() {
             source
         } else {
             visible
         }
     }
 
+    fn exact_visible_goal(&self) -> bool {
+        !self.opaque && !self.declaration.measures_source() && self.declaration.max_delta_bits == 0
+    }
+
     fn search_domain(&self) -> AssignmentDomainV1<'_> {
-        if (self.opaque || self.declaration.reference_appearance)
+        let domain = self.declaration.source_domain();
+        let anchor = self.declaration.anchor;
+        // The RGB8 → Oklab projection is injective. At zero physical displacement
+        // only the authored paint can pass, including through a transparent layer.
+        if self.declaration.measures_source()
+            && f64::from_bits(self.declaration.max_delta_bits) == 0.0
+            && domain.contains(anchor)
+        {
+            return AssignmentDomainV1::Palette(std::slice::from_ref(&self.declaration.anchor));
+        }
+        if (self.opaque || self.declaration.source_identity())
             && self
                 .effective_intent()
                 .is_some_and(|intent| intent.identity.neutral())
         {
             // Source identity remains neutral through a transparent use.
             // Explicit visible identity narrows the source only if opaque.
-            self.declaration
-                .source_domain()
-                .gray_intersection()
-                .unwrap_or_else(|| self.declaration.source_domain())
+            domain.gray_intersection().unwrap_or(domain)
         } else {
-            self.declaration.source_domain()
+            domain
         }
     }
 }
@@ -859,7 +895,7 @@ impl ComputedSelectionV1 {
             ProgramResolutionGoalV1::Quality => self.execution_profile,
             ProgramResolutionGoalV1::FirstFrame => {
                 let mut hash = crate::sha256::Hasher::new();
-                hash.update(b"labcolors.composition.initial-proposals.v1");
+                hash.update(b"labcolors.composition.initial-proposals.v3");
                 hash.update(&self.execution_profile);
                 *hash.finalize().as_bytes()
             }
@@ -1213,7 +1249,7 @@ impl ComputedSelectionV1 {
         reference: Option<&reference::ReferenceCompositionV1>,
     ) -> Result<(), ProgramCompileError> {
         for target in &mut self.targets {
-            if !target.declaration.reference_appearance {
+            if !target.declaration.reference_appearance() {
                 continue;
             }
             let invalid = || {
@@ -1343,6 +1379,20 @@ struct PointEquivalenceV1 {
 }
 
 impl ComputedComponentV1 {
+    fn uses_reference_search(&self, selection: &ComputedSelectionV1) -> bool {
+        match self.mode {
+            ProgramSelectionModeV1::JointReferencePeersV1 => true,
+            ProgramSelectionModeV1::JointPointV1 => self
+                .targets
+                .iter()
+                .any(|&index| selection.targets[index].declaration.prefer_hue_chroma()),
+            _ => self
+                .targets
+                .iter()
+                .any(|&index| selection.targets[index].declaration.reference_appearance()),
+        }
+    }
+
     fn bind_choice(
         &self,
         bindings: &mut AdmittedAppearanceBindings,
@@ -1549,7 +1599,7 @@ pub(super) fn compile_selection(
             return Err(invalid(ComputedAdmissionErrorV1::InvalidColorIntent));
         }
         let source_anchor_lab = lab(declaration.anchor);
-        let character = if declaration.prefer_hue_chroma {
+        let character = if declaration.prefer_hue_chroma() {
             characters
                 .try_reserve(1)
                 .map_err(|_| ProgramCompileError::ResourceExhausted)?;
@@ -1642,7 +1692,7 @@ pub(super) fn compile_selection(
         .any(|target| target.declaration.intent.is_some());
     let reference = compiled
         .iter()
-        .any(|target| target.declaration.reference_appearance);
+        .any(|target| target.declaration.reference_appearance());
     Ok(ComputedSelectionV1 {
         targets: compiled.into_boxed_slice(),
         components: Box::new([]),

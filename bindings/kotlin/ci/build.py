@@ -29,6 +29,21 @@ def run(*args: str, cwd: Path = ROOT, capture: bool = False, env: dict | None = 
     return result.stdout.strip() if capture else ""
 
 
+def install_android_sdk(sdk: Path) -> None:
+    command = (str(sdk / "cmdline-tools/latest/bin/sdkmanager"), "--install",
+               "platforms;android-36", "build-tools;36.0.0", "ndk;" + NDK)
+    result = subprocess.run(command, cwd=ROOT, text=True, errors="replace", stderr=subprocess.PIPE)
+    sys.stderr.write(result.stderr)
+    # This failure is in temporary archive preparation, before SDK installation.
+    damaged_ndk = (f"Warning: An error occurred while preparing SDK package NDK (Side by side) {NDK}: "
+                   "Error reading Zip content from a SeekableByteChannel.")
+    if result.returncode == 1 and damaged_ndk in result.stderr.splitlines():
+        print("Retrying the Android SDK install after an unreadable NDK ZIP.", file=sys.stderr)
+        run(*command)
+    else:
+        result.check_returncode()
+
+
 def digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -42,8 +57,7 @@ def main(output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     toolchain = run("rustc", "--version", capture=True).split()[1]
     sdk = Path(os.environ["ANDROID_HOME"])
-    sdkmanager = sdk / "cmdline-tools/latest/bin/sdkmanager"
-    run(str(sdkmanager), "--install", "platforms;android-36", "build-tools;36.0.0", "ndk;" + NDK)
+    install_android_sdk(sdk)
     compiler = sdk / "ndk" / NDK / "toolchains/llvm/prebuilt/linux-x86_64/bin"
     environment = dict(os.environ, CARGO_TARGET_DIR=str(output / "target"))
     run("rustup", "target", "add", "--toolchain", toolchain, *(row[0] for row in ABIS.values()))

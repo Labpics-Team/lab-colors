@@ -84,7 +84,6 @@ test("a reused Cargo artifact cannot certify a canonical rebuild", () => {
 test("an over-budget canonical build remains downloadable as a failed-budget measurement", () => {
   const input = fixture();
   input.budget.measurement.rawBytes = 1;
-  input.budget.policy.maxRawBytes = 1;
   const receipt = createWasmMeasurement(input);
   assert.equal(receipt.budget.passed, false);
   assert.equal(receipt.artifact.bytes, 8);

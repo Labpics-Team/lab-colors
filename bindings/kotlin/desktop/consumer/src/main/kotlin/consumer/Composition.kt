@@ -93,12 +93,12 @@ fun verifyCleanerSwatch() {
     val brown = ProgramRgb8(185u, 122u, 87u)
     fun compare(pigment: ProgramRgb8, backdrop: ProgramRgb8, preferred: Double) {
         val system = colors()
-        val ink = system.fixed("pigment", pigment).on(system.surface("paper"),
+        val ink = system.fixed("pigment", backdrop).on(system.surface("paper"),
             system.opacity(preferred, listOf(1.0 - preferred)))
         val context = ColorCompositionContext(mapOf("paper" to backdrop), emptyMap(), emptyMap())
         val width = 17
         val height = 13
-        system.compile(listOf(ink)).use { program ->
+        system.compile(listOf(ink)).use { live ->
             val render: (ColorMaterialRenderInput) -> MaterialRasterImage = { input ->
                 val pass = ColorCompositionPass(ink,
                     ColorCompositionBackdrop.Solid("paper", requireNotNull(input.surface("paper"))),
@@ -113,18 +113,21 @@ fun verifyCleanerSwatch() {
                 }
                 MaterialRasterImage(width.toUInt(), height.toUInt(), rgba)
             }
-            val scene = program.preferCleaner(context, draw = render)
-            check(scene.model == null && scene.decision == "outside-model")
-            scene.frame.use { check(it.paint(ink)?.opacity == preferred) }
-            requireNotNull(scene.rendering).use { check(it.paint(ink).opacity == preferred) }
-            val result = program.preferCleaner(context, ColorFieldPresentation.ISOLATED_SWATCH, render)
-            check(result.decision == "improved" && result.model == "skilters-2023-ordinal-srgb8-v1")
-            check(result.ordinaryRgb == brown && result.selectedRgb == white)
-            result.frame.use { check(it.paint(ink)?.opacity == 1.0 - preferred) }
-            val image = requireNotNull(result.image)
-            check(image.width == width.toUInt() && image.height == height.toUInt())
-            check(image.rgba.contentEquals(ByteArray(width * height * 4) { -1 }))
-            requireNotNull(result.rendering).use { check(render(it).rgba.contentEquals(image.rgba)) }
+            live.preview(mapOf("pigment" to pigment)).use { program ->
+                val scene = program.preferCleaner(context, draw = render)
+                check(scene.model == null && scene.decision == "outside-model")
+                scene.frame.use { check(it.paint(ink)?.opacity == preferred) }
+                requireNotNull(scene.rendering).use { check(it.paint(ink).opacity == preferred) }
+                val result = program.preferCleaner(context, ColorFieldPresentation.ISOLATED_SWATCH, render)
+                check(result.decision == "improved" && result.model == "skilters-2023-ordinal-srgb8-v1")
+                check(result.ordinaryRgb == brown && result.selectedRgb == white)
+                result.frame.use { check(it.paint(ink)?.opacity == 1.0 - preferred) }
+                val image = requireNotNull(result.image)
+                check(image.width == width.toUInt() && image.height == height.toUInt())
+                check(image.rgba.contentEquals(ByteArray(width * height * 4) { -1 }))
+                requireNotNull(result.rendering).use { check(render(it).rgba.contentEquals(image.rgba)) }
+            }
+            live.resolve(context.surfaces).use { check(it.paint(ink)?.rgb == backdrop) }
         }
     }
     compare(white, brown, 0.0)

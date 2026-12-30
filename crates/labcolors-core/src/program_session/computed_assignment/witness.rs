@@ -67,7 +67,7 @@ impl ProgramPhysicalCaseObserverV1 for IntentWitnessV1<'_> {
                 &target.appearance_materials,
                 case_index,
             )?;
-            let identity_origin = if target.declaration.reference_appearance {
+            let identity_origin = if target.declaration.source_identity() {
                 self.origin(&[], &[], case_index)?
             } else {
                 visible_origin
@@ -85,7 +85,7 @@ impl ProgramPhysicalCaseObserverV1 for IntentWitnessV1<'_> {
                         target_id: target.id.value(),
                         case_index,
                         field_case: identity_origin.field_case(),
-                        occurrence_id: if target.declaration.reference_appearance {
+                        occurrence_id: if target.declaration.source_identity() {
                             None
                         } else {
                             occurrence_id
@@ -94,13 +94,16 @@ impl ProgramPhysicalCaseObserverV1 for IntentWitnessV1<'_> {
                     },
                 )?;
             }
+            let actual = target.declaration.operand(source, actual);
+            let origin = target.declaration.operand(identity_origin, visible_origin);
+            let occurrence_id = target.declaration.operand(None, occurrence_id);
             let distance_squared = squared_distance(lab(actual), target.anchor_lab);
             let maximum_distance = f64::from_bits(target.declaration.max_delta_bits);
-            if visible_origin != ProgramCaseOriginV1::OtherMarginal
+            if origin != ProgramCaseOriginV1::OtherMarginal
                 && distance_squared > maximum_distance * maximum_distance
             {
                 self.violations.push(
-                    visible_origin,
+                    origin,
                     ProgramDiagnosticV1::MaxChange {
                         target_id: target.id.value(),
                         case_index,
@@ -530,7 +533,7 @@ mod tests {
                 tone: None,
             },
         );
-        color.reference_appearance = true;
+        color.appearance = Some(ColorAppearanceV1::Reference);
         let mut declaration = program(
             Target::new(TargetId::new(10), TargetIntentV1::Computed(color)),
             Wcag22CriterionV1::Sc143TextDefault,

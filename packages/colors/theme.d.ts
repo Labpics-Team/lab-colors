@@ -10,6 +10,8 @@ export type PaletteColor = AuthoredColor | Readonly<{
   /** Explicitly allows replacing the source anchor at runtime. */
   input?: boolean;
   identity?: ColorIdentity;
+  /** With surface names, bounds the source paint's Oklab distance from its anchor.
+   * An authored reference scene bounds the change in the visible result instead. */
   maxChange?: number;
   domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]}>;
 }> | Readonly<{color: AuthoredColor; fixed: true; input?: boolean}>;
@@ -28,10 +30,10 @@ type CommonToken<Surface extends string, Material extends string> = Readonly<{
 export type ThemeToken<Palette extends string, Surface extends string, Token extends string, Material extends string> =
   | Token
   | (CommonToken<Surface | Token, Material> & Readonly<{
-      color: Palette; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"];
+      color: Palette; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"]; match?: ColorUsePolicy["match"];
       tone?: "reference" | (Omit<ColorTonePolicy,"from"> & {readonly from?: Surface});
     }>)
-  | (CommonToken<Surface | Token, Material> & Readonly<{paint: Token; color?: never; tone?: never; character?: never}>);
+  | (CommonToken<Surface | Token, Material> & Readonly<{paint: Token; color?: never; tone?: never; character?: never; match?: never}>);
 
 // Keep reference names inferred from the map keys, not from typos inside tokens.
 // This conditional tuple works on the supported TypeScript 5.2 consumer floor.
@@ -40,10 +42,10 @@ type Key<T extends string> = [T][T extends string ? 0 : never];
 /** One reusable token recipe. Patterns have one * for the member name. */
 export type ColorFamilyVariant = string
   | (CommonToken<string, string> & Readonly<{
-      color?: string; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"];
+      color?: string; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"]; match?: ColorUsePolicy["match"];
       tone?: "reference" | (Omit<ColorTonePolicy,"from"> & {readonly from?: string});
     }>)
-  | (CommonToken<string, string> & Readonly<{paint: string; color?: never; tone?: never; character?: never}>);
+  | (CommonToken<string, string> & Readonly<{paint: string; color?: never; tone?: never; character?: never; match?: never}>);
 
 type FamilyName<Pattern extends string, Member extends string> =
   Pattern extends `${infer Prefix}*${infer Suffix}` ? `${Prefix}${Member}${Suffix}` : never;
@@ -147,8 +149,10 @@ export interface ColorThemeScope<Surface extends string, Palette extends string,
   readonly settled: Promise<ColorThemeReady<Surface, Token, State, Strength>>;
   /** Resolves with the first admissible frame or a diagnosed refusal. Superseded requests reject with AbortError.
    * After a field decision, repeated input values retain the selected paint. Call update() without a patch
-   * to observe a change in external drawing. The accepted paint stays visible during that read. */
-  update(changes?: ObservedChanges<Surface, Palette, Material, Placement>): Promise<ColorThemeResult<Surface, Token, State, Strength>>;
+   * to observe a change in external drawing. For an authored field, update({}, {sameViewingContext})
+   * compares it again under the reported conditions. Later edits inherit the last completed comparison's setting. */
+  update(changes?: ObservedChanges<Surface, Palette, Material, Placement>,
+    options?: {readonly sameViewingContext?: boolean}): Promise<ColorThemeResult<Surface, Token, State, Strength>>;
   dispose(): void;
 }
 // Core knows which declared surfaces reach the requested outputs.
@@ -171,7 +175,10 @@ export interface ColorTheme<Surface extends string, Palette extends string, Toke
   /** Also displays a complete nominal gradient model. The frame retains its rendering coverage. */
   preview(element: HTMLElement, ...args: [...InitialArgs<Surface, ObservedChanges<Surface, Palette, Material, Placement>, NeedsSurfaces>, options?: ThemeAttachOptions<Token, Placement, Strength>]):
     Promise<ColorThemeScope<Surface, Palette, Token, Material, DisplayableState, Placement, Strength>>;
-  encode(): EncodedPointColorSystem<Token> & ([Strength] extends [never] ? {} : {
+  encode(): EncodedPointColorSystem<Token> & {
+    /** Reachable paint applications for pixel masks. Aliases share the same occurrence. */
+    readonly placements: Readonly<Partial<Record<Placement, number>>>;
+  } & ([Strength] extends [never] ? {} : {
     /** Read the opacity of each slot from the same ready portable snapshot as the paints. */
     readonly materialOutputs: readonly Readonly<{name: Strength; slot: number}>[];
   });

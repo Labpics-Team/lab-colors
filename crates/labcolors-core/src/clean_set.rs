@@ -6,47 +6,26 @@
 
 use crate::Srgb8;
 
-const CODEC_BYTES: usize = 11_280;
 const CODEC_HEADER_BYTES: usize = 8;
 const CODEC_OFFSET_COUNT: usize = 257;
 const CODEC_OFFSET_BYTES: usize = CODEC_OFFSET_COUNT * 2;
 const CODEC_BODY_OFFSET: usize = CODEC_HEADER_BYTES + CODEC_OFFSET_BYTES;
 const CODEC_RECORD_BYTES: usize = 3;
 
-// Точный размер в типе превращает усечение или добавление байтов package-data
-// в compile error до того, как lookup сможет увидеть повреждённый индекс.
-const CODEC: &[u8; CODEC_BYTES] =
+const CODEC: &[u8] =
     include_bytes!("../contracts/clean-set-srgb8-v2/point-clean-set-srgb8-column-rle-v1.bin");
 
 const _: () = {
-    // Развёрнутые проверки делают каждый байт независимым compile-time
-    // обязательством: ослабление границы цикла не может незаметно сократить
-    // проверяемый префикс.
-    assert!(CODEC[0] == b'L');
-    assert!(CODEC[1] == b'P');
-    assert!(CODEC[2] == b'C');
-    assert!(CODEC[3] == b'C');
-    assert!(CODEC[4] == 1);
-    assert!(CODEC[5] == 1);
-    assert!(CODEC[6] == 0);
-    assert!(CODEC[7] == 0);
+    let [b'L', b'P', b'C', b'C', 1, 1, 0, 0, ..] = CODEC else {
+        panic!("expected the LPCC column-RLE codec");
+    };
+    let records = u16::from_be_bytes([CODEC[CODEC_BODY_OFFSET - 2], CODEC[CODEC_BODY_OFFSET - 1]]);
+    assert!(CODEC.len() == CODEC_BODY_OFFSET + records as usize * CODEC_RECORD_BYTES);
 };
 
-#[cfg(test)]
-pub(crate) const EXACT_NOMINAL_SRGB8_CLEAN_SET_ACCEPTED_COUNT_V2: u32 = 8_342_111;
 pub(crate) const EXACT_NOMINAL_SRGB8_CLEAN_SET_RELEASE_SHA256_V2: [u8; 32] = [
     0xa8, 0x14, 0x3b, 0x9e, 0xec, 0x6e, 0xc7, 0x15, 0xee, 0x4a, 0xbd, 0xb0, 0x60, 0x5c, 0xa5, 0x7d,
     0x10, 0x9b, 0x27, 0x1d, 0x05, 0x52, 0xe8, 0x0f, 0xb8, 0x1a, 0xe5, 0xcd, 0x44, 0x48, 0x16, 0x74,
-];
-#[cfg(test)]
-pub(crate) const EXACT_NOMINAL_SRGB8_CLEAN_SET_CODEC_SHA256_V2: [u8; 32] = [
-    0xad, 0x4a, 0x72, 0xb6, 0xe3, 0xb1, 0x89, 0x50, 0xf3, 0x85, 0x44, 0xd1, 0x99, 0x98, 0x05, 0x2a,
-    0xbf, 0x9a, 0xb6, 0xe1, 0x23, 0x87, 0x61, 0x3e, 0xed, 0x4a, 0xd0, 0xd8, 0x3d, 0xfa, 0x4a, 0x8f,
-];
-#[cfg(test)]
-pub(crate) const EXACT_NOMINAL_SRGB8_CLEAN_SET_RAW_TABLE_SHA256_V2: [u8; 32] = [
-    0xcf, 0x42, 0x41, 0x99, 0x77, 0x85, 0x0c, 0x43, 0x5e, 0xde, 0x3e, 0x5b, 0xe0, 0x5a, 0x0a, 0x74,
-    0xb1, 0x4a, 0xd9, 0x82, 0x55, 0x41, 0x8a, 0xac, 0x7d, 0x39, 0x6f, 0x5b, 0xb5, 0x01, 0x55, 0x0e,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +147,7 @@ impl ExactNominalSrgb8CleanSetV2 {
 }
 
 #[cfg(test)]
-pub(crate) const fn exact_nominal_srgb8_clean_set_codec_v1() -> &'static [u8; CODEC_BYTES] {
+pub(crate) const fn exact_nominal_srgb8_clean_set_codec_v1() -> &'static [u8] {
     CODEC
 }
 

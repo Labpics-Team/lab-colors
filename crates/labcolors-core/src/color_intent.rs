@@ -145,15 +145,51 @@ impl DerivedCharacterV1 {
     }
 }
 
-/// Настройки геометрии в Oklch: градусы, абсолютная chroma и светлота [0, 1].
+/// An inclusive Oklch chroma range for the encoded color.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AuthoredChroma {
+    /// Absolute Oklch chroma.
+    Absolute([f64; 2]),
+    /// Fractions of the current character's Oklch chroma, each in [0, 1].
+    Relative([f64; 2]),
+}
+
+impl AuthoredChroma {
+    pub(crate) fn bounds(self) -> [f64; 2] {
+        match self {
+            Self::Absolute(range) | Self::Relative(range) => range,
+        }
+    }
+
+    fn checked(self) -> Result<Self, ColorIntentErrorV1> {
+        let range = checked_range(self.bounds(), 1.0)?;
+        Ok(match self {
+            Self::Absolute(_) => Self::Absolute(range),
+            Self::Relative(_) => Self::Relative(range),
+        })
+    }
+}
+
+/// Настройки геометрии в Oklch: градусы, цветность и светлота [0, 1].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct IdentityOptionsV1 {
     /// Наибольшее отклонение от оттенка опорной краски, в градусах.
     pub hue_deviation: Option<f64>,
-    /// Включённый диапазон абсолютной цветности Oklch.
-    pub chroma: Option<[f64; 2]>,
+    /// Границы цветности готового цвета.
+    pub chroma: Option<AuthoredChroma>,
     /// Включённый диапазон светлоты Oklab.
     pub lightness: Option<[f64; 2]>,
+}
+
+impl IdentityOptionsV1 {
+    pub(crate) fn mask(self) -> u8 {
+        let chroma = match self.chroma {
+            None => 0,
+            Some(AuthoredChroma::Absolute(_)) => 2,
+            Some(AuthoredChroma::Relative(_)) => 8,
+        };
+        u8::from(self.hue_deviation.is_some()) | chroma | (u8::from(self.lightness.is_some()) << 2)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,19 +299,26 @@ impl ColorIdentityDomainV1 {
         if !(0.0..=180.0).contains(&hue_deviation) {
             return Err(ColorIntentErrorV1::InvalidHueDeviation);
         }
+        let authored_chroma = options.chroma.map(AuthoredChroma::checked).transpose()?;
+        let relative = matches!(authored_chroma, Some(AuthoredChroma::Relative(_)));
+        let achromatic = source.is_achromatic();
+        let zero_chroma = matches!(authored_chroma, Some(AuthoredChroma::Relative([_, 0.0])));
         let neutral = force_neutral
-            || (source.is_achromatic() && (!explicit_palette || hue_deviation < 180.0));
-        let lab = if neutral { [0.0; 3] } else { oklab(source) };
-        let chroma = checked_range(
-            options.chroma.unwrap_or(if explicit_palette {
-                [0.0, 1.0]
-            } else if neutral {
-                [0.0, 0.0]
-            } else {
-                [chroma(lab) * DEFAULT_MINIMUM_CHROMA_FRACTION, chroma(lab)]
-            }),
-            1.0,
-        )?;
+            || zero_chroma
+            || (achromatic && (!explicit_palette || hue_deviation < 180.0 || relative));
+        // Ignore the matrix residual of an exact gray. A neutral domain can still constrain a colored source.
+        let lab = if neutral && achromatic {
+            [0.0; 3]
+        } else {
+            oklab(source)
+        };
+        let chroma = match authored_chroma {
+            Some(AuthoredChroma::Absolute(range)) => range,
+            Some(AuthoredChroma::Relative(range)) => range.map(|v| v * chroma(lab)),
+            None if explicit_palette => [0.0, 1.0],
+            None if neutral => [0.0, 0.0],
+            None => [chroma(lab) * DEFAULT_MINIMUM_CHROMA_FRACTION, chroma(lab)],
+        };
         if neutral && chroma[0] > 0.0 {
             return Err(ColorIntentErrorV1::NeutralChroma);
         }
@@ -284,9 +327,7 @@ impl ColorIdentityDomainV1 {
             hue_deviation: options
                 .hue_deviation
                 .map(|v| if v == 0.0 { 0.0 } else { v }),
-            chroma: options
-                .chroma
-                .map(|v| v.map(|x| if x == 0.0 { 0.0 } else { x })),
+            chroma: authored_chroma,
             lightness: options
                 .lightness
                 .map(|v| v.map(|x| if x == 0.0 { 0.0 } else { x })),
@@ -454,13 +495,12 @@ impl ColorIdentityDomainV1 {
         bytes[0] = IDENTITY_POLICY_VERSION;
         bytes[1] = u8::from(self.neutral);
         bytes[2..5].copy_from_slice(&self.source.bytes());
-        bytes[5] = u8::from(self.options.hue_deviation.is_some())
-            | (u8::from(self.options.chroma.is_some()) << 1)
-            | (u8::from(self.options.lightness.is_some()) << 2);
+        bytes[5] = self.options.mask();
+        let chroma = self.options.chroma.map_or([0.0; 2], AuthoredChroma::bounds);
         let values = [
             self.options.hue_deviation.unwrap_or(0.0),
-            self.options.chroma.unwrap_or([0.0; 2])[0],
-            self.options.chroma.unwrap_or([0.0; 2])[1],
+            chroma[0],
+            chroma[1],
             self.options.lightness.unwrap_or([0.0; 2])[0],
             self.options.lightness.unwrap_or([0.0; 2])[1],
         ];
@@ -778,7 +818,7 @@ mod tests {
             source,
             false,
             IdentityOptionsV1 {
-                chroma: Some([0.0, 1.0]),
+                chroma: Some(AuthoredChroma::Absolute([0.0, 1.0])),
                 ..Default::default()
             },
         )
@@ -824,7 +864,7 @@ mod tests {
             source,
             false,
             IdentityOptionsV1 {
-                chroma: Some([0.0, chroma(oklab(source))]),
+                chroma: Some(AuthoredChroma::Absolute([0.0, chroma(oklab(source))])),
                 ..Default::default()
             },
         )
@@ -835,6 +875,72 @@ mod tests {
             assert!(!strict.contains(candidate), "{rgb:?}");
         }
         assert!(!identity.contains(Srgb8::new([63; 3])));
+        Ok(())
+    }
+
+    #[test]
+    fn relative_chroma_is_an_encoded_range_of_the_current_character() -> Result<(), String> {
+        let range = [2.0 / 3.0, 1.0];
+        let options = |chroma| IdentityOptionsV1 {
+            chroma: Some(chroma),
+            ..Default::default()
+        };
+        let relative = options(AuthoredChroma::Relative(range));
+        for rgb in [[22, 138, 242], [98, 122, 135], [250, 250, 251], [119; 3]] {
+            let source = Srgb8::new(rgb);
+            let c = if source.is_achromatic() {
+                0.0
+            } else {
+                chroma(oklab(source))
+            };
+            let absolute = options(AuthoredChroma::Absolute(range.map(|fraction| fraction * c)));
+            for palette in [true, false] {
+                let domain = |options| {
+                    ColorIdentityDomainV1::from_source_domain(source, false, options, palette)
+                        .map_err(|error| format!("identity: {error:?}"))
+                };
+                let rel = domain(relative)?.derived();
+                let abs = domain(absolute)?.derived();
+                assert!(rel.contains(source));
+                assert_ne!(rel.identity_bytes(), abs.identity_bytes());
+                for candidate in (0..=255).map(|v| [v; 3]).chain([
+                    [6, 6, 7],
+                    [98, 122, 135],
+                    [202, 235, 255],
+                    [22, 138, 242],
+                ]) {
+                    assert_eq!(
+                        rel.contains(Srgb8::new(candidate)),
+                        abs.contains(Srgb8::new(candidate)),
+                        "{rgb:?}, {candidate:?}"
+                    );
+                }
+                assert_eq!(rel.contains(Srgb8::new([0; 3])), source.is_achromatic());
+            }
+        }
+        for range in [[0.8, 0.2], [-0.1, 0.3], [0.0, 1.1], [0.0, f64::NAN]] {
+            assert!(
+                ColorIdentityDomainV1::new(
+                    Srgb8::new([128; 3]),
+                    false,
+                    options(AuthoredChroma::Relative(range))
+                )
+                .is_err()
+            );
+        }
+        let blue = Srgb8::new([22, 138, 242]);
+        assert_eq!(
+            ColorIdentityDomainV1::new(blue, true, relative),
+            Err(ColorIntentErrorV1::NeutralChroma)
+        );
+        let gray_domain =
+            ColorIdentityDomainV1::new(blue, false, options(AuthoredChroma::Relative([0.0; 2])))
+                .map_err(|error| format!("zero chroma: {error:?}"))?;
+        assert!(gray_domain.neutral());
+        assert!(!gray_domain.contains(blue));
+        for v in 0..=255 {
+            assert!(gray_domain.contains(Srgb8::new([v; 3])));
+        }
         Ok(())
     }
 
@@ -929,7 +1035,7 @@ mod tests {
                 source,
                 true,
                 IdentityOptionsV1 {
-                    chroma: Some([0.1, 0.2]),
+                    chroma: Some(AuthoredChroma::Absolute([0.1, 0.2])),
                     ..Default::default()
                 }
             ),
@@ -946,7 +1052,7 @@ mod tests {
                 false,
                 IdentityOptionsV1 {
                     hue_deviation: Some(value),
-                    chroma: Some([value, 1.0]),
+                    chroma: Some(AuthoredChroma::Absolute([value, 1.0])),
                     lightness: Some([value, 1.0]),
                 },
             )
@@ -1020,7 +1126,7 @@ mod tests {
             source,
             false,
             IdentityOptionsV1 {
-                chroma: Some([0.0, 1.0]),
+                chroma: Some(AuthoredChroma::Absolute([0.0, 1.0])),
                 ..Default::default()
             },
         )

@@ -428,7 +428,7 @@ fn first_frame_refusal_keeps_outputs_and_host_bound_to_the_right_observation() -
     let map = c.clone().surface("map".into())?;
     let ink = c.clone().role("ink".into(), gray(102), false)?.on(
         map,
-        1.0,
+        0.98,
         Some(Wcag22Criterion::Sc143TextDefault),
         None,
     )?;
@@ -523,6 +523,54 @@ fn role_character_applies_on_each_surface_without_a_text_requirement() -> TestRe
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn relative_chroma_of_a_rebranded_native_role_accepts_gray_from_its_palette() -> TestResult {
+    let system = colors(None);
+    let blue = ProgramRgb8 {
+        red: 31,
+        green: 192,
+        blue: 255,
+    };
+    let relative = ColorRange {
+        minimum: 2.0 / 3.0,
+        maximum: 1.0,
+    };
+    let options = ColorRoleOptions {
+        prefer: Some(ColorRolePreference::Pigment),
+        ..Default::default()
+    };
+    let role = |options| {
+        role_with_relative_chroma(
+            system.clone(),
+            "button".into(),
+            blue,
+            relative,
+            options,
+            Some(vec![gray(0)]),
+        )
+    };
+    assert!(
+        role(ColorRoleOptions {
+            chroma: Some(relative),
+            ..options
+        })
+        .is_err()
+    );
+    let button = role(options)?.on(system.clone().surface("page".into())?, 1.0, None, None)?;
+    let program = system.compile(vec![button.clone()])?;
+    let paper = || HashMap::from([("page".into(), gray(255))]);
+    assert_eq!(program.resolve(paper())?.state(), "unsatisfied");
+    let frame = program.resolve_anchors(
+        paper(),
+        HashMap::from([("button".into(), gray(128))]),
+        None,
+        None,
+    )?;
+    assert_eq!(frame.state(), "ready");
+    assert_eq!(frame.paint(button)?.ok_or("missing button")?.rgb, gray(0));
     Ok(())
 }
 
@@ -676,6 +724,116 @@ fn native_backdrop_separation_rejects_a_rebrand_without_rewriting_the_original_c
         ColorRequirement::BackdropSeparation
     );
     assert_eq!(ready.paint(panel)?.ok_or("old frame kept")?.rgb, gray(247));
+    Ok(())
+}
+
+#[test]
+fn one_pigment_can_match_the_visible_film_and_the_source_independently() -> TestResult {
+    let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
+    let pigment = rgb(100, 150, 160);
+    let new_pigment = rgb(110, 145, 155);
+    let compensation = rgb(80, 220, 200);
+    let new_compensation = rgb(100, 210, 190);
+    let reference_compensation = rgb(160, 250, 220);
+    let surface = |color| HashMap::from([("paper".into(), color)]);
+    for source_scene in [false, true] {
+        let c = colors(source_scene.then(|| surface(gray(180))));
+        let paper = c.clone().surface("paper".into())?;
+        let role = c.clone().role_from_palette(
+            "ink".into(),
+            pigment,
+            vec![
+                pigment,
+                new_pigment,
+                compensation,
+                new_compensation,
+                reference_compensation,
+            ],
+            ColorRoleOptions {
+                max_change: Some(0.),
+                prefer: Some(ColorRolePreference::Pigment),
+                ..Default::default()
+            },
+        )?;
+        let visible = matching_color(role.clone(), ColorMatch::Visible)
+            .with_character(1., None)?
+            .on(paper.clone(), 0.5, None, None)?;
+        let sampled = matching_color(
+            role.with_character_sample(pigment, None),
+            ColorMatch::Visible,
+        )
+        .on(paper.clone(), 0.5, None, None)?;
+        let physical = role.on(paper, 0.5, None, None)?;
+        let program = c.compile(vec![visible.clone(), sampled.clone(), physical.clone()])?;
+        let observed = || surface(rgb(120, 80, 120));
+        let frame = program.resolve(observed())?;
+        for application in [visible.clone(), sampled] {
+            let paint = frame.paint(application)?.ok_or("missing film")?;
+            assert_eq!(
+                paint.rgb,
+                if source_scene {
+                    reference_compensation
+                } else {
+                    compensation
+                }
+            );
+            assert_eq!(paint.opacity, 0.5);
+        }
+        assert_eq!(
+            frame.paint(physical.clone())?.ok_or("missing pigment")?.rgb,
+            pigment
+        );
+        if !source_scene {
+            let edited = program.resolve_anchors(
+                observed(),
+                HashMap::from([("ink".into(), new_pigment)]),
+                None,
+                None,
+            )?;
+            assert_eq!(
+                edited.paint(visible)?.ok_or("missing edited film")?.rgb,
+                new_compensation
+            );
+            assert_eq!(
+                edited.paint(physical)?.ok_or("missing edited pigment")?.rgb,
+                new_pigment
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pigment_role_retains_the_source_at_every_opacity() -> TestResult {
+    let c = colors(Some(HashMap::from([("paper".into(), gray(255))])));
+    let paper = c.clone().surface("paper".into())?;
+    let role = c.clone().role_with_options(
+        "ink".into(),
+        gray(128),
+        ColorRoleOptions {
+            max_change: Some(0.),
+            prefer: Some(ColorRolePreference::Pigment),
+            ..Default::default()
+        },
+    )?;
+    assert!(role.on_reference_tone(paper.clone(), 0.5, None).is_err());
+    let role = role.with_character(1., None)?;
+    let mut films = Vec::new();
+    for opacity in [0., 0.5, 1.] {
+        films.push(role.on(paper.clone(), opacity, None, None)?);
+    }
+    let program = c.compile(films.clone())?;
+    let paper = ProgramRgb8 {
+        red: 85,
+        green: 119,
+        blue: 170,
+    };
+    let frame = program.resolve(HashMap::from([("paper".into(), paper)]))?;
+    for (film, opacity) in films.into_iter().zip([0., 0.5, 1.]) {
+        let paint = frame.paint(film)?.ok_or("missing pigment on blue paper")?;
+        assert_eq!(paint.rgb, gray(128));
+        assert_eq!(paint.opacity, opacity);
+    }
     Ok(())
 }
 
@@ -1140,6 +1298,57 @@ fn reused_paint_has_one_selected_rgb_and_a_local_material_and_witness() -> TestR
 }
 
 #[test]
+fn quality_finds_readable_text_when_its_fill_is_also_text_on_a_card() -> TestResult {
+    let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
+    let page_rgb = rgb(248, 246, 242);
+    let card_rgb = rgb(245, 234, 209);
+    let context = HashMap::from([("page".into(), page_rgb), ("card".into(), card_rgb)]);
+    let c = colors(None);
+    let page = c.clone().surface("page".into())?;
+    let card = c.clone().surface("card".into())?;
+    let hard = Wcag22Criterion::Sc143TextDefault;
+    let brand = role_with_preference(
+        c.clone(),
+        "brand".into(),
+        rgb(228, 155, 0),
+        false,
+        ColorRolePreference::HueAndChroma,
+    )?;
+    let fill = brand.on(page, 1., None, None)?;
+    let label = c.clone().role("ink".into(), rgb(56, 56, 64), false)?.on(
+        fill.surface(),
+        1.,
+        Some(hard),
+        None,
+    )?;
+    let link = reapply_color(c.clone(), fill, card, None, Some(hard))?;
+    let hex = |rgb: ProgramRgb8| format!("#{:02x}{:02x}{:02x}", rgb.red, rgb.green, rgb.blue);
+    for early in [true, false] {
+        let program = c.compile(vec![link.clone(), label.clone()])?;
+        if early {
+            let frame = resolve_point_colors(
+                program.clone(),
+                context.clone(),
+                ColorResolutionPriority::FirstFrame,
+                None,
+            )?;
+            assert_eq!(frame.state(), "ready");
+        }
+        let frame = program.resolve(context.clone())?;
+        assert_eq!(frame.state(), "ready", "Quality after early frame: {early}");
+        let paints = frame.copy_paints()?.ok_or("missing accepted paints")?;
+        for (foreground, background) in [(paints[1].rgb, paints[0].rgb), (paints[0].rgb, card_rgb)]
+        {
+            assert_eq!(
+                evaluate_wcag22(hex(foreground), hex(background), hard)?.decision,
+                Wcag22Decision::Pass
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_reapplied_material_keeps_the_original_roles_character_preference() -> TestResult {
     let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
     let c = colors(Some(context(255, 230)));
@@ -1388,6 +1597,8 @@ fn same_roles_as_javascript_keep_separate_paints_nested_tones_and_frame_history(
         expected.copy_output_table()?
     );
     assert_eq!(first.snapshot().output_count(), 3);
+    let fill = first.paint(panel.clone())?.ok_or("missing panel")?;
+    assert_eq!(first.copy_paints()?, Some(vec![dark, fill, light, dark]));
     assert!(
         matches!(first.violations(Some(unused.clone())), Err(LabColorsError::Refused { code, .. }) if code == "color_unreachable_use")
     );
@@ -1441,6 +1652,8 @@ fn same_roles_as_javascript_keep_separate_paints_nested_tones_and_frame_history(
     assert_eq!(next.paint(body.clone())?, retained.paint(body.clone())?);
     assert_ne!(next.paint(body.clone())?, Some(light));
     assert_eq!(first.paint(body)?, Some(light));
+    assert_eq!(first.copy_paints()?, Some(vec![dark, fill, light, dark]));
+    assert_eq!(program.resolve(HashMap::new())?.copy_paints()?, None);
     Ok(())
 }
 #[test]

@@ -643,7 +643,12 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         for &case in &refinement.cases {
             let row = refinement.ranks[case];
             for &(target, preference) in &self.preferences {
-                let point = points[case * count + target];
+                let mut point = points[case * count + target];
+                if context.targets[target].declaration.measures_source() {
+                    let (low, high) = domain_at(target).bounds();
+                    point[0].visible = low;
+                    point[1].visible = high;
+                }
                 let [tone, shortfall, distance] = self.preference_memo[target]
                     .get((case, point), || {
                         preference.lower_loss(&mut self.cases, context, target, case, row, point)

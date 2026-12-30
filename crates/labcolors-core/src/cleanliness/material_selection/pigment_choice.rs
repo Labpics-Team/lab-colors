@@ -2,6 +2,7 @@
 use super::super::raster_reference::RasterAction;
 use super::*;
 use crate::program_wire::ProgramRasterProposals;
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 mod mixed_restoration;
@@ -37,7 +38,7 @@ pub enum CompositionProposal<'a> {
 /// The common preference of all improving renders so far. For registered fidelity
 /// it takes one byte per channel, independent of the number of candidates.
 enum ObservedBest<'a> {
-    Ordinal(Vec<&'static Swatch>),
+    Ordinal(Vec<Srgb8>),
     Toward { goal: &'a [u8], nearest: Vec<u8> },
 }
 
@@ -61,16 +62,13 @@ impl<'a> ObservedBest<'a> {
     ) -> (bool, bool) {
         match self {
             Self::Ordinal(seen) => {
-                let current = selected_rgb
-                    .and_then(Swatch::from_rgb)
-                    .expect("improvement over a measured swatch");
-                let at_least = |a: &Swatch, b: &Swatch| a.rgb == b.rgb || a.dominates(b);
+                let current = selected_rgb.expect("improvement over a measured swatch");
+                let at_least = |a, b| a == b || data::CLEANER_PAIRS.contains(&(a, b));
                 let old_wins = previous
                     .and_then(|selection| selection.selected_rgb)
-                    .and_then(Swatch::from_rgb)
                     .is_some_and(|old| at_least(old, current));
-                let new_wins = seen.iter().all(|old| at_least(current, old));
-                if !seen.iter().any(|old| old.rgb == current.rgb) {
+                let new_wins = seen.iter().all(|&old| at_least(current, old));
+                if !seen.contains(&current) {
                     seen.push(current);
                 }
                 (old_wins, new_wins)
@@ -318,7 +316,9 @@ impl SwatchRaster {
             _ => &[],
         };
         let nominees: Vec<_> = match &baseline {
-            Baseline::Swatch(swatch) if !occurrences.is_empty() => swatch.successors().collect(),
+            Baseline::Swatch(swatch) if !occurrences.is_empty() => {
+                swatch_proposals::successors(*swatch).collect()
+            }
             _ => Vec::new(),
         };
         let only_materials = pigments.is_empty() && nominees.is_empty() && original.is_empty();

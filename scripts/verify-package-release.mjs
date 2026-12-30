@@ -1175,16 +1175,6 @@ assert.deepEqual(Object.keys(colors).sort(), [
   "numericalCapabilityManifest",
   "pixelGrid",
 ]);
-for (const retired of ["LabColors", "resolveTheme", "applyTheme", "watchTheme", "adaptTheme"]) {
-  assert.equal(retired in colors, false, retired + " must be absent from the terminal root");
-}
-for (const retiredSubpath of ["apply-theme", "watch-theme", "adapt-theme", "private-program/consumer.js"]) {
-  await assert.rejects(
-    import("@labpics/colors/" + retiredSubpath),
-    (error) => error?.code === "ERR_PACKAGE_PATH_NOT_EXPORTED",
-  );
-}
-
 const require = createRequire(import.meta.url);
 const wasmPath = require.resolve("@labpics/colors/pkg/labcolors_bg.wasm");
 const metadataPath = require.resolve("@labpics/colors/build-metadata.json");

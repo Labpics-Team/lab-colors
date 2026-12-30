@@ -64,7 +64,7 @@ fn color(id: u32, occurrence: u32, anchor: u8, lower: u8, upper: u8, reference: 
     );
     target.domain = SourceDomainV1::Gray { lower, upper };
     target.preference = u64::from(id);
-    target.reference_appearance = reference;
+    target.appearance = Some(ColorAppearanceV1::new(reference, None));
     Target::new(TargetId::new(id), TargetIntentV1::Computed(target))
 }
 
@@ -1202,7 +1202,7 @@ fn chromatic_suffix_is_refined_at_the_selected_translucent_panel() {
             },
         );
         target.preference = u64::from(id);
-        target.reference_appearance = true;
+        target.appearance = Some(ColorAppearanceV1::Reference);
         Target::new(TargetId::new(id), TargetIntentV1::Computed(target))
     };
     let mut p = program(

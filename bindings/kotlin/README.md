@@ -52,6 +52,8 @@ CI исполняет внешний debug-потребитель и прило�
 инспекцией ELF, не запуском на физическом телефоне. Все нативные зависимости
 конечного APK проверяются на выравнивание; проверяется и упаковка ZIP.
 
+[Тема Compose Material 3 с кнопками на разных поверхностях](../../docs/how-to/compose-material3.md).
+
 ## Использование
 
 Объявите краску для текста на поверхности страницы. При смене фона приложение
@@ -90,6 +92,12 @@ val tint = ink.on(page, opacity = 0.5)
 При смене фона Core старается сохранить оттенок и насыщенность исходной краски.
 У полупрозрачного `tint` её видимый цвет определяется наложением. Обязательные
 условия применения и явная локальная кривая `tone` сохраняют приоритет.
+
+Если плёнка должна сохранять видимый цвет при смене подложки, примените
+`ink.matching(ColorMatch.VISIBLE).on(page, opacity = 0.5)`. Без исходной сцены
+целью служит цвет опоры с её `character`. При утверждённой сцене целью служит
+исходный результат наложения. Для печати той же краской задайте
+`ink.matching(ColorMatch.PIGMENT)`.
 
 Чтобы вывести оттенок надписи из краски заливки, переиспользуйте опору через
 `withCharacter(strength, at)`. Даже закреплённая опора может дать отдельное
@@ -166,6 +174,28 @@ c.compile(listOf(stroke), materialField = field).use { program ->
 включая случай, когда все пиксели оказались одного цвета.
 [Пример Java2D](desktop/consumer/src/main/kotlin/consumer/Composition.kt) ·
 [Измеренные номиналы и область модели](../../docs/explanation/cleanliness-ordinal-swatches.md)
+
+В редакторе откройте черновик от текущей палитры. На нём можно сравнивать
+образец и карточку, используя те же применения красок.
+
+```kotlin
+val draft = program.preview(mapOf("brand" to pigment))
+try {
+    val choice = draft.preferCleaner(current, ColorFieldPresentation.ISOLATED_SWATCH, draw)
+    val image = try { choice.image } finally { choice.destroy() }
+    if (image != null && confirmPreview(image)) {
+        val previous = program
+        program = draft
+        previous.close()
+    }
+} finally {
+    if (program !== draft) draft.close()
+}
+```
+
+`confirmPreview` показывает выбранное покрытие и возвращает решение пользователя.
+Редактор владеет текущей `program` и закрывает её при выходе. Обычный
+`resolve` подбирает материал по декларации.
 
 ### Сравнить две текстуры в одном кадре
 
@@ -269,7 +299,7 @@ Builder принадлежит одному вызывающему контек�
 | `appearance` | ID occurrence, на котором оценивается характер видимого цвета. |
 | `referenceAppearance` | ID occurrence с исходным видом на объявленной опорной поверхности; не совмещается с `appearance`. |
 | `tone` | `ProgramWireToneV3(from, curve)`: предпочтительная светлота относительно входной поверхности. Кривая содержит минимум две пары, начинается с входа `0`, заканчивается `1`; входы строго возрастают, обе координаты в `0..1`. |
-| `character` | `ProgramWireColorCharacterV3(strength, at)` для производного характера. Требует `prefer = HUE_AND_CHROMA` и occurrence в `appearance` или `referenceAppearance`. `anchor` остаётся исходным пигментом. |
+| `character` | `ProgramWireColorCharacterV3(strength, at)` для производного характера. Требует occurrence в `appearance` или `referenceAppearance`. `anchor` остаётся исходным пигментом. |
 
 Аргумент `opacities` у `compose` и `composeReference` принимает идентификаторы
 управляемых `opacityInput`. При обновлении передавайте значения в `Map<UInt, Double>` по этим идентификаторам.

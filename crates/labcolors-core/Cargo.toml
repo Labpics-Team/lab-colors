@@ -25,13 +25,5 @@ criterion = { version = "0.5", default-features = false, features = ["cargo_benc
 proptest = { workspace = true }
 
 [[bench]]
-name = "jp_inv"
-harness = false
-
-[[bench]]
-name = "neutral_at"
-harness = false
-
-[[bench]]
 name = "forward"
 harness = false

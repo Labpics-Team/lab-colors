@@ -46,11 +46,9 @@ export function lcsToXyz(point: LcsPoint): Promise<LcsXyz | null>;
 /** Project to the sRGB gamut and encode as a normal palette color. */
 export function lcsProjectSrgb(point: LcsPoint): Promise<readonly [number, number, number]>;
 
-/** Retain the declaration for registered pixel placements and composition restoration. */
-export function compileColorProgram(bytes: Uint8Array, streamId: number): import("./pkg/labcolors.js").ProgramRuntime;
-
 export {
   compileProgramWire,
+  compileProgramWire as compileColorProgram,
   numericalCapabilityManifest,
   ProgramRuntime,
   ProgramSnapshot,

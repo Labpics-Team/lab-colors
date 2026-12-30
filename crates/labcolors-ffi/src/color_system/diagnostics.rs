@@ -40,6 +40,7 @@ struct Description {
 
 pub(super) struct CompiledApplications {
     pub(super) inputs: Vec<String>,
+    pub(super) ordered_slots: Vec<u32>,
     pub(super) material_coordinate: Option<String>,
     pub(super) identity: Arc<()>,
     pub(super) anchor_targets: HashMap<String, Vec<u32>>,
@@ -61,6 +62,7 @@ impl CompiledApplications {
         graph_encoding: core::EncodedColorGraph,
         material_coordinate: Option<String>,
         inputs: Vec<String>,
+        output_nodes: &[usize],
     ) -> Result<Self> {
         let encoded = graph_encoding.composition;
         let mut descriptions = HashMap::new();
@@ -96,8 +98,14 @@ impl CompiledApplications {
                 .or_default()
                 .push(target);
         }
+        let slots: HashMap<_, _> = encoded.outputs.into_iter().collect();
+        let mut ordered_slots = crate::program::storage(output_nodes.len(), "compileColors")?;
+        for node in output_nodes {
+            ordered_slots.push(*slots.get(node).ok_or_else(invariant)?);
+        }
         Ok(Self {
             inputs,
+            ordered_slots,
             opacity_ports: graph_encoding
                 .opacity_ports
                 .into_iter()
@@ -106,7 +114,7 @@ impl CompiledApplications {
             material_coordinate,
             identity,
             anchor_targets,
-            slots: encoded.outputs.into_iter().collect(),
+            slots,
             occurrences: graph_encoding.occurrences.into_iter().collect(),
             origins: encoded.origins.into_iter().collect(),
             descriptions,

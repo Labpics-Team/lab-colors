@@ -51,7 +51,9 @@ def build_consumer(distribution, output, executable=None):
         reason = str(row["unknownReason"]) + "u" if "unknownReason" in row else "null"
         rgb = bytes_literal(row["rgb"]) if "rgb" in row else "null"
         rows.append(f'    Frame({row["revision"]}uL, {ids}, {bytes_literal(values)}, {reason}, "{row["state"]}", {rgb})')
+    core_tree = run("git", "rev-parse", "HEAD:crates/labcolors-core", capture=True)
     source = ('package consumer\n'
+              f'const val expectedCoreTree = "{core_tree}"\n'
               'data class Frame(val revision: ULong, val ids: List<UInt>, val background: ByteArray, '
               'val reason: UInt?, val state: String, val rgb: ByteArray?)\n'
               f'val fixedWire = "{vectors["fixed"]}"\nval adaptiveWire = "{vectors["adaptive"]}"\n'

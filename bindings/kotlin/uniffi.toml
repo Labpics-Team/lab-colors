@@ -3,3 +3,5 @@ package_name = "pics.lab.colors"
 android = true
 generate_immutable_records = true
 kotlin_target_version = "2.2.21"
+# minSdk 23: Reference.reachabilityFence появился только в API 28.
+java_8_compatible = true

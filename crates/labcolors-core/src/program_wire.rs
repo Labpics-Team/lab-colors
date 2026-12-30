@@ -30,10 +30,11 @@ pub use crate::program_diagnostics::{
 };
 pub(crate) use authoring::AuthoredCharacterKind;
 pub use authoring::{
-    AuthoredColorCharacter, AuthoredColorGraph, AuthoredColorIdentity, AuthoredColorNode,
-    AuthoredColorOptions, AuthoredColorOrigin, AuthoredColorRelation, AuthoredColorRole,
-    AuthoredOpacityChoice, AuthoredPigmentPalette, AuthoredRoleLimits, AuthoredToneCurve,
-    ColorRolePreference, ColorToneCoordinate, EncodedColorComposition, EncodedColorGraph,
+    AuthoredChroma, AuthoredColorCharacter, AuthoredColorGraph, AuthoredColorIdentity,
+    AuthoredColorNode, AuthoredColorOptions, AuthoredColorOrigin, AuthoredColorRelation,
+    AuthoredColorRole, AuthoredOpacityChoice, AuthoredPigmentPalette, AuthoredRoleLimits,
+    AuthoredToneCurve, ColorMatch, ColorRolePreference, ColorToneCoordinate,
+    EncodedColorComposition, EncodedColorGraph,
 };
 pub use material_document::compile_color_program_with_byte_material;
 pub use raster_proposals::{ProgramRasterDefinition, ProgramRasterProposals};
@@ -1679,6 +1680,16 @@ where
 }
 
 impl CompiledProgramV1 {
+    fn retain_source(mut self, bytes: &[u8]) -> Result<Self, ProgramRuntimeErrorV1> {
+        let mut source = Vec::new();
+        source
+            .try_reserve_exact(bytes.len())
+            .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
+        source.extend_from_slice(bytes);
+        self.scene_bytes = Some(source);
+        Ok(self)
+    }
+
     /// Создаёт один точный terminal point attachment из скомпилированного Program.
     ///
     /// Первый публичный seam поддерживает один output и одну presentation target;
@@ -2045,7 +2056,7 @@ pub enum ProgramRuntimeErrorV1 {
 /// artifact обеспечивает вызывающий, а public trust-параметр будет отдельной
 /// версией seam, не silent assumption.
 pub fn compile_program_wire_v1(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    compile_draft(decode_program_wire_v1(bytes).map_err(runtime_wire_error)?)
+    compile_draft(decode_program_wire_v1(bytes).map_err(runtime_wire_error)?)?.retain_source(bytes)
 }
 
 /// Compile a supported Program envelope into the existing immutable runtime owner.
@@ -2058,8 +2069,20 @@ pub fn compile_program_wire_v1(bytes: &[u8]) -> Result<CompiledProgramV1, Progra
 /// Returns the same typed format, graph, resource and family admission failures
 /// as the V1-only entry point.
 pub fn compile_program_wire(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    compile_document(bytes, compile_draft)
+    compile_document(bytes, compile_draft)?.retain_source(bytes)
 }
+
+/// Retain the caller's allocation for later edits, placement and composition trials.
+pub fn compile_program_wire_owned(
+    bytes: Vec<u8>,
+) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
+    let mut compiled = compile_document(&bytes, compile_draft)?;
+    compiled.scene_bytes = Some(bytes);
+    Ok(compiled)
+}
+
+pub use compile_program_wire as compile_color_program;
+pub use compile_program_wire_owned as compile_color_program_owned;
 
 fn compile_document(
     bytes: &[u8],
@@ -2071,27 +2094,6 @@ fn compile_document(
         return material_document::compile(bytes, compile_graph).map_err(|failure| failure.reason);
     }
     compile_graph(decode_program_wire(bytes).map_err(runtime_wire_error)?)
-}
-
-/// Retain the complete authored document for later role edits and scene observations.
-pub fn compile_color_program(bytes: &[u8]) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    let mut compiled = compile_program_wire(bytes)?;
-    let mut retained = Vec::new();
-    retained
-        .try_reserve_exact(bytes.len())
-        .map_err(|_| ProgramRuntimeErrorV1::ResourceExhausted)?;
-    retained.extend_from_slice(bytes);
-    compiled.scene_bytes = Some(retained);
-    Ok(compiled)
-}
-
-/// Retain the caller's allocation for later role edits and scene observations.
-pub fn compile_color_program_owned(
-    bytes: Vec<u8>,
-) -> Result<CompiledProgramV1, ProgramRuntimeErrorV1> {
-    let mut compiled = compile_program_wire(&bytes)?;
-    compiled.scene_bytes = Some(bytes);
-    Ok(compiled)
 }
 
 /// Opens portable V3 occurrences that already describe all byte material states.
@@ -2442,6 +2444,33 @@ impl ProgramSessionV1 {
             definition.trial = template.trial.clone();
         }
         Ok(Some(next))
+    }
+
+    /// Start an independent session on the edited declaration, or share the current
+    /// compiled graph when the requested pigments already match.
+    pub fn preview_anchors(
+        &self,
+        changes: &[(u32, crate::Srgb8)],
+    ) -> Result<Self, ProgramRuntimeErrorV1> {
+        if let Some(edited) = self.with_anchors(changes)? {
+            return Ok(edited);
+        }
+        let template = self.scenes.as_ref().ok_or(ProgramRuntimeErrorV1::Update)?;
+        let compiled = CompiledProgramV1 {
+            owner: self.owner.clone(),
+            material_field: self.material_field.clone(),
+            placement: self.placement.clone(),
+            scene_bytes: None,
+        };
+        let mut preview = compiled.instantiate(template.stream_id)?;
+        preview.scenes = Some(Box::new(scene_session::ScenePrograms {
+            bytes: template.bytes.clone(),
+            stream_id: template.stream_id,
+            trial: template.trial.clone(),
+            anchor_offsets: template.anchor_offsets.clone(),
+            sessions: Default::default(),
+        }));
+        Ok(preview)
     }
 
     /// Authored applications of adjustable source pigments outside exact palettes.

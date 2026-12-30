@@ -341,20 +341,20 @@ pub fn compile_program_wire(
     stream_id: u32,
 ) -> Result<Arc<ProgramRuntime>, LabColorsError> {
     instantiate_runtime(
-        core::compile_program_wire(&bytes),
+        core::compile_program_wire_owned(bytes),
         stream_id,
         "compileProgramWire",
     )
 }
 
-/// Retains the authored occurrences for subsequent renderer-supplied pixel placements.
+/// Compatibility name for the same runtime returned by compile_program_wire.
 #[uniffi::export]
 pub fn compile_color_program(
     bytes: Vec<u8>,
     stream_id: u32,
 ) -> Result<Arc<ProgramRuntime>, LabColorsError> {
     instantiate_runtime(
-        core::compile_color_program_owned(bytes),
+        core::compile_program_wire_owned(bytes),
         stream_id,
         "compileColorProgram",
     )
@@ -368,7 +368,7 @@ pub fn compile_color_system(
     anchors: HashMap<String, Vec<u32>>,
 ) -> Result<Arc<ProgramRuntime>, LabColorsError> {
     let op = "compileColorSystem";
-    let session = core::compile_color_program_owned(bytes)
+    let session = core::compile_program_wire_owned(bytes)
         .and_then(|program| program.instantiate(stream_id))
         .map_err(|e| runtime_error(e, op))?;
     if !anchors.is_empty() {
@@ -2047,7 +2047,7 @@ pub fn attach_program_wire(
     host: Box<dyn ProgramPointSinkHost>,
 ) -> Result<Arc<ProgramAttachment>, LabColorsError> {
     let operation = "attachProgramWire";
-    let owner = core::compile_program_wire(&bytes).map_err(|e| runtime_error(e, operation))?;
+    let owner = core::compile_program_wire_owned(bytes).map_err(|e| runtime_error(e, operation))?;
     let inner = owner
         .attach(
             stream_id,

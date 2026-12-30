@@ -703,13 +703,13 @@ fn projected_source<E: ProgramConstraintEvaluatorSetV1>(
         || context.preferred_rgb[case * context.targets.len() + local],
         |curve| curve.preferred_color(target.effective_anchor(), Srgb8::new(backdrop)),
     );
-    Ok(inverse_hint(desired, backdrop, alpha))
+    Ok(source_for_preference(target, desired, backdrop, alpha))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn search<E: ProgramConstraintEvaluatorSetV1>(
     selection: &ComputedSelectionV1,
-    observation: LocalObservationV1<'_, '_>,
+    mut observation: LocalObservationV1<'_, '_>,
     runtime: &mut ProgramEvaluationRuntimeV1<'_>,
     epoch: &ProgramEpochV1<E>,
     arena: &mut ProgramEvaluationArenaV1<E>,
@@ -717,6 +717,11 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
     buffers: &mut BuffersV1,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
     let budget = selection.budget.min(observation.work_limit);
+    let mut standalone_work = budget.min(EXECUTION_NODE_LIMIT_V1);
+    let proposal_work = observation
+        .proposal_work
+        .take()
+        .unwrap_or(&mut standalone_work);
     let retained = observation.retained;
     let component = observation.component;
     let scenarios = observation.scenarios;
@@ -827,7 +832,8 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             let evaluation = paints.evaluate_physical_case(inputs);
             for target in context.targets.iter() {
                 constants.push(
-                    target.independent_backdrop
+                    !target.declaration.measures_source()
+                        && target.independent_backdrop
                         && target
                             .appearance
                             .and_then(|slot| evaluation.occurrence_at(slot))
@@ -860,7 +866,40 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             }
         }
         if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
+            if !state.incumbent.has_value() && state.evidence.visited < budget {
+                if let Some(source) =
+                    context.opaque_contrast_source(runtime, epoch, scenarios, proposal_work)?
+                {
+                    state.buffers.values[0] = source;
+                    state.assess(runtime, epoch, scenarios, arena)?;
+                }
+            }
             return finish(state, runtime, epoch, scenarios, false);
+        }
+        let constraints = region_constraints(epoch, context.constraint_indices)
+            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        let mut bounds = BoundsV1::new(count, constraints)
+            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+        // At fixed opacity the two physical endpoint tuples enclose every visible
+        // paint. Rule out a material before spending its successors' point budget.
+        if !state.incumbent.has_value()
+            && !component.choices.is_empty()
+            && epoch.graph.supports_rgb_box_endpoints()
+            && context
+                .targets
+                .iter()
+                .any(|target| target.exact_visible_goal())
+        {
+            let possible =
+                bounds.may_pass_domains(&context, runtime, epoch, scenarios, true, |local| {
+                    context.domains[local]
+                })?;
+            state.evidence.endpoint_evaluations = bounds.evaluations;
+            apply_targets::<E>(context.targets, runtime, &state.buffers.values)?;
+            if !possible {
+                state.evidence.completion = CompletionV1::Complete;
+                return finish(state, runtime, epoch, scenarios, false);
+            }
         }
         if !state.incumbent.has_value() && variables >= 2 {
             let proposals = component
@@ -949,7 +988,8 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                             if state.evidence.visited >= origin_limit {
                                 break;
                             }
-                            let value = if alpha == 0.0 || target.declaration.reference_appearance {
+                            let value = if alpha == 0.0 || target.declaration.reference_appearance()
+                            {
                                 color_at_lightness(
                                     target.declaration.anchor,
                                     f64::from(step) / 255.0,
@@ -1010,27 +1050,6 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             0
         };
         let tree_limit = budget - polish_work.min(budget / COORDINATE_BUDGET_DIVISOR);
-        let constraints = region_constraints(epoch, context.constraint_indices)
-            .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-        let mut bounds = BoundsV1 {
-            constraint_memo: buffer(constraints.len(), BoundMemo::new())
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            target_memo: buffer(count, BoundMemo::new())
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            constraint_lower: buffer(constraints.len(), None)
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            constraints,
-            lower: buffer(count, [0; 3])
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            scores: buffer(count, 0.0)
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            changes_min: buffer(count, false)
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            tuple_min: buffer(count, Srgb8::new([0; 3]))
-                .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?,
-            evaluations: 0,
-            appearance: None,
-        };
         let mut stack = Vec::new();
         let capacity = context
             .domains
@@ -1079,10 +1098,14 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
                     node,
                     order: tree_order.map(|order| &*order.ranks),
                 };
-                let may_pass =
-                    bounds.may_pass_domains(&context, runtime, epoch, scenarios, |local| {
-                        region.domain(local, &state.buffers.values, context.domains[local])
-                    })?;
+                let may_pass = bounds.may_pass_domains(
+                    &context,
+                    runtime,
+                    epoch,
+                    scenarios,
+                    false,
+                    |local| region.domain(local, &state.buffers.values, context.domains[local]),
+                )?;
                 state.evidence.endpoint_evaluations = bounds.evaluations;
                 if !may_pass || state.region_worse(region)? {
                     state
