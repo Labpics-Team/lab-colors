@@ -93,6 +93,7 @@ impl ProgramVisibleSeparationMeasurementV1 {
             // The interval projection treats LMS roots independently. For a faint
             // translucent edge this can invent more chroma than the whole step.
             // Refine only ambiguous small emissions (at most 2 × 9³ projections).
+            // Colors are compared pairwise only where their boxes cannot decide.
             let range = if radii[0].max(radii[1]) <= 4
                 && !bounds.contains(range)
                 && bounds.contains([measurement.distance(); 2])
@@ -207,15 +208,17 @@ fn emitted_lab((lo, hi): ([u8; 3], [u8; 3])) -> impl Iterator<Item = [f64; 3]> {
 }
 
 /// Enclose the smaller emission once, then compare each point to that box.
-/// Linear rather than pairwise work; exact when one emission is a singleton.
+/// The corners of the box need not be colors, so it can admit a point but
+/// never refuse one. Only a pair of emitted colors outside the bounds does.
 fn emission_distances(
     larger: ([u8; 3], [u8; 3]),
     smaller: ([u8; 3], [u8; 3]),
     bounds: VisibleSeparationBoundsV1,
 ) -> Option<[f64; 2]> {
+    let smaller: Vec<_> = emitted_lab(smaller).collect();
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
-    for lab in emitted_lab(smaller) {
+    for lab in &smaller {
         for axis in 0..3 {
             lo[axis] = lo[axis].min(lab[axis]);
             hi[axis] = hi[axis].max(lab[axis]);
@@ -223,14 +226,28 @@ fn emission_distances(
     }
     let mut range = [f64::INFINITY, 0.0_f64];
     for lab in emitted_lab(larger) {
-        let [min, max] = crate::spaces::oklab::oklab_boxes_distance_bounds((lab, lab), (lo, hi));
+        let [mut min, mut max] =
+            crate::spaces::oklab::oklab_boxes_distance_bounds((lab, lab), (lo, hi));
         if !bounds.contains([min, max]) {
-            return None;
+            [min, max] = [f64::INFINITY, 0.0];
+            for other in &smaller {
+                let distance = distance(lab, *other);
+                if !bounds.contains([distance; 2]) {
+                    return None;
+                }
+                min = min.min(distance);
+                max = max.max(distance);
+            }
         }
         range[0] = range[0].min(min);
         range[1] = range[1].max(max);
     }
     Some(range)
+}
+
+fn distance(left: [f64; 3], right: [f64; 3]) -> f64 {
+    let delta: [f64; 3] = std::array::from_fn(|index| left[index] - right[index]);
+    (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt()
 }
 
 fn measure(
@@ -239,10 +256,7 @@ fn measure(
     bounds: VisibleSeparationBoundsV1,
 ) -> ProgramVisibleSeparationMeasurementV1 {
     use crate::spaces::oklab::srgb8_to_oklab;
-    let left = srgb8_to_oklab(visible);
-    let right = srgb8_to_oklab(backdrop);
-    let delta: [f64; 3] = std::array::from_fn(|index| left[index] - right[index]);
-    let distance = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    let distance = distance(srgb8_to_oklab(visible), srgb8_to_oklab(backdrop));
     ProgramVisibleSeparationMeasurementV1 {
         visible,
         backdrop,

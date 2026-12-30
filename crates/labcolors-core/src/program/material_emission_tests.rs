@@ -51,9 +51,17 @@ fn deep_material_does_not_invent_distance_outside_the_srgb_gamut() -> Result<(),
 
 #[test]
 fn translucent_edge_on_translucent_card_respects_both_emission_radii() -> Result<(), String> {
-    // Visible grays 172 ± 4 and 200 ± 3. Across all 9³ × 7³ RGB pairs
-    // the actual extrema are about 3.31176 and 5.52623 JND.
-    for (minimum, maximum, accepted) in [(3.0, 6.0, true), (3.4, 6.0, false), (3.0, 5.5, false)] {
+    // An edge of visible gray 172 ± 4 on a card of 200 ± 3, then of 190 ± 3.
+    // Across all 9³ × 7³ RGB pairs the actual extrema are about 3.31176 and
+    // 5.52623 JND, then 1.74338 and 3.96682 JND.
+    for (canvas, edge, minimum, maximum, accepted) in [
+        (145, 144, 3.0, 6.0, true),
+        (145, 144, 3.4, 6.0, false),
+        (145, 144, 3.0, 5.5, false),
+        (125, 154, 1.0, 4.0, true),
+        (125, 154, 1.0, 3.96, false),
+        (125, 154, 1.75, 4.0, false),
+    ] {
         let mut builder = ProgramWireBuilderV1::new();
         builder
             .source(1, Srgb8::new([255; 3]))
@@ -65,7 +73,7 @@ fn translucent_edge_on_translucent_card_respects_both_emission_radii() -> Result
             .input_surface(7, 6)
             .source_over_occurrence(8, 5, 7, 0.0, 0.0, 0)
             .occurrence_surface(9, 8)
-            .source(10, Srgb8::new([144; 3]))
+            .source(10, Srgb8::new([edge; 3]))
             .fixed_target(11, 10)
             .solid_paint(12, 11)
             .opacity_paint(13, 12, 4)
@@ -80,12 +88,15 @@ fn translucent_edge_on_translucent_card_respects_both_emission_radii() -> Result
             .instantiate(1)
             .map_err(|e| format!("session: {e:?}"))?;
         let snapshot = session
-            .update_observed(1, &[ProgramScenarioV1::new(1, vec![Srgb8::new([145; 3])])])
+            .update_observed(
+                1,
+                &[ProgramScenarioV1::new(1, vec![Srgb8::new([canvas; 3])])],
+            )
             .map_err(|e| format!("update: {e:?}"))?;
         assert_eq!(
             snapshot.state() == ProgramSnapshotStateV1::Ready,
             accepted,
-            "{minimum}..{maximum}"
+            "canvas {canvas}: {minimum}..{maximum}"
         );
     }
     Ok(())
