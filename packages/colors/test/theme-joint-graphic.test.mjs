@@ -22,6 +22,39 @@ const strengths = rgb => rgb.reduce((sum, channel, i) => {
   return sum + [0.2126, 0.7152, 0.0722][i] * (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
 }, 0) + 0.05;
 
+test("refining a tinted graphic on a fixed fill keeps the first frame's polarity", async () => {
+  for (const color of ["#3e63dd", "#5856d6", "#34c759", "#8e4ec6"]) {
+    for (const character of [
+      { strength: 0.12, at: "#101012" }, { strength: 0.32, at: "#303030" },
+      { strength: 0.7, at: "#303030" }, { strength: 0.12 },
+    ]) {
+      const ui = await createColors({
+        surfaces: { page: "#ffffff" }, palette: { accent: { color, fixed: true }, seed: color },
+        tokens: {
+          fill: { color: "accent", on: "page", as: "surface" },
+          icon: { color: "seed", on: "fill", as: "graphic", character },
+        },
+      });
+      const wire = ui.encode();
+      const runtime = compileProgramWire(wire.bytes, 1);
+      const early = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(255, 255, 255), 1, undefined, "first-frame");
+      try {
+        assert.equal(early.state, "ready");
+        const slot = wire.outputs.find(output => output.name === "icon").slot;
+        const index = Array.from({ length: early.outputCount() }, (_, i) => i).find(i => early.outputSlot(i) === slot);
+        assert.notEqual(index, undefined);
+        const first = Array.from(early.outputRgb(index));
+        // Resolve independently so a cached early frame cannot hide a jump.
+        const refined = ui.resolve().values.icon.rgb;
+        for (const paint of [first, refined]) {
+          assert.equal(evaluateWcag22(hex(paint), color, "sc-1.4.11-graphical-object").decision, "pass");
+        }
+        assert.ok(oklabDistance(first, refined) < .02, `${color}: ${first} → ${refined}`);
+      } finally { early.free(); runtime.free(); ui.dispose(); }
+    }
+  }
+});
+
 function assertComposition(values, canvas) {
   const fills = [];
   for (const name of names) {

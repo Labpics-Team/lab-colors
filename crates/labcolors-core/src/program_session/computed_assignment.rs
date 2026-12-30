@@ -931,7 +931,7 @@ impl ComputedSelectionV1 {
             ProgramResolutionGoalV1::Quality => self.execution_profile,
             ProgramResolutionGoalV1::FirstFrame => {
                 let mut hash = crate::sha256::Hasher::new();
-                hash.update(b"labcolors.composition.initial-proposals.v3");
+                hash.update(b"labcolors.composition.initial-proposals.v4");
                 hash.update(&self.execution_profile);
                 *hash.finalize().as_bytes()
             }

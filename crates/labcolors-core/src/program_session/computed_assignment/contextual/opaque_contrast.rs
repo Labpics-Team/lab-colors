@@ -11,6 +11,7 @@ impl ContextV1<'_> {
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
         work: &mut u64,
+        rank: impl FnOnce(&mut u64, &mut dyn FnMut(Srgb8) -> bool) -> Option<Srgb8>,
     ) -> Result<Option<Srgb8>, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let (1, &[case], Some(indices)) = (
             self.targets.len(),
@@ -106,25 +107,32 @@ impl ContextV1<'_> {
         // character. Skip it while the next tone can still meet every use.
         let source_identity = target.opaque || target.declaration.source_identity();
         let source_displacement = target.opaque || target.declaration.measures_source();
-        let candidate =
+        let mut accepts = |source| {
+            domain.contains(source)
+                && (!source_identity || identity.is_none_or(|identity| identity.contains(source)))
+                && (!source_displacement || target.admits_displacement(lab(source)))
+                && conditions.iter().all(|&(fixed_rgb, criterion)| {
+                    matches!(
+                        evaluate_wcag22_srgb8(source.bytes(), fixed_rgb, criterion),
+                        Ok(Wcag22AssessmentV1::Evaluated {
+                            decision: Wcag22ApplicableDecisionV1::Pass,
+                            ..
+                        })
+                    )
+                })
+        };
+        let charge = conditions.len() as u64 + 1;
+        // Leave the ordinary ray its full 256 steps and authored origin.
+        let allowance = (*work / charge).saturating_sub(257);
+        let mut available = allowance;
+        let ranked = rank(&mut available, &mut accepts);
+        *work -= (allowance - available) * charge;
+        let candidate = ranked.or_else(|| {
             tonal_ray::source_on_tonal_ray(anchor, target.character_source(), domain, |source| {
-                *work = work.checked_sub(conditions.len() as u64 + 1)?;
-                Some(
-                    domain.contains(source)
-                        && (!source_identity
-                            || identity.is_none_or(|identity| identity.contains(source)))
-                        && (!source_displacement || target.admits_displacement(lab(source)))
-                        && conditions.iter().all(|&(fixed_rgb, criterion)| {
-                            matches!(
-                                evaluate_wcag22_srgb8(source.bytes(), fixed_rgb, criterion),
-                                Ok(Wcag22AssessmentV1::Evaluated {
-                                    decision: Wcag22ApplicableDecisionV1::Pass,
-                                    ..
-                                })
-                            )
-                        }),
-                )
-            });
+                *work = work.checked_sub(charge)?;
+                Some(accepts(source))
+            })
+        });
         Ok(candidate.filter(|&source| source != anchor))
     }
 }

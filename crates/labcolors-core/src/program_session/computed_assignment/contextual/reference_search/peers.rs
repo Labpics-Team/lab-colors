@@ -451,6 +451,85 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         })
     }
 
+    // A feasible tint can still be a poor transfer of the original contrast.
+    // Compare both sides of the backdrop before committing the first frame.
+    pub(super) fn character_start(
+        &mut self,
+        context: &ContextV1<'_>,
+        work: &mut u64,
+        mut accepts: impl FnMut(Srgb8) -> bool,
+    ) -> Option<Srgb8> {
+        let &[(0, Preference::Transport { model, case_start })] = self.preferences.as_slice()
+        else {
+            return None;
+        };
+        let target = &context.targets[0];
+        if !target.opaque || !target.independent_backdrop || context.local_cases.order.len() != 1 {
+            return None;
+        }
+        let reference = target.character.as_ref()?.reference;
+        let case = &mut self.cases[case_start];
+        let domain = context.domains[0];
+        let anchor = target.character_source();
+        let mut best = None;
+        let mut score = [f64::INFINITY; 3];
+        // Start each branch at its own virtual tone. Walk outwards until
+        // quantization yields an admitted character, then inspect neighbouring
+        // byte cells too: a lightness grid can skip the best encoding entirely.
+        for direction in [-1, 1] {
+            let aim = model.lab_for(case.backdrop, from_sign(direction))[0].clamp(0.0, 1.0);
+            let pivot = (aim * 255.0).round() as u8;
+            let mut previous = f64::INFINITY;
+            for distance in 0..=u8::MAX {
+                let mut hit = false;
+                for step in tonal_ray::steps_at_distance(pivot, distance) {
+                    *work = work.checked_sub(1)?;
+                    let source = color_at_lightness(anchor, f64::from(step) / 255.0);
+                    if sign(polarity(source, case.backdrop)) != direction || !accepts(source) {
+                        continue;
+                    }
+                    // Once outside the gamut, only refine improvements along the ray.
+                    let loss = reference.loss(source, lab(source));
+                    if loss > previous {
+                        continue;
+                    }
+                    previous = loss;
+                    let neighbors = AssignmentDomainV1::Cube {
+                        lower: source.bytes().map(|v| v.saturating_sub(2)),
+                        upper: source.bytes().map(|v| v.saturating_add(2)),
+                    };
+                    let size = neighbors.cardinality()?;
+                    *work = work.checked_sub(size)?;
+                    for i in 0..size {
+                        let source = neighbors.value(i);
+                        let lab = lab(source);
+                        let loss = reference.loss(source, lab);
+                        if loss > score[0] || !accepts(source) {
+                            continue;
+                        }
+                        hit |= loss == 0.0;
+                        let point = AppearancePointV1 {
+                            visible: source,
+                            backdrop: case.backdrop,
+                            alpha: 1.0,
+                            lab,
+                        };
+                        let [shortfall, distance] = case.transport_loss(domain, model, point);
+                        let key = [loss, shortfall, distance];
+                        if key < score {
+                            score = key;
+                            best = Some(source);
+                        }
+                    }
+                }
+                if hit {
+                    break;
+                }
+            }
+        }
+        best
+    }
+
     pub(super) fn authored_exact(&self) -> bool {
         self.authored_exact
     }

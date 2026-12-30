@@ -2629,11 +2629,25 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             scenarios,
             arena,
         )?;
-        if search.best.is_none() && search.evidence.visited < search.budget {
-            if let Some(source) = search
-                .context
-                .opaque_contrast_source(runtime, epoch, scenarios, work)?
-            {
+        let compare_sides = count == 1
+            && !used_retained_fallback
+            && search.peers.is_some()
+            && search.context.targets[0].character.is_some()
+            && search.capacity_enabled(0)
+            && !search.authored_exact();
+        if (search.best.is_none() || compare_sides) && search.evidence.visited < search.budget {
+            if let Some(source) = search.context.opaque_contrast_source(
+                runtime,
+                epoch,
+                scenarios,
+                work,
+                |work, accepts| {
+                    search
+                        .peers
+                        .as_mut()?
+                        .character_start(&search.context, work, accepts)
+                },
+            )? {
                 working[0] = source;
                 search.assess_tuple(runtime, epoch, scenarios, &mut working, arena)?;
             }

@@ -868,9 +868,13 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
         }
         if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
             if !state.incumbent.has_value() && state.evidence.visited < budget {
-                if let Some(source) =
-                    context.opaque_contrast_source(runtime, epoch, scenarios, proposal_work)?
-                {
+                if let Some(source) = context.opaque_contrast_source(
+                    runtime,
+                    epoch,
+                    scenarios,
+                    proposal_work,
+                    |_, _| None,
+                )? {
                     state.buffers.values[0] = source;
                     state.assess(runtime, epoch, scenarios, arena)?;
                 }
