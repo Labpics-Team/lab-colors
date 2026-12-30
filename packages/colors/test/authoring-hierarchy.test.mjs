@@ -82,7 +82,7 @@ test("swatches contribute only their Oklab lightness and projected inputs must i
     assert.throws(() => layer.on(canvas, {tone}), {code:"color_invalid_definition", path:"role.on.policy.tone.curve"});
     await assert.rejects(createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#444444"},
       tokens:{link:{color:"ink",on:"canvas",as:"text",tone}}}), {
-      code:"color_invalid_definition", path:"tokens.link", message:/first input must be 0 or black; the last must be 1 or white/u,
+      code:"color_invalid_definition", path:"tokens.link.tone.curve", message:/first input must be 0 or black; the last must be 1 or white/u,
     });
   }
 });

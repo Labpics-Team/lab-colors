@@ -49,6 +49,8 @@ function groups(value, path, tokens, visit, option) {
     const at = path + "[" + i + "]";
     const options = option && !Array.isArray(group) ? properties(group, at, ["members", option]) : undefined;
     const members = options ? options.members : group;
+    const ties = options?.ties;
+    if (ties !== undefined && ties !== "allow" && ties !== "forbid") authoringError(at + ".ties", "expected allow or forbid");
     if (!Array.isArray(members) || members.length < 2) authoringError(at, "expected at least two tokens");
     const sets = members.map(name => lookup(tokens, name, at).uses);
     if (new Set(sets).size !== sets.length) authoringError(at, "members must be distinct applications");
