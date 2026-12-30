@@ -39,6 +39,7 @@ fn same_intent(a: &CompiledComputedTargetV1, b: &CompiledComputedTargetV1) -> bo
     }
     intent(&a.declaration) == intent(&b.declaration)
         && a.shared_paint == b.shared_paint
+        && a.tone_ground == b.tone_ground
         && a.tone_input == b.tone_input
         && a.effective_anchor == b.effective_anchor
         && a.reference_backdrop == b.reference_backdrop

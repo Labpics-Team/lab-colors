@@ -620,6 +620,8 @@ struct CompiledComputedTargetV1 {
     // Longest path of selected paints read by this preference. A cycle has no
     // dependency-first position, even though each appearance renders in order.
     backdrop_level: Option<usize>,
+    // A plain paint supplying the input to another paint's tone curve.
+    tone_ground: bool,
     shared_paint: SharedPaintExposureV1,
     appearance: Option<CompiledOccurrenceSlotV1>,
     appearance_inputs: Box<[usize]>,
@@ -1658,6 +1660,7 @@ pub(super) fn compile_selection(
             reference_backdrop: None,
             independent_backdrop: false,
             backdrop_level: Some(0),
+            tone_ground: false,
             shared_paint: SharedPaintExposureV1::Observed(Vec::new()),
             appearance_inputs: Box::new([]),
             appearance_materials: Box::new([]),

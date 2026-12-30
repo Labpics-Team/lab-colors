@@ -312,6 +312,7 @@ type CasePreferenceBounds = BoundMemo<(usize, [RegionPointV1; 2]), [f64; 3]>;
 pub(super) struct PeerProfiles<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1> {
     continuous: ContinuousProfiles<'a, 'p, 'program, 'scratch, E>,
     preferences: Vec<(usize, Preference)>,
+    has_tone_grounds: bool,
     backdrop_tones: Vec<usize>,
     characters: Vec<(usize, HueChromaReferenceV1)>,
     clean: Vec<(usize, f64)>,
@@ -428,6 +429,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 refined: MeasuredDomains::default(),
             },
             preferences,
+            has_tone_grounds: context.targets.iter().any(|target| target.tone_ground),
             backdrop_tones,
             characters,
             clean,
@@ -603,20 +605,26 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         } else {
             &[0, 4, 1, 2]
         };
-        for tier in visible_tiers
+        // Evaluate a curve's plain grounds by their own preferences first.
+        // This same comparison applies to tuples and to conservative bounds.
+        let grounds = if self.has_tone_grounds {
+            &visible_tiers[1..]
+        } else {
+            &[]
+        };
+        for (ground, tier) in grounds
             .iter()
-            .copied()
-            .chain(include_source.then_some(3))
+            .map(|&tier| (true, tier))
+            .chain(visible_tiers.iter().map(|&tier| (false, tier)))
+            .chain(include_source.then_some((false, 3)))
         {
-            // First honour explicit tone. Then favour nearby clean composites
-            // over exact chromatic fidelity. Never buy either with hard failures.
-            if tier == 4 || tier == 1 && self.characters.is_empty() {
+            if !ground && (tier == 4 || tier == 1 && self.characters.is_empty()) {
                 let order = self.clean_misses.cmp(&self.best_clean_misses);
                 if order != Ordering::Equal {
                     return Some(order);
                 }
             }
-            if tier == 1 && !context.shared_characters.is_empty() {
+            if !ground && tier == 1 && !context.shared_characters.is_empty() {
                 let order = context
                     .shared_character_misses(domain_at)
                     .cmp(&context.shared_point_misses(&self.best_values));
@@ -626,6 +634,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
             let mut used = 0;
             for &(target, _) in &self.preferences {
+                if tier != 3 && context.targets[target].tone_ground != ground {
+                    continue;
+                }
                 let same = if tier >= 3 {
                     equal(target)
                 } else {

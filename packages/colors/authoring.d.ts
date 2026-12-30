@@ -203,7 +203,7 @@ export interface ColorIdentity {
 }
 
 export interface ColorRoleOptions {
-  /** После обязательных условий и явной tone предпочитает оттенок и chroma исходной краски. */
+  /** После обязательных условий и собственной tone предпочитает оттенок и цветность краски. */
   readonly prefer?: "hue-and-chroma" | "pigment";
   readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]}>;
   readonly identity?: ColorIdentity;

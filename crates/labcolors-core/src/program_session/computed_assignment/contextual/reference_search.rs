@@ -1935,10 +1935,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             if remaining == 0 {
                 break;
             }
-            // Resolve the highest-priority explicit tone domains first, then
-            // balance subdivision depth within each objective tier. Leaving
-            // a tone unconstrained while refining lower-priority dependent
-            // uses spends work on compositions whose tone can be improved.
+            // Narrow the inputs to local tone curves before the tones they
+            // determine. Within each tier balance subdivision depth.
             let split = domains
                 .iter()
                 .enumerate()
@@ -1947,6 +1945,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 })
                 .max_by_key(|(index, domain)| {
                     (
+                        self.context.targets[*index].tone_ground,
                         self.context.targets[*index].has_explicit_tone(),
                         domain.split_depth(),
                         std::cmp::Reverse(*index),

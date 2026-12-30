@@ -896,6 +896,18 @@ fn compile_backdrop_levels(
     {
         return Ok(());
     }
+    // A curve asks how to adapt to its ground, not how to recolor that
+    // ground to fit the curve. Curves stacked on one another still share
+    // their tone losses. A fixed or external input needs no priority.
+    for (local, objective) in objectives.iter().enumerate() {
+        if targets[local].backdrop_curve().is_some() {
+            for &source in &objective.targets {
+                if source != local && !targets[source].has_explicit_tone() {
+                    targets[source].tone_ground = true;
+                }
+            }
+        }
+    }
     let mut entered = false_slots(targets.len())?;
     let mut stack = Vec::new();
     stack
@@ -1377,7 +1389,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
-            b"labcolors.role-preference.hue-and-chroma.v1.first-frame-refinement.v2.exact-source-boxes.v2\0",
+            b"labcolors.role-preference.hue-and-chroma.v2.first-frame-refinement.v3.exact-source-boxes.v2\0",
         );
     }
     if selection

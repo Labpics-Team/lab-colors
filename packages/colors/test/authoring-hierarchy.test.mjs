@@ -36,6 +36,29 @@ test("one backdrop curve alternates light layers and raises successive dark laye
   } finally { program.dispose(); }
 });
 
+test("a local tone fits the chosen surface; only a hard requirement forces the surface away", async () => {
+  const yellow = [255, 208, 0], black = [0, 0, 0], white = [255, 255, 255], dark = [100, 92, 63];
+  for (const options of [{}, { reference: { canvas: white } }]) {
+    for (const prefer of [undefined, "hue-and-chroma"]) {
+      for (const inks of [[dark, white], [white]]) {
+        const c = colors(options), canvas = c.surface("canvas");
+        const fill = c.role("fill", yellow, { domain: { palette: [black, yellow] }, prefer }).on(canvas);
+        const ink = c.role("ink", yellow, { domain: { palette: inks }, prefer: prefer ?? "pigment" }).on(fill, {
+          character: { strength: 0.32, at: white }, contrast: "wcag22-text",
+          tone: { curve: [[0, 1], [0.7, 1], [1, 0.52]] },
+        });
+        const program = await c.compile({ ink, fill });
+        try {
+          const result = program.resolve({ canvas: white });
+          assert.equal(result.state, "ready");
+          assert.deepEqual(result.values.fill.rgb, inks.includes(dark) ? yellow : black);
+          assert.deepEqual(result.values.ink.rgb, inks[0]);
+        } finally { program.dispose(); }
+      }
+    }
+  }
+});
+
 test("backdrop tone follows the composed parent while explicit tone follows its input", async () => {
   const c = colors({ reference: { canvas: "#ffffff" } }), canvas = c.surface("canvas");
   const material = c.fixed("veil", "#ffffff").on(canvas, { opacity: 0.5 });
