@@ -1432,7 +1432,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     {
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
-            b"labcolors.reference.physical-start-without-incumbent.v1\0",
+            b"labcolors.reference.physical-start-without-incumbent.v2.projected-neighbors\0",
         );
     }
     if selection.has_material_choices() {

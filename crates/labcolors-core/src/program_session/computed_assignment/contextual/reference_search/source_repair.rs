@@ -312,22 +312,65 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             return Ok(result);
         }
         let assessed = cloned(values).map_err(allocation)?;
-        match project(self, values, None, false, runtime, work)? {
-            Repair::Projected(true) => {
-                self.assess_tuple(runtime, epoch, scenarios, values, arena)?;
+        let projected = project(self, values, None, false, runtime, work)?;
+        if matches!(projected, Repair::Missing | Repair::PinRejected) {
+            return Ok(None);
+        }
+        let failures = match start {
+            RepairStart::Assessed { failures } if assessed == values => failures,
+            _ => {
+                let Some(failures) = self.assess_tuple(runtime, epoch, scenarios, values, arena)?
+                else {
+                    return Ok(None);
+                };
+                failures
+            }
+        };
+        match projected {
+            Repair::Projected(_) => {
+                let mut remaining = failures;
+                // Individually admitted paints can still violate a relation. Try
+                // nearby tones across the whole projection before spending a
+                // complete ray on any one paint. Keep the other starts available.
+                let limit = self.budget / PAINT_BUDGET_DIVISOR;
+                if self.best.is_some() || self.evidence.visited >= limit {
+                    return Ok(None);
+                }
+                let mut trial = assessed;
+                for distance in 0..=u8::MAX {
+                    for &(_, local) in order {
+                        let domain = self.context.domains[local];
+                        let pivot = tone_position(values[local], domain);
+                        for step in tonal_ray::steps_at_distance(pivot, distance) {
+                            if *work == 0 || self.evidence.visited >= limit {
+                                return Ok(None);
+                            }
+                            *work -= 1;
+                            let source =
+                                tone_source(targets[local].character_source(), domain, step);
+                            if source == values[local] || !domain.contains(source) {
+                                continue;
+                            }
+                            trial.copy_from_slice(values);
+                            trial[local] = source;
+                            let Some(next) =
+                                self.assess_tuple(runtime, epoch, scenarios, &mut trial, arena)?
+                            else {
+                                return Ok(None);
+                            };
+                            if next < remaining {
+                                values.copy_from_slice(&trial);
+                                remaining = next;
+                                if remaining == 0 {
+                                    return Ok(None);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             Repair::Unsupported(supports) => {
-                let failures = match start {
-                    RepairStart::Assessed { failures } if assessed == values => failures,
-                    _ => {
-                        let Some(failures) =
-                            self.assess_tuple(runtime, epoch, scenarios, values, arena)?
-                        else {
-                            return Ok(None);
-                        };
-                        failures
-                    }
-                };
                 supports.search(values, failures, work, |values, pin, work| {
                     if self.evidence.visited >= self.budget {
                         return Ok(None);
@@ -340,7 +383,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     self.assess_tuple(runtime, epoch, scenarios, values, arena)
                 })?;
             }
-            Repair::Projected(false) | Repair::Missing | Repair::PinRejected => {}
+            Repair::Missing | Repair::PinRejected => {}
         }
         Ok(None)
     }

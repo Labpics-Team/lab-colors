@@ -22,6 +22,15 @@ pub(super) fn tone_source(anchor: Srgb8, domain: AssignmentDomainV1, step: u8) -
     }
 }
 
+pub(super) fn steps_at_distance(pivot: u8, distance: u8) -> impl Iterator<Item = u8> {
+    [
+        pivot.checked_sub(distance),
+        pivot.checked_add(distance).filter(|_| distance != 0),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 /// The origin can be off the pigment's identity ray after inverse compositing.
 /// Gray domains walk actual source bytes. Chromatic domains sample a finite
 /// gamut-mapped ray; exhausting it says nothing about other RGB sources.
@@ -44,13 +53,7 @@ pub(super) fn source_on_tonal_ray(
     }
     let pivot = tone_position(origin, domain);
     for distance in 0..=u8::MAX {
-        for step in [
-            pivot.checked_sub(distance),
-            pivot.checked_add(distance).filter(|_| distance != 0),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for step in steps_at_distance(pivot, distance) {
             let source = tone_source(anchor, domain, step);
             if accept(source)? {
                 return Some(source);
