@@ -93,8 +93,7 @@ unknown selectors, truncation, digest mismatch и исчерпание capacity 
 ## Инструменты разработки
 
 Core не читает исходники, Cargo-манифесты или CI-конфигурацию в runtime.
-Файловый аудит выполняют `labcolors-audit` и отдельные Python-инструменты;
-[руководство](../../docs/how-to/source-audit.md) описывает их область.
+[Как проверить исходники и сверить нативный API с WebAssembly](../../docs/how-to/source-audit.md).
 Build-script отдельно формирует descriptor исходного дерева для сертификата.
 
 ## Обновление Program без временных входных массивов
