@@ -2192,15 +2192,27 @@ struct RegionPruningV1<'scope> {
     physical: &'scope CompiledAppearanceConeV1,
 }
 
-impl RegionPruningV1<'_> {
+impl<'scope> RegionPruningV1<'scope> {
+    fn new<E: ProgramConstraintEvaluatorSetV1>(
+        epoch: &ProgramEpochV1<E>,
+        component: &'scope ComputedComponentV1,
+    ) -> Result<Self, ()> {
+        let constraints = region_constraints(epoch, Some(&component.constraints))?;
+        Ok(Self {
+            physical: &component.physical,
+            lower: buffer(constraints.len(), None)?,
+            constraints,
+            endpoint_evaluations: 0,
+        })
+    }
+
     fn may_pass<Evaluation: ProgramConstraintEvaluatorSetV1>(
         &mut self,
         targets: ComputedTargetsV1<'_>,
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<Evaluation>,
         scenario_set: NonEmptyScenarioSetV1<'_>,
-        node: RegionNodeV1,
-        values: &[Srgb8],
+        branch: Option<(RegionNodeV1, &[Srgb8])>,
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<Evaluation>>> {
         if self.constraints.is_empty() {
             return Ok(true);
@@ -2215,16 +2227,16 @@ impl RegionPruningV1<'_> {
             }
             for high in [false, true] {
                 for (i, target) in targets.iter().enumerate() {
-                    let value = if i < node.depth {
-                        values[i]
-                    } else {
-                        let (lo, hi) = if i == node.depth {
-                            node.domain
-                        } else {
-                            target.declaration.source_domain()
+                    let value = match branch {
+                        Some((node, values)) if i < node.depth => values[i],
+                        _ => {
+                            let (lo, hi) = match branch {
+                                Some((node, _)) if i == node.depth => node.domain,
+                                _ => target.declaration.source_domain(),
+                            }
+                            .bounds();
+                            Srgb8::new(if high { hi } else { lo })
                         }
-                        .bounds();
-                        Srgb8::new(if high { hi } else { lo })
                     };
                     runtime
                         .bindings
@@ -2370,14 +2382,7 @@ where
     let mut best_values = buffer(count, Srgb8::new([0; 3])).map_err(allocate)?;
     let mut scores = buffer(count, 0.0).map_err(allocate)?;
     let mut best_scores = buffer(count, 0.0).map_err(allocate)?;
-    let constraints = region_constraints(epoch, Some(&component.constraints)).map_err(allocate)?;
-    let lower = buffer(constraints.len(), None).map_err(allocate)?;
-    let mut pruning = RegionPruningV1 {
-        physical: &component.physical,
-        constraints,
-        lower,
-        endpoint_evaluations: 0,
-    };
+    let mut pruning = RegionPruningV1::new(epoch, component).map_err(allocate)?;
     let mut stack = Vec::new();
     // DFS хранит не более одной второй ветви на каждый шаг деления и одного
     // продолжения листа на target. Граница следует длинам осей, не произведению.
@@ -2419,8 +2424,14 @@ where
                 || has_best
                     && compare_scores(&scores[..=depth], &best_scores[..=depth])
                         == Ordering::Greater;
-            let possible =
-                !worse && pruning.may_pass(targets, runtime, epoch, scenario_set, node, &values)?;
+            let possible = !worse
+                && pruning.may_pass(
+                    targets,
+                    runtime,
+                    epoch,
+                    scenario_set,
+                    Some((node, &values)),
+                )?;
             evidence.endpoint_evaluations = pruning.endpoint_evaluations;
             if !possible {
                 evidence

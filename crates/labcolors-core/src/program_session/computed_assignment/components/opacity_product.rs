@@ -156,6 +156,59 @@ impl Product<'_> {
     }
 }
 
+// An ordered list needs no reserve when every fallback fails even with
+// unrestricted source colors. Charge one region visit per tested material,
+// leaving at least one physical trial per rank for small budgets.
+pub(super) fn reject_fallbacks<E: ProgramConstraintEvaluatorSetV1>(
+    selection: &ComputedSelectionV1,
+    component: &ComputedComponentV1,
+    runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+    epoch: &ProgramEpochV1<E>,
+    scenarios: NonEmptyScenarioSetV1<'_>,
+) -> Result<(bool, u64, u64), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let [port] = component.choices.as_ref() else {
+        return Ok((false, 0, 0));
+    };
+    let targets = ComputedTargetsV1::new(selection, Some(component));
+    let last = last_rank(port);
+    if targets.len() == 0
+        || runtime.goal == ProgramResolutionGoalV1::FirstFrame
+        || selection.budget <= 2 * last as u64
+    {
+        return Ok((false, 0, 0));
+    }
+    let mut bounds = RegionPruningV1::new(epoch, component)
+        .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
+    if bounds.constraints.is_empty() {
+        return Ok((false, 0, 0));
+    }
+    let mut visited = 0;
+    let mut rejected = true;
+    for rank in 1..=last {
+        component
+            .bind_choice(runtime.bindings, &[rank])
+            .map_err(map_program_execution_binding_error)?;
+        visited += 1;
+        if bounds.may_pass(targets, runtime, epoch, scenarios, None)? {
+            rejected = false;
+            break;
+        }
+    }
+    component
+        .bind_choice(runtime.bindings, &[])
+        .map_err(map_program_execution_binding_error)?;
+    for target in targets.iter() {
+        runtime
+            .bindings
+            .overwrite_paint_input_at(
+                target.binding,
+                EncodedPointPaintValueV1::opaque(target.declaration.anchor),
+            )
+            .map_err(map_program_execution_binding_error)?;
+    }
+    Ok((rejected, visited, bounds.endpoint_evaluations))
+}
+
 // Give earlier materials priority without letting one unresolved RGB search
 // consume every visit or every physical starting proposal. Unspent work rolls
 // forward. A single ordered list has a known last choice; use the rest there.

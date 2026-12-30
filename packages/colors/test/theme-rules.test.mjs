@@ -246,6 +246,27 @@ test("two uses of one ink can differ by a declared number of steps on either the
   } finally { ui.dispose(); }
 });
 
+test("ordered text stays reachable whether opaque ink is preferred or a fallback", async () => {
+  const title = { color: "ink", on: "page", as: "text", maxChange: 0.341 };
+  const page = gray(135);
+  for (const [preferred, alternative] of [[1, 0.1], [0.1, 1]]) {
+    const hint = { ...title, opacity: { preferred, alternatives: [alternative] } };
+    const ui = await createColors({ surfaces: ["page"], palette: { ink: "#007aff" },
+      tokens: { title, hint }, contrastOrder: [["title", "hint"]],
+    });
+    try {
+      const { frame, values } = ui.resolve({ surfaces: { page } });
+      assert.equal(frame.state, "ready", `preferred opacity ${preferred}`);
+      for (const paint of [values.title, values.hint]) {
+        assert.equal(paint.opacity, 1);
+        assert.ok(oklabDistance(paint.rgb, [0, 122, 255]) <= title.maxChange);
+      }
+      const weaker = contrast(values.hint.rgb, page);
+      assert.ok(contrast(values.title.rgb, page) > weaker && weaker >= 4.5);
+    } finally { ui.dispose(); }
+  }
+});
+
 test("a kept paint stays the same through any opacity and backdrop", async () => {
   const ui = await createColors({ surfaces: { page: "#ffffff" }, palette: { brand: { color: "#007aff", input: true } }, tokens: {
     veil: { color: "brand", on: "page", as: "surface", opacity: 0.5, maxChange: 0 },

@@ -1444,6 +1444,16 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
                 b"labcolors.material.ordered-physical-alpha.v2\0"
             },
         );
+        if selection
+            .components
+            .iter()
+            .any(|component| component.choices.len() == 1 && !component.targets.is_empty())
+        {
+            selection.execution_profile = contextual::profile_with_policy(
+                selection.execution_profile,
+                b"labcolors.material.fallback-rgb-bounds.v1\0",
+            );
+        }
         if selection.components.iter().any(|component| {
             component.mode == ProgramSelectionModeV1::JointPointV1
                 && !component.choices.is_empty()
@@ -2015,7 +2025,6 @@ fn search_colors<E: ProgramConstraintEvaluatorSetV1>(
     ranks: &[usize],
     budget: u64,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
-    let budget = opacity_product::allowance(&component.choices, ranks, budget);
     local_observation.work_limit = budget;
     if component.targets.is_empty() {
         if budget == 0 {
@@ -2354,8 +2363,15 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             }
         } else {
             searched = true;
+            let (rejected, visits, endpoints) =
+                opacity_product::reject_fallbacks(selection, component, runtime, epoch, scenarios)?;
+            let choices = if rejected {
+                &[][..]
+            } else {
+                &component.choices[..]
+            };
             let mut proposal_work = selection.budget.min(EXECUTION_NODE_LIMIT_V1);
-            let mut available = opacity_product::allowance(&component.choices, &[], proposal_work);
+            let mut available = opacity_product::allowance(choices, &[], proposal_work);
             proposal_work -= available;
             local_observation.proposal_work = Some(&mut available);
             local_observation.shared_paints = &paints.exposed;
@@ -2373,9 +2389,12 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 point_scratch,
                 observation,
                 &[],
-                selection.budget,
+                opacity_product::allowance(choices, &[], selection.budget - visits),
             )?;
-            if result.values.is_none() && !component.choices.is_empty() {
+            result.evidence.visited += visits;
+            result.evidence.regions += visits;
+            result.evidence.endpoint_evaluations += endpoints;
+            if result.values.is_none() && !choices.is_empty() {
                 chosen_ranks = search_product(
                     &component.choices,
                     &component.choice_classes,
@@ -2415,7 +2434,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                             point_scratch,
                             observation,
                             ranks,
-                            remaining,
+                            opacity_product::allowance(choices, ranks, remaining),
                         )
                     },
                 )?;
