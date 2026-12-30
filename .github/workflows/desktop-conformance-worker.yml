@@ -19,7 +19,6 @@ jobs:
   native:
     name: Build the native library (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.container }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -29,43 +28,10 @@ jobs:
           - {"target": "x86_64-pc-windows-msvc", "platform": "win32-x86-64", "library": "labcolors.dll", "runner": "windows-latest", "container": null, "java": "temurin"}
           - {"target": "aarch64-pc-windows-msvc", "platform": "win32-aarch64", "library": "labcolors.dll", "runner": "windows-11-arm", "container": null, "java": "microsoft"}
           - {"target": "aarch64-apple-darwin", "platform": "darwin-aarch64", "library": "liblabcolors.dylib", "runner": "macos-15", "container": null, "java": "temurin"}
-          - {"target": "x86_64-unknown-linux-gnu", "platform": "linux-x86-64", "library": "liblabcolors.so", "runner": "ubuntu-24.04", "container": "public.ecr.aws/docker/library/ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214", "java": "temurin"}
-          - {"target": "aarch64-unknown-linux-gnu", "platform": "linux-aarch64", "library": "liblabcolors.so", "runner": "ubuntu-24.04-arm", "container": "public.ecr.aws/docker/library/ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214", "java": "temurin"}
+          - {"target": "x86_64-unknown-linux-gnu", "platform": "linux-x86-64", "library": "liblabcolors.so", "runner": "ubuntu-24.04", "container": "ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214", "java": "temurin"}
+          - {"target": "aarch64-unknown-linux-gnu", "platform": "linux-aarch64", "library": "liblabcolors.so", "runner": "ubuntu-24.04-arm", "container": "ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214", "java": "temurin"}
       # END generated desktop platforms
     steps:
-      - name: prepare minimum Linux userspace
-        if: runner.os == 'Linux'
-        env:
-          SDK_PACKAGES: build-essential pkg-config
-        run: &install-linux-packages |
-          set -eu
-          export DEBIAN_FRONTEND=noninteractive
-          set -- ca-certificates curl git python3 $SDK_PACKAGES
-          if [ "$(dpkg --print-architecture)" = amd64 ]; then
-            sources=/etc/apt/sources.list
-            cp "$sources" "$sources.image"
-            sed -i -E 's@(archive|security)\.ubuntu\.com/ubuntu@azure.archive.ubuntu.com/ubuntu@g' "$sources"
-            # Bound the whole download. A slow mirror can keep every HTTP connection alive.
-            if timeout -k 5s 120s sh -ec 'apt-get update && apt-get -y --download-only install "$@"' sh "$@"; then
-              exec apt-get -y --no-download install "$@"
-            fi
-            echo "Retrying the download from the Ubuntu image archives" >&2
-            mv "$sources.image" "$sources"
-          fi
-          apt-get update
-          exec apt-get -y install "$@"
-      - name: install Git with offline source verification on Ubuntu 20.04
-        if: runner.os == 'Linux'
-        run: |
-          set -eu
-          keyring=/usr/share/keyrings/git-core-ppa.asc
-          fingerprint=F911AB184317630C59970973E363C90F8F1B6217
-          curl --proto '=https' --connect-timeout 10 --max-time 30 --retry 3 -fsSL \
-            "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$fingerprint" -o "$keyring"
-          echo "deb [signed-by=$keyring,$fingerprint] https://ppa.launchpadcontent.net/git-core/ppa/ubuntu focal main" > /etc/apt/sources.list.d/git-core.list
-          apt-get -o Dir::Etc::sourcelist=sources.list.d/git-core.list -o Dir::Etc::sourceparts=- update
-          apt-get -y --no-install-recommends install git
-          git --no-lazy-fetch --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -77,10 +43,6 @@ jobs:
       - name: Carry the selected Rust environment into every build root
         shell: bash
         run: python3 scripts/ci/rust_environment.py
-      - name: trust this mounted checkout inside the Linux container
-        if: runner.os == 'Linux'
-        shell: bash
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: '. -> ${{ runner.temp }}/desktop-native/target'
@@ -91,7 +53,13 @@ jobs:
           package-manager-cache: false
       - name: build native library and matching Kotlin API
         shell: bash
-        run: python3 bindings/kotlin/desktop/ci/build_native.py "$RUNNER_TEMP/desktop-native"
+        env:
+          IMAGE: ${{ matrix.container }}
+          PACKAGES: build-essential pkg-config ca-certificates curl python3
+          NEW_GIT: "1"
+        run: |
+          ${IMAGE:+bash bindings/kotlin/desktop/ci/in_ubuntu.sh} \
+            python3 bindings/kotlin/desktop/ci/build_native.py "$RUNNER_TEMP/desktop-native"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: desktop-native-${{ matrix.platform }}-${{ github.sha }}
@@ -168,17 +136,11 @@ jobs:
     name: Run the installed SDK (${{ matrix.platform }})
     needs: package
     runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.container }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix: *desktop-platforms
     steps:
-      - name: prepare minimum Linux userspace
-        if: runner.os == 'Linux'
-        env:
-          SDK_PACKAGES: libfreetype6 libfontconfig1 fonts-dejavu-core
-        run: *install-linux-packages
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -195,5 +157,8 @@ jobs:
         env:
           CONSUMER_SHA256: ${{ needs.package.outputs.consumer_sha256 }}
           PLATFORM: ${{ matrix.platform }}
+          IMAGE: ${{ matrix.container }}
+          PACKAGES: python3 libfreetype6 libfontconfig1 fonts-dejavu-core
         run: |
-          python3 bindings/kotlin/desktop/ci/test_consumer.py --run-installed "$RUNNER_TEMP/desktop-consumer/desktop-consumer.zip" "$CONSUMER_SHA256" "$PLATFORM"
+          ${IMAGE:+bash bindings/kotlin/desktop/ci/in_ubuntu.sh} \
+            python3 bindings/kotlin/desktop/ci/test_consumer.py --run-installed "$RUNNER_TEMP/desktop-consumer/desktop-consumer.zip" "$CONSUMER_SHA256" "$PLATFORM"
