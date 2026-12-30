@@ -182,6 +182,51 @@ pub(crate) fn srgb8_box_oklab_bounds(lower: [u8; 3], upper: [u8; 3]) -> ([f64; 3
     (minimum, maximum)
 }
 
+/// The three LMS roots move together. For u <= t <= v write
+/// t = u + (t³-u³)/D + (t-u)(v-t)(u+v+t)/D, D = u²+uv+v².
+/// Combine the linear parts before bounding each RGB contribution;
+/// the remaining nonnegative error is at most 3v(v-u)²/(4D).
+pub(crate) fn correlated_bounds(lower: [u8; 3], upper: [u8; 3]) -> ([f64; 3], [f64; 3]) {
+    use crate::spaces::srgb::srgb_linear_from_srgb8;
+    let low = crate::Srgb8::new(lower);
+    let high = crate::Srgb8::new(upper);
+    let lo = srgb8_lms_root(low);
+    let hi = srgb8_lms_root(high);
+    let origin = mat_vec_mul(LMS_TO_OKLAB, lo);
+    if lower == upper {
+        return (origin, origin);
+    }
+    let start = srgb_linear_from_srgb8(low);
+    let end = srgb_linear_from_srgb8(high);
+    let inv: [f64; 3] =
+        std::array::from_fn(|i| 1.0 / (lo[i] * lo[i] + lo[i] * hi[i] + hi[i] * hi[i]));
+    let error: [f64; 3] = std::array::from_fn(|i| 0.75 * hi[i] * (hi[i] - lo[i]).powi(2) * inv[i]);
+    let mut min = origin;
+    let mut max = origin;
+    for (k, row) in LMS_TO_OKLAB.iter().enumerate() {
+        let weights: [f64; 3] = std::array::from_fn(|i| row[i] * inv[i]);
+        for i in 0..3 {
+            let delta = (end[i] - start[i])
+                * (weights[0] * SRGB_TO_LMS[0][i]
+                    + weights[1] * SRGB_TO_LMS[1][i]
+                    + weights[2] * SRGB_TO_LMS[2][i]);
+            let remainder = row[i] * error[i];
+            min[k] += delta.min(0.0) + remainder.min(0.0);
+            max[k] += delta.max(0.0) + remainder.max(0.0);
+        }
+        // Each rounded root cubed differs from its exact RGB dot product by
+        // < 16 eps relative (five operations and one correctly rounded root).
+        // Dividing either endpoint error by D costs at most 16 eps * v,
+        // since D >= v². No error amplification at black: non-singleton
+        // boxes have v > 0 and every term RGB_i * M_ji / D <= 2v.
+        // Even bounding 64 roundings per term against the absolute sums
+        // (row 1-norm < 5, v < 2, remainder <= 3v/4) fits 8192 eps.
+        min[k] -= 8192.0 * f64::EPSILON;
+        max[k] += 8192.0 * f64::EPSILON;
+    }
+    (min, max)
+}
+
 fn srgb8_gamut_oklab_bounds() -> ([f64; 3], [f64; 3]) {
     static BOUNDS: std::sync::OnceLock<([f64; 3], [f64; 3])> = std::sync::OnceLock::new();
     *BOUNDS.get_or_init(|| {

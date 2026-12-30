@@ -22,6 +22,23 @@ const PAINT_BUDGET_DIVISOR: u64 = 64;
 // Up to this many connected paints, repair explores every start.
 const CONDITIONAL_PAINTS: usize = 3;
 
+// Sample the actual RGB grid without clamping different neighbours to the same edge.
+fn neighbors(center: Srgb8, stride: u8) -> impl Iterator<Item = Srgb8> {
+    let [red, green, blue] = center
+        .bytes()
+        .map(|v| [v.checked_sub(stride), Some(v), v.checked_add(stride)]);
+    red.into_iter()
+        .flatten()
+        .flat_map(move |r| {
+            green.into_iter().flatten().flat_map(move |g| {
+                blue.into_iter()
+                    .flatten()
+                    .map(move |b| Srgb8::new([r, g, b]))
+            })
+        })
+        .filter(move |&rgb| rgb != center)
+}
+
 // On the two authored hue/chroma rays, d² = ΔL² + Δa² + Δb². Split the
 // required lightness gap between the two sources, respecting their available
 // travel. Gamut mapping, byte rounding and compositing make these hints only.
@@ -103,7 +120,7 @@ pub(super) fn execution_profile_identity(budget: u64) -> [u8; 32] {
 }
 
 pub(super) fn reference_peer_profile_identity(base: [u8; 32]) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.reference-peers.v19.dependent-tones.conditional-paints.reserved-backdrop-work.movable-backdrop-support.physical-source-start.visible-source-order.dependent-reference-start.authored-range-start.typed-mixed-preferences.tuple-dependent-backdrops.domain-opacity-physical-polarity-ceiling.shared-certified-point-tone-and-source.sorted-operational-transport.immutable-expression-cancellation.observed-component-order.exact-marginal-refinement.joint-domain-bounds.single-assessment-per-region.substitution-equivalent-leaf-variables.measured-incumbent-recovery.independent-finite-transport-minimum\0";
+    const DOMAIN: &[u8] = b"labcolors.reference-peers.v20.layered-character.correlated-bounds.dependent-tones.conditional-paints.reserved-backdrop-work.movable-backdrop-support.physical-source-start.visible-source-order.dependent-reference-start.authored-range-start.typed-mixed-preferences.tuple-dependent-backdrops.domain-opacity-physical-polarity-ceiling.shared-certified-point-tone-and-source.sorted-operational-transport.immutable-expression-cancellation.observed-component-order.exact-marginal-refinement.joint-domain-bounds.single-assessment-per-region.substitution-equivalent-leaf-variables.measured-incumbent-recovery.independent-finite-transport-minimum\0";
     profile_with_policy(base, DOMAIN)
 }
 

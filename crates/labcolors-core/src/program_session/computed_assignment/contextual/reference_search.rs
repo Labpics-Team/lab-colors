@@ -1633,6 +1633,26 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 size.checked_mul(domain.cardinality()?)
             })
             .is_some_and(|size| size <= self.budget);
+        // With all earlier preferences at their floor, moving a whole
+        // composition just to fit a single local tone is rarely helpful.
+        // Keep the product open and spend the refinement on the tone itself.
+        if !enumerable {
+            if let Some(target) = self
+                .peers
+                .as_ref()
+                .and_then(|p| p.remaining_tone(&self.context))
+            {
+                return self.descend(
+                    runtime,
+                    epoch,
+                    scenarios,
+                    arena,
+                    domains[target],
+                    target,
+                    self.evidence.visited + self.budget / PAINT_BUDGET_DIVISOR,
+                );
+            }
+        }
         if !enumerable
             && self.refine_conditionally(
                 bounds, runtime, epoch, scenarios, arena, &domains, &exact, factors,
@@ -1802,12 +1822,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let mut start = cloned(&self.pending[best].values).map_err(allocation)?;
         let mut values = cloned(&start).map_err(allocation)?;
         loop {
-            let [r, g, b] = start[target].bytes();
-            let near = |v: u8| v.saturating_sub(1)..=v.saturating_add(1);
-            for next in near(r).flat_map(|r| {
-                near(g).flat_map(move |g| near(b).map(move |b| Srgb8::new([r, g, b])))
-            }) {
-                if next == start[target] || !domain.contains(next) {
+            for next in neighbors(start[target], 1) {
+                if !domain.contains(next) {
                     continue;
                 }
                 if self.evidence.visited >= limit {
@@ -2232,6 +2248,69 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         Ok(())
     }
 
+    // Changing a surface can invalidate an otherwise good foreground. Fit the
+    // layers in physical order, then offer the result as a single composition.
+    fn project_character(
+        &mut self,
+        values: &mut [Srgb8],
+        work: &mut u64,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+        arena: &mut ProgramEvaluationArenaV1<E>,
+    ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        let Some(best) = self.best else { return Ok(()) };
+        if self.peers.is_none()
+            || values.len() < 2
+            || self.context.local_cases.order.len() != 1
+            || !self
+                .context
+                .targets
+                .iter()
+                .any(|t| t.backdrop_level.is_some_and(|level| level > 0) && !t.has_explicit_tone())
+        {
+            return Ok(());
+        }
+        values.copy_from_slice(&self.pending[best].values);
+        let mut order = self.repair_order(epoch)?;
+        order.retain(|&(level, i)| {
+            let target = &self.context.targets[i];
+            level != usize::MAX
+                && target.opaque
+                && target.character.is_some()
+                && self.capacity_enabled(i)
+        });
+        for (index, &(_, local)) in order.iter().enumerate() {
+            let mut available = *work / (order.len() - index) as u64;
+            let allowance = available;
+            self.context.expand_sources(values);
+            apply_targets::<E>(self.context.targets, runtime, values)?;
+            if let Some(source) = self.context.opaque_contrast_source(
+                local,
+                runtime,
+                epoch,
+                scenarios,
+                &mut available,
+                |backdrop, work, accepts| {
+                    self.peers.as_mut()?.character_start(
+                        &self.context,
+                        local,
+                        backdrop,
+                        work,
+                        accepts,
+                    )
+                },
+            )? {
+                values[local] = source;
+            }
+            *work -= allowance - available;
+        }
+        if *values != self.pending[best].values {
+            self.assess_tuple(runtime, epoch, scenarios, values, arena)?;
+        }
+        Ok(())
+    }
+
     // The projected source is a feasibility hint, not an optimal pigment.
     // Once a complete frame exists, move each explicitly preferred character
     // towards its authored tone, retaining the existing joint profile order.
@@ -2635,17 +2714,24 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             && search.context.targets[0].character.is_some()
             && search.capacity_enabled(0)
             && !search.authored_exact();
-        if (search.best.is_none() || compare_sides) && search.evidence.visited < search.budget {
+        if count == 1
+            && (search.best.is_none() || compare_sides)
+            && search.evidence.visited < search.budget
+        {
             if let Some(source) = search.context.opaque_contrast_source(
+                0,
                 runtime,
                 epoch,
                 scenarios,
                 work,
-                |work, accepts| {
-                    search
-                        .peers
-                        .as_mut()?
-                        .character_start(&search.context, work, accepts)
+                |backdrop, work, accepts| {
+                    search.peers.as_mut()?.character_start(
+                        &search.context,
+                        0,
+                        backdrop,
+                        work,
+                        accepts,
+                    )
                 },
             )? {
                 working[0] = source;
@@ -2653,6 +2739,7 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             }
         }
         if !used_retained_fallback && !search.authored_exact() && *work != 0 {
+            search.project_character(&mut working, work, runtime, epoch, scenarios, arena)?;
             search.polish_character(&mut working, work, runtime, epoch, scenarios, arena)?;
         }
         return finish(
@@ -2750,6 +2837,9 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                 proposal[right] = second;
                 search.assess_tuple(runtime, epoch, scenarios, &mut proposal, arena)?;
             }
+        }
+        if !search.authored_exact() && *work != 0 && search.evidence.visited < seed_limit {
+            search.project_character(&mut proposal, work, runtime, epoch, scenarios, arena)?;
         }
         let mut current_hard_failures =
             buffer(search.context.probe.borrow().cells.len(), false).map_err(allocation)?;

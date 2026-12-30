@@ -590,23 +590,13 @@ impl<E: ProgramConstraintEvaluatorSetV1> SearchV1<'_, '_, '_, '_, E> {
                 for variable in 0..self.component.point_variable_count() {
                     let local = self.component.point_variable(variable);
                     let center = self.buffers.best[local];
-                    let [red, green, blue] = center
-                        .bytes()
-                        .map(|v| [v.checked_sub(stride), Some(v), v.checked_add(stride)]);
-                    for r in red.into_iter().flatten() {
-                        for g in green.into_iter().flatten() {
-                            for b in blue.into_iter().flatten() {
-                                if self.evidence.visited >= self.budget {
-                                    return Ok(());
-                                }
-                                let source = Srgb8::new([r, g, b]);
-                                if source == center || !self.context.domains[local].contains(source)
-                                {
-                                    continue;
-                                }
-                                self.buffers.values[local] = source;
-                                self.assess(runtime, epoch, scenarios, arena)?;
-                            }
+                    for source in neighbors(center, stride) {
+                        if self.evidence.visited >= self.budget {
+                            return Ok(());
+                        }
+                        if self.context.domains[local].contains(source) {
+                            self.buffers.values[local] = source;
+                            self.assess(runtime, epoch, scenarios, arena)?;
                         }
                     }
                     self.buffers.values[local] = self.buffers.best[local];
@@ -866,13 +856,14 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             }
         }
         if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
-            if !state.incumbent.has_value() && state.evidence.visited < budget {
+            if !state.incumbent.has_value() && state.evidence.visited < budget && count == 1 {
                 if let Some(source) = context.opaque_contrast_source(
+                    0,
                     runtime,
                     epoch,
                     scenarios,
                     proposal_work,
-                    |_, _| None,
+                    |_, _, _| None,
                 )? {
                     state.buffers.values[0] = source;
                     state.assess(runtime, epoch, scenarios, arena)?;

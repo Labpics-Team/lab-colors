@@ -42,6 +42,15 @@ impl HueChromaReferenceV1 {
     }
 
     pub(crate) fn lower_bound(self, lower: [u8; 3], upper: [u8; 3]) -> f64 {
+        self.lower_bound_with(lower, upper, srgb8_box_oklab_bounds)
+    }
+
+    pub(crate) fn lower_bound_with(
+        self,
+        lower: [u8; 3],
+        upper: [u8; 3],
+        project: impl FnOnce([u8; 3], [u8; 3]) -> ([f64; 3], [f64; 3]),
+    ) -> f64 {
         if lower == upper {
             let source = Srgb8::new(lower);
             return self.loss(source, oklab(source));
@@ -52,7 +61,7 @@ impl HueChromaReferenceV1 {
         {
             return 0.0;
         }
-        let (lo, hi) = srgb8_box_oklab_bounds(lower, upper);
+        let (lo, hi) = project(lower, upper);
         let [a, b] = self.ab;
         // Each root is monotone in L at fixed a/b. Cubing and projecting
         // with the same ordered binary64 operations encloses every actual
@@ -125,7 +134,11 @@ mod tests {
                 [200, 7, 33],
             ] {
                 let upper = lower.map(|n| n + 5);
-                let bound = model.lower_bound(lower, upper);
+                let bound = model.lower_bound(lower, upper).max(model.lower_bound_with(
+                    lower,
+                    upper,
+                    crate::spaces::oklab::correlated_bounds,
+                ));
                 for red in lower[0]..=upper[0] {
                     for green in lower[1]..=upper[1] {
                         for blue in lower[2]..=upper[2] {

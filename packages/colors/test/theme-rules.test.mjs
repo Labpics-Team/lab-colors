@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { colorFamily, compileProgramWire, createColors, lcsFromSrgb } from "@labpics/colors";
-import { oklabDistance } from "./helpers/oklab.mjs";
+import { oklab, oklabDistance } from "./helpers/oklab.mjs";
 
 const gray = value => [value, value, value];
 const composite = (paint, ground) => paint.rgb.map((v, i) => Math.round(ground[i] + paint.opacity * (v - ground[i])));
@@ -29,6 +29,46 @@ test("a translucent title stays light through the last admissible tint and retur
       else assert.deepEqual(rgb, gray(green === 182 ? 255 : 254), `${page}: ${rgb}`);
     }
   } finally { ui.dispose(); }
+});
+
+test("a brand button keeps its hue on middle grays instead of turning black or flashing light", async () => {
+  // Reachable fills found by checking every sRGB8 color without the engine.
+  const reachable = [[100, [0, 0, 99]], [114, [0, 0, 152]], [116, [0, 0, 158]], [117, [0, 0, 161]],
+    [118, [0, 0, 164]], [130, [0, 0, 165]], [160, [0, 65, 207]]];
+  const brand = [0, 103, 244];
+  const drift = rgb => {
+    const [, a, b] = oklab(rgb), [, brandA, brandB] = oklab(brand);
+    return Math.hypot(a - brandA, b - brandB);
+  };
+  const ui = await createColors({
+    surfaces: { canvas: "#ffffff" }, palette: { accent: brand, ink: "#242424" },
+    tokens: {
+      fill: { color: "accent", on: "canvas", as: "ui" },
+      label: { color: "ink", on: "fill", as: "text" },
+    },
+  });
+  const wire = ui.encode(), runtime = compileProgramWire(wire.bytes, 1);
+  try {
+    for (const [value, witness] of reachable) {
+      const canvas = gray(value);
+      const first = runtime.updateObserved(BigInt(value), Uint32Array.of(1), Uint8Array.from(canvas), 1, undefined, "first-frame");
+      try {
+        assert.equal(first.state, "ready");
+        const slots = new Map(Array.from({ length: first.outputCount() }, (_, i) =>
+          [first.outputSlot(i), Array.from(first.outputRgb(i))]));
+        const early = Object.fromEntries(wire.outputs.map(({ name, slot }) => [name, slots.get(slot)]));
+        const { ok, values } = ui.resolve({ surfaces: { canvas } });
+        assert.ok(ok, `canvas ${value}`);
+        for (const [fill, label] of [[early.fill, early.label], [values.fill.rgb, values.label.rgb]]) {
+          assert.ok(contrast(fill, canvas) >= 3 && contrast(label, fill) >= 4.5, `canvas ${value}`);
+          assert.ok(drift(fill) <= drift(witness) + 0.01, `canvas ${value}: ${fill} drifts further than ${witness}`);
+        }
+        for (const name of ["fill", "label"]) {
+          assert.ok(oklabDistance(early[name], values[name].rgb) < .04, `canvas ${value}: ${name} flashes`);
+        }
+      } finally { first.free(); }
+    }
+  } finally { runtime.free(); ui.dispose(); }
 });
 
 test("one label must read on the resting and pressed fill even when only the label is exported", async () => {

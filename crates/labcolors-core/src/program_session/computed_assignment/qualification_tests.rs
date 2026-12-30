@@ -82,6 +82,7 @@ fn product_bounds_enclose_exhaustive_small_boxes_and_machine_scores() {
         region_count += 1;
         let domain = AssignmentDomainV1::Cube { lower, upper };
         let bounds = srgb8_box_oklab_bounds(lower, upper);
+        let correlated = crate::spaces::oklab::correlated_bounds(lower, upper);
         let lower_scores = anchors.map(|anchor| domain.lower_score(anchor));
         for (anchor, lower_score) in anchors.iter().zip(lower_scores) {
             let nearest_l = anchor[0].clamp(bounds.0[0], bounds.1[0]) - anchor[0];
@@ -97,6 +98,10 @@ fn product_bounds_enclose_exhaustive_small_boxes_and_machine_scores() {
                 lab(Srgb8::new(rgb)).map(f64::to_bits)
             );
             for (axis, value) in actual.iter().enumerate() {
+                assert!(
+                    (correlated.0[axis]..=correlated.1[axis]).contains(value),
+                    "{lower:?}..{upper:?}, {rgb:?} axis {axis}"
+                );
                 assert!(
                     bounds.0[axis] <= *value && *value <= bounds.1[axis],
                     "coordinate {axis}: {lower:?}..{upper:?}, {rgb:?}, {actual:?}, {bounds:?}"

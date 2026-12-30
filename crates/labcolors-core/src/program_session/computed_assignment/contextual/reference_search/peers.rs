@@ -101,8 +101,11 @@ impl UseCase {
         target: usize,
         [lower, upper]: [RegionPointV1; 2],
     ) -> [f64; 3] {
-        let (lab_lo, lab_hi) =
-            crate::spaces::oklab::srgb8_box_oklab_bounds(lower.visible, upper.visible);
+        let (lab_lo, lab_hi) = if context.targets.len() == 1 {
+            crate::spaces::oklab::correlated_bounds(lower.visible, upper.visible)
+        } else {
+            crate::spaces::oklab::srgb8_box_oklab_bounds(lower.visible, upper.visible)
+        };
         let backdrops = [Srgb8::new(lower.backdrop), Srgb8::new(upper.backdrop)];
         let fixed = backdrops[0] == backdrops[1];
         if fixed && self.backdrop != backdrops[0] {
@@ -456,75 +459,86 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     pub(super) fn character_start(
         &mut self,
         context: &ContextV1<'_>,
+        local: usize,
+        backdrop: Srgb8,
         work: &mut u64,
         mut accepts: impl FnMut(Srgb8) -> bool,
     ) -> Option<Srgb8> {
-        let &[(0, Preference::Transport { model, case_start })] = self.preferences.as_slice()
+        let &(_, Preference::Transport { model, .. }) =
+            self.preferences.iter().find(|(index, _)| *index == local)?
         else {
             return None;
         };
-        let target = &context.targets[0];
-        if !target.opaque || !target.independent_backdrop || context.local_cases.order.len() != 1 {
+        let target = &context.targets[local];
+        if !target.opaque || context.local_cases.order.len() != 1 {
             return None;
         }
         let reference = target.character.as_ref()?.reference;
-        let case = &mut self.cases[case_start];
-        let domain = context.domains[0];
+        let mut case = UseCase::new(backdrop, 1.0);
+        let domain = context.domains[local];
         let anchor = target.character_source();
         let mut best = None;
         let mut score = [f64::INFINITY; 3];
-        // Start each branch at its own virtual tone. Walk outwards until
-        // quantization yields an admitted character, then inspect neighbouring
-        // byte cells too: a lightness grid can skip the best encoding entirely.
+        // A tone that clips against a gamut edge can lose the whole comparison
+        // before its neighbours get a chance. Refine each polarity separately.
         for direction in [-1, 1] {
-            let aim = model.lab_for(case.backdrop, from_sign(direction))[0].clamp(0.0, 1.0);
+            let aim = model.lab_for(backdrop, from_sign(direction))[0].clamp(0.0, 1.0);
             let pivot = (aim * 255.0).round() as u8;
-            let mut previous = f64::INFINITY;
+            let mut branch = None;
+            let mut key = [f64::INFINITY; 3];
+            let mut offer = |source, key: &mut [f64; 3], branch: &mut Option<Srgb8>| {
+                if sign(polarity(source, backdrop)) != direction {
+                    return;
+                }
+                let lab = lab(source);
+                let loss = reference.loss(source, lab);
+                if loss > key[0] || !accepts(source) {
+                    return;
+                }
+                let point = AppearancePointV1 {
+                    visible: source,
+                    backdrop,
+                    alpha: 1.0,
+                    lab,
+                };
+                let [shortfall, distance] = case.transport_loss(domain, model, point);
+                let candidate = [loss, shortfall, distance];
+                if candidate < *key {
+                    *key = candidate;
+                    *branch = Some(source);
+                }
+            };
             for distance in 0..=u8::MAX {
-                let mut hit = false;
                 for step in tonal_ray::steps_at_distance(pivot, distance) {
                     *work = work.checked_sub(1)?;
-                    let source = color_at_lightness(anchor, f64::from(step) / 255.0);
-                    if sign(polarity(source, case.backdrop)) != direction || !accepts(source) {
-                        continue;
-                    }
-                    // Once outside the gamut, only refine improvements along the ray.
-                    let loss = reference.loss(source, lab(source));
-                    if loss > previous {
-                        continue;
-                    }
-                    previous = loss;
-                    let neighbors = AssignmentDomainV1::Cube {
-                        lower: source.bytes().map(|v| v.saturating_sub(2)),
-                        upper: source.bytes().map(|v| v.saturating_add(2)),
-                    };
-                    let size = neighbors.cardinality()?;
-                    *work = work.checked_sub(size)?;
-                    for i in 0..size {
-                        let source = neighbors.value(i);
-                        let lab = lab(source);
-                        let loss = reference.loss(source, lab);
-                        if loss > score[0] || !accepts(source) {
-                            continue;
-                        }
-                        hit |= loss == 0.0;
-                        let point = AppearancePointV1 {
-                            visible: source,
-                            backdrop: case.backdrop,
-                            alpha: 1.0,
-                            lab,
-                        };
-                        let [shortfall, distance] = case.transport_loss(domain, model, point);
-                        let key = [loss, shortfall, distance];
-                        if key < score {
-                            score = key;
-                            best = Some(source);
-                        }
-                    }
+                    offer(
+                        tonal_ray::tone_source(anchor, domain, step),
+                        &mut key,
+                        &mut branch,
+                    );
                 }
-                if hit {
+                if key[0] == 0.0 {
                     break;
                 }
+            }
+            if branch.is_none() {
+                continue;
+            }
+            for bit in (0..6).rev() {
+                loop {
+                    let center = branch?;
+                    for source in neighbors(center, 1 << bit) {
+                        *work = work.checked_sub(1)?;
+                        offer(source, &mut key, &mut branch);
+                    }
+                    if branch == Some(center) {
+                        break;
+                    }
+                }
+            }
+            if key < score {
+                score = key;
+                best = branch;
             }
         }
         best
@@ -553,6 +567,36 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 let source = self.best_values[i];
                 reference.loss(source, lab(source)) == 0.0
             })
+    }
+
+    /// A feasible composition already realizes the ordinary paints. Only one
+    /// local tone remains. Use this to schedule refinement, not to claim an
+    /// exact minimum: another polarity may tie the current reference loss.
+    pub(super) fn remaining_tone(&self, context: &ContextV1<'_>) -> Option<usize> {
+        if !self.has_dependent_tones
+            || self.incumbent.precision().is_none()
+            || self.best_clean_misses != 0
+            || context.shared_point_misses(&self.best_values) != 0
+        {
+            return None;
+        }
+        let mut tone = None;
+        let count = context.targets.len();
+        for &(i, _) in &self.preferences {
+            if context.targets[i].dependent_tone {
+                if tone.replace(i).is_some() {
+                    return None;
+                }
+            } else if self.best[i..]
+                .iter()
+                .step_by(count)
+                .enumerate()
+                .any(|(tier, loss)| tier != 3 && !loss.proves_equal(zero()))
+            {
+                return None;
+            }
+        }
+        tone
     }
 
     pub(super) fn prepare(&mut self, context: &ContextV1<'_>, points: &[AppearancePointV1]) {
@@ -821,8 +865,13 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let (visible, source) = distances.split_at_mut(count);
         for &(target, reference) in &self.characters {
             let (low, high) = domain_at(target).bounds();
-            let loss =
-                self.character_memo[target].get((low, high), || reference.lower_bound(low, high));
+            let loss = self.character_memo[target].get((low, high), || {
+                if count == 1 {
+                    reference.lower_bound_with(low, high, crate::spaces::oklab::correlated_bounds)
+                } else {
+                    reference.lower_bound(low, high)
+                }
+            });
             character[target] = loss;
             self.candidate[4 * count + target] = CertifiedScalarV1::exact(loss)
                 .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
