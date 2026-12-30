@@ -7,6 +7,10 @@ on:
         description: Results of every declared job and nested reusable check
         value: ${{ format('{{"results":{0},"children":{1}}}', toJSON(jobs.*.result), toJSON(jobs.*.outputs.checks)) }}
     inputs:
+      retain_release_sdk:
+        description: Preserve the tested SDK for the separate native release workflow
+        type: boolean
+        default: false
       authoring_baseline:
         required: false
         type: string
@@ -16,12 +20,17 @@ permissions:
   contents: read
 
 env:
-  RUST_TOOLCHAIN: 1.96.0
   SWIFT_TOOLCHAIN: 6.1.3
   # Версию Swift проверяет run-conformance.sh; digest задаёт образ.
-  SWIFT_IMAGE_V1: swift@sha256:fddaf02db3d41844916167ef4d199d5ca14c6003d052a0b9ab579646a9c720ec
+  SWIFT_IMAGE_V1: public.ecr.aws/docker/library/swift@sha256:fddaf02db3d41844916167ef4d199d5ca14c6003d052a0b9ab579646a9c720ec
 
 jobs:
+  desktop:
+    name: Desktop
+    uses: ./.github/workflows/desktop-conformance-worker.yml
+    with:
+      retain_release_sdk: ${{ inputs.retain_release_sdk }}
+
   swift-conformance-linux:
     name: swift package (Linux)
     runs-on: ubuntu-latest
@@ -34,6 +43,8 @@ jobs:
       - name: install pinned Rust toolchain
         run: |
           set -euo pipefail
+          RUST_TOOLCHAIN="$(python3 -c 'import tomllib; from pathlib import Path; print(tomllib.loads(Path("rust-toolchain.toml").read_text())["toolchain"]["channel"])')"
+          printf 'RUST_TOOLCHAIN=%s\n' "$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
           # rustup-init закреплён sha256 официального дистрибутива (см.
           # rustup-init.sha256 рядом с бинарником на static.rust-lang.org);
           # точный тулчейн независимо fail-closed проверяет run-conformance.sh.
@@ -45,6 +56,8 @@ jobs:
           chmod +x /tmp/rustup-init
           /tmp/rustup-init -y --no-modify-path \
             --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
+      - name: Carry the selected Rust environment into every build root
+        run: python3 scripts/ci/rust_environment.py
       - name: verify the pinned toolchain is live
         run: |
           set -euo pipefail
@@ -56,10 +69,30 @@ jobs:
           docker_path="$(realpath "$(command -v docker)")"
           test -f "$docker_path"
           test ! -L "$docker_path"
-          "$docker_path" image inspect "$SWIFT_IMAGE_V1" >/dev/null 2>&1 ||
-            /usr/bin/timeout --signal=TERM --kill-after=30s 15m \
-              "$docker_path" pull "$SWIFT_IMAGE_V1"
-          echo "LABCOLORS_SWIFT_DOCKER=$docker_path" >> "$GITHUB_ENV"
+          # ECR Public и Docker Hub обслуживают один официальный OCI digest.
+          fallback="docker.io/library/swift@${SWIFT_IMAGE_V1#*@}"
+          image=
+          for candidate in "$SWIFT_IMAGE_V1" "$fallback"; do
+            if "$docker_path" image inspect "$candidate" >/dev/null 2>&1; then
+              image="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$image" ]]; then
+            for candidate in "$SWIFT_IMAGE_V1" "$fallback"; do
+              if /usr/bin/timeout --signal=TERM --kill-after=30s 7m \
+                  "$docker_path" pull "$candidate" &&
+                "$docker_path" image inspect "$candidate" >/dev/null 2>&1; then
+                image="$candidate"
+                break
+              fi
+            done
+          fi
+          if [[ -z "$image" ]]; then
+            echo "Could not acquire the pinned Swift image from ECR Public or Docker Hub." >&2
+            exit 1
+          fi
+          printf 'LABCOLORS_SWIFT_DOCKER=%s\nSWIFT_IMAGE_V1=%s\n' "$docker_path" "$image" >> "$GITHUB_ENV"
       - name: swift conformance against the compiled native library
         run: bash bindings/swift/ci/run-conformance.sh
 
@@ -74,13 +107,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+          build-warnings: ""
+          cache: false
+          rustflags: ""
+      - name: Carry the selected Rust environment into every build root
+        shell: bash
+        run: python3 scripts/ci/rust_environment.py
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: '. -> ${{ runner.temp }}/swift-distribution/target'
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '24.14.0'
           package-manager-cache: false
@@ -100,43 +138,60 @@ jobs:
         run: python3 bindings/swift/ci/build-apple.py "$RUNNER_TEMP/swift-distribution"
       - name: exercise the exact archive as an external Apple consumer
         run: python3 bindings/swift/ci/test-apple.py "$RUNNER_TEMP/swift-distribution" "$RUNNER_TEMP/swift-consumer"
+      - name: retain the tested Apple SDK for native release
+        if: inputs.retain_release_sdk
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: apple-sdk-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/swift-distribution/LabColors.swiftpm.zip
+            ${{ runner.temp }}/swift-distribution/swift-release-manifest.json
+            ${{ runner.temp }}/swift-distribution/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 3
       - name: compare Swift authoring against an exact prior implementation
         if: inputs.authoring_baseline != ''
         env:
           BASELINE_COMMIT: ${{ inputs.authoring_baseline }}
         run: python3 bindings/swift/ci/benchmark-authoring.py "$RUNNER_TEMP/swift-consumer" "$BASELINE_COMMIT"
   android-build:
-    name: build Android SDK
+    name: Build the Android SDK and test app
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+          build-warnings: ""
+          cache: false
+          rustflags: ""
+      - name: Carry the selected Rust environment into every build root
+        shell: bash
+        run: python3 scripts/ci/rust_environment.py
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: '. -> ${{ runner.temp }}/android-distribution/target'
           cache-on-failure: true
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '24.14.0'
           package-manager-cache: false
       - name: install canonical declaration parser
         run: npm ci --prefix packages/colors --ignore-scripts
       - name: verify archive admission and native layout controls
-        run: python3 -m unittest discover -s bindings/kotlin/ci -p 'test_*.py'
+        run: python3 -m unittest discover -b -s bindings/kotlin/ci -p 'test_*.py'
       - name: build the complete Android AAR and Maven distribution
         run: python3 bindings/kotlin/ci/build.py "$RUNNER_TEMP/android-distribution"
-      - name: pass the exact SDK bytes to external consumers
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - name: retain the tested Android SDK for native release
+        if: inputs.retain_release_sdk
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: android-sdk-${{ github.sha }}
           path: |
@@ -155,7 +210,7 @@ jobs:
       - name: bind the application outputs to their source and SDK
         run: python3 bindings/kotlin/ci/consumer_artifact.py "$RUNNER_TEMP/android-consumer" "$RUNNER_TEMP/android-distribution" "$RUNNER_TEMP/android-consumer-artifact"
       - name: pass the same signed application bytes to both Android environments
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: android-consumer-${{ github.sha }}
           path: ${{ runner.temp }}/android-consumer-artifact
@@ -170,7 +225,7 @@ jobs:
         if: failure()
         run: python3 bindings/kotlin/ci/test-consumer.py "$RUNNER_TEMP/android-consumer" --inventory
   android-consumer:
-    name: android consumer (${{ matrix.name }})
+    name: Run the Android test app (${{ matrix.name }})
     needs: android-build
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -178,23 +233,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: minimum API
+          - name: oldest supported Android version
             api: 23
             target: default
             page: 4096
-          - name: 16 KB
+            ram: ''
+          - name: 16 KB pages
             api: 35
             target: google_apis_ps16k
             page: 16384
+            ram: 4096M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: android-consumer-${{ github.sha }}
           path: ${{ runner.temp }}/android-consumer
@@ -205,12 +262,14 @@ jobs:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
           arch: x86_64
+          # Память тестового устройства задана явно; размер страниц проверяет APK.
+          ram-size: ${{ matrix.ram }}
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: python3 bindings/kotlin/ci/test-consumer.py "$RUNNER_TEMP/android-consumer" ${{ matrix.page }}
       - name: retain runtime diagnostics on failure
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: android-runtime-${{ github.sha }}-${{ matrix.page }}
           path: ${{ runner.temp }}/android-consumer/runtime

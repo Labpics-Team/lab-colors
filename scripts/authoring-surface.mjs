@@ -1,6 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { posix, resolve } from "node:path";
-import ts from "../packages/colors/node_modules/typescript/lib/typescript.js";
+import { createRequire } from "node:module";
+
+// Parse the public declarations with the minimum supported consumer compiler.
+// The current type-checker can be native and need not expose the JavaScript API.
+const requireFromColors = createRequire(new URL("../packages/colors/package.json", import.meta.url));
+const ts = requireFromColors("typescript-floor");
 const fail = (message) => { throw new Error(message); };
 
 export function authoringSurface(documents) {
@@ -14,12 +19,15 @@ export function authoringSurface(documents) {
         if (!ts.isMethodDeclaration(method) || !ts.isIdentifier(method.name)) continue;
         if (method.modifiers?.some((modifier) => [ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword].includes(modifier.kind))) continue;
         const key = declaration.name.text + "::" + method.name.text;
-        if (result.has(key)) fail("ambiguous authoring operation: " + key);
-        result.set(key, method.parameters.length);
+        const arities = result.get(key) ?? new Set();
+        const arity = method.parameters.length;
+        if (arities.has(arity)) fail("indistinguishable authoring signatures: " + key + "/" + arity);
+        arities.add(arity);
+        result.set(key, arities);
       }
     }
   }
-  if (result.get("ProgramWireBuilderV1::source") !== 2 || result.get("ProgramWireBuilderV2::selectionRelease") !== 2) {
+  if (!result.get("ProgramWireBuilderV1::source")?.has(2) || !result.get("ProgramWireBuilderV2::selectionRelease")?.has(2)) {
     fail("canonical authoring roots are missing");
   }
   return result;

@@ -26,6 +26,7 @@ export const KIND_EXACT_VISIBLE_UNARY = 1;
 export const KIND_EXACT_INTRINSIC_RELATION = 4;
 export const KIND_WCAG22_VISIBLE_UNARY = 9;
 export const KIND_CLEAN_SET = 10;
+export const KIND_NOMINAL_SRGB8_VISIBLE = 12;
 
 export const SURROUND_AVERAGE_V1 = 1;
 export const SURROUND_DIM_V1 = 2;
@@ -35,6 +36,8 @@ export const WCAG22_SC143_TEXT_DEFAULT_V1 = 1;
 export const WCAG22_SC143_TEXT_LARGE_SCALE_V1 = 2;
 export const WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1 = 3;
 export const WCAG22_SC1411_GRAPHICAL_OBJECT_V1 = 4;
+export const WCAG22_SC146_TEXT_DEFAULT_V1 = 5;
+export const WCAG22_SC146_TEXT_LARGE_SCALE_V1 = 6;
 
 /** Typed-отказ канонического builder-а — зеркало Rust ProgramWireEncodeErrorV1. */
 export class ProgramWireError extends Error {
@@ -119,6 +122,8 @@ export const WCAG22_CRITERIA_V1 = Object.freeze([
   WCAG22_SC143_TEXT_LARGE_SCALE_V1,
   WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1,
   WCAG22_SC1411_GRAPHICAL_OBJECT_V1,
+  WCAG22_SC146_TEXT_DEFAULT_V1,
+  WCAG22_SC146_TEXT_LARGE_SCALE_V1,
 ]);
 
 // Объявление задаёт индексные элементы массива, а не его переопределяемый
@@ -132,16 +137,19 @@ export function inputProperty(value, key, what) {
   }
 }
 
+// Array.isArray throws on a revoked Proxy. Each public reader reports its own input error.
+export function isInputArray(value) {
+  try { return Array.isArray(value); }
+  catch { return false; }
+}
+
 export function inputArrayLength(values, what) {
-  // Array.isArray тоже бросает TypeError на отозванном Proxy: это отказ входа.
-  let isArray;
-  try {
-    isArray = Array.isArray(values);
-  } catch {
-    invalid(`${what} must be a readable array`);
+  if (!isInputArray(values)) invalid(`${what} must be an array`);
+  const length = inputProperty(values, "length", what);
+  if (!Number.isInteger(length) || length < 0 || length > 0xffff_ffff) {
+    invalid(`${what} must have a valid array length`);
   }
-  if (!isArray) invalid(`${what} must be an array`);
-  return inputProperty(values, "length", what);
+  return length;
 }
 
 export function indexedValues(values, length, what) {

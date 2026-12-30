@@ -14,7 +14,7 @@ use super::{
 
 static NEXT_HANDOFF_POINT_SINK_EPOCH_V1: AtomicU64 = AtomicU64::new(1);
 
-/// Opaque identifier for the private fixture's single terminal output.
+/// Opaque identifier for the host's terminal output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HandoffPointSinkOutputIdV1(u32);
 
@@ -138,11 +138,8 @@ pub(crate) enum HandoffPointSinkHostErrorV1 {
     Protocol,
 }
 
-/// The only effectful boundary of the private fixture's terminal sink.
-///
 /// `try_install` must publish the whole command atomically or leave the host
-/// lease unchanged. Lifecycle disposal is confirmed by the enclosing private
-/// ABI before it drops the Attachment; Handoff Drop itself has no host effect.
+/// lease unchanged. The host confirms revocation before releasing the attachment.
 pub(crate) trait HandoffPointSinkHostV1 {
     fn try_install(
         &mut self,
@@ -150,7 +147,7 @@ pub(crate) trait HandoffPointSinkHostV1 {
     ) -> Result<(), HandoffPointSinkHostErrorV1>;
 }
 
-/// Creates the single-slot host-backed sink used only by the private fixture.
+/// Binds one terminal output to its host.
 pub(crate) fn handoff_point_sink<H>(
     output: HandoffPointSinkOutputIdV1,
     host: H,
@@ -460,6 +457,10 @@ where
 // is handed to the caller by value, so no synchronization edge with any other
 // datum is required — uniqueness of the returned value is the only invariant,
 // and `fetch_update` makes the increment atomic regardless of ordering.
+#[allow(
+    deprecated,
+    reason = "try_update requires Rust 1.95; preserve the 1.85 MSRV"
+)]
 fn next_handoff_point_sink_epoch_v1() -> Option<PointSinkBindingEpochV1> {
     NEXT_HANDOFF_POINT_SINK_EPOCH_V1
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {

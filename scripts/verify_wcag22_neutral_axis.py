@@ -41,6 +41,8 @@ CRITERION_RATIO_FIELDS = {
     "sc-1.4.3-text-large-scale": "largeTextRatio",
     "sc-1.4.11-ui-component-or-state": "requiredNonTextRatio",
     "sc-1.4.11-graphical-object": "requiredNonTextRatio",
+    "sc-1.4.6-text-default": "enhancedNormalTextRatio",
+    "sc-1.4.6-text-large-scale": "enhancedLargeTextRatio",
 }
 # Это fail-closed budget, а не численный допуск и не часть verdict. Его
 # происхождение структурно: один refinement на каждую пару полного 8-bit
@@ -54,27 +56,39 @@ THREE_TO_ONE_CRITERIA = (
     "sc-1.4.11-graphical-object",
 )
 
-# Эти пять множеств — независимые committed expectations. ``--emit`` не может
+# Эти множества — независимые committed expectations. ``--emit`` не может
 # молча принять иной ответ алгоритма: сначала exact evaluation обязана совпасть
 # с указанными диапазонами.
 FIXTURE_SPECS = (
     {
         "id": "normal-text-vs-767676",
-        "criteria": ("sc-1.4.3-text-default",),
+        "criteria": ("sc-1.4.3-text-default", "sc-1.4.6-text-large-scale"),
         "adjacent_codes": (0x76,),
         "expected_ranges": ((0x00, 0x04), (0xFE, 0xFF)),
     },
     {
         "id": "normal-text-vs-black-white",
-        "criteria": ("sc-1.4.3-text-default",),
+        "criteria": ("sc-1.4.3-text-default", "sc-1.4.6-text-large-scale"),
         "adjacent_codes": (0x00, 0xFF),
         "expected_ranges": ((0x75, 0x76),),
     },
     {
         "id": "normal-text-vs-black-white-767676",
-        "criteria": ("sc-1.4.3-text-default",),
+        "criteria": ("sc-1.4.3-text-default", "sc-1.4.6-text-large-scale"),
         "adjacent_codes": (0x00, 0x76, 0xFF),
         "expected_ranges": (),
+    },
+    {
+        "id": "enhanced-text-vs-black",
+        "criteria": ("sc-1.4.6-text-default",),
+        "adjacent_codes": (0x00,),
+        "expected_ranges": ((0x95, 0xFF),),
+    },
+    {
+        "id": "enhanced-text-vs-white",
+        "criteria": ("sc-1.4.6-text-default",),
+        "adjacent_codes": (0xFF,),
+        "expected_ranges": ((0x00, 0x59),),
     },
     {
         "id": "three-to-one-vs-767676",

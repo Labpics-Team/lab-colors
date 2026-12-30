@@ -33,7 +33,8 @@ function sameFile(left, right) {
 }
 
 async function moduleSpecifiers(source) {
-  const { init, parse } = packageRequire("es-module-lexer");
+  // The minimal build retains the JS import record shape used below.
+  const { init, parse } = packageRequire("es-module-lexer/minimal");
   await init;
   let imports;
   try {

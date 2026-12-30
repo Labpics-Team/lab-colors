@@ -18,6 +18,56 @@ fn permutation_invariance_rejects_declaration_order_dependence() {
     assert_eq!(plan_a, plan_b);
 }
 
+#[test]
+fn dense_lowering_uses_the_same_dependency_first_schedule_and_csr() -> Result<(), CompileErrorV1> {
+    let edges = [(2, 0), (3, 0), (3, 1), (4, 2), (4, 3)];
+    let dense = CompiledDependencyPlanV1::compile_canonical(6, &edges)?;
+    let authored = CompiledDependencyPlanV1::compile(
+        &[60, 30, 50, 20, 40, 10],
+        &[(50, 40), (40, 20), (30, 10), (50, 30), (40, 10)],
+    )?;
+    assert_eq!(dense, authored);
+    let slot = NodeIndexV1::new;
+    assert_eq!(
+        dense.execution_order(),
+        [slot(0), slot(1), slot(2), slot(3), slot(4), slot(5)]
+    );
+    assert_eq!(
+        dense.dependents_of(slot(0)),
+        Some([slot(2), slot(3)].as_slice())
+    );
+    assert_eq!(
+        dense.dependencies_of(slot(4)),
+        Some([slot(2), slot(3)].as_slice())
+    );
+    assert_eq!(
+        dense.affected_nodes(&[slot(1)]),
+        [slot(1), slot(3), slot(4)]
+    );
+    assert_eq!(dense.terminal_outputs(), [slot(4), slot(5)]);
+    Ok(())
+}
+
+#[test]
+fn dense_lowering_rejects_invalid_edges_before_csr_use() {
+    assert_eq!(
+        CompiledDependencyPlanV1::compile_canonical(2, &[(1, 0), (0, 1)]),
+        Err(CompileErrorV1::NonCanonicalEdges)
+    );
+    assert_eq!(
+        CompiledDependencyPlanV1::compile_canonical(2, &[(1, 0), (1, 0)]),
+        Err(CompileErrorV1::DuplicateEdge { from: 1, to: 0 })
+    );
+    assert_eq!(
+        CompiledDependencyPlanV1::compile_canonical(2, &[(1, 2)]),
+        Err(CompileErrorV1::UnknownNode(2))
+    );
+    assert_eq!(
+        CompiledDependencyPlanV1::compile_canonical(2, &[(0, 1), (1, 0)]),
+        Err(CompileErrorV1::CycleDetected)
+    );
+}
+
 /// A graph containing a cycle must fail compilation before any execution.
 #[test]
 fn cycle_rejection_before_execution() {

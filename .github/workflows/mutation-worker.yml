@@ -14,7 +14,6 @@ env:
   MUTANTS_ARCHIVE_SHA256: be41e6f74b633452fb17ef3b6b6113e180130f7b5693863b400c58b39e476726
   MUTANTS_ARCHIVE_URL: https://github.com/sourcefrog/cargo-mutants/releases/download/v25.3.1/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz
   MUTANTS_VERSION_OUTPUT: cargo-mutants 25.3.1
-  RUST_TOOLCHAIN: 1.96.0
 
 jobs:
   manifest:
@@ -25,9 +24,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master @ 2026-03-27
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          build-warnings: ""
+          cache: false
+          rustflags: ""
+      - name: Carry the selected Rust environment into every build root
+        shell: bash
+        run: python3 scripts/ci/rust_environment.py
       - name: install verified cargo-mutants release asset
         run: |
           mkdir -p "$RUNNER_TEMP/mutants-bin"
@@ -76,7 +80,7 @@ jobs:
           retention-days: 2
 
   shard:
-    name: mutation shard ${{ matrix.shard }}/32
+    name: Mutation test batch ${{ matrix.shard }}
     needs: manifest
     runs-on: ubuntu-latest
     timeout-minutes: 240
@@ -125,14 +129,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mutation-manifest
           path: ${{ runner.temp }}/mutation-manifest
-      - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master @ 2026-03-27
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+          build-warnings: ""
+          cache: false
+          rustflags: ""
+      - name: Carry the selected Rust environment into every build root
+        shell: bash
+        run: python3 scripts/ci/rust_environment.py
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: install verified cargo-mutants release asset
         run: |
           mkdir -p "$RUNNER_TEMP/mutants-bin"
@@ -198,12 +207,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mutation-manifest
           path: ${{ runner.temp }}/mutation-manifest
       - name: download every shard without merging their namespaces
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: mutation-shard-*
           path: ${{ runner.temp }}/mutation-shards

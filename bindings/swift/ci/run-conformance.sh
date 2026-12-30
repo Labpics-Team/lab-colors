@@ -3,10 +3,8 @@
 # попадают только готовая библиотека, Swift API и публичные тестовые векторы.
 set -euo pipefail
 
-: "${RUST_TOOLCHAIN:?declare the exact Rust toolchain}"
 : "${SWIFT_TOOLCHAIN:?declare the exact Swift toolchain}"
 : "${SWIFT_IMAGE_V1:?declare the digest-pinned Swift image}"
-[[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 [[ "$SWIFT_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 [[ "$SWIFT_IMAGE_V1" =~ @sha256:[0-9a-f]{64}$ ]]
 readonly source_root="${GITHUB_WORKSPACE:-$(git rev-parse --show-toplevel)}"
@@ -14,6 +12,8 @@ readonly temp_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 [[ -d "$temp_root" && -w "$temp_root" && -x "$temp_root" ]]
 readonly docker="${LABCOLORS_SWIFT_DOCKER:-$(command -v docker)}"
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+RUST_TOOLCHAIN="$(cd "$source_root" && rustc --version | cut -d ' ' -f 2)"
+[[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
 [[ "$(rustc +"$RUST_TOOLCHAIN" --version)" == "rustc ${RUST_TOOLCHAIN} "* ]]
 [[ "$(cargo +"$RUST_TOOLCHAIN" --version)" == "cargo ${RUST_TOOLCHAIN} "* ]]
@@ -48,7 +48,7 @@ cp "$work_root/generated/labcolorsFFI.modulemap" "$consumer/Sources/labcolorsFFI
 cp target/debug/liblabcolors.so "$consumer/lib/"
 cp bindings/swift/Tests/LabColorsConformanceTests/*.swift "$consumer/Tests/LabColorsConformanceTests/"
 readonly fixtures="$consumer/Tests/LabColorsConformanceTests/Fixtures"
-cp conformance/vectors/*.json conformance/program-runtime-v1.json "$fixtures/"
+cp conformance/vectors/*.json conformance/program-runtime-v1.json conformance/program-authoring-v3.json "$fixtures/"
 printf '{"coreTree":"%s"}\n' "$(git rev-parse HEAD:crates/labcolors-core)" > "$fixtures/build-identity.json"
 
 # Noble-производитель и Noble-потребитель используют один Linux ABI.

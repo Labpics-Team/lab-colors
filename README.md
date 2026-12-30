@@ -1,93 +1,99 @@
 # Lab Colors
 
 Библиотека адаптивных цветов для интерфейсов и дизайн-систем.
-Вы задаёте цвета, фоны и ограничения, например контраст текста.
-Lab Colors выбирает подходящие значения с учётом наложения слоёв
-и пересчитывает результат, когда приложение передаёт изменения фона.
 
-[![npm](https://img.shields.io/npm/v/%40labpics%2Fcolors)](https://www.npmjs.com/package/@labpics/colors)
-[![CI](https://github.com/Labpics-Team/lab-colors/actions/workflows/ci.yml/badge.svg)](https://github.com/Labpics-Team/lab-colors/actions/workflows/ci.yml)
-[![Код: MIT](https://img.shields.io/badge/code-MIT-blue)](LICENSE)
+Задайте исходные цвета, поверхности и связи между ними. При изменении
+окружения Lab Colors пересчитывает цвета с учётом характера исходной
+композиции и заданных ограничений. Не нужно составлять отдельную палитру
+для каждой темы.
 
-## Установка
+[Открыть живой пример](https://raw.githack.com/Labpics-Team/lab-colors/radix-demo/index.html) и выбрать свой фирменный цвет, фон карточки и прозрачность статусов.
+
+<a href="docs/media/theme.mp4">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/theme-still.webp">
+    <img src="docs/media/theme.webp" alt="Одна композиция в светлой, тёмной и графитовой темах. Основной текст сохраняет акцент.">
+  </picture>
+</a>
+
+## Как это работает
+
+Кнопка и ссылка могут использовать один фирменный синий, но получать
+разные оттенки. Ссылка должна читаться на странице, а надпись на кнопке — на её
+заливке. Lab Colors учитывает эти связи при подборе цветов.
+
+![Кнопка «Опубликовать» и ссылка «Предпросмотр» на кремовом и грифельном фонах.](docs/media/accent-contexts.png)
+
+Между этими снимками изменился только входной цвет фона. На грифельном
+фоне кнопка и ссылка стали светлее, а надпись на кнопке — тёмной.
+Исходные цвета остались прежними.
+
+### Связи в дизайн-системе
+
+Исходный цвет задаёт характер роли. Каждое её применение связано с
+конкретной поверхностью, а вычисленная заливка сама может стать фоном для
+другого цвета. Один и тот же принцип работает для вложенных поверхностей
+и полупрозрачных материалов.
+
+Дизайн-система определяет, какие свойства нужно сохранить: контраст текста,
+тональные отношения, различимость акцентов и характер материалов. Связанные
+цвета рассчитываются вместе, а обязательные условия проверяются для всего
+результата. Имена ролей и структуру поверхностей задаёт приложение.
+
+<a href="docs/media/relationships.mp4">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/relationships-still.webp">
+    <img src="docs/media/relationships.webp" alt="Примеры связей через Core. Контраст влияет на текст, материал — на поверхности, различимость — на акценты и графику.">
+  </picture>
+</a>
+
+## Попробовать в браузере
 
 ```sh
-npm install @labpics/colors@^1
+npm install @labpics/colors
 ```
 
-JavaScript и TypeScript, ESM. Ядро на Rust/WASM включено в пакет.
-[Настройка для браузера и Node.js](packages/colors/README.md#первый-запуск).
+[Попробуйте переключить фон в примере с HTML и CSS](packages/colors/README.md#первый-запуск-в-браузере).
+В приложении со сборщиком подключите тему к своему элементу `.app`:
 
-## Цвет под фон
+```js
+import { createColors } from "@labpics/colors";
 
-[Готовый пример](docs/how-to/adapt-contrast.md) выбирает чёрный или белый текст
-по требованию контраста WCAG 2.2. На белом фоне получается чёрный текст,
-на чёрном получается белый. Приложение задаёт варианты цвета и их приоритет.
+const ui = await createColors({
+  surfaces: ["canvas"],
+  palette: { accent: { color: "#0067f4", input: true }, ink: "#ffffff" },
+  tokens: {
+    action: { color: "accent", on: "canvas", as: "ui" },
+    actionLabel: { color: "ink", on: "action", as: "text" },
+    link: { color: "accent", on: "canvas", as: "text" },
+  },
+});
 
-Если один цвет должен подходить сразу для нескольких фонов, библиотека
-проверяет каждый из них. Когда подходящего варианта нет, она возвращает
-`failed`. Пример показывает оба исхода и обработку результата.
+const view = await ui.attach(document.querySelector(".app"), { surfaces: { canvas: "#f5f3ed" } });
+await view.update({ surfaces: { canvas: "#44515f" } });
+```
 
-## Как это устроено
+Задайте `.app` фон `var(--canvas)`, кнопке — фон `var(--action)` и цвет
+надписи `var(--actionLabel)`, ссылке — цвет `var(--link)`.
+Ядро на Rust поставляется в пакете как WASM.
+При обновлении через `view.update` фон и связанные цвета применяются вместе.
+Пока браузер ждёт пригодный кадр, интерфейс показывает предыдущий.
 
-Цвета, их связи, слои и ограничения образуют граф. Компилятор проверяет его,
-а runtime принимает изменения фона и вычисляет результат. Имена токенов,
-состояния компонентов и применение цветов в DOM или CSS задаёт приложение.
+## Качество цвета
 
-Проверки относятся к переданным цветам и фонам. Отрисовку и читаемость
-готового интерфейса проверяйте в самом приложении.
+Для отдельно показанной плашки `preferCleaner` сравнивает допустимые краски
+по опубликованным оценкам людей. Для утверждённой композиции можно подобрать
+материал, который воспроизведёт её пиксели при смене фона.
+[Как выбрать краску или восстановить рисунок](docs/explanation/color-quality.md).
 
 ## Документация
 
-[JavaScript и WASM](packages/colors/README.md) ·
-[Ядро на Rust](crates/labcolors-core/README.md) ·
-[Swift для macOS и iOS](bindings/swift/DISTRIBUTION.md) ·
-[Kotlin для Android](bindings/kotlin/README.md) ·
-[Оценка через CLI](crates/labcolors-evaluate-cli/README.md) ·
-[Все руководства](docs/README.md).
-
-## Разработка
-
-```sh
-cargo test --workspace --locked
-```
-
-Версия Rust указана в [Cargo.toml](Cargo.toml). Команды сборки и проверки
-npm-пакета находятся в [package.json](packages/colors/package.json).
-
-Cargo обнаруживает проверки рядом с модулем Core и публичные контракты в
-`crates/*/tests`. Для адресного запуска выбирайте крейт, тестовый файл,
-затем функцию или группу. Например, публичный Program wire:
-
-```sh
-cargo test -p labcolors-core --test program_wire_contract --locked -- --list
-cargo test -p labcolors-core --test program_wire_contract --locked -- check::
-cargo test -p labcolors-core --test program_wire_contract --locked -- check::empty_input_is_rejected_as_wire_error --exact
-```
-
-`--list` только показывает обнаруженные проверки. Фильтр, включая `--exact`,
-может вернуть код 0 без совпадений: последний пример подтверждает свойство,
-только если итог показывает один выполненный тест (`1 passed`). В обычном выводе и при
-ошибке виден путь, например `check::empty_input_is_rejected_as_wire_error`;
-адресный успех не означает успех всего workspace. Этот же файл автоматически
-входит в `cargo test --workspace --locked` в CI. Отдельные feature-, proof-
-и платформенные проверки остаются в [CI workflow](.github/workflows/ci-worker.yml)
-и не заменяются запуском одного контракта.
-
-[Организация тестов Rust](https://doc.rust-lang.org/book/ch11-03-test-organization.html) и [штатная фильтрация Cargo](https://doc.rust-lang.org/cargo/commands/cargo-test.html) описывают эти границы для внешних участников.
-
-## Зависимости
-
-У `labcolors-core` ноль рантайм-зависимостей во всех наборах возможностей.
-Инвентаризация исходников и метаданных выполняется отдельно:
-[инструменты аудита](docs/how-to/source-audit.md) не входят в API цветового ядра.
-
-```sh
-cargo tree -p labcolors-core --edges=no-dev
-```
+- [JavaScript и WASM](packages/colors/README.md) · [Rust](crates/labcolors-core/README.md) · [Swift](bindings/swift/DISTRIBUTION.md) · [Android](bindings/kotlin/README.md) · [Первый экран на desktop JVM](bindings/kotlin/desktop/README.md#первый-экран) · [CLI](crates/labcolors-evaluate-cli/README.md)
+- [Как задать характер, материал и иерархию](docs/explanation/color-system.md) · [Как переносится исходная композиция](docs/explanation/reference-appearance.md)
+- [Архитектура](docs/whitepaper.md) · [Воспроизводимые замеры производительности](docs/how-to/benchmark-program.md)
+- [Сборка и проверка библиотеки](docs/how-to/develop.md) · [Все руководства](docs/README.md)
 
 ## Лицензии
 
-Код: [MIT](LICENSE). Встроенные данные: CC-BY-4.0 и CC-BY-SA-4.0.
-Источники и условия использования перечислены в
-[NOTICE.md](crates/labcolors-core/NOTICE.md).
+Код распространяется по [MIT](LICENSE). Для встроенных данных действуют
+CC-BY-4.0 и CC-BY-SA-4.0. [Источники и условия использования](crates/labcolors-core/NOTICE.md).

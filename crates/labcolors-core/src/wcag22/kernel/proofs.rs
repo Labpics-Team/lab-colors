@@ -2,15 +2,6 @@
 //! Это не доказательство таблицы яркости: её независимо проверяет Q55-verifier.
 use super::*;
 
-fn criterion() -> Wcag22CriterionV1 {
-    match kani::any::<u8>() % 4 {
-        0 => Wcag22CriterionV1::Sc143TextDefault,
-        1 => Wcag22CriterionV1::Sc143TextLargeScale,
-        2 => Wcag22CriterionV1::Sc1411UiComponentOrState,
-        _ => Wcag22CriterionV1::Sc1411GraphicalObject,
-    }
-}
-
 fn direct_ratio_pass(a: u64, b: u64, criterion: Wcag22CriterionV1) -> bool {
     // На Q55 все промежуточные значения исходной дроби помещаются в u64;
     // overflow всё равно проверяет Kani. Более широкий oracle не расширяет
@@ -22,22 +13,23 @@ fn direct_ratio_pass(a: u64, b: u64, criterion: Wcag22CriterionV1) -> bool {
     // Константы остаются явными для решателя, не превращаются в умножение
     // двух символических машинных слов после объединения ветвей.
     match criterion {
-        Wcag22CriterionV1::Sc143TextDefault => 2 * (20 * light + scale) >= 9 * (20 * dark + scale),
+        Wcag22CriterionV1::Sc146TextDefault => 20 * light + scale >= 7 * (20 * dark + scale),
+        Wcag22CriterionV1::Sc143TextDefault | Wcag22CriterionV1::Sc146TextLargeScale => {
+            2 * (20 * light + scale) >= 9 * (20 * dark + scale)
+        }
         Wcag22CriterionV1::Sc143TextLargeScale
         | Wcag22CriterionV1::Sc1411UiComponentOrState
         | Wcag22CriterionV1::Sc1411GraphicalObject => 20 * light + scale >= 3 * (20 * dark + scale),
     }
 }
 
-#[kani::proof]
-fn exact_points_are_total_symmetric_and_correct() {
+fn exact_points_are_total_symmetric_and_correct(criterion: Wcag22CriterionV1) {
     let a: u64 = kani::any();
     let b: u64 = kani::any();
     let limit = super::super::q55_data::Q55_SCALE + 3;
     if a > limit || b > limit {
         return;
     }
-    let criterion = criterion();
     let left = Wcag22LuminanceBoundsQ55V1 { lower: a, upper: a };
     let right = Wcag22LuminanceBoundsQ55V1 { lower: b, upper: b };
     let expected = if direct_ratio_pass(a, b, criterion) {
@@ -64,8 +56,35 @@ fn exact_points_are_total_symmetric_and_correct() {
     );
 }
 
+// Each harness fixes the rational threshold before symbolic execution, while
+// exercising every public criterion which should implement that law.
+#[kani::proof]
+fn exact_three_to_one() {
+    let criterion = match kani::any::<u8>() % 3 {
+        0 => Wcag22CriterionV1::Sc143TextLargeScale,
+        1 => Wcag22CriterionV1::Sc1411UiComponentOrState,
+        _ => Wcag22CriterionV1::Sc1411GraphicalObject,
+    };
+    exact_points_are_total_symmetric_and_correct(criterion);
+}
+
+#[kani::proof]
+fn exact_four_and_a_half_to_one() {
+    let criterion = if kani::any() {
+        Wcag22CriterionV1::Sc143TextDefault
+    } else {
+        Wcag22CriterionV1::Sc146TextLargeScale
+    };
+    exact_points_are_total_symmetric_and_correct(criterion);
+}
+
+#[kani::proof]
+fn exact_seven_to_one() {
+    exact_points_are_total_symmetric_and_correct(Wcag22CriterionV1::Sc146TextDefault);
+}
+
 // Все прежние интервалы и внутренние точки сохраняются. Критерий
-// закрепляется до symex: решатель не несёт четыре независимых ветви сразу.
+// закрепляется до symex: решатель не несёт все независимые ветви сразу.
 fn interval_verdict_is_sound_for_every_enclosed_point(criterion: Wcag22CriterionV1) {
     let [al, au, bl, bu, a, b]: [u64; 6] = kani::any();
     let limit = super::super::q55_data::Q55_SCALE + 3;
@@ -130,4 +149,14 @@ fn interval_ui_component_is_sound_for_every_enclosed_point() {
 #[kani::proof]
 fn interval_graphical_object_is_sound_for_every_enclosed_point() {
     interval_verdict_is_sound_for_every_enclosed_point(Wcag22CriterionV1::Sc1411GraphicalObject);
+}
+
+#[kani::proof]
+fn interval_enhanced_text_is_sound_for_every_enclosed_point() {
+    interval_verdict_is_sound_for_every_enclosed_point(Wcag22CriterionV1::Sc146TextDefault);
+}
+
+#[kani::proof]
+fn interval_enhanced_large_text_is_sound_for_every_enclosed_point() {
+    interval_verdict_is_sound_for_every_enclosed_point(Wcag22CriterionV1::Sc146TextLargeScale);
 }

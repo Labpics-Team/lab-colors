@@ -1,3 +1,4 @@
+use super::{ProgramVisibleSeparationMeasurementV1, VisibleSeparationBoundsV1};
 use crate::Srgb8;
 use crate::constraints::{FamilyMembershipV2, HardDecision, ProgramConstraintContentV1};
 use crate::family::{
@@ -497,6 +498,10 @@ impl CompiledCoreIntrinsicUnaryInvocationV1 {
 /// Закрытый registry однородных directional-профилей Core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CoreRelationInvocationV1 {
+    ReferencePairSeparation,
+    VisibleLightnessOrder { allow_ties: bool },
+    VisibleContrastOrder { allow_ties: bool },
+    PairSeparation(VisibleSeparationBoundsV1),
     ExactSrgb8,
     ExactSrgb8Distinction,
     FamilyCategory { family: FamilyId },
@@ -506,6 +511,13 @@ pub(crate) enum CoreRelationInvocationV1 {
 /// компиляции, runtime lookup не читает opaque FamilyId.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompiledCoreRelationInvocationV1 {
+    VisibleLightnessOrder {
+        allow_ties: bool,
+    },
+    VisibleContrastOrder {
+        allow_ties: bool,
+    },
+    PairSeparation(VisibleSeparationBoundsV1),
     ExactSrgb8,
     ExactSrgb8Distinction,
     FamilyCategory {
@@ -516,6 +528,10 @@ pub(crate) enum CompiledCoreRelationInvocationV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CoreRelationMeasurementV1 {
+    VisibleLightnessOrder(super::ProgramVisibleLightnessOrderMeasurementV1),
+    VisibleContrastOrder(super::ProgramVisibleContrastOrderMeasurementV1),
+    PairSeparation(ProgramVisibleSeparationMeasurementV1),
+    TonalHierarchy(crate::constraints::TonalHierarchyPairMeasurementV1),
     ExactSrgb8(ExactSrgb8RelationMeasurementV1),
     ExactSrgb8Distinction(ExactSrgb8DistinctionMeasurementV1),
     FamilyCategory {
@@ -526,6 +542,10 @@ pub(crate) enum CoreRelationMeasurementV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CoreRelationPassV1 {
+    VisibleLightnessOrder,
+    VisibleContrastOrder,
+    PairSeparation,
+    TonalHierarchy,
     ExactSrgb8(ExactSrgb8RelationPassV1),
     ExactSrgb8Distinction(ExactSrgb8DistinctionPassV1),
     FamilyCategory(FamilyCategoryRelationPassV1),
@@ -533,6 +553,10 @@ pub(crate) enum CoreRelationPassV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CoreRelationViolationV1 {
+    VisibleLightnessOrder,
+    VisibleContrastOrder,
+    PairSeparation,
+    TonalHierarchy,
     ExactSrgb8(ExactSrgb8RelationViolationV1),
     ExactSrgb8Distinction(ExactSrgb8DistinctionViolationV1),
     FamilyCategory(FamilyCategoryRelationViolationV1),
@@ -553,6 +577,14 @@ impl CoreRelationInvocationV1 {
 
     pub(crate) const fn content(self) -> ProgramConstraintContentV1 {
         match self {
+            Self::PairSeparation(bounds) => ProgramConstraintContentV1::PairSeparation { bounds },
+            Self::ReferencePairSeparation => ProgramConstraintContentV1::ReferencePairSeparation,
+            Self::VisibleLightnessOrder { allow_ties } => {
+                ProgramConstraintContentV1::VisibleLightnessOrder { allow_ties }
+            }
+            Self::VisibleContrastOrder { allow_ties } => {
+                ProgramConstraintContentV1::VisibleContrastOrder { allow_ties }
+            }
             Self::ExactSrgb8 => {
                 let profile = ExactSrgb8RelationV1;
                 ProgramConstraintContentV1::ExactSrgb8Relation {
@@ -591,16 +623,80 @@ impl CoreRelationInvocationV1 {
 }
 
 impl CompiledCoreRelationInvocationV1 {
+    pub(crate) fn assess_visible(
+        self,
+        endpoints: [&crate::appearance::ResolvedOccurrence; 2],
+        radii: [u8; 2],
+        shared_backdrop: bool,
+        families: &BoundFamilyArtifactBundleV2,
+    ) -> Option<(
+        CoreRelationMeasurementV1,
+        HardDecision<CoreRelationPassV1, CoreRelationViolationV1>,
+    )> {
+        if let Self::VisibleContrastOrder { allow_ties } = self {
+            let measurement = super::ProgramVisibleContrastOrderMeasurementV1::between(
+                endpoints,
+                shared_backdrop,
+                allow_ties,
+            );
+            let decision = if measurement.satisfied() {
+                HardDecision::Pass(CoreRelationPassV1::VisibleContrastOrder)
+            } else {
+                HardDecision::Violation(CoreRelationViolationV1::VisibleContrastOrder)
+            };
+            return Some((
+                CoreRelationMeasurementV1::VisibleContrastOrder(measurement),
+                decision,
+            ));
+        }
+        self.assess(
+            Srgb8::new(endpoints[0].visible()),
+            Srgb8::new(endpoints[1].visible()),
+            radii,
+            families,
+        )
+    }
+
     pub(crate) fn assess(
         self,
         reference: Srgb8,
         candidate: Srgb8,
+        radii: [u8; 2],
         families: &BoundFamilyArtifactBundleV2,
     ) -> Option<(
         CoreRelationMeasurementV1,
         HardDecision<CoreRelationPassV1, CoreRelationViolationV1>,
     )> {
         match self {
+            Self::VisibleContrastOrder { .. } => None, // Both physical backdrops are required.
+            Self::VisibleLightnessOrder { allow_ties } => {
+                let measurement = super::ProgramVisibleLightnessOrderMeasurementV1::between(
+                    reference, candidate, radii, allow_ties,
+                );
+                let decision = if measurement.satisfied() {
+                    HardDecision::Pass(CoreRelationPassV1::VisibleLightnessOrder)
+                } else {
+                    HardDecision::Violation(CoreRelationViolationV1::VisibleLightnessOrder)
+                };
+                Some((
+                    CoreRelationMeasurementV1::VisibleLightnessOrder(measurement),
+                    decision,
+                ))
+            }
+            Self::PairSeparation(bounds) => {
+                let measurement = ProgramVisibleSeparationMeasurementV1::between(
+                    reference, candidate, radii, bounds,
+                );
+                let decision = if measurement.satisfied() {
+                    HardDecision::Pass(CoreRelationPassV1::PairSeparation)
+                } else {
+                    HardDecision::Violation(CoreRelationViolationV1::PairSeparation)
+                };
+                Some((
+                    CoreRelationMeasurementV1::PairSeparation(measurement),
+                    decision,
+                ))
+            }
             Self::ExactSrgb8 => {
                 let (measurement, decision) = ExactSrgb8RelationV1.assess(reference, candidate);
                 let decision = match decision {

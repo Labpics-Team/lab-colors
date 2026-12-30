@@ -7,6 +7,7 @@ import {
   KIND_EXACT_INTRINSIC_RELATION,
   KIND_WCAG22_VISIBLE_UNARY,
   KIND_CLEAN_SET,
+  KIND_NOMINAL_SRGB8_VISIBLE,
   ProgramWireError,
   PROGRAM_WIRE_TOO_MANY_ENTRIES,
   invalid,
@@ -33,6 +34,8 @@ export {
   WCAG22_SC143_TEXT_LARGE_SCALE_V1,
   WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1,
   WCAG22_SC1411_GRAPHICAL_OBJECT_V1,
+  WCAG22_SC146_TEXT_DEFAULT_V1,
+  WCAG22_SC146_TEXT_LARGE_SCALE_V1,
   ProgramWireError,
   PROGRAM_WIRE_TOO_MANY_ENTRIES,
   PROGRAM_WIRE_INVALID_DECLARATION
@@ -249,6 +252,16 @@ export class ProgramWireBuilderV1 {
     sink.u32(checkedId);
     sink.u8(KIND_CLEAN_SET);
     sink.u32(checkedRoot);
+    sink.u32(checkedOccurrence);
+    return this;
+  }
+
+  nominalSrgb8Visible(hard, id, occurrence) {
+    const checkedId = u32Value(id, "constraint id");
+    const checkedOccurrence = u32Value(occurrence, "constraint occurrence");
+    const sink = this.constraintEntry(hard);
+    sink.u32(checkedId);
+    sink.u8(KIND_NOMINAL_SRGB8_VISIBLE);
     sink.u32(checkedOccurrence);
     return this;
   }

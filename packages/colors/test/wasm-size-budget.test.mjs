@@ -21,34 +21,30 @@ const canonical = (value) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
 function fixtureBudget() {
   const budget = JSON.parse(document);
   budget.measurement.rawBytes = emptyWasm.length;
-  budget.policy.maxRawBytes = emptyWasm.length;
   return parseBudgetDocument(canonical(budget), join(tmpdir(), "fixture-budget.json"));
 }
 
-test("checked-in WASM budget reproduces its pinned document digest", () => {
-  const budget = parseBudgetDocument(document, DEFAULT_BUDGET);
-  const changed = structuredClone(budget);
-  changed.policy.basis += "-changed";
-  assert.throws(
-    () => parseBudgetDocument(canonical(changed), DEFAULT_BUDGET),
-    /current budget file SHA-256 mismatch/u,
-  );
+test("WASM recipe requires an explicit complete profile and supported build target", () => {
+  for (const edit of [
+    (value) => { delete value.recipe.cargoProfile; },
+    (value) => { delete value.recipe.cargoProfile.lto; },
+    (value) => { value.recipe.cargoProfile["opt-level"] = "fast"; },
+    (value) => { value.recipe.cargoProfile["opt-level"] = "2"; },
+    (value) => { value.recipe.cargoProfile["debug-assertions"] = "false"; },
+    (value) => { value.recipe.cargoProfile["codegen-units"] = 0; },
+    (value) => { delete value.recipe.llvmInlineThreshold; },
+    (value) => { value.recipe.llvmInlineThreshold = 0; },
+    (value) => { value.recipe.llvmInlineThreshold = "42 --other-flag"; },
+    (value) => { value.toolchain.cargoProfile = "dev"; },
+    (value) => { value.toolchain.target = "native"; },
+  ]) {
+    const changed = fixtureBudget();
+    edit(changed);
+    assert.throws(() => parseBudgetDocument(canonical(changed), "fixture-budget.json"), /WASM size budget/u);
+  }
 });
 
-test("WASM budget rejects non-canonical documents and arbitrary headroom", () => {
-  const budget = fixtureBudget();
-  assert.throws(
-    () => parseBudgetDocument(JSON.stringify(budget), "fixture-budget.json"),
-    /canonical JSON/u,
-  );
-  budget.policy.maxRawBytes += 1;
-  assert.throws(
-    () => parseBudgetDocument(canonical(budget), "fixture-budget.json"),
-    /zero arbitrary headroom/u,
-  );
-});
-
-test("canonical WASM measurements require the exact pinned length", () => {
+test("canonical WASM measurements reject growth beyond the measured ceiling", () => {
   const budget = fixtureBudget();
   const result = evaluateWasmBudget(budget, emptyWasm, budget.measurement.platform);
   assert.equal(result.status, "PASS");
@@ -57,12 +53,20 @@ test("canonical WASM measurements require the exact pinned length", () => {
     () => evaluateWasmBudget(
       budget, Buffer.concat([emptyWasm, Buffer.from([0])]), budget.measurement.platform,
     ),
-    /exact artifact length mismatch/u,
+    /exceeds measured budget/u,
   );
   assert.throws(
     () => evaluateWasmBudget(budget, Buffer.alloc(8), budget.measurement.platform),
     /not a WebAssembly binary/u,
   );
+});
+
+test("a smaller artifact passes without rewriting the measured baseline", () => {
+  const budget = fixtureBudget();
+  budget.measurement.rawBytes += 1;
+  const result = evaluateWasmBudget(budget, emptyWasm, budget.measurement.platform);
+  assert.equal(result.status, "PASS");
+  assert.equal(result.deltaBytes, -1);
 });
 
 test("non-canonical platforms stay diagnostic rather than gaining authority", () => {

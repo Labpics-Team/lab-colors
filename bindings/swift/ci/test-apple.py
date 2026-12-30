@@ -55,6 +55,19 @@ def extract_surface(consumer: Path, modules: Path, platform: str, variant: str |
     return graph
 
 
+def simulator_surface(consumer: Path, derived: Path, runtime: str, target: str) -> Path:
+    identifier = run("xcrun", "simctl", "create", "LabColorsConsumer", "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
+                     runtime, cwd=consumer, capture=True)
+    try:
+        run("xcodebuild", "-scheme", "Consumer", "-destination", "id=" + identifier,
+            "-derivedDataPath", str(derived), "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=NO", "test", cwd=consumer)
+        return extract_surface(consumer, derived / "Build/Products/Debug-iphonesimulator", "ios", "simulator",
+                               target.split("-", 1)[0] + "-apple-ios15.0-simulator")
+    finally:
+        subprocess.run(("xcrun", "simctl", "shutdown", identifier), cwd=consumer, check=False)
+        run("xcrun", "simctl", "delete", identifier, cwd=consumer)
+
+
 def main(distribution: Path, consumer: Path) -> None:
     manifest = json.loads((distribution / "swift-release-manifest.json").read_text())
     if manifest.get("schemaVersion") != 1 or manifest.get("archive") != "LabColors.swiftpm.zip":
@@ -119,6 +132,7 @@ public func makeRuntime(_ bytes: Data) throws -> ProgramRuntime {
     for path in sorted((ROOT / "conformance/vectors").glob("*.json")):
         shutil.copy2(path, fixtures)
     shutil.copy2(ROOT / "conformance/program-runtime-v1.json", fixtures)
+    shutil.copy2(ROOT / "conformance/program-authoring-v3.json", fixtures)
     (fixtures / "build-identity.json").write_text(json.dumps({"coreTree": manifest["coreTree"]}) + "\n")
     # Сборка потребителя не видит Cargo/Rust и ничего не загружает из исходного repo.
     previous_path = os.environ["PATH"]
@@ -141,15 +155,7 @@ public func makeRuntime(_ bytes: Data) throws -> ProgramRuntime {
         if not supported:
             raise ValueError("no available iOS Simulator runtime")
         runtime = sorted(supported, key=lambda item: tuple(map(int, item["version"].split("."))))[-1]
-        identifier = run("xcrun", "simctl", "create", "LabColorsConsumer", "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
-                         runtime["identifier"], cwd=consumer, capture=True)
-        try:
-            run("xcodebuild", "-scheme", "Consumer", "-destination", "id=" + identifier,
-                "-derivedDataPath", str(derived), "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=NO", "test", cwd=consumer)
-            graphs.append(extract_surface(consumer, derived / "Build/Products/Debug-iphonesimulator", "ios", "simulator", target.split("-", 1)[0] + "-apple-ios15.0-simulator"))
-        finally:
-            subprocess.run(("xcrun", "simctl", "shutdown", identifier), cwd=consumer, check=False)
-            run("xcrun", "simctl", "delete", identifier, cwd=consumer)
+        graphs.append(simulator_surface(consumer, derived, runtime["identifier"], target))
     finally:
         os.environ["PATH"] = previous_path
     run("node", "scripts/verify-swift-surface.mjs", str(distribution / "native-surface.json"),

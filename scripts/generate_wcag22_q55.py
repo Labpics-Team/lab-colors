@@ -58,6 +58,8 @@ PROFILE_CHECKSUM_FIELDS = (
     "normalTextRatio",
     "largeTextRatio",
     "requiredNonTextRatio",
+    "enhancedNormalTextRatio",
+    "enhancedLargeTextRatio",
     "fixedPointScalePower",
 )
 

@@ -1,56 +1,29 @@
-# Документация Lab Colors
+# Lab Colors
 
-Для первого запуска используйте [JS/WASM-пакет](../packages/colors/README.md#установка)
-или [CLI оценки](../crates/labcolors-evaluate-cli/README.md).
-[README проекта](../README.md) объясняет ответственность приложения
-и математического ядра.
+Поменяйте фон карточки и посмотрите, какие краски вместе с ним выберет ядро для кнопки, ссылки и текста. [Первая тема в браузере](../packages/colors/README.md#первый-запуск-в-браузере).
 
 ## Выполнить задачу
 
-- [Подбирать цвет при смене фона](how-to/adapt-contrast.md): готовый пример
-  с явными предпочтениями и ограничением контраста.
-- [Проверять адаптивный цветовой контракт](how-to/test-adaptive-contract.md):
-  независимые эталоны, переносимость деклараций и чувствительность тестов.
-- [Измерить компиляцию и обновление цветов](how-to/benchmark-program.md): сравнение
-  одинаковых программ на двух сборках.
-- [Проверить математическое ядро](how-to/formal-core.md): инструменты,
-  команды и область результата.
-- [Проверить область входных данных](how-to/full-domain-dual-proof.md):
-  подготовка данных и независимые проверки.
-- [Воспроизвести набор наблюдений](how-to/reproduce-nominal-clean-set.md):
-  исходные данные и повторный расчёт.
+- [Перенести тему Radix](how-to/radix-themes.md)
+- [Связать MaterialTheme с Lab Colors](how-to/compose-material3.md)
+- [Выбрать одну краску для нескольких фонов](reference/javascript-program.md#роли-и-локальные-применения)
+- [Ограничить выбор заданными вариантами](how-to/adapt-contrast.md)
+- [Оценить цвет через CLI](../crates/labcolors-evaluate-cli/README.md)
 
 ## Контракты
 
-- [Источники проверок перед слиянием](contracts/ci-evidence.md): точные SHA,
-  парные сравнения и необязательные измерения.
-- [Оценка через CLI](contracts/evaluation-cli-v1.md): вход, результат
-  и ошибки.
-- [Человеческие оценки](contracts/human-ratings.md): исходные ответы и формат
-  воспроизводимого отчёта.
-- [Core](../crates/labcolors-core/README.md): цветовая математика и граф.
-- [Транспорт](../crates/labcolors-transport-cli/README.md):
-  конверты и сериализация.
-- [JavaScript и WASM](../packages/colors/README.md):
-  создание программы и чтение результатов.
+[Совместное обновление фона и цветов](contracts/program-transaction.md) · [Результаты CLI](contracts/evaluation-cli-v1.md) · [Ядро](../crates/labcolors-core/README.md) · [Транспорт](../crates/labcolors-transport-cli/README.md)
 
-- [Swift](contracts/swift-binding.md): Program, отображение и жизненный цикл.
-- [Kotlin для Android](../bindings/kotlin/README.md): установка AAR, Program и ресурсы.
-- [Платформенные адаптеры](contracts/native-adapters.md): границы и условия поддержки.
+[JavaScript и WASM](../packages/colors/README.md) · [Swift](contracts/swift-binding.md) · [Android](../bindings/kotlin/README.md) · [Возможности адаптеров](contracts/native-adapters.md)
 
-## Устройство
+## Устройство и качество
 
-[Архитектура](whitepaper.md) объясняет разделение декларации,
-вычисления и отображения. Принятые решения по конфигурации и
-математике находятся в [decisions](decisions/).
+- [Как роли зависят друг от друга](explanation/color-system.md)
+- [Что влияет на чистоту цвета](explanation/color-quality.md) и [где применимы результаты исследований](explanation/color-quality.md#исследовательская-база)
+- [Как разделены декларация, вычисление и отображение](whitepaper.md) · [Принятые решения](decisions/)
 
-## Научные основания и воспроизведение
+## Проверить реализацию и данные
 
-[Состав эмпирических данных](empirical-inventory.md) описывает
-источники, численные политики и условия их применения.
-[Проверка исходников и артефактов](how-to/source-audit.md) объясняет
-инвентарь, воспроизводимость и границы аудита.
-
-Перед использованием исследовательского вывода сверяйте его с действующим
-контрактом и тестами ядра. Обновления алгоритмов и значений выполняются
-у их владельцев, без ручного копирования выводимых чисел в инструкции.
+- [Проверить математику ядра](how-to/formal-core.md) · [Происхождение констант](empirical-inventory.md)
+- [Повторить расчёт clean-set](how-to/reproduce-nominal-clean-set.md) · [Оценки участников опытов Sato и Inoue](contracts/human-ratings.md)
+- [Сверить сборку с исходниками](how-to/source-audit.md) · [Что проверяет CI](contracts/ci-evidence.md)

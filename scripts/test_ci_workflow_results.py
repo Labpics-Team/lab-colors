@@ -90,7 +90,8 @@ class NativeResultTest(unittest.TestCase):
         for event in ("pull_request", "merge_group"):
             expected = gate.graph(REPO, event)
             good = needs(expected)
-            self.assertEqual(good["formal"]["result"], "skipped" if event == "pull_request" else "success")
+            for name in ("formal", "native"):
+                self.assertEqual(good[name]["result"], "skipped" if event == "pull_request" else "success")
             self.assertEqual(good["ci"]["result"], "success")
             variants = [(event, good, True), ("workflow_dispatch", good, False),
                         ("merge_group" if event == "pull_request" else "pull_request", good, False)]
@@ -148,8 +149,82 @@ class NativeWorkflowGraphTest(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_artifact_uploads_do_not_inherit_metadata_retention(self):
+        for path in sorted((self.root / ".github/workflows").glob("*.y*ml")):
+            workflow = gate.load_workflow(self.root, path.relative_to(self.root).as_posix())
+            for job_name, job in workflow["jobs"].items():
+                for step in job.get("steps", []):
+                    if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+                        with self.subTest(path=path.name, job=job_name, step=step.get("name")):
+                            days = step.get("with", {}).get("retention-days", "")
+                            self.assertRegex(days, r"^[1-9][0-9]*$")
+                            self.assertLessEqual(int(days), 90)
+
     def test_all_premerge_workflows_are_in_one_native_graph(self):
         gate.graph(self.root)
+
+    def test_pr_checks_can_start_while_the_previous_result_is_waiting(self):
+        entry = gate.load_workflow(self.root, gate.ENTRY)
+        admission = gate.load_workflow(self.root, gate.local_call(entry["jobs"]["admission"]["uses"]))
+
+        def group(policy, event, run, attempt=1, queue="merge-a"):
+            fields = {
+                "github.repository": "Labpics-Team/lab-colors", "github.workflow": "CI",
+                "github.event.pull_request.number": 11 if event == "pull_request" else None,
+                "github.event.merge_group.head_sha": queue if event == "merge_group" else None,
+                "github.event_name == 'pull_request'": event == "pull_request",
+                "github.event_name": event, "github.run_id": run, "github.sha": queue,
+                "format('pr-run-{0}-{1}', github.run_id, github.run_attempt)": f"pr-run-{run}-{attempt}",
+            }
+
+            def evaluate(match):
+                for alternative in match[1].split("||"):
+                    value = None
+                    for term in alternative.split("&&"):
+                        value = fields[term.strip()]
+                        if not value:
+                            break
+                    if value:
+                        return str(value)
+                return ""
+
+            return re.sub(r"\$\{\{\s*(.*?)\s*\}\}", evaluate, policy["group"]).casefold()
+
+        policies = [owner["concurrency"] for workflow in (entry, admission)
+                    for owner in (workflow, *workflow["jobs"].values()) if "concurrency" in owner]
+        for order in ([(1, 1), (2, 1), (1, 2)], [(2, 1), (1, 2), (1, 1)]):
+            busy = set()
+            for run, attempt in order:
+                keys = {group(policy, "pull_request", run, attempt) for policy in policies}
+                self.assertTrue(busy.isdisjoint(keys), keys)
+                busy.update(keys)
+        for policy in [entry["concurrency"], admission["concurrency"]]:
+            self.assertEqual(group(policy, "merge_group", 1), group(policy, "merge_group", 2))
+            self.assertNotEqual(group(policy, "merge_group", 1), group(policy, "merge_group", 2, queue="merge-b"))
+        self.assertEqual(entry["concurrency"]["cancel-in-progress"], "true")
+        self.assertEqual(admission["concurrency"]["cancel-in-progress"], "false")
+
+    def test_apple_consumer_releases_its_own_simulator_even_when_xcode_fails(self):
+        spec = importlib.util.spec_from_file_location("apple_consumer", REPO / "bindings/swift/ci/test-apple.py")
+        apple = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(apple)
+        for failed in (False, True):
+            failure = subprocess.CalledProcessError(1, "xcodebuild")
+            with self.subTest(failed=failed), \
+                    mock.patch.object(apple, "run", side_effect=["owned-device", failure if failed else "", ""]) as run, \
+                    mock.patch.object(apple.subprocess, "run") as shutdown, \
+                    mock.patch.object(apple, "extract_surface") as surface:
+                if failed:
+                    with self.assertRaises(subprocess.CalledProcessError) as caught:
+                        apple.simulator_surface(self.root, self.root, "runtime", "arm64-apple")
+                    self.assertIs(caught.exception, failure)
+                    surface.assert_not_called()
+                else:
+                    apple.simulator_surface(self.root, self.root, "runtime", "arm64-apple")
+                    surface.assert_called_once()
+                self.assertIn("id=owned-device", run.call_args_list[1].args)
+                shutdown.assert_called_once_with(("xcrun", "simctl", "shutdown", "owned-device"), cwd=self.root, check=False)
+                run.assert_called_with("xcrun", "simctl", "delete", "owned-device", cwd=self.root)
 
     def test_independent_new_or_renamed_premerge_root_is_red(self):
         for event in ("pull_request", "pull_request_target", "merge_group"):
@@ -245,14 +320,25 @@ class NativeWorkflowGraphTest(unittest.TestCase):
             gate.graph(self.root, "pull_request")
 
     def test_deferred_premerge_qualification_remains_full_for_publication(self):
-        p = self.root / ".github/workflows/ci.yml"
-        source = p.read_text(encoding="utf-8")
-        call = "  formal:\n    name: Formal qualification\n    uses: ./.github/workflows/formal-worker.yml\n\n"
-        self.assertIn(call, source)
-        for after in ("", call.replace("    uses:", "    if: false\n    uses:"),
-                      call.replace("    uses:", "    continue-on-error: true\n    uses:")):
-            p.write_text(source.replace(call, after), encoding="utf-8")
-            with self.subTest(after=after), self.assertRaises(gate.WorkflowError):
+        for caller, name in (("ci.yml", "formal"), ("native-conformance.yml", "worker")):
+            path = self.root / ".github/workflows" / caller
+            workflow = gate.load_workflow(self.root, path.relative_to(self.root).as_posix())
+            original = workflow["jobs"].pop(name)
+            for replacement in (None, original | {"if": "false"}, original | {"continue-on-error": "true"}):
+                if replacement is not None:
+                    workflow["jobs"][name] = replacement
+                path.write_text(gate.yaml.safe_dump(workflow), encoding="utf-8")
+                with self.subTest(caller=caller, replacement=replacement), self.assertRaises(gate.WorkflowError):
+                    gate.graph(self.root)
+            shutil.copyfile(REPO / ".github/workflows" / caller, path)
+
+    def test_native_packages_are_available_before_merge_and_built_for_every_main_push(self):
+        path = ".github/workflows/native-conformance.yml"
+        workflow = gate.load_workflow(self.root, path)
+        for trigger in ({"push": {}}, {"workflow_dispatch": {}},
+                        {"workflow_dispatch": {}, "push": {"paths": ["bindings/**"]}}):
+            (self.root / path).write_text(gate.yaml.safe_dump(workflow | {"on": trigger}), encoding="utf-8")
+            with self.subTest(trigger=trigger), self.assertRaises(gate.WorkflowError):
                 gate.graph(self.root)
 
     def test_publication_selects_every_main_branch_push(self):

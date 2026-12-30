@@ -289,7 +289,7 @@ fn duplicate_raw_scenarios_share_one_physical_case_without_cartesian_expansion()
     let report = cause.report();
     assert_eq!(report.observation().physical_case_count(), 2);
     assert_eq!(
-        report.observation().physical_values(0),
+        report.observation().physical_values(0).unwrap().as_slice(),
         Some(
             &[
                 ColorSignal::from_srgb8(Srgb8::new([0; 3])),
@@ -298,7 +298,7 @@ fn duplicate_raw_scenarios_share_one_physical_case_without_cartesian_expansion()
         )
     );
     assert_eq!(
-        report.observation().physical_values(1),
+        report.observation().physical_values(1).unwrap().as_slice(),
         Some(
             &[
                 ColorSignal::from_srgb8(Srgb8::new([255; 3])),
@@ -473,13 +473,8 @@ fn exact_wcag_and_stability_are_independent_axes_and_baseline_binds_once() {
 }
 
 #[test]
-fn all_four_wcag_criterion_identities_survive_the_full_support_path() {
-    let criteria = [
-        Wcag22CriterionV1::Sc143TextDefault,
-        Wcag22CriterionV1::Sc143TextLargeScale,
-        Wcag22CriterionV1::Sc1411UiComponentOrState,
-        Wcag22CriterionV1::Sc1411GraphicalObject,
-    ];
+fn all_wcag_criterion_identities_survive_the_full_support_path() {
+    let criteria = Wcag22CriterionV1::ALL;
     let shared_paint = paint(PAINT_A, [0; 3], 1.0);
     let requirements = compiled(
         criteria

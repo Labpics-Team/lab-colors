@@ -325,6 +325,8 @@ fn assert_public_binding_matches_core(
     let core_program_occurrence = core_physical.program_occurrence();
     assert_eq!(core_program_occurrence.occurrence(), expected_occurrence);
     let public_binding = match public {
+        AssessmentV1::NominalSrgb8Visible(evidence) => evidence.binding(),
+        AssessmentV1::VisibleSeparation(evidence) => evidence.binding(),
         AssessmentV1::ExactSrgb8(evidence) => evidence.binding(),
         AssessmentV1::Wcag22Srgb8(evidence) => evidence.binding(),
         AssessmentV1::DeclaredSrgb8CleanSet(_) => {
@@ -499,6 +501,9 @@ fn assert_verified_cell_matches_core(
     assert_eq!(public.case_index(), core.case_index());
     assert_eq!(public.constraint().value(), core.constraint().value());
     let (occurrence, context) = match core.subject() {
+        ProgramConstraintSubjectV1::ComputedVisibleRelation => {
+            panic!("fixture has no computed relation")
+        }
         ProgramConstraintSubjectV1::VisibleUnary {
             occurrence,
             context,
@@ -543,6 +548,9 @@ fn assert_conflict_cell_matches_core(
     assert_eq!(public.case_index(), core.case_index());
     assert_eq!(public.constraint().value(), core.constraint().value());
     let (occurrence, context) = match core.subject() {
+        ProgramConstraintSubjectV1::ComputedVisibleRelation => {
+            panic!("fixture has no computed relation")
+        }
         ProgramConstraintSubjectV1::VisibleUnary {
             occurrence,
             context,
@@ -655,6 +663,22 @@ fn consume_public_assessment(assessment: AssessmentV1<'_>, probe: &mut EvidenceP
         VerdictV1::Violation => 2,
     });
     let binding = match assessment {
+        AssessmentV1::NominalSrgb8Visible(evidence) => {
+            probe.mix_srgb8(evidence.visible());
+            if let Some(interval) = evidence.rejected_blue_interval() {
+                probe.mix_bytes(&interval);
+            }
+            Some(evidence.binding())
+        }
+        AssessmentV1::VisibleSeparation(evidence) => {
+            let measurement = evidence.measurement();
+            probe.mix_srgb8(measurement.visible());
+            probe.mix_srgb8(measurement.backdrop());
+            probe.mix(measurement.distance().to_bits());
+            probe.mix(measurement.minimum().to_bits());
+            probe.mix(measurement.maximum().to_bits());
+            Some(evidence.binding())
+        }
         AssessmentV1::ExactSrgb8(evidence) => {
             probe.exact_assessments += 1;
             probe.mix_srgb8(evidence.expected());
@@ -768,6 +792,9 @@ fn consume_public_evidence(view: EvidenceViewV1<'_>) -> EvidenceProbe {
         StateKindV1::Ready => 2,
         StateKindV1::Failed => 3,
         StateKindV1::Stale => 4,
+        StateKindV1::Unsatisfied | StateKindV1::Incomplete => {
+            panic!("legacy graph cannot produce assignment outcomes")
+        }
     });
     match view.observation_head() {
         ObservationHeadV1::Empty => probe.mix(0),
@@ -825,6 +852,9 @@ fn consume_public_evidence(view: EvidenceViewV1<'_>) -> EvidenceProbe {
                     probe.mix(cell.case_index() as u64);
                     probe.mix(u64::from(cell.constraint().value()));
                     match cell.subject() {
+                        crate::program::ConstraintSubjectV1::ComputedVisibleRelation => {
+                            panic!("fixture has no computed relation")
+                        }
                         ConstraintSubjectV1::VisibleUnary { occurrence, .. } => {
                             probe.mix(u64::from(occurrence.value()));
                         }
@@ -869,6 +899,9 @@ fn consume_public_evidence(view: EvidenceViewV1<'_>) -> EvidenceProbe {
                     probe.mix(cell.case_index() as u64);
                     probe.mix(u64::from(cell.constraint().value()));
                     match cell.subject() {
+                        crate::program::ConstraintSubjectV1::ComputedVisibleRelation => {
+                            panic!("fixture has no computed relation")
+                        }
                         ConstraintSubjectV1::VisibleUnary { occurrence, .. } => {
                             probe.mix(u64::from(occurrence.value()));
                         }
@@ -1278,6 +1311,55 @@ fn public_projection_preserves_every_exposed_ready_and_conflict_field_against_co
     assert!(public_cells.next().is_none());
     assert!(public_cells.next().is_none());
     assert!(core_cells.next().is_none());
+}
+
+#[test]
+fn prepared_paints_are_scoped_to_candidate_search_and_each_fresh_phase() -> Result<(), String> {
+    let compiled = finite_program([[0; 3], [255; 3]]);
+    let mut session = compiled
+        .instantiate(STREAM)
+        .map_err(|error| format!("{error:?}"))?;
+    for (revision, backdrops, state_index, source, paint_nodes) in [
+        (1, [[200; 3], [220; 3], [255; 3]], 0, [0; 3], 3),
+        (2, [[0; 3], [20; 3], [40; 3]], 1, [255; 3], 4),
+        (3, [[200; 3], [220; 3], [255; 3]], 0, [0; 3], 3),
+    ] {
+        crate::appearance::reset_paint_node_evaluation_count();
+        let SessionState::Ready { current } = session
+            .commit(observed_backdrops_at(revision, &backdrops))
+            .map_err(|error| format!("{error:?}"))?
+        else {
+            panic!("the opposite endpoint must pass on all three backdrops");
+        };
+        assert_eq!(current.selected_state_index(), Some(state_index));
+        assert_eq!(current.outputs()[0].paint().source().bytes(), source);
+        assert_eq!(current.report().cells().len(), 6);
+        assert_eq!(
+            current
+                .report()
+                .cells()
+                .iter()
+                .filter(|cell| cell.is_hard())
+                .count(),
+            3
+        );
+        assert_eq!(
+            current
+                .report()
+                .cells()
+                .iter()
+                .filter(|cell| cell.result().is_violation())
+                .count(),
+            if state_index == 1 { 3 } else { 0 }
+        );
+        // One node for each searched candidate, one for the fresh hard
+        // recheck, one for report-only. None is shared across those scopes.
+        assert_eq!(
+            crate::appearance::paint_node_evaluation_count(),
+            paint_nodes
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -2508,6 +2590,9 @@ fn retired_production_slots_retain_high_water_capacity_without_reallocation() {
                 .commit(update)
                 .expect("the second N+1 pass must reuse retained capacity");
             match state {
+                SessionState::Incomplete { .. } => {
+                    panic!("legacy graph cannot exhaust assignment search")
+                }
                 SessionState::Ready { current } => {
                     current.report().observation().arena_slot().index()
                 }

@@ -22,9 +22,8 @@
 //!    luminance, recover the clamped foreground luminance for the matching
 //!    polarity, then invert the soft black clamp to a raw `Ys` — using the
 //!    same canonical constants the forward curve uses (no duplicated literals).
-//! 3. **`Ys` → colour.** Bisect Oklab lightness so that, after the chroma the
-//!    policy requests (capped at the in-gamut maximum via
-//!    [`max_chroma`](crate::scale)), the display encoding of the colour lands
+//! 3. **`Ys` → colour.** Bisect Oklab lightness so that, after the requested chroma is
+//!    capped at the sRGB gamut boundary, the display encoding of the colour lands
 //!    on `Ys`. The step is VC-free and CAM16-free: WCAG luminance is a
 //!    display-domain quantity.
 //!

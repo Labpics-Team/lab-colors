@@ -29,34 +29,31 @@ bindings/swift/ci/*.sh text eol=lf
 
 # Точные идентичности clean-set считаются по байтам репозитория. Кодек бинарный;
 # юридические тексты, происхождение и receipt канонизированы как UTF-8 с LF.
-crates/labcolors-core/contracts/clean-set-srgb8-v1/*.bin binary
-crates/labcolors-core/contracts/clean-set-srgb8-v1/*.json text eol=lf
-crates/labcolors-core/contracts/clean-set-srgb8-v1/*.sha256 text eol=lf
 crates/labcolors-core/LICENSES/*.txt text eol=lf whitespace=-blank-at-eof
 crates/labcolors-core/NOTICE.md text eol=lf
 scripts/verify_clean_set_receipt.py text eol=lf
-scripts/test_verify_clean_set_receipt.py text eol=lf
 # Formula releases are identified by their exact repository bytes. They remain
 # human-readable, but Git must never rewrite line endings before admission.
 crates/labcolors-core/contracts/*.lcir -text !eol
-proof/region/v1/fixtures/*.bin binary
 
-# Rust source files are scanned byte-for-byte by architecture guards using
-# include_str! with exact LF needles. Pin all .rs files to LF to prevent
-# core.autocrlf from introducing CRLF on Windows checkouts.
+# Numerical receipts bind Rust source bytes across platforms.
 *.rs text eol=lf
 
 # Верификаторы и контракты, чьи байты входят в SHA-256-канон (receipt,
 # point-support capsule): CRLF-чекаут ломает byte-exact сверку. Pin к LF.
 scripts/verify_point_support_surplus.py text eol=lf
 scripts/test_point_support_surplus_source_binding.py text eol=lf
+scripts/point-support-source-cone.json text eol=lf
 crates/labcolors-core/contracts/*.json text eol=lf
 crates/labcolors-core/Cargo.toml text eol=lf
 # Корневой LICENSE входит в legal-закрытие clean-set receipt по точным байтам:
 # CRLF-чекаут на Windows ломает byte-exact сверку на свежем клоне.
 LICENSE text eol=lf
+crates/labcolors-ffi/LICENSES/*.txt text eol=lf
+.github/workflows/*.yml text eol=lf
 scripts/generate_wcag22_q55.py text eol=lf
 scripts/verify_wcag22_q55.py text eol=lf
+scripts/verify_wcag22_neutral_axis.py text eol=lf
 packages/colors/bench/wasm.json text eol=lf
 
 # Исполняемая матрица артефактов: записи сравниваются каноническими байтами и
@@ -69,7 +66,4 @@ scripts/test_artifact_matrix.py text eol=lf
 
 # Versioned scientific inputs preserve original, hash-bound source bytes.
 /proof/clean-set-srgb8/v2/** -text
-/proof/clean-set-srgb8/v2/geometry/input/** -diff
 /proof/clean-set-srgb8/v2/primary/** -diff
-/proof/clean-set-srgb8/v2/audits/*/input/** -diff
-/proof/clean-set-srgb8/v2/LICENSES/** -diff

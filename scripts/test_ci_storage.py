@@ -22,7 +22,9 @@ def validate(ci, package, release):
     if "environment:" in package or "secrets." in package:
         raise AssertionError("package checks acquired credentials")
     owner=job(package,"wasm")
-    for command in ["build_runtime", "cargo clean", "diff --no-dereference --recursive",
+    for command in ["build_runtime", 'LABCOLORS_WASM_FRESH: "1"', "diff --no-dereference --recursive",
+                    'node "$GITHUB_WORKSPACE/scripts/build-wasm.mjs" "$PWD"',
+                    "node scripts/record-wasm-measurement.mjs", "node scripts/check-wasm-size-budget.mjs",
                     "npm run typecheck", "npm test", "npm run release:verify",
                     "wasm-pack test --headless --chrome", "node scripts/test-program-runtime-browser.mjs",
                     'test "$(node -p process.versions.node)" = "$NODE_CONSUMER_FLOOR"',
@@ -40,8 +42,32 @@ def validate(ci, package, release):
     upload_conditions = re.findall(r"(?m)^        if: ([^\r\n]+)$", uploads[0])
     if upload_conditions != [expected_guard] or re.search(r"(?m)^        continue-on-error:", uploads[0]):
         raise AssertionError("release handoff became optional or lost its exact release guard")
-    if owner.count("uses: actions/upload-artifact@") != 1:
-        raise AssertionError("package diagnostics must not use remote artifact storage")
+    measurements = [block for block in blocks
+                    if block.startswith("      - name: upload canonical WASM measurement\n")]
+    if len(measurements) != 1:
+        raise AssertionError("canonical WASM measurement needs one review handoff")
+    measurement = measurements[0]
+    required = [
+        "        if: ${{ !cancelled() && steps.runtime-build.outputs.measurement-ready == 'true' }}\n",
+        "          name: colors-wasm-measurement-${{ github.sha }}-attempt-${{ github.run_attempt }}\n",
+        "          path: ${{ runner.temp }}/wasm-measurement-${{ github.job }}\n",
+        "          if-no-files-found: error\n",
+        "          retention-days: 3\n",
+    ]
+    if any(value not in measurement for value in required) or "continue-on-error:" in measurement:
+        raise AssertionError("canonical measurement lost its reproduced source or bounded lifetime")
+    build = next(block for block in blocks if "node scripts/record-wasm-measurement.mjs" in block)
+    if "cargo clean" in build or len(re.findall(r"(?m)^          build_runtime$", build)) != 2:
+        raise AssertionError("canonical builds must use two independently isolated builder invocations")
+    if any(control in build for control in ["CARGO_PROFILE_", "CARGO_ENCODED_RUSTFLAGS", "wasm-pack build", "wasm-opt.js"]):
+        raise AssertionError("WASM build settings must belong to the shared build script")
+    if ("        id: runtime-build\n" not in build
+            or build.index("node scripts/record-wasm-measurement.mjs") < build.index("diff --no-dereference --recursive")
+            or owner.index(measurement) < owner.index(build)
+            or owner.index(measurement) > owner.index("node scripts/check-wasm-size-budget.mjs")):
+        raise AssertionError("measurement must follow reproduction and precede the mandatory size gate")
+    if owner.count("uses: actions/upload-artifact@") != 2:
+        raise AssertionError("package storage is limited to release and measurement consumers")
     publisher=job(release,"publish")
     if "    needs: prepare\n" not in publisher or "    environment: npm-publish\n" not in publisher:
         raise AssertionError("publish bypasses isolated verification")
@@ -54,7 +80,7 @@ class CiStorageTests(unittest.TestCase):
         self.sources=[(ROOT/".github/workflows"/name).read_text() for name in
                       ["ci-worker.yml","package-worker.yml","publish-worker.yml"]]
 
-    def test_current_package_graph_retains_only_the_release_handoff(self):
+    def test_current_package_graph_retains_release_and_canonical_measurement_handoffs(self):
         validate(*self.sources)
 
     def test_skipped_floor_external_input_and_changed_permissions_are_rejected(self):
@@ -68,6 +94,12 @@ class CiStorageTests(unittest.TestCase):
             (1,"if: github.event_name == 'push'", "if: false && github.event_name == 'push'"),
             (1,"retention-days: 1", "retention-days: 1\n        continue-on-error: true"),
             (1,'retention-days: 1','retention-days: 90'),
+            (1,'node scripts/check-wasm-size-budget.mjs','node --version'),
+            (1,'node "$GITHUB_WORKSPACE/scripts/build-wasm.mjs" "$PWD"', 'wasm-pack build'),
+            (1,'LABCOLORS_WASM_FRESH: "1"', 'LABCOLORS_WASM_FRESH: "0"'),
+            (1,'          PROGRAM_BENCHMARK:', '          CARGO_PROFILE_RELEASE_OPT_LEVEL: s\n          PROGRAM_BENCHMARK:'),
+            (1,"steps.runtime-build.outputs.measurement-ready == 'true'", "true"),
+            (1,"retention-days: 3", "retention-days: 90"),
             (2,'    needs: prepare','    needs: ignored'),
             (2,'    environment: npm-publish','    environment: other'),
         ]:
@@ -82,9 +114,48 @@ class CiStorageTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             validate(*values)
 
+    def test_measurement_cannot_be_moved_after_the_failing_size_gate(self):
+        values = list(self.sources)
+        source = values[1]
+        transfer = next(block for block in re.findall(r"(?ms)^      - .*?(?=^      - |\Z)", source)
+                        if block.startswith("      - name: upload canonical WASM measurement\n"))
+        values[1] = source.replace(transfer, "") + transfer
+        with self.assertRaisesRegex(AssertionError, "precede the mandatory size gate"):
+            validate(*values)
+
 
 def job_level_optional(source, name):
     return re.search(r"(?m)^    (?:if|continue-on-error):", job(source, name)) is not None
+
+
+def workflow_steps(source, name):
+    import yaml
+    from ci.workflow_results import WorkflowLoader
+
+    workflow = yaml.load(source, Loader=WorkflowLoader)
+    return workflow["jobs"][name]["steps"]
+
+
+def action_inputs(source, name, action):
+    matches = [step for step in workflow_steps(source, name) if step.get("uses", "").startswith(action + "@")]
+    if len(matches) != 1:
+        raise AssertionError("expected one " + action + " step in " + name)
+    return matches[0].get("with", {})
+
+
+def validate_native_release(source):
+    inputs = action_inputs(source, "publish", "actions/download-artifact")
+    for name, expected in {
+        "artifact-ids": "${{ steps.source.outputs.artifact_ids }}",
+        "pattern": "${{ !steps.source.outputs.artifact_ids && format('*-sdk-{0}', steps.source.outputs.sha) || '' }}",
+        "run-id": "${{ steps.source.outputs.run_id }}",
+    }.items():
+        if inputs.get(name) != expected:
+            raise AssertionError("native release download changed: " + name)
+    (publisher,) = [step for step in workflow_steps(source, "publish")
+                    if step.get("run", "").startswith("python3 scripts/publish-native.py publish ")]
+    if publisher.get("env", {}).get("NATIVE_SOURCE_RUN_ID") != inputs["run-id"]:
+        raise AssertionError("native publication must use the downloaded run ID")
 
 
 def validate_native_storage(source):
@@ -120,8 +191,10 @@ def validate_native_storage(source):
             raise AssertionError("Android transfers must expire after one day")
         if "if-no-files-found: error" not in transfer:
             raise AssertionError("Android transfer can silently omit its material")
-        if re.search(r"(?m)^(?:        |      - )(?:if|continue-on-error):", transfer):
-            raise AssertionError("Android transfer became optional")
+        conditions = re.findall(r"(?m)^(?:        |      - )if: (.+)$", transfer)
+        expected = ["inputs.retain_release_sdk"] if transfer in sdk_upload else []
+        if conditions != expected or re.search(r"(?m)^(?:        |      - )continue-on-error:", transfer):
+            raise AssertionError("Android release transfer or mandatory consumer changed")
     if "include-hidden-files: true" not in application_upload[0]:
         raise AssertionError("Android application transfer can omit hidden outputs")
     diagnostics = [block for block in consumer_steps if "uses: actions/upload-artifact@" in block]
@@ -134,7 +207,34 @@ def validate_native_storage(source):
         if (re.findall(r"(?m)^        if: (.+)$", diagnostic) != ["failure()"]
                 or not re.search(r"(?m)^          retention-days: 1[ \t]*$", diagnostic)):
             raise AssertionError("Android diagnostics must be bounded and failure-only")
-    if source.count("uses: actions/upload-artifact@") != len(uploads) + len(diagnostics):
+    apple = job(source, "apple-package")
+    apple_steps = re.findall(r"(?ms)^      - .*?(?=^      - |\Z)", apple)
+    apple_uploads = [block for block in apple_steps if "uses: actions/upload-artifact@" in block]
+    if len(apple_uploads) != 1:
+        raise AssertionError("tested Apple SDK must reach native release")
+    apple_upload = apple_uploads[0]
+    apple_inputs = action_inputs(source, "apple-package", "actions/upload-artifact")
+    for name, expected in {
+        "name": "apple-sdk-${{ github.sha }}",
+        "if-no-files-found": "error",
+        "retention-days": "3",
+    }.items():
+        if apple_inputs.get(name) != expected:
+            raise AssertionError("Apple release handoff changed: " + name)
+    if apple_inputs.get("path", "").splitlines() != [
+        "${{ runner.temp }}/swift-distribution/LabColors.swiftpm.zip",
+        "${{ runner.temp }}/swift-distribution/swift-release-manifest.json",
+        "${{ runner.temp }}/swift-distribution/SHA256SUMS",
+    ]:
+        raise AssertionError("Apple release handoff changed: path")
+    verification = apple.find("run: python3 bindings/swift/ci/test-apple.py")
+    if verification < 0:
+        raise AssertionError("external Apple verification missing: test-apple.py")
+    if (re.findall(r"(?m)^(?:        |      - )if: (.+)$", apple_upload) != ["inputs.retain_release_sdk"]
+            or re.search(r"(?m)^(?:        |      - )continue-on-error:", apple_upload)
+            or apple.index(apple_upload) < verification):
+        raise AssertionError("Apple release handoff must follow successful verification")
+    if source.count("uses: actions/upload-artifact@") != len(uploads) + len(diagnostics) + len(apple_uploads):
         raise AssertionError("native CI stores an unrelated artifact")
     for required_step in (
         "run: python3 bindings/kotlin/ci/prepare-consumer.py",
@@ -167,13 +267,69 @@ def validate_native_storage(source):
             raise AssertionError("external Android consumer missing: " + required)
     if job_level_optional(source, "apple-package"):
         raise AssertionError("external Apple verification job became optional")
-    apple_steps = re.findall(r"(?ms)^      - .*?(?=^      - |\Z)", job(source, "apple-package"))
     for required in ("build-apple.py", "test-apple.py"):
         matching = [block for block in apple_steps if "run: python3 bindings/swift/ci/" + required in block]
         if len(matching) != 1:
             raise AssertionError("external Apple verification missing: " + required)
         if re.search(r"(?m)^(?:        |      - )(?:if|continue-on-error):", matching[0]):
             raise AssertionError("external Apple verification became optional: " + required)
+
+
+def validate_release_sdk_routes(workflows):
+    """Only the native release source run needs the final SDK archives."""
+    import yaml
+    from ci.workflow_results import WorkflowLoader
+
+    documents = {name: yaml.load(source, Loader=WorkflowLoader)
+                 for name, source in workflows.items()}
+    native = "native-conformance-worker.yml"
+    desktop = "desktop-conformance-worker.yml"
+    release = "native-conformance.yml"
+    role = "retain_release_sdk"
+    for worker in (native, desktop):
+        contract = documents[worker]["on"]["workflow_call"]["inputs"][role]
+        if contract.get("type") != "boolean" or contract.get("default") != "false":
+            raise AssertionError("release SDK retention must be explicitly requested")
+    # Derive callers from the actual workflow graph rather than maintaining
+    # a parallel list of check entrypoints.
+    calls = {}
+    for caller, document in documents.items():
+        for value in document.get("jobs", {}).values():
+            target = value.get("uses", "")
+            for worker in (native, desktop):
+                if target == "./.github/workflows/" + worker:
+                    actual = value.get("with", {}).get(role, "false")
+                    expected = ("true" if caller in (release, "ci-gate.yml") and worker == native else
+                                "${{ inputs.retain_release_sdk }}" if caller == native and worker == desktop
+                                else "false")
+                    if actual != expected:
+                        raise AssertionError("release SDK role leaked or was lost: " + caller)
+                    calls[caller, worker] = calls.get((caller, worker), 0) + 1
+    if any(calls.get(edge) != 1 for edge in ((release, native), ("ci-gate.yml", native), (native, desktop))):
+        raise AssertionError("native release SDK handoff missing")
+    # Desktop has both a release archive and mandatory in-run handoffs.
+    transfers = {}
+    for value in documents[desktop]["jobs"].values():
+        for step in value.get("steps", []):
+            if not step.get("uses", "").startswith("actions/upload-artifact@"):
+                continue
+            name = step.get("with", {}).get("name", "")
+            if name in transfers:
+                raise AssertionError("duplicate desktop artifact handoff")
+            transfers[name] = step
+            if name.startswith("desktop-sdk-"):
+                if step.get("if") != "inputs.retain_release_sdk" or "continue-on-error" in step:
+                    raise AssertionError("desktop SDK release handoff changed")
+            elif name.startswith(("desktop-native-", "desktop-consumer-")):
+                if "if" in step or "continue-on-error" in step:
+                    raise AssertionError("desktop in-run transfer became optional")
+            else:
+                raise AssertionError("unclassified desktop artifact handoff")
+            if step.get("with", {}).get("if-no-files-found") != "error":
+                raise AssertionError("desktop artifact may silently omit material")
+    for prefix in ("desktop-sdk-", "desktop-native-", "desktop-consumer-"):
+        if sum(name.startswith(prefix) for name in transfers) != 1:
+            raise AssertionError("desktop artifact handoff missing or duplicated: " + prefix)
 
 
 def validate_mutation_storage(source):
@@ -249,6 +405,70 @@ class NativeStorageTests(unittest.TestCase):
         self.assertIn(diagnostic, self.source)
         with self.assertRaisesRegex(AssertionError, "failure-only"):
             validate_native_storage(self.source.replace(diagnostic, diagnostic.replace("failure()", "always()")))
+
+    def test_tested_apple_sdk_reaches_native_release(self):
+        release = (ROOT / ".github/workflows/release-native.yml").read_text()
+        validate_native_release(release)
+        for before, after in (("LabColors.swiftpm.zip", "screenshots.zip"),
+                              ("swift-release-manifest.json", "unrelated.json"),
+                              ("swift-distribution/swift-release-manifest.json",
+                               "unrelated/swift-release-manifest.json"),
+                              ("retention-days: 3", "retention-days: 30"),
+                              ("retention-days: 3", "retention-days: 90")):
+            with self.subTest(before=before):
+                self.assertIn(before, self.source)
+                with self.assertRaisesRegex(AssertionError, "Apple release handoff"):
+                    validate_native_storage(self.source.replace(before, after))
+
+    def test_release_sdk_retention_is_separate_from_required_checks(self):
+        workflows = {path.name: path.read_text(encoding="utf-8")
+                     for path in (ROOT / ".github/workflows").iterdir()
+                     if path.suffix in (".yml", ".yaml")}
+        validate_release_sdk_routes(workflows)
+        for file, before, after in (
+            ("native-conformance.yml", "retain_release_sdk: true", "retain_release_sdk: false"),
+            ("ci-gate.yml", "retain_release_sdk: true", "retain_release_sdk: false"),
+            ("native-conformance-worker.yml", "retain_release_sdk: ${{ inputs.retain_release_sdk }}",
+             "retain_release_sdk: true"),
+            ("desktop-conformance-worker.yml", "if: inputs.retain_release_sdk", "if: false"),
+            ("desktop-conformance-worker.yml", "name: desktop-sdk-", "name: discarded-sdk-"),
+            ("desktop-conformance-worker.yml", "name: desktop-consumer-", "name: discarded-consumer-"),
+        ):
+            with self.subTest(file=file):
+                self.assertIn(before, workflows[file])
+                changed = dict(workflows)
+                changed[file] = changed[file].replace(before, after, 1)
+                with self.assertRaises(AssertionError):
+                    validate_release_sdk_routes(changed)
+        for name in ("retain the tested Apple SDK for native release",
+                     "retain the tested Android SDK for native release"):
+            before = f"      - name: {name}\n        if: inputs.retain_release_sdk\n"
+            self.assertIn(before, self.source)
+            for after in (before.replace("inputs.retain_release_sdk", "true"),
+                          before.replace("inputs.retain_release_sdk", "false")):
+                with self.assertRaises(AssertionError):
+                    validate_native_storage(self.source.replace(before, after))
+
+    def test_native_download_parameters_cannot_be_satisfied_by_comments(self):
+        release = (ROOT / ".github/workflows/release-native.yml").read_text()
+        for name, value in (("artifact-ids", "${{ steps.source.outputs.artifact_ids }}"),
+                            ("run-id", "${{ steps.source.outputs.run_id }}")):
+            with self.subTest(name=name):
+                before = "          " + name + ": " + value
+                after = "          # " + name + ": " + value + "\n          " + name + ": unrelated"
+                self.assertIn(before, release)
+                with self.assertRaisesRegex(AssertionError, "native release download changed: " + name):
+                    validate_native_release(release.replace(before, after))
+
+    def test_release_cannot_bypass_the_identified_run_in_historical_mode(self):
+        release = (ROOT / ".github/workflows/release-native.yml").read_text()
+        for field, error in (("run-id", "native release download changed: run-id"),
+                             ("NATIVE_SOURCE_RUN_ID", "native publication must use the downloaded run ID")):
+            with self.subTest(field=field):
+                before = field + ": ${{ steps.source.outputs.run_id }}"
+                self.assertIn(before, release)
+                with self.assertRaisesRegex(AssertionError, error):
+                    validate_native_release(release.replace(before, field + ": ${{ inputs.conformance_run_id }}"))
 
     def test_complete_runtime_failure_context_must_reach_the_diagnostic_consumer(self):
         consumer = job(self.source, "android-consumer")

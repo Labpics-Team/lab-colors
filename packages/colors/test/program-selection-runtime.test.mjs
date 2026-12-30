@@ -4,11 +4,32 @@ import test from "node:test";
 import init, { attachProgramWire, compileProgramWire, isProgramError } from "../index.js";
 import { ProgramWireBuilderV1 } from "../program-wire/abi-v1.js";
 import { ProgramWireBuilderV2 } from "../program-wire/abi-v2.js";
+import { compileColorProgram } from "../pkg/labcolors.js";
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
 const candidate = (id, level, opacity = 1) => ({ id, rgb: [level, level, level], opacity });
 const state = (id, choices) => ({ id, choices: choices.map(([target, candidate]) => ({ target, candidate })) });
 const normalRanks = () => [[state(1, [[21, 201]])], [state(2, [[21, 202]])], [state(3, [[21, 203]])]];
+
+test("legacy intrinsic alpha stays in its finite selection instead of entering a scalar material layout", () => {
+  const wire = new ProgramWireBuilderV2().finiteTarget(21, [candidate(201, 255, 0.5), candidate(202, 0)])
+    .selectionRelease(1n, [[state(1, [[21, 201]])], [state(2, [[21, 202]])]])
+    .surfaceInputPort(31).solidPaint(41, 21).inputSurface(51, 31)
+    .sourceOverOccurrence(61, 41, 51, 64, 0.2, 1)
+    .exactVisibleUnary(true, 81, 61, [128, 128, 128]).output(91, 41).finish();
+  const runtime = compileColorProgram(wire, 1);
+  try {
+    const frame = runtime.updateObserved(1n, Uint32Array.of(1), Uint8Array.of(0, 0, 0), 1);
+    try {
+      assert.equal(frame.state, "ready");
+      assert.equal(frame.outputOpacity(0), 0.5);
+    } finally { frame.free(); }
+    const registration = [61, 61, 31, 0, 0].map(id => Uint32Array.of(id));
+    const unexpected = () => assert.fail("unsupported layout cannot request a readout or material trial");
+    assert.throws(() => runtime.matchSourceOver(true, true, undefined, unexpected, registration, unexpected),
+      error => error.code === "program_unsupported_material_field");
+  } finally { runtime.free(); }
+});
 
 function graph(Builder = ProgramWireBuilderV2, ranks = normalRanks(), reversed = false) {
   const values = [candidate(201, 180), candidate(202, 80), candidate(203, 0)];

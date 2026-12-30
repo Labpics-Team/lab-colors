@@ -12,7 +12,6 @@ import json
 from math import comb
 from pathlib import Path
 import re
-from runpy import run_path
 from statistics import StatisticsError, correlation, median
 from zipfile import ZipFile
 
@@ -20,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CAPSULE = ROOT / "proof/clean-set-srgb8/v2"
 ARCHIVE = CAPSULE / "primary/colors-sato-input-identity-20261002/primary/original-sato-data.zip"
 SOURCE_SHA256 = "22cdecae96e9fd2b1af1f09a4c4358cbacefb12cee82d7fa5374fcfe2ed8edad"
+JOIN = CAPSULE / "primary/colors-sato-input-identity-20261002/STIMULUS-JOIN.json"
+JOIN_SHA256 = "0521836a259d03195cd6d9bc1b4e31e53c96e0f097c2c6fb1e923eb8f60e43df"
 COHORTS = {"NTF": 10, "NTM": 13, "CVD": 13}
 SCALES = {
     "cleanliness": ("kirei-kitanai", "clean", "dirty", "cleanness"),
@@ -29,10 +30,6 @@ SCALES = {
     "warmth": ("tumetai-atatakai", "cool", "warm", "warmth"),
     "weight": ("karui-omoi", "light", "heavy", "weight"),
 }
-# Reuse the primary-byte parser. It is trusted repository code, never archive code.
-parse_responses = run_path(str(CAPSULE / "audit_primary_inputs.py"))["parse_responses"]
-
-
 @dataclass(frozen=True, order=True)
 class Rating:
     scale: str
@@ -46,6 +43,24 @@ class Rating:
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def parse_responses(data):
+    responses = {}
+    for line in data.decode("ascii").rstrip("\r\n").splitlines():
+        match = re.fullmatch(r"([0-9]{2})\t([0-9]{2})\.([0-9]{2})\t[0-9]+", line)
+        require(match is not None, "response structure")
+        stimulus, integer, decimals = map(int, match.groups())
+        require(stimulus not in responses, "duplicate stimulus")
+        responses[stimulus] = integer * 100 + decimals
+    require(responses.keys() == set(range(32)), "stimulus census")
+    return responses
+
+
+def stimulus_join():
+    data = JOIN.read_bytes()
+    require(sha256(data).hexdigest() == JOIN_SHA256, "Sato conditional stimulus join identity")
+    return json.loads(data)["rows"]
 
 
 def validate(ratings, cohorts=COHORTS, scales=SCALES, stimuli=range(32)):
@@ -69,11 +84,15 @@ def validate(ratings, cohorts=COHORTS, scales=SCALES, stimuli=range(32)):
     return tuple(sorted(ratings))
 
 
-def load(archive=ARCHIVE):
+def open_sato(archive=ARCHIVE):
     payload = archive.read_bytes()
     require(sha256(payload).hexdigest() == SOURCE_SHA256, "published archive identity")
+    return ZipFile(BytesIO(payload))
+
+
+def load(archive=ARCHIVE):
     ratings = []
-    with ZipFile(BytesIO(payload)) as source:
+    with open_sato(archive) as source:
         names = [name for name in source.namelist()
                  if name.startswith("dataset_ver2/affective/") and not name.endswith("/")]
         require(len(names) == len(set(names)) == 432, "affective file census")
@@ -84,7 +103,7 @@ def load(archive=ARCHIVE):
             require(match is not None, "response filename")
             scale, cohort, observer, session, suffix = match.groups()
             require(scale in SCALES and suffix == SCALES[scale][3], "word-scale identity")
-            responses, _ = parse_responses(source.read(name))
+            responses = parse_responses(source.read(name))
             ratings.extend(Rating(scale, cohort, int(observer), int(session), sid, value)
                            for sid, value in responses.items())
     return validate(ratings)

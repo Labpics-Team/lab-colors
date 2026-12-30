@@ -168,7 +168,7 @@ pub(crate) fn rust(path: &Path, source: &str) -> InputResult<syn::File> {
 }
 
 pub(crate) fn manifest(path: &Path) -> InputResult<toml::Value> {
-    text(path)?
-        .parse()
-        .map_err(|error: toml::de::Error| AuditInputError::invalid(path, error.to_string()))
+    toml::from_str::<toml::Table>(&text(path)?)
+        .map(toml::Value::Table)
+        .map_err(|error| AuditInputError::invalid(path, error.to_string()))
 }

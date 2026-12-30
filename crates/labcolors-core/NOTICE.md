@@ -46,8 +46,6 @@ Labpics связал лицензированные источники с объ
 16 777 216 sRGB8-точек.
 
 - Выпуск: `exact-nominal-srgb8-point-clean-set-v2`.
-- Release SHA-256:
-  `5f8cebddf16b133d617c079146de47b5f7185c7f415b2f5b6b8e851416e2359c`.
 - Raw table SHA-256:
   `cf42419977850c435ede3e5be05a0a74b14ad98255418aac7d396f5bb501550e`.
 - Runtime codec SHA-256:
@@ -63,3 +61,18 @@ Accepted; обратных переходов нет. У 7 483 302 по-преж
 Использование источников не означает одобрения Labpics их авторами или
 издателями. Дополнительные гарантии сверх соответствующих лицензий не
 предоставляются.
+
+## Оценки Clean–Dirty десяти цветов MS Paint 7
+
+Jurģis Šķilters, Līga Zariņa, Artis Luguzis, Signe Bāliņa, Solvita Umbraško и
+Linda Apse. *Color-Emotion Mappings and their Demographic Dependencies in Digital
+Environment: Online Test Evidence Using MS Paint 7 Color Palette*. Baltic Journal
+of Modern Computing, 11(3), 354–382 (2023). [Статья](https://doi.org/10.22364/bjmc.2023.11.3.01)
+· [Лицензия журнала](https://www.bjmc.lu.lv/licence-information/)
+
+Labpics преобразовал номиналы, сводные проценты и рисунки публикации в
+рациональные границы частот для четырёх порогов пятиступенчатой шкалы.
+Полученная таблица `src/cleanliness/ordinal_swatch_data.rs` распространяется
+по CC BY-SA 4.0. Условия приведены в `LICENSES/CC-BY-SA-4.0.txt`.
+[Метод и воспроизведение](https://github.com/Labpics-Team/lab-colors/blob/main/docs/explanation/cleanliness-ordinal-swatches.md)
+· [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)

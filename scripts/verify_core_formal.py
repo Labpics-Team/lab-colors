@@ -9,6 +9,7 @@ import json
 import os
 import signal
 import stat
+import sys
 from pathlib import Path
 import subprocess
 
@@ -27,6 +28,7 @@ POSITIVE_SHARDS = (
         "field_effect::proofs::premultiplied_source_over_has_unique_nearest_integer_output",
     ),
     (
+        "wcag22::kernel::proofs::exact_three_to_one",
         "wcag22::kernel::proofs::interval_default_text_is_sound_for_every_enclosed_point",
         "field_effect::proofs::premultiplied_admission_and_lighter_are_exact",
         "certificate::proofs::reader_bounds_and_failure_atomicity",
@@ -36,6 +38,7 @@ POSITIVE_SHARDS = (
     ),
     (
         "authority::proofs::auth_admission_is_exact_atomic_and_lane_local",
+        "wcag22::kernel::proofs::interval_enhanced_text_is_sound_for_every_enclosed_point",
         "wcag22::kernel::proofs::interval_graphical_object_is_sound_for_every_enclosed_point",
         "joint::proofs::joint_order_is_complete_unique_and_authored",
         "certificate::proofs::revision_is_exact_lowercase_hex",
@@ -48,7 +51,7 @@ POSITIVE_SHARDS = (
         "composition::proofs::multiply_preserves_the_entire_admitted_domain",
     ),
     (
-        "wcag22::kernel::proofs::exact_points_are_total_symmetric_and_correct",
+        "wcag22::kernel::proofs::exact_four_and_a_half_to_one",
         "wcag22::kernel::proofs::interval_ui_component_is_sound_for_every_enclosed_point",
         "observation::proofs::equality_requires_the_same_observation_allocation",
         "program::attachment::handoff::proofs::preparation_is_exact_and_has_no_publication_effect",
@@ -63,6 +66,8 @@ POSITIVE_SHARDS = (
     ),
     (
         "authority::proofs::auth_issue_admit_require_composes",
+        "wcag22::kernel::proofs::exact_seven_to_one",
+        "wcag22::kernel::proofs::interval_enhanced_large_text_is_sound_for_every_enclosed_point",
         "wcag22::kernel::proofs::interval_large_text_is_sound_for_every_enclosed_point",
         "authority::proofs::auth_require_iff_full_binding",
         "program::attachment::handoff::proofs::rejected_install_is_atomic_retryable_and_success_is_once_only",
@@ -152,6 +157,8 @@ def validate_mutant(report: dict, returncode: int, mutant: tuple) -> None:
             or results[0]["status"] != "Failure" or summary["status"] != "completed"
             or summary["total_harnesses"] != 1 or summary["executed"] != 1
             or summary["failed"] != 1 or summary["successful"] != 0):
+        if returncode == 0:
+            raise ValueError("Kani reported success on the altered source")
         raise ValueError("mutant did not complete the required harness")
     failures = [c for c in results[0]["checks"] if c["status"] == "Failure"]
     allowed_assertions = {json.dumps(a) for a in CONTRACTS[harness][0]}
@@ -201,8 +208,43 @@ def run_kani(
             except ProcessLookupError:
                 pass
             process.wait()
-    print(log.read_text(encoding="utf-8"), end="", flush=True)
     return json.loads(output.read_text(encoding="utf-8")), process.returncode
+
+
+def check_kani(output: Path, *, mutant: tuple | None = None, harnesses: tuple[str, ...] | None = None) -> None:
+    log = output.with_suffix(".log")
+    if mutant is not None:
+        name, _, harness, assertion, _, _ = mutant
+        subject = f"{name}: {assertion}"
+    else:
+        harness = None
+        subject = "Unmodified color rules"
+
+    try:
+        report, code = run_kani(output, harness=harness, positive_harnesses=harnesses)
+        if mutant is not None:
+            validate_mutant(report, code, mutant)
+        elif code != 0:
+            raise ValueError("unmodified rules did not pass")
+        elif harnesses is None:
+            validate_report(report)
+        else:
+            validate_positive_subset(report, harnesses)
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+        if log.is_file():
+            print(log.read_text(encoding="utf-8", errors="replace"), file=sys.stderr, flush=True)
+        raise ValueError(f"{subject}: {error}") from error
+
+    if mutant is not None:
+        summary = f"Detected {subject}"
+    else:
+        count = len(CONTRACTS) if harnesses is None else len(harnesses)
+        summary = f"Color rule checks passed: {count}"
+    if os.getenv("GITHUB_ACTIONS") != "true":
+        print(summary, flush=True)
+        return
+    details = log.read_text(encoding="utf-8", errors="replace")
+    print(f"::group::{summary}\n{details}\n::endgroup::", flush=True)
 
 
 def digest(path: Path) -> str:
@@ -412,10 +454,7 @@ def run_positive_phase(output: Path, index: int, count: int) -> None:
     fragment = fragment_base(identities, commit, initially_clean)
 
     if count == 1:
-        report, code = run_kani(output / "positive.json")
-        if code != 0:
-            raise ValueError("positive verification returned failure")
-        validate_report(report)
+        check_kani(output / "positive.json")
         finally_clean = assert_snapshot(identities, commit)
         fragment.update({
             "kind": "positive",
@@ -428,10 +467,7 @@ def run_positive_phase(output: Path, index: int, count: int) -> None:
     else:
         harnesses = selected_positive_harnesses(index, count)
         output_path = output / f"positive-{index}.json"
-        report, code = run_kani(output_path, positive_harnesses=harnesses)
-        if code != 0:
-            raise ValueError("positive shard verification returned failure")
-        validate_positive_subset(report, harnesses)
+        check_kani(output_path, harnesses=harnesses)
         finally_clean = assert_snapshot(identities, commit)
         fragment.update({
             "kind": "positive",
@@ -461,7 +497,7 @@ def run_mutant_phase(output: Path, index: int, count: int) -> None:
     identities, commit, initially_clean = checkout_snapshot()
     negative_results = {}
     for mutant in selected_mutants(index, count):
-        name, relative, harness, _, before, after = mutant
+        name, relative, _, _, before, after = mutant
         source = CORE / relative
         original = source.read_bytes()
         if original.count(before.encode()) != 1:
@@ -469,8 +505,7 @@ def run_mutant_phase(output: Path, index: int, count: int) -> None:
         output_path = output / f"negative-{name}.json"
         try:
             source.write_bytes(original.replace(before.encode(), after.encode()))
-            report, code = run_kani(output_path, harness=harness)
-            validate_mutant(report, code, mutant)
+            check_kani(output_path, mutant=mutant)
         finally:
             source.write_bytes(original)
         negative_results[name] = digest(output_path)
@@ -690,6 +725,7 @@ def main() -> None:
         run_positive_phase(output, args.shard_index, args.shard_count)
         run_mutant_phase(output, 0, 1)
         assemble_fragments(output, output)
+    if args.phase in ("assemble", "all"):
         print(
             f"Core formal gate: {len(CONTRACTS)} proofs, all required witnesses reachable, "
             f"{len(MUTANTS)} semantic mutants rejected"

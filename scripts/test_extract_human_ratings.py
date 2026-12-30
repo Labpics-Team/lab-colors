@@ -1,4 +1,5 @@
 """Published rows and hostile records exercise the same descriptive readout."""
+from hashlib import sha256
 from dataclasses import asdict, replace
 from fractions import Fraction
 from itertools import permutations, product
@@ -11,7 +12,7 @@ import tempfile
 import unittest
 
 from extract_human_ratings import (
-    ARCHIVE, CAPSULE, Rating, comparisons, document, load,
+    ARCHIVE, Rating, comparisons, document, load,
     paired_counts, ranks, repeat_correlation, summarize, validate,
     participant_support, proportion_interval, PROPORTION_GRID,
 )
@@ -129,12 +130,14 @@ class HumanRatingsTests(unittest.TestCase):
         self.assertEqual(report["scales"]["cleanliness"]["ten"], "dirty")
         self.assertEqual(report["scales"]["warmth"]["ten"], "warm")
         self.assertEqual(report["scales"]["preference"]["ten"], "dislike")
-        reference = json.loads((CAPSULE / "primary/colors-sato-exact-witnesses-20261002/results/COHORT-MEANS.json").read_bytes())
-        expected = {(row["CohortId"], row["StimulusId"]): row["mean"] for row in reference["rows"]}
-        observed = {(group["cohort"], row["stimulus"]): row["mean"]
+        expected = {(group["cohort"], row["stimulus"]): row["mean"]
                     for group in report["rows"] if group["scale"] == "cleanliness"
                     for row in group["stimulus_means"]}
-        self.assertEqual(observed, expected)
+        # All 96 historical cohort means, in rational form and stable ID order.
+        means = sorted((cohort, stimulus, v["numerator"], v["denominator"])
+                       for (cohort, stimulus), v in expected.items())
+        self.assertEqual(sha256(json.dumps(means, separators=(",", ":")).encode()).hexdigest(),
+                         "05795cf8b55ec3c7c41ca7437d78d5b57d3a7c301b45f13869bdc49629b8ee90")
         pairs = comparisons(load())
         self.assertEqual(len(pairs), 6 * 3 * 496)
         for row in pairs:

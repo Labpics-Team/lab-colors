@@ -1,0 +1,50 @@
+name: Release native Colors
+
+on:
+  workflow_dispatch:
+    inputs:
+      conformance_run_id:
+        description: Blank uses current main. Enter a successful Native conformance run ID only for history or a rerun.
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: release-native-colors
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NATIVE_RUN_ID: ${{ inputs.conformance_run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: identify the successful native build on main history
+        id: source
+        run: python3 scripts/publish-native.py identify
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run_id }}
+          artifact-ids: ${{ steps.source.outputs.artifact_ids }}
+          pattern: ${{ !steps.source.outputs.artifact_ids && format('*-sdk-{0}', steps.source.outputs.sha) || '' }}
+          path: ${{ runner.temp }}/native-artifacts
+      - name: publish those exact SDKs and Maven repository
+        env:
+          NATIVE_SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          NATIVE_SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
+          NATIVE_SOURCE_RUN_ATTEMPT: ${{ steps.source.outputs.attempt }}
+          NATIVE_QUEUE_PROOF: ${{ steps.source.outputs.queue_proof }}
+        run: python3 scripts/publish-native.py publish "$RUNNER_TEMP/native-artifacts" "$RUNNER_TEMP/native-publication"

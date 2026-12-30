@@ -1,9 +1,12 @@
 # Lab Colors
 
 Библиотека адаптивных цветов для интерфейсов и дизайн-систем.
-Вы задаёте цвета, фоны и ограничения, например контраст текста.
-Lab Colors выбирает подходящие значения с учётом наложения слоёв
-и пересчитывает результат, когда приложение передаёт изменения фона.
+Объявите исходные цвета, места применения и связи между ними. Одна акцентная
+роль получает подходящий цвет на каждой поверхности; заливка и её текст
+подбираются вместе. При смене контекста приложение передаёт новые входы,
+а Lab Colors пересчитывает связанный граф.
+
+[Открыть живой пример](https://raw.githack.com/Labpics-Team/lab-colors/radix-demo/index.html) и выбрать свой фирменный цвет, фон карточки и прозрачность статусов.
 
 [![npm](https://img.shields.io/npm/v/%40labpics%2Fcolors)](https://www.npmjs.com/package/@labpics/colors)
 [![CI](https://github.com/Labpics-Team/lab-colors/actions/workflows/ci.yml/badge.svg)](https://github.com/Labpics-Team/lab-colors/actions/workflows/ci.yml)
@@ -12,352 +15,216 @@ Lab Colors выбирает подходящие значения с учёто�
 ## Установка
 
 ```sh
-npm install @labpics/colors@^1
+npm install @labpics/colors
 ```
 
 JavaScript и TypeScript, ESM. Ядро на Rust/WASM включено в пакет.
 Сохраните lockfile, чтобы закрепить версию.
 
-[Пример подбора цвета под фон](https://github.com/Labpics-Team/lab-colors/blob/main/docs/how-to/adapt-contrast.md)
-выбирает чёрный или белый текст по требованию контраста WCAG 2.2
-и показывает отказ, когда ни один вариант не подходит.
-
 <a id="первый-маршрут"></a>
 
-## Первый запуск
+## Первый запуск в браузере
 
-Инициализируйте WASM один раз выбранным способом, затем выполните общий пример
-ниже в том же модуле.
+Создайте два файла в одной папке. Кнопка переключит фон карточки между
+светлым и тёмным, а Lab Colors подберёт цвета кнопки, надписи и ссылки.
 
-### Браузер
+### Объявление ролей
 
-В ESM-проекте с настройкой разрешения npm-импортов:
-
-```ts
-import init from "@labpics/colors";
-
-await init();
-```
-
-Сборщик или сервер должен публиковать `pkg/labcolors_bg.wasm` рядом с
-сгенерированным `pkg/labcolors.js`; `init()` загружает файл относительно этого
-модуля. Если сборщик переносит WASM, передайте его URL явно через
-`init({ module_or_path: wasmUrl })`.
-
-### Node.js
-
-В Node.js 22.11 или новее используйте ESM (`.mjs` или `"type": "module"` в
-`package.json`) и передайте байты файла. Node.js не загружает `file:` URL через
-`fetch`, поэтому браузерный вызов без аргументов здесь не подходит.
-
-```ts
-import { readFileSync } from "node:fs";
-import init from "@labpics/colors";
-
-await init({
-  module_or_path: readFileSync(
-    new URL(import.meta.resolve("@labpics/colors/pkg/labcolors_bg.wasm")),
-  ),
-});
-```
-
-### Объявление графа и чтение результата
-
-```ts
-import { compileProgramWire } from "@labpics/colors";
-import {
-  ProgramWireBuilderV1,
-  SURROUND_AVERAGE_V1,
-  WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1,
-} from "@labpics/colors/program-wire/abi-v1.js";
-
-const programBytes = new ProgramWireBuilderV1()
-  .source(11, [20, 20, 20])
-  .fixedTarget(21, 11)
-  .surfaceInputPort(31)
-  .solidPaint(41, 21)
-  .inputSurface(51, 31)
-  .sourceOverOccurrence(61, 41, 51, 64, 0.2, SURROUND_AVERAGE_V1)
-  .presentationRoot(71, 61)
-  .presentationTarget(71, 61)
-  .wcag22VisibleUnary(true, 81, 61, WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1)
-  .output(91, 41)
-  .finish();
-const runtime = compileProgramWire(programBytes, 1);
-try {
-  const snapshot = runtime.updateObserved(
-    1n,
-    new Uint32Array([1]),
-    new Uint8Array([255, 255, 255]),
-    1,
-  );
-  try {
-    if (snapshot.state === "ready") {
-      for (let index = 0; index < snapshot.outputCount(); index += 1) {
-        console.log(
-          snapshot.outputSlot(index),
-          snapshot.outputRgb(index),
-          snapshot.outputOpacity(index),
-        );
-      }
-    }
-  } finally {
-    snapshot.free();
-  }
-} finally {
-  runtime.free();
-}
-```
-
-Канонические `LCPW` v1 bytes создаются `ProgramWireBuilderV1` или другим реализационно-независимым энкодером того же контракта.
-
-## Явная конвенция cleanliness
-
-Чтобы выбранный результат удовлетворял встроенной конвенции sRGB8, добавьте
-`.declaredSrgb8CleanSet(true, 82, 71, 61)` в цепочку примера перед `.finish()`.
-Здесь `82` — ID ограничения, `71` — presentation root, `61` — occurrence.
-Проверяется финальный encoded-sRGB8 результат этой точки с учётом композиции,
-а не только исходный цвет. `true` задаёт обязательное ограничение; `false`
-не ограничивает выдачу outputs. Результаты отдельных report-only ограничений
-публичный `ProgramSnapshot` не раскрывает.
-
-Это явно выбранная, закреплённая версией пакета конвенция. Она не включается
-автоматически и не подтверждает человеческое восприятие, фактическую отрисовку
-или универсальную «чистоту» цвета.
-
-Контракт использует закреплённый в пакете выпуск
-`exact-nominal-srgb8-point-clean-set-v2`; его точная SHA-256 указана в `NOTICE.md`
-пакета (в репозитории — `crates/labcolors-core/NOTICE.md`).
-Это условная дискретная nominal-модель с воспроизводимым выводом, а не гарантия
-человеческого восприятия. При обновлении пакета сохранённый wire следует заново
-компилировать и оценивать: семантическая идентичность Program включает выпуск
-конвенции, поэтому старые сертификаты не удостоверяют новый набор.
-
-## Подключение к внешнему sink
-
-Для сценария, где приложение само владеет DOM или другим renderer-surface,
-используйте `attachProgramWire`. Синхронный `host` получает полный typed intent
-(`setAll`, `revokeAll` или `confirmExact`) и должен вернуть `true` только после
-атомарной установки всего принадлежащего ему scope; `false` отклоняет update.
-Пакет не пишет DOM и не выдаёт authority из исходного или промежуточного Paint.
-В примере `applyOwnedPointIntent` и `revokeOwnedPointScope` реализует приложение:
-первая функция атомарно применяет intent и возвращает `boolean`, вторая
-возвращает управление только после отзыва всего принадлежащего sink scope.
-
-```ts
-import { attachProgramWire } from "@labpics/colors";
-
-const attachment = attachProgramWire(programBytes, 1, 91, 501, 71, 61, (intent) => {
-  // Приложение проверяет sinkOutput, expectedSequence и bindingEpoch,
-  // затем одним действием обновляет собственный renderer-surface.
-  return applyOwnedPointIntent(intent);
-});
-try {
-  const snapshot = attachment.updateObserved(
-    1n,
-    new Uint32Array([1]),
-    new Uint8Array([255, 255, 255]),
-    1,
-  );
-  try {
-    if (snapshot.state === "ready") {
-      const authority = attachment.materializationAuthority();
-      try {
-        console.log(authority.terminalCompositeRgb());
-      } finally {
-        authority.free();
-      }
-    }
-  } finally {
-    snapshot.free();
-  }
-} finally {
-  revokeOwnedPointScope();
-  attachment.dispose(true);
-  attachment.free();
-}
-```
-
-`materializationAuthority()` читает только успешно установленный
-attachment head. Его `rendererProvenance` остаётся `"unverified"`: результат —
-модельная terminal materialization с проверенными identity, revision, sink stamp,
-binding epoch и отсутствием downstream point, а не доказательство browser paint
-или человеческого восприятия. При отказе host предыдущий head сохраняется.
-Пока host callback исполняется синхронно, повторный вызов любой операции attachment,
-включая `free()`, получает typed-отказ busy; освобождайте attachment после возврата
-из callback. `free()` также получает typed-отказ `program_attachment_revoke_unconfirmed`,
-пока внешний scope не отозван и `dispose(true)` не завершился успешно. Внешний scope
-отзывается владельцем host до `dispose(true)`. Подтверждением служит только
-примитивный `true`; числа, строки и объекты не приводятся к boolean и получают
-`program_attachment_revoke_unconfirmed`.
-
-`Symbol.dispose` и TypeScript `using` выполняют тот же защищённый `free()`.
-До выхода из `using` приложение должно отозвать scope и вызвать `dispose(true)`;
-автоматическое освобождение не подтверждает отзыв за внешнего владельца.
-
-## Создание и инспекция certificate envelope
-
-После инициализации WASM `issueSourceCertificateEnvelope()` возвращает новый
-`Uint8Array` с envelope встроенного source producer Core. Функция не принимает
-payload или identity. Например, после `await init()`:
-
-```ts
-import {
-  decodeCertificateEnvelope,
-  issueSourceCertificateEnvelope,
-} from "@labpics/colors";
-
-const bytes = issueSourceCertificateEnvelope();
-const metadata = decodeCertificateEnvelope(bytes);
-```
-
-Обе функции импортируются из `@labpics/colors`. `metadata.producerRevision` —
-полный Git tree object ID исходников Core, а content identity адресует встроенный
-source descriptor. Эти данные не утверждают равенство исполняемых файлов,
-аутентичность удалённого отправителя или научные свойства цвета.
-
-Если при сборке проверенный source descriptor недоступен, issuance бросает
-ошибку с `operation: "issueSourceCertificateEnvelope"` и
-`code: "certificate_producer_identity_unavailable"`. Её распознаёт
-`isCertificateError`; untrusted decode и остальные операции остаются доступны.
-
-`decodeCertificateEnvelope(bytes)` разбирает только фиксированный `LCEN` v1
-transport envelope и возвращает замороженный metadata-object
-`UntrustedCertificateEnvelopeV1`. Результат — метаданные framing и проверенные digest,
-а не authority result и не доказательство
-истины payload. Тело payload остаётся opaque и не передаётся в JavaScript.
-
-До вызова WASM-функции фасад проверяет intrinsic storage `Uint8Array` и создаёт
-собственный snapshot по правилам [допуска массивов](#массивы-на-границе-wasm).
-Размер больше `MAX_CERTIFICATE_ENVELOPE_BYTES`
-(`2097152`) отвергается до копирования, поскольку `wasm-bindgen` копирует typed array
-в linear memory до входа Rust. Неизвестная schema, authority,
-operation, payload type/version, неканоничные строки, trailing bytes и digest
-mismatch дают typed error; `isCertificateError(value)` проверяет только
-допустимую пару `operation`/`code`.
-
-Заморожен внешний metadata-object; его три byte-поля — отдельные detached snapshots,
-поэтому изменение буфера результата не меняет состояние WASM или следующий decode.
-
-Создать envelope из произвольных JS-байтов, `ProgramSnapshot`, Paint, CSS, DOM или
-materialization authority нельзя. Producer capability и admission ledger остаются
-владением Rust Core; в r13 нет persistence, network relay, CLI, science authority
-или registry publication.
-
-## Контракт
-
-- Один публичный runtime-root: `compileProgramWire` → `ProgramRuntime` → `ProgramSnapshot`.
-- Обновление атомарно: отказ не публикует частичный state.
-- Output появляется только при выполненных всех обязательных (`hard: true`) ограничениях. Это внутренняя проверка в рамках Session, а не публичный переносимый сертификат или гарантия конечного видимого результата приложения.
-- Канонические байты имеют одну `ContentIdentity`.
-- Невалидные wire-байты, графы, observation и resource bounds возвращают typed-отказы; fallback отсутствует.
-- DOM и CSS не входят в ядро. Применение output принадлежит приложению.
-
-## Числовые входы
-
-ID потока и причины, число подложек и индекс output принимаются только как
-конечные целые `number` в диапазоне `0..4294967295`. Ревизия принимается как
-`bigint` в диапазоне `0n..18446744073709551615n`. Строки, нечисловые значения,
-дроби и выход за диапазон не приводятся к допустимому значению. Допуск входа
-предшествует изменению Session; после отказа корректную ревизию можно повторить.
-Допустимость конкретного индекса, формы observations и порядка ревизий
-по-прежнему проверяет соответствующий контракт runtime.
-
-## Массивы на границе WASM
-
-Program wire, поверхности и content identity принимают реальный `Uint8Array`,
-ID сценариев — `Uint32Array`. Обычные массивы, другие виды typed array,
-Proxy-обёртки, detached storage и собственные свойства `length`/`byteLength`
-дают типизированный отказ до generated copier. Числа не оборачиваются и не
-округляются неявно.
-
-Допустимы `Buffer`, subclasses, subarray и массивы из другого realm, если их
-внутренний тип соответствует аргументу. Фасад использует intrinsic storage,
-не читает пользовательские getters и не обходит цепочку прототипов. Унаследованные
-свойства размеров не участвуют в копировании; WASM получает отдельный snapshot.
-Отказ observations сохраняет предыдущий head и допускает повтор той же ревизии.
-Для `materializationAuthorityFor` identity должна содержать ровно 32 байта;
-неверная длина отвергается до выделения snapshot.
-
-## Распознавание ошибок
-
-`isProgramError(value)` распознаёт ошибки Program по принадлежности текущему
-`Error` и допустимой паре `operation`/`code`. Неизвестное значение, чужая пара
-или исключение при чтении возвращают `false`, не заменяя исходную ошибку
-новым исключением. Каждое поле читается не более одного раза, без преобразования
-его значения; читаемые унаследованные поля и getters допустимы.
-
-Нехватка ресурсов при compile/instantiate/update возвращает
-`program_resource_exhausted`, внутренний сбой — `program_internal_invariant`.
-Attachment сохраняет те же классы в `program_attachment_resource_exhausted`
-и `program_attachment_internal_invariant`. Эти причины не означают, что
-пользовательский граф или observation семантически недопустимы; отказ update
-сохраняет предыдущий committed head и допускает повтор той же ревизии.
-Нехватка памяти при подготовке identity для `materializationAuthorityFor`
-также возвращает `program_attachment_resource_exhausted` с операцией
-`materializationAuthority`.
-
-Проверка описывает только наблюдённые значения. Она не удостоверяет происхождение
-ошибки, не замораживает объект и не гарантирует неизменность следующих чтений
-пользовательских getters. Непознанная ошибка остаётся у вызывающего приложения.
-
-## Дополнительные функции
-
-- `evaluateWcag22` — точная оценка WCAG 2.2 в finite sRGB8/Q55-профиле.
-- `numericalCapabilityManifest` — манифест численных возможностей и доказательств сборки.
-
-## Снимок входных массивов
-
-Program wire, scenario IDs, surface bytes и certificate envelope принимают
-типизированные массивы на обычном `ArrayBuffer`. Buffer, срезы и массивы из
-другого JavaScript realm поддерживаются. Пакет делает собственную копию до
-передачи в WASM и сохраняет прежнее состояние при отказе входа.
-
-Массивы на `SharedArrayBuffer`, включая growable storage, получают штатный
-typed-отказ входа: параллельный писатель может менять данные во время копирования.
-Производитель наблюдения должен завершить запись и передать принадлежащий ему
-обычный буфер. Это правило общее для компиляции, обновлений и идентичностей.
-
-## Конечные варианты и явный порядок выбора
-
-Для графа с `finiteTarget` используйте `ProgramWireBuilderV2` из
-`@labpics/colors/program-wire/abi-v2.js`. Остальные методы описания графа
-совпадают с V1. Готовые байты принимает прежний `compileProgramWire` или
-`attachProgramWire`; второй решатель или отдельный lifecycle не нужны.
+В `theme.js` задайте один синий. Он станет заливкой кнопки и цветом ссылки.
 
 ```js
-builder.selectionRelease(1n, [
-  [{ id: 1, choices: [{ target: 21, candidate: 201 }] }],
-  [{ id: 2, choices: [{ target: 21, candidate: 202 }] }],
-]);
+import { createColors } from "@labpics/colors";
+
+export const light = "#e6ddd0";
+export const dark = "#283548";
+export const ui = await createColors({
+  surfaces: ["canvas"],
+  palette: { accent: { color: "#0067f4", input: true }, ink: "#242424" },
+  tokens: {
+    fill: { color: "accent", on: "canvas", as: "ui" },
+    label: { color: "ink", on: "fill", as: "text" },
+    link: { color: "accent", on: "canvas", as: "text" },
+    text: { color: "ink", on: "canvas", as: "text" },
+  },
+});
 ```
 
-Группы расположены от предпочтительной к следующей. Каждое состояние описывает
-одновременно все конечные цели. Перечень должен покрывать полное произведение
-доменов без повторов. Внутри одной группы порядок списка не влияет на решение:
-ничья разрешается каноническими байтами непрозрачного ID состояния. Ревизия и
-группы входят в идентичность выпуска выбора.
+### Подключение к интерфейсу
 
-Core проверяет каждое состояние на всех наблюдаемых сценариях и выбирает первое,
-которое прошло все обязательные ограничения. Неизвестный вход и конфликт
-сохраняют существующие состояния Session и отзыв установленного результата.
-Порядок задаёт предпочтения клиента; он не определяет cleanliness, не подбирает
-научные коэффициенты и не ослабляет ограничения.
+В `index.html` подключите тему к карточке:
 
-V2 допускает один выпуск выбора, до 4096 состояний и 4096 назначений суммарно.
-V1 сохраняет прежние байты и отказывается от конечного графа без доступного ему
-выпуска выбора. Нативные функции с суффиксом `_v1` остаются строго V1; функции
-`check_program_wire` и `compile_program_wire` распознают обе поддерживаемые версии.
+```html
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Смена фона</title>
+<style>
+  #project { background: var(--canvas); color: var(--text); padding: 24px; }
+  #project button { background: var(--fill); color: var(--label); border: 0; padding: 8px 12px; }
+  #project a { color: var(--link); }
+</style>
+<section id="project">
+  <button type="button" aria-pressed="false" disabled>Тёмный фон</button>
+  <a href="#project-details">Все материалы</a>
+  <p id="project-details">Документы и решения команды.</p>
+</section>
+<script type="module">
+  import { ui, light, dark } from "./theme.js";
 
+  const project = document.querySelector("#project");
+  const view = await ui.attach(project, { surfaces: { canvas: light } });
+  const button = project.querySelector("button");
+  let wantDark = false;
 
-### Ошибки оценки и чтения результата
+  button.disabled = false;
+  button.onclick = async () => {
+    wantDark = !wantDark;
+    const canvas = wantDark ? dark : light;
+    try {
+      const result = await view.update({ surfaces: { canvas } });
+      if (result.ok) {
+        button.ariaPressed = String(canvas === dark);
+        return;
+      }
+      console.warn(result.frame.diagnostics);
+    } catch (error) {
+      if (error.name === "AbortError") return;
+      console.error(error);
+    }
+    wantDark = button.ariaPressed === "true";
+  };
+</script>
+</html>
+```
 
-`isBindingError(error)` распознаёт `Error` по паре `operation` и `code`.
-Для `evaluateWcag22` причины: `invalid_color`, `unknown_wcag22_criterion`,
-`internal_error`. Для `numericalCapabilityManifest` доступен `internal_error`.
-Неверный индекс в `outputSlot`, `outputRgb` или `outputOpacity` возвращает
-`invalid_output_index` с операцией `readProgramOutput`; snapshot сохраняется.
+Запустите сервер разработки проекта. Если начали с пустой папки, используйте
+[`npx vite`](https://vite.dev/guide/) с Node.js 22.12+. Откройте адрес
+из терминала и нажмите «Тёмный фон». При быстрых нажатиях `update` отменяет
+предыдущий расчёт с `AbortError`. Кнопка показывает уже применённую тему.
 
-Текст `message` служит диагностикой. Проверка читает каждое поле один раз,
-не преобразует значения и возвращает `false` для неизвестной пары или ошибки
-чтения. Контракт принадлежит также прямым WASM-входам.
+Вызывайте `view.dispose()` при удалении карточки. Когда тема больше не
+нужна, `ui.dispose()` снимает стили со всех её элементов.
+
+В браузере без сборщика разрешите `@labpics/colors` через import map в
+установленный ESM-пакет; публикуйте `pkg/labcolors_bg.wasm` рядом с
+`pkg/labcolors.js`. Если WASM расположен отдельно, можно заранее вызвать
+`init({ module_or_path: wasmUrl })`.
+
+### Как меняются цвета
+
+В `surfaces` задают фон, в `palette` — исходные цвета, в `tokens` — их применение.
+Здесь кнопка (`fill`) должна выделяться на фоне карточки (`canvas`), а надпись
+(`label`) — читаться на самой кнопке. Ссылка использует тот же исходный синий,
+но её контраст проверяется относительно карточки.
+
+Назначение `as` задаёт минимальный контраст видимых цветов после наложения:
+
+- [Текст](https://www.w3.org/TR/WCAG22/#contrast-minimum): `text` — 4,5:1, `large-text` — 3:1.
+- [Усиленный контраст](https://www.w3.org/TR/WCAG22/#contrast-enhanced): `enhanced-text` — 7:1, `enhanced-large-text` — 4,5:1.
+- [Элементы управления и графика](https://www.w3.org/TR/WCAG22/#non-text-contrast): `ui` и `graphic` — 3:1.
+- `surface` и `decorative` сами по себе не требуют контраста.
+
+Список `surfaces: ["canvas"]` задаёт вход. Передайте фактический фон при
+`resolve` или первом `attach`. Если есть утверждённая исходная композиция,
+передайте её в `createColors` как `surfaces: { canvas: "#e6ddd0" }`. Тогда цвета этого окружения
+служат опорой при адаптации и начальным фоном по умолчанию. Такая композиция
+нужна для `distinct`, `hierarchy`, `tone: "reference"` и `separation: { reference: … }`.
+Порядок светлоты и контраста сравнивает применения в текущем окружении.
+
+У полупрозрачной заливки можно указать, какой цвет требуется сохранить.
+Например, `{ color: "accent", on: "canvas", as: "surface", opacity: 0.5, match: "visible" }`
+подбирает краску так, чтобы после наложения получился цвет `accent`.
+Если задана утверждённая исходная сцена, образцом становится вид этой заливки
+в ней. При `match: "pigment"` опора задаёт цвет самой краски.
+Надпись с `on`, указывающим на заливку, учитывает её видимый фон в обоих случаях.
+
+`await ui.attach(element, changes)` возвращает область с первым пригодным кадром в
+`view.current`. Если ядру не удалось подобрать такой кадр, вызов завершается
+ошибкой `color_unavailable` с диагностикой в `error.cause`.
+`await view.update(changes)` применяет изменения к последним принятым опорам
+и окружению. Область применяет фон и зависимые краски атомарно. При `ok: false`
+область сохраняет прежний кадр и опоры.
+
+Если меняются изображение или градиент, передайте их как поверхность. Для надписи на фотографии можно указать маску глифов, чтобы ядро учитывало фон под буквами. [Пиксели и размещение](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#совместные-пиксели-нескольких-подложек) · [Материал над фотографией](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#физическая-координата-двух-материалов).
+
+Браузер выполняет полный поиск в Web Worker. Когда готов ранний кадр,
+его уже можно показать. Для снимка после автоматического уточнения
+дождитесь `view.settled`. Если поступит новый ввод, незавершённый
+`update` завершится ошибкой `AbortError`. Отменённое уточнение возвращает
+последний принятый кадр.
+
+При размонтировании компонента до готовности первой темы передайте
+`{ signal: controller.signal }` третьим аргументом `attach`. Вызов
+`controller.abort()` сразу освобождает узел для нового подключения.
+
+Для CSP передайте nonce стиля в `await ui.attach(element, changes, { nonce })`
+и разрешите загрузку модуля Worker политикой `worker-src`. В среде без
+Web Worker используйте `ui.resolve(changes)` для синхронного расчёта.
+
+### Отношения и материалы
+
+```js
+import { createColors, colorFamily } from "@labpics/colors";
+
+const statuses = await createColors({
+  surfaces: { canvas: "#ffffff" },
+  tokens: { pending: "fill-warning" },
+  families: [
+    colorFamily({
+      error: "#ff3b30",
+      warning: "#ffa100",
+      success: "#34c759",
+    }, {
+      "fill-*": { on: "canvas", as: "surface" },
+      "label-*": {
+        on: "fill-*", as: "text",
+        character: { strength: 0.12, at: "#101012" },
+      },
+      "icon-*": {
+        on: "fill-*", as: "graphic",
+        character: { strength: 0.32, at: "#303030" },
+      },
+      "tint-*": {
+        paint: "fill-*", on: "canvas", as: "surface", opacity: 0.12,
+      },
+      "link-*": {
+        on: "tint-*", as: "text", character: { strength: 0.7 },
+      },
+    }, {
+      distinct: ["fill-*"],
+      hierarchy: [["label-*", "icon-*"]],
+    }),
+  ],
+});
+```
+
+Здесь три статуса получают по одному правилу для заливки, текста, иконки, подложки и ссылки. `strength` задаёт долю цветности исходной опоры в LCS, `at` задаёт исходную светлоту. Надпись остаётся читаемой на собственной заливке. Для прохладного или тёплого текста можно задать отдельную опору. [Характер и оттенок нейтралей](https://github.com/Labpics-Team/lab-colors/blob/main/docs/explanation/color-system.md#холодные-и-тёплые-нейтрали).
+
+`color` подбирает краску для этого места. `paint` берёт уже выбранную краску для повторного нанесения. В примере `tint-*` наносит ту же заливку с прозрачностью 0,12. Если прозрачностью управляет пользователь, объявите её один раз в `materials` и передайте новое значение через `view.update({ materials })`.
+
+`distinct` сохраняет различия между статусами из утверждённой композиции. Когда достаточно, чтобы заголовок оставался контрастнее описания на их фактических фонах, используйте `contrastOrder: [["title", "description"]]`. [Пример на компонентах Radix](https://github.com/Labpics-Team/lab-colors/blob/main/docs/how-to/radix-themes.md).
+
+## Node.js
+
+Для статической темы или SSR в Node.js 22.11+ скопируйте [объявление ролей](#объявление-ролей)
+и код ниже в один файл `render.mjs`. `createColors` загрузит WASM из пакета.
+Разметка и `attach` не нужны:
+
+```js
+for (const canvas of [light, dark]) {
+  const result = ui.resolve({ surfaces: { canvas } });
+  console.log(result); // при ok: css для stylesheet, values для renderer
+}
+ui.dispose();
+```
+
+Для другого бренда передайте `palette: { accent: "#8055cc" }` вместе с фактическим фоном. Поле `result.ok` сообщает, найден ли пригодный кадр, `frame.diagnostics` объясняет отказ. [Состояния расчёта](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#результат-и-диагностика).
+
+## Cleanliness
+
+Для отдельно показанной плашки ядро может выбрать материал по опубликованным оценкам участников. Если нужно сохранить утверждённый рисунок, передайте его через рендерер в `preferCleaner`. При полном совпадении пикселей и подтверждённых одинаковых условиях просмотра (`sameViewingContext: true`) сравнение даёт `not-dirtier`. Для новых разных многоцветных полей порядок может остаться неизвестным. [Как передать рисунок и получить выбор](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#выбор-краски-и-материала-по-оценкам-чистоты).
+
+## Свой рендерер и native
+
+`ui.encode()` возвращает переносимую программу с именами входов, опор и выходов. Swift и Kotlin загружают её через `compileColorSystem(bytes, streamId, anchors)`. В JavaScript `colors()` даёт прямой доступ к графу того же ядра. [Передача темы между платформами](https://github.com/Labpics-Team/lab-colors/blob/main/conformance/portable-material-scene/README.md) · [Справка JavaScript](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md).

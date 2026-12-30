@@ -5,11 +5,11 @@
 //! little-endian, without Rust formatting.
 
 pub(crate) const Q55_SCALE: u64 = 36028797018963968;
-pub(crate) const PROFILE_CHECKSUM: &str = "152813fe";
+pub(crate) const PROFILE_CHECKSUM: &str = "8f18811f";
 pub(crate) const PROFILE_SOURCE_SHA256: &str =
-    "b4bb7e5f17a99f2c911fdbe3da23a48b049277b796291094950f14680cc3cc7b";
+    "46ed0279b2731e1de8273bda6dd419186fa1d9cff70fc2202ed721c26fa1bf1e";
 pub(crate) const GENERATOR_SHA256: &str =
-    "7ad72f53e26ebb74ebfc2d8945f833613fa1317bb441d821f518d012c8c09687";
+    "e42ce15e3a692b44a0f30856f9fe479f6a12a93cae086fb4fe51b6273055b718";
 pub(crate) const ARTIFACT_SHA256: &str =
     "7ff239d9052b346f3c50da01ca65ca2330892ed1a3ff30e190797fcef6f03604";
 #[rustfmt::skip]

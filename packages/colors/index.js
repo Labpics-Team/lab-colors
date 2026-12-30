@@ -1,8 +1,7 @@
-// Terminal C7c public entry for @labpics/colors.
-//
-// One runtime root: canonical Program wire -> ProgramRuntime -> ProgramSnapshot.
-// Retired recipe engines and browser helper
-// roots are intentionally not exported.
+export { colors, ColorAuthoringError, pixelGrid } from "./authoring.js";
+export { createColors, colorFamily } from "./theme.js";
+import { authoredRgb } from "./authoring.js";
+import { borrowForAcceptance, checkSnapshotFree, programIngressError, withRuntimeOperation } from "./program-transaction.js";
 
 import initWasm, {
   initSync as initWasmSync,
@@ -10,8 +9,13 @@ import initWasm, {
   attachProgramWire as attachProgramWireWasm,
   decodeCertificateEnvelope as decodeCertificateEnvelopeWasm,
   issueSourceCertificateEnvelope as issueSourceCertificateEnvelopeWasm,
+  lcsFromSrgbValue,
+  lcsInterpolateValue,
+  lcsProjectSrgbValue,
+  lcsToXyzValue,
   ProgramAttachment,
   ProgramRuntime,
+  ProgramSnapshot,
 } from "./pkg/labcolors.js";
 
 let initState = "idle";
@@ -51,6 +55,7 @@ const intrinsicTypedArrayTagGetter = Object.getOwnPropertyDescriptor(
   Symbol.toStringTag,
 ).get;
 const byteStorage = { Type: Uint8Array, tag: "Uint8Array", bytesPerElement: 1 };
+const positionStorage = { Type: Float64Array, tag: "Float64Array", bytesPerElement: 8 };
 const scenarioStorage = { Type: Uint32Array, tag: "Uint32Array", bytesPerElement: 4 };
 
 const CERTIFICATE_ERROR_CODES = new Set([
@@ -163,13 +168,6 @@ export function decodeCertificateEnvelope(bytes) {
   ));
 }
 
-function programIngressError(operation, code) {
-  const error = new Error("Program input was refused");
-  error.operation = operation;
-  error.code = code;
-  return error;
-}
-
 function copyProgramInput(value, storage, operation, code, requiredLength, inspected) {
   const resource = operation === "attachmentUpdateObserved" || operation === "materializationAuthority"
     ? "program_attachment_resource_exhausted" : "program_resource_exhausted";
@@ -182,7 +180,7 @@ function copyProgramInput(value, storage, operation, code, requiredLength, inspe
 // The two arrays describe one observation matrix. Admit both shapes before
 // either snapshot allocation or the generated WASM copier can run.
 function copyObservedInputs(scenarioIds, surfaces, surfaceCount, operation) {
-  const code = operation === "updateObserved" ? "program_update" : "program_attachment_update";
+  const code = operation === "attachmentUpdateObserved" ? "program_attachment_update" : "program_update";
   const invalid = () => programIngressError(operation, code);
   if (
     typeof surfaceCount !== "number" ||
@@ -204,17 +202,123 @@ function copyObservedInputs(scenarioIds, surfaces, surfaceCount, operation) {
   ];
 }
 
+function copyDeclaredFieldInputs(surfaces, input, from, to, operation) {
+  const invalid = () => programIngressError(operation, "program_update");
+  const pixels = inspectTypedArrayStorage(surfaces, byteStorage, invalid);
+  const first = inspectTypedArrayStorage(from, byteStorage, invalid);
+  const last = inspectTypedArrayStorage(to, byteStorage, invalid);
+  if (pixels.length % 3 !== 0 || !Number.isInteger(input) || input < 0
+      || input >= pixels.length / 3 || first.length !== 3 || last.length !== 3) throw invalid();
+  return [
+    copyProgramInput(surfaces, byteStorage, operation, "program_update", undefined, pixels),
+    copyProgramInput(from, byteStorage, operation, "program_update", 3, first),
+    copyProgramInput(to, byteStorage, operation, "program_update", 3, last),
+  ];
+}
+
+function copyGradientInputs(surfaces, input, positions, colors, operation) {
+  const code = "program_update", invalid = () => programIngressError(operation, code);
+  const pixels = inspectTypedArrayStorage(surfaces, byteStorage, invalid);
+  const stops = inspectTypedArrayStorage(positions, positionStorage, invalid);
+  const rgb = inspectTypedArrayStorage(colors, byteStorage, invalid);
+  if (pixels.length % 3 || !Number.isInteger(input) || input < 0 || input >= pixels.length / 3
+      || stops.length < 2 || stops.length * 3 !== rgb.length) throw invalid();
+  return [
+    copyProgramInput(surfaces, byteStorage, operation, code, undefined, pixels),
+    copyProgramInput(positions, positionStorage, operation, code, undefined, stops),
+    copyProgramInput(colors, byteStorage, operation, code, undefined, rgb),
+  ];
+}
+
 export function compileProgramWire(bytes, streamId) {
   return compileProgramWireWasm(copyProgramInput(
     bytes, byteStorage, "compileProgramWire", "program_wire",
   ), streamId);
 }
 
-const runtimeUpdateObserved = ProgramRuntime.prototype.updateObserved;
-ProgramRuntime.prototype.updateObserved = function updateObserved(revision, scenarioIds, surfaces, surfaceCount) {
-  const [ownedIds, ownedSurfaces] = copyObservedInputs(scenarioIds, surfaces, surfaceCount, "updateObserved");
-  return runtimeUpdateObserved.call(this, revision, ownedIds, ownedSurfaces, surfaceCount);
+export { compileProgramWire as compileColorProgram };
+
+const independentGradientBuffers = [byteStorage, scenarioStorage, scenarioStorage, positionStorage, byteStorage];
+const coordinateGradientBuffers = [byteStorage, scenarioStorage, scenarioStorage, scenarioStorage, positionStorage, byteStorage];
+const pixelBuffers = [positionStorage, byteStorage, scenarioStorage, byteStorage];
+const fieldUpdateBuffers = new Map([
+  ["updateObservedPixels", pixelBuffers], ["updateObservedPixelsWith", pixelBuffers],
+  ["updateIndependentGradients", independentGradientBuffers], ["updateIndependentGradientsWith", independentGradientBuffers],
+  ["updateCoordinateGradients", coordinateGradientBuffers], ["updateCoordinateGradientsWith", coordinateGradientBuffers],
+]);
+const transactionCallbackSlot = new Map([
+  ["updateObservedPixelsWith", pixelBuffers.length + 1],
+  ["updateObservedWith", 4], ["updateDeclaredFieldWith", 5], ["updateGradientWith", 5],
+  ["updateIndependentGradientsWith", independentGradientBuffers.length + 1],
+  ["updateCoordinateGradientsWith", coordinateGradientBuffers.length + 1],
+]);
+
+for (const method of ["updateObserved", "updateObservedWith", "updateDeclaredField", "updateDeclaredFieldWith", "updateGradient", "updateGradientWith", ...fieldUpdateBuffers.keys(), "updateUnknown", "free"]) {
+  const original = ProgramRuntime.prototype[method];
+  ProgramRuntime.prototype[method] = function guardedRuntimeOperation(...args) {
+    const operation = method === "free" ? "runtimeFree" : method;
+    return withRuntimeOperation(this, operation, () => {
+      const acceptIndex = transactionCallbackSlot.get(method);
+      if (acceptIndex !== undefined && typeof args[acceptIndex] !== "function") {
+        throw programIngressError(operation, "program_update");
+      }
+      if (method === "updateObserved" || method === "updateObservedWith") {
+        [args[1], args[2]] = copyObservedInputs(args[1], args[2], args[3], operation);
+      }
+      if (method === "updateDeclaredField" || method === "updateDeclaredFieldWith") {
+        [args[1], args[3], args[4]] = copyDeclaredFieldInputs(args[1], args[2], args[3], args[4], operation);
+      }
+      if (method === "updateGradient" || method === "updateGradientWith") {
+        [args[1], args[3], args[4]] = copyGradientInputs(args[1], args[2], args[3], args[4], operation);
+      }
+      const buffers = fieldUpdateBuffers.get(method);
+      if (buffers !== undefined) {
+        for (const [ordinal, storage] of buffers.entries()) {
+          args[ordinal + 1] = copyProgramInput(args[ordinal + 1], storage, operation, "program_update");
+        }
+      }
+      const materialSlot = acceptIndex !== undefined ? acceptIndex + 1
+        : buffers !== undefined ? buffers.length + 1 : method === "updateObserved" ? 4 : 5;
+      if (method !== "updateUnknown" && method !== "free" && !method.startsWith("updateObservedPixels")) {
+        const priority = args[materialSlot + 1];
+        if (priority !== undefined && typeof priority !== "string") throw programIngressError(operation, "program_update");
+      }
+      if (method !== "updateUnknown" && method !== "free" && args[materialSlot] != null) {
+        args[materialSlot] = copyProgramInput(args[materialSlot], positionStorage, operation, "program_update");
+      }
+      if (acceptIndex !== undefined) args[acceptIndex] = borrowForAcceptance(args[acceptIndex]);
+      return original.apply(this, args);
+    });
+  };
+}
+
+// Capture the source projection before the generated binding allocates or the
+// renderer calls back. Both can grow WASM and detach the caller's three views.
+for (const method of ["preferReferenceComposition", "preferReferenceCompositionAsync"]) {
+  const choose = ProgramRuntime.prototype[method];
+  ProgramRuntime.prototype[method] = function(reference, ordinary, observed, prepare, draw, rows, ...output) {
+    if (rows != null) {
+      const operation = "opacityTrial";
+      if (!Array.isArray(rows) || rows.length !== 3) throw programIngressError(operation, "program_update");
+      rows = [
+        copyProgramInput(rows[0], scenarioStorage, operation, "program_update"),
+        copyProgramInput(rows[1], positionStorage, operation, "program_update"),
+        copyProgramInput(rows[2], positionStorage, operation, "program_update"),
+      ];
+    }
+    return choose.call(this, reference, ordinary, observed, prepare, draw, rows, ...output);
+  };
+}
+
+const snapshotFree = ProgramSnapshot.prototype.free;
+ProgramSnapshot.prototype.free = function guardedSnapshotFree(...args) {
+  checkSnapshotFree(this);
+  return snapshotFree.apply(this, args);
 };
+if (Symbol.dispose) {
+  ProgramRuntime.prototype[Symbol.dispose] = ProgramRuntime.prototype.free;
+  ProgramSnapshot.prototype[Symbol.dispose] = ProgramSnapshot.prototype.free;
+}
 
 // Идентичность и тело принадлежат Core; аргументы вызывающего кода не передаются.
 export function issueSourceCertificateEnvelope() {
@@ -335,11 +439,16 @@ const COMPILE_PROGRAM_ERROR_CODES = new Set([
   ...PROGRAM_INFRASTRUCTURE_ERROR_CODES,
   "program_wire",
   "program_compile",
+  "program_material_field_version",
+  "program_material_field_bindings",
+  "program_material_field_port",
+  "program_unsupported_material_field",
   "program_family_artifacts_required",
   "program_instantiate",
 ]);
 const UPDATE_PROGRAM_ERROR_CODES = new Set([
   "program_update",
+  "program_busy",
   ...PROGRAM_INFRASTRUCTURE_ERROR_CODES,
 ]);
 const ATTACHMENT_ERROR_CODES = new Set([
@@ -399,9 +508,23 @@ export function isProgramError(error) {
     const operation = error.operation;
     const code = error.code;
     if (operation === "compileProgramWire") return COMPILE_PROGRAM_ERROR_CODES.has(code);
-    if (operation === "updateObserved" || operation === "updateUnknown") {
+    if (operation === "withAnchors") return code === "program_update" || COMPILE_PROGRAM_ERROR_CODES.has(code);
+    if (operation === "opacityTrial") return code === "program_update" || code === "program_resource_exhausted";
+    if (fieldUpdateBuffers.has(operation)) {
+      return UPDATE_PROGRAM_ERROR_CODES.has(code) || code === "program_field_correlation_required"
+        || code === "program_unsupported_material_field"
+        || (transactionCallbackSlot.has(operation) && code === "program_host_protocol");
+    }
+    if (code === "program_unsupported_material_field" && (operation === "updateDeclaredField"
+        || operation === "updateDeclaredFieldWith" || operation === "updateGradient" || operation === "updateGradientWith")) return true;
+    if (operation === "updateObserved" || operation === "updateDeclaredField" || operation === "updateGradient" || operation === "updateUnknown") {
       return UPDATE_PROGRAM_ERROR_CODES.has(code);
     }
+    if (operation === "updateObservedWith" || operation === "updateDeclaredFieldWith" || operation === "updateGradientWith") {
+      return UPDATE_PROGRAM_ERROR_CODES.has(code) || code === "program_host_protocol";
+    }
+    if (operation === "runtimeFree" || operation === "snapshotFree") return code === "program_busy";
+    if (operation === "copyOutputTable" || operation === "assessmentReport" || operation === "cleanlinessAssessment" || operation === "referenceSelections" || operation === "selectionComponents" || operation === "fieldAssessment" || operation === "diagnostics") return code === "program_resource_exhausted";
     if (operation === "attachProgramWire") return ATTACHMENT_ERROR_CODES.has(code);
     if (operation === "attachmentUpdateObserved" || operation === "attachmentUpdateUnknown") {
       return ATTACHMENT_UPDATE_ERROR_CODES.has(code);
@@ -437,7 +560,17 @@ export function init(input) {
 
   let pending;
   try {
-    pending = initWasm(input);
+    // Node's fetch cannot open a packaged file URL. The supported Node
+    // floor exposes built-ins without adding a Node import to browser builds.
+    // Explicit caller input and the browser's normal wasm URL are unchanged.
+    if (input === undefined && import.meta.url.startsWith("file:")
+        && typeof globalThis.process?.getBuiltinModule === "function") {
+      const fs = globalThis.process.getBuiltinModule("node:fs");
+      pending = fs.promises.readFile(new URL("./pkg/labcolors_bg.wasm", import.meta.url))
+        .then(bytes => initWasm({ module_or_path: bytes }));
+    } else {
+      pending = initWasm(input);
+    }
   } catch (error) {
     initState = "idle";
     initFlight = undefined;
@@ -476,6 +609,61 @@ export function initSync(input) {
 
 export default init;
 
+/** Extract a coordinate point from ordinary authored sRGB, without a runtime handle. */
+export async function lcsFromSrgb(color, viewing = "average") {
+  const operation = "lcsFromSrgb";
+  const rgb = authoredRgb(color, operation);
+  const context = lcsViewing(viewing, operation);
+  await init();
+  return lcsPoint(lcsFromSrgbValue(Uint8Array.from(rgb), context), context);
+}
+
+export async function lcsInterpolate(start, end, fraction) {
+  const operation = "lcsInterpolate";
+  const left = lcsInput(start, operation);
+  const right = lcsInput(end, operation);
+  if (typeof fraction !== "number") throw lcsError("invalid_lcs_fraction", operation);
+  await init();
+  return lcsPoint(lcsInterpolateValue(left, right, fraction), left[3]);
+}
+
+export async function lcsToXyz(point) {
+  const coordinates = lcsInput(point, "lcsToXyz");
+  await init();
+  const xyz = lcsToXyzValue(coordinates);
+  if (xyz === undefined) return null;
+  const [x, y, z] = xyz;
+  return Object.freeze({x, y, z});
+}
+
+export async function lcsProjectSrgb(point) {
+  const coordinates = lcsInput(point, "lcsProjectSrgb");
+  await init();
+  // An ordinary RGB tuple, not a typed array or a new kind of palette value.
+  return Object.freeze(Array.from(lcsProjectSrgbValue(coordinates)));
+}
+
+function lcsError(code, operation) {
+  return Object.assign(new Error(`${operation}: ${code}`), {code, operation});
+}
+
+function lcsViewing(value, operation) {
+  if (value !== "average" && value !== "dim") throw lcsError("invalid_lcs_viewing", operation);
+  return value;
+}
+
+function lcsInput(point, operation) {
+  if (!point || typeof point !== "object") throw lcsError("invalid_lcs_point", operation);
+  const {jp, u, v, viewing} = point;
+  if (typeof jp !== "number" || typeof u !== "number" || typeof v !== "number") {
+    throw lcsError("invalid_lcs_point", operation);
+  }
+  return [jp, u, v, lcsViewing(viewing, operation)];
+}
+
+function lcsPoint([jp, u, v], viewing) {
+  return Object.freeze({jp, u, v, viewing});
+}
 
 /** Читает закрытую пару операции и причины без преобразований и разбора message. */
 export function isBindingError(error) {

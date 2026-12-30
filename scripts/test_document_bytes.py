@@ -1,6 +1,5 @@
-"""Проверка опубликованного текста и доменного разделителя протокола."""
+"""Проверка читаемости опубликованного текста."""
 
-import ast
 import re
 from pathlib import Path
 import subprocess
@@ -9,8 +8,6 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-PROTOCOL = ROOT / "proof/region/v1/PROTOCOL.md"
-SOURCE = ROOT / "proof/region/v1/region_proof_protocol.py"
 TEXT_EXTENSIONS = {".md", ".mdx", ".txt", ".rst"}
 ALLOWED_CONTROLS = {9, 10, 13}
 
@@ -108,7 +105,7 @@ class DocumentBytesTests(unittest.TestCase):
 
     def test_tracked_documents_are_utf8_without_hidden_controls(self):
         paths = tracked_documents()
-        self.assertIn(PROTOCOL, paths)
+        self.assertTrue(paths)
         for path in paths:
             with self.subTest(path=path.relative_to(ROOT).as_posix()):
                 self.assertFalse(path.is_symlink(), "tracked document is a symlink")
@@ -195,7 +192,6 @@ class DocumentBytesTests(unittest.TestCase):
             ("docs/contracts/plans/dependency-plan.md", "# Compiled dependency plan\nA plan is a runtime graph."),
             ("docs/contracts/handoffs/transport.md", "# Handoff transport\nThe envelope carries a sequence number."),
             ("docs/decisions/0010-solver.md", "# Solver\n**Status:** Accepted\n## Decision"),
-            ("proof/region/v1/PROTOCOL.md", "# Protocol\nThe status field identifies a terminal outcome."),
             ("crates/labcolors-core/tests/data/README.md", "# Measured fixtures\nSource snapshot: 2026-07-02."),
         )
         for name, text in allowed:
@@ -217,7 +213,7 @@ class DocumentBytesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             document = root / "sample.txt"
-            with patch(__name__ + ".ROOT", root), patch(__name__ + ".PROTOCOL", document), patch(
+            with patch(__name__ + ".ROOT", root), patch(
                 __name__ + ".tracked_documents", return_value=[document]
             ):
                 def run_check():
@@ -238,21 +234,6 @@ class DocumentBytesTests(unittest.TestCase):
                         result = run_check()
                         self.assertEqual(len(result.failures), 1)
                         self.assertIn("hidden control", result.failures[0][1])
-
-    def test_documented_domain_separator_matches_protocol_source(self):
-        module = ast.parse(SOURCE.read_text(encoding="utf-8"))
-        labels = [
-            node.value for node in module.body
-            if isinstance(node, ast.Assign)
-            and any(isinstance(name, ast.Name)
-                    and name.id == "COMPARATOR_SOURCE_ID_LABEL_V2" for name in node.targets)
-        ]
-        self.assertEqual(len(labels), 1)
-        label = ast.literal_eval(labels[0])
-        self.assertIsInstance(label, bytes)
-        self.assertTrue(label.endswith(b"\0"))
-        expected = 'SHA256("' + label[:-1].decode("ascii") + r'\x00" ||'
-        self.assertIn(expected, PROTOCOL.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

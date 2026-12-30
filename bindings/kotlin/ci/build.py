@@ -9,12 +9,11 @@ import shutil
 import subprocess
 import sys
 import tomllib
-import urllib.request
 import zipfile
 
+from gradle_distribution import GRADLE_VERSION, gradle
+
 ROOT = Path(__file__).resolve().parents[3]
-GRADLE_VERSION = "8.13"
-GRADLE_SHA256 = "20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78"
 NDK = "28.2.13676358"
 ABIS = {
     "arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
@@ -30,25 +29,24 @@ def run(*args: str, cwd: Path = ROOT, capture: bool = False, env: dict | None = 
     return result.stdout.strip() if capture else ""
 
 
+def install_android_sdk(sdk: Path) -> None:
+    command = (str(sdk / "cmdline-tools/latest/bin/sdkmanager"), "--install",
+               "platforms;android-36", "build-tools;36.0.0", "ndk;" + NDK)
+    result = subprocess.run(command, cwd=ROOT, text=True, errors="replace", stderr=subprocess.PIPE)
+    sys.stderr.write(result.stderr)
+    # This failure is in temporary archive preparation, before SDK installation.
+    damaged_ndk = (f"Warning: An error occurred while preparing SDK package NDK (Side by side) {NDK}: "
+                   "Error reading Zip content from a SeekableByteChannel.")
+    if result.returncode == 1 and damaged_ndk in result.stderr.splitlines():
+        print("Retrying the Android SDK install after an unreadable NDK ZIP.", file=sys.stderr)
+        run(*command)
+    else:
+        result.check_returncode()
+
+
 def digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def gradle(directory: Path) -> Path:
-    archive = directory / "gradle.zip"
-    directory.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(f"https://services.gradle.org/distributions/gradle-{GRADLE_VERSION}-bin.zip", timeout=120) as response:
-        with archive.open("wb") as stream:
-            shutil.copyfileobj(response, stream)
-    if digest(archive) != GRADLE_SHA256:
-        raise ValueError("Gradle distribution checksum mismatch")
-    with zipfile.ZipFile(archive) as bundle:
-        bundle.extractall(directory)
-    archive.unlink()
-    executable = directory / f"gradle-{GRADLE_VERSION}/bin/gradle"
-    executable.chmod(0o755)
-    return executable
 
 
 def main(output: Path) -> None:
@@ -57,10 +55,9 @@ def main(output: Path) -> None:
     if run("git", "status", "--porcelain", "--untracked-files=no", capture=True):
         raise ValueError("source revision must be clean")
     output.mkdir(parents=True, exist_ok=True)
-    toolchain = os.environ["RUST_TOOLCHAIN"]
+    toolchain = run("rustc", "--version", capture=True).split()[1]
     sdk = Path(os.environ["ANDROID_HOME"])
-    sdkmanager = sdk / "cmdline-tools/latest/bin/sdkmanager"
-    run(str(sdkmanager), "--install", "platforms;android-36", "build-tools;36.0.0", "ndk;" + NDK)
+    install_android_sdk(sdk)
     compiler = sdk / "ndk" / NDK / "toolchains/llvm/prebuilt/linux-x86_64/bin"
     environment = dict(os.environ, CARGO_TARGET_DIR=str(output / "target"))
     run("rustup", "target", "add", "--toolchain", toolchain, *(row[0] for row in ABIS.values()))

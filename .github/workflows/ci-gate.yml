@@ -6,7 +6,8 @@ on:
   merge_group:
 
 concurrency:
-  group: ci-gate-${{ github.repository }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}
+  # У каждой попытки PR своя группа, включая повтор старого запуска.
+  group: ci-gate-${{ github.repository }}-${{ github.event.merge_group.head_sha || format('pr-run-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: true
 
 permissions:
@@ -14,7 +15,7 @@ permissions:
 
 jobs:
   workflow-policy:
-    name: CI workflow contracts
+    name: CI and verification tools
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -24,26 +25,34 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 -m pip install --disable-pip-version-check --no-deps -r scripts/ci/requirements.txt
+      - name: Check the Android SDK packaging tools
+        if: github.event_name == 'pull_request'
+        run: |
+          echo "The merge queue builds the SDKs and runs Kani. To try the SDKs now, open [Native conformance]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/native-conformance.yml), choose **Run workflow** and select your branch." >> "$GITHUB_STEP_SUMMARY"
+          python3 -m unittest discover -b -s bindings/kotlin/ci -p 'test_*.py'
       - name: Verify CI contracts before merge
         env:
           CI_WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: python3 -m unittest discover -s scripts -p 'test_ci_*.py'
 
   ci:
-    name: CI
+    name: Color system
     uses: ./.github/workflows/ci-worker.yml
 
   formal:
-    name: Formal qualification
+    name: Color proofs in the merge queue
     if: ${{ always() && github.event_name != 'pull_request' }}
     uses: ./.github/workflows/formal-worker.yml
 
   native:
-    name: Native conformance
+    name: Native SDKs in the merge queue
+    if: ${{ always() && github.event_name != 'pull_request' }}
     uses: ./.github/workflows/native-conformance-worker.yml
+    with:
+      retain_release_sdk: true
 
   admission:
-    name: code-admission-public
+    name: Security
     uses: ./.github/workflows/code-admission-public.yml
 
   gate:
@@ -58,7 +67,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - run: python3 -m pip install --disable-pip-version-check --no-deps -r scripts/ci/requirements.txt
-      - name: Require every result from this native dependency graph
+      - name: Require every result from the selected checks
         env:
           GATE_EVENT: ${{ github.event_name }}
           CI_NEEDS: ${{ toJSON(needs) }}

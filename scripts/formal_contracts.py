@@ -76,10 +76,6 @@ CONTRACTS.update({
         {"program section length must never exceed its admitted budget"},
         {"empty section", "budget boundary", "overbudget section"},
     ),
-    "wcag22::kernel::proofs::exact_points_are_total_symmetric_and_correct": (
-        {"exact Q55 points must match the unsimplified contrast ratio", "contrast decision must be independent of polarity"},
-        {"contrast passes", "contrast fails"},
-    ),
     "joint::proofs::joint_order_is_complete_unique_and_authored": (
         {"joint order must admit exactly the complete nonduplicated product", "joint admission must preserve authored tuple priority"},
         {"complete product", "invalid product", "nonlexicographic policy"},
@@ -101,19 +97,19 @@ MUTANTS = (
      "hex syntax must contain six hexadecimal digits only",
      "        _ => None,\n    };", "        b'+' => Some(0),\n        _ => None,\n    };"),
     ("opacity-signed-zero", "composition.rs", "composition::proofs::opacity_admission_is_exact_and_canonical",
-     "opacity must preserve every nonzero bit and canonicalize zero",
-     "        let canonical = if alpha == 0.0 { 0.0 } else { alpha };",
-     "        let canonical = alpha;"),
+     "opacity must admit exactly finite unit binary64 values",
+     "        if !(0.0..=1.0).contains(&alpha) {",
+     "        if alpha.is_sign_negative() || !(0.0..=1.0).contains(&alpha) {"),
     ("certificate-offset", "certificate.rs", "certificate::proofs::reader_bounds_and_failure_atomicity",
      "reader must reject every out-of-bounds or overflowing span",
      "            .get(self.offset..end)", "            .get(..length)"),
     ("wire-budget-boundary", "program/wire.rs", "program::wire::proofs::section_count_preserves_resource_limit",
      "program section length must never exceed its admitted budget",
      "        if count > MAX_SECTION_ENTRIES_V1 {", "        if count >= MAX_SECTION_ENTRIES_V1 {"),
-    ("wcag-normal-text-threshold", "wcag22/kernel.rs", "wcag22::kernel::proofs::exact_points_are_total_symmetric_and_correct",
+    ("wcag-normal-text-threshold", "wcag22/kernel.rs", "wcag22::kernel::proofs::exact_four_and_a_half_to_one",
      "exact Q55 points must match the unsimplified contrast ratio",
-     "        Wcag22CriterionV1::Sc143TextDefault => ThresholdV1::FourAndHalf,",
-     "        Wcag22CriterionV1::Sc143TextDefault => ThresholdV1::Three,"),
+     "        Wcag22CriterionV1::Sc143TextDefault | Wcag22CriterionV1::Sc146TextLargeScale => {\n            ThresholdV1::FourAndHalf",
+     "        Wcag22CriterionV1::Sc143TextDefault | Wcag22CriterionV1::Sc146TextLargeScale => {\n            ThresholdV1::Three"),
     ("joint-duplicate-admission", "joint.rs", "joint::proofs::joint_order_is_complete_unique_and_authored",
      "joint order must admit exactly the complete nonduplicated product",
      "        if *first != usize::MAX {", "        if false {"),
@@ -137,11 +133,13 @@ CONTRACTS.update({
     ),
     "session::proofs::current_evidence_never_promotes_historical_state": (
         {"render authority must never promote historical evidence to current", "last good evidence must remain distinct from current authority"},
-        {"ready evidence authorizes", "historical evidence does not authorize", "no evidence remains absent"},
+        {"ready evidence authorizes", "historical evidence does not authorize", "no evidence remains absent",
+         "incomplete retains only historical evidence", "incomplete has no invented evidence"},
     ),
     "session::proofs::state_displacement_conserves_every_owned_payload": (
-        {"displacement must empty the old state before publication", "displacement must retain exactly the old good and violation payloads"},
-        {"failed state keeps two owned payloads", "first violation has no invented predecessor", "empty state has nothing to retire"},
+        {"displacement must empty the old state before publication", "displacement must retain exactly the old good violation and incomplete payloads"},
+        {"failed state keeps two owned payloads", "first violation has no invented predecessor", "empty state has nothing to retire",
+         "incomplete state keeps two owned payloads", "first incomplete has no invented predecessor"},
     ),
     "program::attachment::proofs::mutation_stamp_preserves_epoch_and_cannot_wrap": (
         {"sink mutation must refuse exhausted sequence instead of wrapping", "sink CAS must preserve the entire expected token", "sink successor must advance exactly once within the same epoch"},
@@ -158,8 +156,8 @@ MUTANTS += (
      "    if records >= MAX_ADMISSION_ENTRIES_V1 {", "    if records > MAX_ADMISSION_ENTRIES_V1 {"),
     ("historical-evidence-promotion", "session.rs", "session::proofs::current_evidence_never_promotes_historical_state",
      "render authority must never promote historical evidence to current",
-     "            Self::Waiting | Self::Stale { .. } | Self::Failed { .. } => None,",
-     "            Self::Stale { previous } => Some(previous),\n            Self::Waiting | Self::Failed { .. } => None,"),
+     "            Self::Waiting | Self::Stale { .. } | Self::Failed { .. } | Self::Incomplete { .. } => {\n                None\n            }",
+     "            Self::Stale { previous } => Some(previous),\n            Self::Waiting | Self::Failed { .. } | Self::Incomplete { .. } => None,"),
     ("sink-stamp-no-advance", "program/attachment.rs", "program::attachment::proofs::mutation_stamp_preserves_epoch_and_cannot_wrap",
      "sink successor must advance exactly once within the same epoch",
      "        match self.sequence.checked_add(1) {", "        match self.sequence.checked_add(0) {"),
@@ -168,15 +166,16 @@ SOURCES += ("session.rs", "observation.rs", "program/attachment.rs")
 
 
 CONTRACTS["composition::proofs::multiply_preserves_the_entire_admitted_domain"] = (
-    {"multiplying any admitted opacities must preserve the entire canonical unit domain"},
+    {"multiplying any admitted opacities must preserve the entire canonical unit domain",
+     "opacity multiplication must preserve the literal binary64 product"},
     {"positive product underflow", "subnormal product", "opaque product"},
 )
 MUTANTS += (
     ("opacity-multiply-as-addition", "composition.rs",
      "composition::proofs::multiply_preserves_the_entire_admitted_domain",
-     "multiplying any admitted opacities must preserve the entire canonical unit domain",
-     "        Self((self.value() * rhs.value()).to_bits())",
-     "        Self((self.value() + rhs.value()).to_bits())"),
+     "opacity multiplication must preserve the literal binary64 product",
+     "        Self::from_canonical_bits((self.value() * rhs.value()).to_bits())",
+     "        Self::from_canonical_bits((self.value() + rhs.value()).to_bits())"),
 )
 
 CONTRACTS["composition::proofs::source_over_is_bounded_before_quantization"] = (
@@ -187,8 +186,8 @@ MUTANTS += (
     ("source-over-before-clamping", "composition.rs",
      "composition::proofs::source_over_is_bounded_before_quantization",
      "every source-over value must be finite and in byte range before quantization",
-     "    f64::from(backdrop) + alpha * (f64::from(tint) - f64::from(backdrop))",
-     "    f64::from(backdrop) + alpha * (f64::from(tint) + f64::from(backdrop))"),
+     "    backdrop + alpha * (tint - backdrop)",
+     "    backdrop + alpha * (tint + backdrop)"),
 )
 
 
@@ -296,12 +295,21 @@ MUTANTS += (
 SOURCES += ("program/attachment/handoff.rs",)
 
 
-# Конъюнкция четырёх конкретных критериев равносильна прежнему одному
-# обязательству с символическим выбором критерия. Ни одна часть не факультативна.
+# Точные точки разделены по отношению, интервалы — по критерию.
+# Все части вместе покрывают каждую область применимости.
+for partition in ("exact_three_to_one", "exact_four_and_a_half_to_one", "exact_seven_to_one"):
+    CONTRACTS[f"wcag22::kernel::proofs::{partition}"] = (
+        {"exact Q55 points must match the unsimplified contrast ratio",
+         "contrast decision must be independent of polarity"},
+        {"contrast passes", "contrast fails"},
+    )
+
 WCAG_INTERVAL_PARTITIONS = (
     "interval_default_text_is_sound_for_every_enclosed_point",
     "interval_large_text_is_sound_for_every_enclosed_point",
     "interval_ui_component_is_sound_for_every_enclosed_point",
+    "interval_enhanced_text_is_sound_for_every_enclosed_point",
+    "interval_enhanced_large_text_is_sound_for_every_enclosed_point",
     "interval_graphical_object_is_sound_for_every_enclosed_point",
 )
 for partition in WCAG_INTERVAL_PARTITIONS:

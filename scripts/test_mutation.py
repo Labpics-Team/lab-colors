@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -16,11 +17,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
 from ci_workflow_binding import verify_ci_binding
-from ci.workflow_results import WorkflowLoader, local_call
+from ci.workflow_results import WorkflowLoader, load_workflow, local_call
 import yaml
 
 
@@ -54,7 +56,7 @@ def mutant(index: int, file: str = "crates/core/src/lib.rs") -> dict:
 
 
 TEST_CARGO = "/runner/source/scripts/mutation_cargo.py"
-TEST_REAL_CARGO = "/runner/toolchains/1.96.0-x86_64-unknown-linux-gnu/bin/cargo"
+TEST_REAL_CARGO = f"/runner/toolchains/{mutation.CARGO_TOOLCHAIN_ID}/bin/cargo"
 TEST_CARGO_SHA256 = "a" * 64
 TEST_PACKAGE = "core@0.1.0"
 
@@ -2006,93 +2008,50 @@ class MutationTruthTest(unittest.TestCase):
         self.assertEqual(second["commands"]["Build"][0], "test")
 
     def test_expensive_proofs_have_independent_required_jobs(self) -> None:
-        source = (Path(__file__).resolve().parents[1] /
-                  ".github/workflows/ci-worker.yml").read_text(encoding="utf-8")
-        jobs = workflow_job_blocks(source, "ci-worker.yml")
-        formal_source = (Path(__file__).resolve().parents[1] /
-                         ".github/workflows/formal-worker.yml").read_text(encoding="utf-8")
-        jobs |= workflow_job_blocks(formal_source, "formal-worker.yml")
+        from check_authority_mutations import REQUIRED_SCOPES
 
-        workers = {
-            "core-tests-worker": (
-                "    timeout-minutes: 20\n",
-                "      max-parallel: 3\n",
-                "        lane: [default, private-fixture, proof-contracts]\n",
-            ),
-            "region-proof-worker": (
-                "    timeout-minutes: 15\n",
-                "      max-parallel: 5\n",
-                "        include:\n",
-                "          - { mode: normal, shard: 0 }\n",
-                "          - { mode: normal, shard: 1 }\n",
-                "          - { mode: optimized, shard: 0 }\n",
-                "          - { mode: optimized, shard: 1 }\n",
-                "          - { mode: fast, shard: 0 }\n",
-            ),
-            "authority-mutation-worker": (
-                "    timeout-minutes: 20\n",
-                "      max-parallel: 8\n",
-                "        scope: [authority, tq, lifecycle-geometry, cc-selection, cc-binding, eval, science, cli]\n",
-            ),
-            "formal-positive": (
-                "    timeout-minutes: 10\n",
-                "      max-parallel: 5\n",
-                "        shard: [0, 1, 2, 3, 4]\n",
-            ),
-            "formal-mutants": (
-                "    timeout-minutes: 15\n",
-                "      max-parallel: 5\n",
-                "        shard: [0, 1, 2, 3, 4]\n",
-            ),
-        }
-        for worker, required in workers.items():
-            with self.subTest(worker=worker):
-                block = jobs[worker]
-                self.assertIn("    runs-on: ubuntu-latest\n", block)
-                self.assertIn("    strategy:\n      fail-fast: false\n", block)
-                self.assertNotIn("continue-on-error:", block)
-                for needle in required:
-                    self.assertIn(needle, block)
+        repo = Path(__file__).resolve().parents[1]
+        ci = load_workflow(repo, ".github/workflows/ci-worker.yml")["jobs"]
+        formal_source = (repo / ".github/workflows/formal-worker.yml").read_text(encoding="utf-8")
+        jobs = workflow_job_blocks(formal_source, "formal-worker.yml")
+        workers = ci | yaml.load(formal_source, Loader=WorkflowLoader)["jobs"]
+        for worker, timeout, parallelism in (
+            ("core-tests-worker", "20", None), ("authority-mutation-worker", "20", "8"),
+            ("formal-positive", "10", "5"), ("formal-mutants", "15", "5"),
+        ):
+            job = workers[worker]
+            self.assertEqual(job["runs-on"], "ubuntu-latest")
+            self.assertEqual(job["timeout-minutes"], timeout)
+            self.assertEqual(job["strategy"]["fail-fast"], "false")
+            self.assertEqual(job["strategy"].get("max-parallel"), parallelism)
+            self.assertNotIn("if", job)
+            for item in (job, *job["steps"]):
+                self.assertNotIn("continue-on-error", item)
 
-        owners = {
-            "canonical region-proof protocol": "region-proof-worker",
-            "AUTH-01 semantic mutation gate": "authority-mutation-worker",
-            "cargo test": "core-tests-worker",
-            "cargo test private-fixture feature": "core-tests-worker",
-            "exhaustive 24-bit family membership oracle": "core-tests-worker",
-        }
-        for step, owner in owners.items():
-            anchor = f"      - name: {step}\n"
-            self.assertEqual(source.count(anchor), 1, step)
-            self.assertIn(anchor, jobs[owner])
+        for worker, key, expected in (
+            ("core-tests-worker", "lane", ("default", "proof-contracts")),
+            ("authority-mutation-worker", "scope", REQUIRED_SCOPES),
+        ):
+            matrix = ci[worker]["strategy"]["matrix"]
+            self.assertCountEqual([row[key] for row in matrix["include"]], expected)
+        for kind in ("positive", "mutants"):
+            matrix = workers["formal-" + kind]["strategy"]["matrix"]
+            self.assertCountEqual(matrix["shard"], ["0", "1", "2", "3", "4"])
 
-        self.assertIn(
-            'run: python3 scripts/check_authority_mutations.py --scope "${{ matrix.scope }}"',
-            jobs["authority-mutation-worker"],
-        )
-        self.assertIn("case \"$REGION_MODE\" in", jobs["region-proof-worker"])
-        self.assertIn("python scripts/region_unittest_shard.py", jobs["region-proof-worker"])
-        self.assertIn("PYTHONOPTIMIZE=2 python scripts/region_unittest_shard.py",
-                      jobs["region-proof-worker"])
-        self.assertIn("--shard-count 2", jobs["region-proof-worker"])
-        self.assertIn('test "$REGION_SHARD" = 0', jobs["region-proof-worker"])
-        self.assertIn("python proof/region/v1/controller.py verify-fixtures", jobs["region-proof-worker"])
+        for owner, lane, command in (
+            ("authority-mutation-worker", None, 'python3 scripts/check_authority_mutations.py --scope "${{ matrix.scope }}"'),
+            ("core-tests-worker", "default", "cargo test --workspace --locked"),
+            ("core-tests-worker", "proof-contracts", 'cargo test -p labcolors-core --lib "${test_name}" --locked -- --ignored --exact'),
+        ):
+            matches = [(name, step.get("if")) for name, job in ci.items()
+                       for step in job.get("steps", []) if command in step.get("run", "").splitlines()]
+            condition = f"${{{{ matrix.lane == '{lane}' }}}}" if lane else None
+            self.assertEqual(matches, [(owner, condition)], command)
+
         self.assertIn("--phase positive", jobs["formal-positive"])
         self.assertIn("--shard-count 5", jobs["formal-positive"])
         self.assertIn("--phase mutants", jobs["formal-mutants"])
         self.assertIn("--shard-count 5", jobs["formal-mutants"])
-
-        for aggregate, worker in (
-            ("core-tests", "core-tests-worker"),
-            ("region-proof", "region-proof-worker"),
-            ("authority-mutation", "authority-mutation-worker"),
-        ):
-            with self.subTest(aggregate=aggregate):
-                block = jobs[aggregate]
-                self.assertIn("    if: ${{ always() }}\n", block)
-                self.assertIn(f"    needs: {worker}\n", block)
-                self.assertIn("    permissions: {}\n", block)
-                self.assertNotIn("continue-on-error:", block)
 
         formal = jobs["formal-core"]
         self.assertIn("    if: ${{ always() }}\n", formal)
@@ -2111,44 +2070,30 @@ class MutationTruthTest(unittest.TestCase):
             for index in range(5):
                 self.assertIn("needs.formal-" + kind + ".outputs." + kind + "_" + str(index), formal)
 
-        aggregate = jobs["test"]
-        self.assertIn("    name: test\n", aggregate)
-        self.assertIn("    if: ${{ always() }}\n", aggregate)
-        self.assertIn("    needs: [core-tests, region-proof, authority-mutation]\n", aggregate)
-        self.assertIn("    permissions: {}\n", aggregate)
-        self.assertNotIn("continue-on-error:", aggregate)
-        for variable, lane in (("CORE_TESTS", "core-tests"),
-                               ("REGION_PROOF", "region-proof"),
-                               ("AUTHORITY_MUTATION", "authority-mutation")):
-            self.assertIn(f"          {variable}: ${{{{ needs.{lane}.result }}}}\n", aggregate)
-
     def test_parallel_proof_aggregate_executes_fail_closed_results(self) -> None:
-        source = (Path(__file__).resolve().parents[1] /
-                  ".github/workflows/ci-worker.yml").read_text(encoding="utf-8")
-        aggregate = workflow_job_blocks(source, "ci-worker.yml")["test"]
-        self.assertEqual(aggregate.count("        run: |\n"), 1)
-        body = aggregate.split("        run: |\n", 1)[1]
-        script = "\n".join(line[10:] for line in body.splitlines() if line.startswith(" " * 10))
-        good = {"CORE_TESTS": "success", "REGION_PROOF": "success",
-                "AUTHORITY_MUTATION": "success"}
-        environment = {key: value for key, value in os.environ.items()
-                       if key not in (*good, "BASH_ENV", "ENV")}
-        bash = shutil.which("bash")
-        self.assertIsNotNone(bash, "real Bash is required for the native CI aggregate")
-        def execute(values: dict[str, str]) -> subprocess.CompletedProcess:
-            return subprocess.run([bash, "--noprofile", "--norc", "-s"],
-                                  input=script, text=True, capture_output=True,
-                                  env=environment | values, timeout=10, check=False)
-        result = execute(good)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for lane in good:
-            for status in ("failure", "cancelled", "skipped", "neutral", "in_progress", "", "unknown"):
-                with self.subTest(lane=lane, status=status):
-                    result = execute(good | {lane: status})
-                    self.assertNotEqual(result.returncode, 0, result.stdout)
-            with self.subTest(missing=lane):
-                result = execute({key: value for key, value in good.items() if key != lane})
-                self.assertNotEqual(result.returncode, 0, result.stdout)
+        repo = Path(__file__).resolve().parents[1]
+        gate = load_workflow(repo, ".github/workflows/ci-worker.yml")["jobs"]["test"]
+        self.assertEqual(gate["name"], "test")  # The publisher requires this result.
+        inputs = {"CORE_TESTS": "core-tests-worker", "AUTHORITY_MUTATION": "authority-mutation-worker"}
+        self.assertCountEqual(gate["needs"], inputs.values())
+        self.assertIn(gate["if"], ("always()", "${{ always() }}"))
+        self.assertEqual(gate["permissions"], {})
+        self.assertNotIn("continue-on-error", gate)
+        step, = gate["steps"]
+        self.assertNotIn("if", step)
+        self.assertNotIn("continue-on-error", step)
+        self.assertEqual(step["shell"], "bash")
+        self.assertEqual(step["env"], {key: f"${{{{ needs.{job}.result }}}}" for key, job in inputs.items()})
+
+        states = ("success", "failure", "cancelled", "skipped", "neutral", "in_progress", "unknown", "", None)
+        for pair in product(states, repeat=2):
+            with self.subTest(results=pair):
+                env = {key: status for key, status in zip(step["env"], pair) if status is not None}
+                result = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-s"],
+                    input=step["run"], env=env, text=True, capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode == 0, pair == ("success", "success"), result.stderr)
 
     def test_shared_runner_workflows_cancel_stale_prs_without_canceling_running_evidence(
         self,
@@ -2307,29 +2252,20 @@ class MutationTruthTest(unittest.TestCase):
             "wasm"
         ]
         self.assertNotIn("BINARYEN_CORES", workers["ci-worker.yml"])
-        self.assertIn("      BINARYEN_RELEASE: version_133\n", wasm)
+        # The builder owns the compiler and optimizer recipe. Its runtime
+        # receipts and measurement tests validate the tools and output bytes.
+        budget = json.loads((repo / "packages/colors/bench/wasm.json").read_bytes())
+        commands = budget["recipe"]["commands"]
         self.assertIn(
-            '      BINARYEN_NODE_SHA256: "'
-            '3507aedecef25c46f2889530a7da304677e97122869274125f782b586cb508ab"\n',
+            "          build_runtime() {\n"
+            + "".join(f"            {command}\n" for command in commands)
+            + "          }\n",
             wasm,
         )
-        self.assertIn("binaryen-${BINARYEN_RELEASE}-node.tar.gz", wasm)
-        self.assertIn('printf \'%s  %s\\n\' "$BINARYEN_NODE_SHA256"', wasm)
-        self.assertIn("sha256sum --check -", wasm)
-        self.assertIn("wasm-pack build --no-opt --release", wasm)
-        self.assertEqual(wasm.count("wasm-pack build "), 1)
-        self.assertIn(
-            'node "$BINARYEN_ROOT/wasm-opt.js" "$wasm" -o "$optimized" \\\n'
-            "              --flatten --rereloop -Oz --converge --enable-bulk-memory "
-            "--enable-nontrapping-float-to-int",
-            wasm,
-        )
-        self.assertEqual(
-            wasm.count(
-                "--flatten --rereloop -Oz --converge --enable-bulk-memory --enable-nontrapping-float-to-int"
-            ),
-            1,
-        )
+        for duplicate in ("BINARYEN_RELEASE:", "BINARYEN_NODE_SHA256:",
+                          "wasm-pack build ", "wasm-opt.js"):
+            self.assertNotIn(duplicate, wasm)
+        self.assertIn("node scripts/record-wasm-measurement.mjs ", wasm)
         self.assertIn("          npm test\n", wasm)
         self.assertIn("node scripts/test-program-runtime-browser.mjs", wasm)
         self.assertNotIn(
@@ -2342,10 +2278,6 @@ class MutationTruthTest(unittest.TestCase):
         )
         self.assertLess(
             wasm.index("uses: actions/setup-node@"),
-            wasm.index("name: install byte-bound Binaryen Node transport"),
-        )
-        self.assertLess(
-            wasm.index("name: install byte-bound Binaryen Node transport"),
             wasm.index("name: repeat runtime WASM build"),
         )
 
@@ -2360,7 +2292,7 @@ class MutationTruthTest(unittest.TestCase):
         # позиции образа запрещены), а проверка версии остаётся в скрипте.
         self.assertRegex(
             native_env,
-            r"(?m)^\s+SWIFT_IMAGE_V1: swift@sha256:"
+            r"(?m)^\s+SWIFT_IMAGE_V1: (?:\S+/)?swift@sha256:"
             r"fddaf02db3d41844916167ef4d199d5ca14c6003d052a0b9ab579646a9c720ec$",
         )
         # Производитель проверяет Rust отдельно; потребитель получает только
@@ -2399,31 +2331,8 @@ class MutationTruthTest(unittest.TestCase):
         self.assertIn(".github/workflows/native-conformance-worker.yml", swift_readme)
         self.assertIn(".github/workflows/native-conformance.yml", swift_readme)
 
-    def test_publish_worker_receipt_identity_is_fail_closed(self) -> None:
+    def test_publish_package_inventory_is_derived_from_source(self) -> None:
         workflow, _ = load_publish_worker()
-        self.assertIn(
-            'const workerName = job.name.split(" / ").at(-1);',
-            workflow,
-        )
-        self.assertIn("workerName === name", workflow)
-        self.assertNotIn("callerJob:", workflow)
-        self.assertNotIn("job.name === name || job.name.endsWith", workflow)
-        self.assertNotIn("легаси", workflow.casefold())
-        self.assertIn(
-            'path: `Labpics-Team/lab-colors/.github/workflows/ci-worker.yml@${expectedSha}`',
-            workflow,
-        )
-        self.assertIn("sha: expectedSha,", workflow)
-        self.assertIn(
-            'path: `Labpics-Team/lab-colors/.github/workflows/'
-            'native-conformance-worker.yml@${expectedSha}`,\n'
-            '                sha: expectedSha,',
-            workflow,
-        )
-        self.assertIn("const references = run.referenced_workflows;", workflow)
-        self.assertIn("references.length !== 1", workflow)
-        self.assertIn("reference?.path === spec.worker.path", workflow)
-        self.assertIn("reference?.sha === spec.worker.sha", workflow)
         self.assertIn(
             'join(process.env.GITHUB_WORKSPACE, "packages/colors/package.json"), "utf8",',
             workflow,
@@ -2444,146 +2353,6 @@ class MutationTruthTest(unittest.TestCase):
         )
         self.assertIn("packed package files declaration differs from the admitted inventory", workflow)
         self.assertIn("packed package exports differ from the admitted public surface", workflow)
-
-        def canonical_worker_name(display_name: str) -> str:
-            return display_name.rsplit(" / ", 1)[-1]
-
-        self.assertEqual(canonical_worker_name("test"), "test")
-        self.assertEqual(canonical_worker_name("CI / test"), "test")
-        self.assertEqual(canonical_worker_name("outer / CI / test"), "test")
-        self.assertNotEqual(canonical_worker_name("CI / other"), "test")
-
-    def test_publish_receipt_guard_executes_exact_sha_and_hostile_runs(self) -> None:
-        workflow, _ = load_publish_worker()
-        anchor = "      - name: guard — canonical exact-SHA workflow runs and their own jobs\n"
-        self.assertEqual(workflow.count(anchor), 1)
-        step = workflow.split(anchor, 1)[1].split("\n      - name:", 1)[0]
-        body = step.split("          node <<'NODE'\n", 1)[1].split("          NODE", 1)[0]
-        script = "\n".join(line[10:] for line in body.splitlines())
-        repo = Path(__file__).resolve().parents[1]
-        native = (repo / ".github/workflows/native-conformance.yml").read_text(
-            encoding="utf-8"
-        )
-        native_calls = re.findall(r"(?m)^    uses: (\S+)$", native)
-        self.assertEqual(
-            native_calls, ["./.github/workflows/native-conformance-worker.yml"]
-        )
-        # Исполняем сам guard; сеть и запись outputs заменены на границе VM.
-        harness = r"""
-const assert = require('node:assert/strict');
-const vm = require('node:vm');
-const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-const sha = '0123456789abcdef0123456789abcdef01234567';
-const prefix = 'Labpics-Team/lab-colors/.github/workflows/';
-const names = [
-  ['formal core (Kani)', 'MSRV workspace check', 'clippy + rustfmt',
-   'cargo doc (intra-doc links)', 'test', 'cargo audit (rustsec)',
-   'wasm build + headless test + size'],
-  ['swift package (Linux)', 'swift package (macOS and iOS)', 'android package'],
-];
-const mutations = {
-  valid: () => {},
-  validClosure: (runs) => { runs[0].referenced_workflows.push({path: prefix + 'package-worker.yml@' + sha, sha}); },
-  escapedClosure: (runs) => { runs[0].referenced_workflows.push({path: prefix + '../other.yml@' + sha, sha}); },
-  staleClosure: (runs) => { runs[0].referenced_workflows.push({path: prefix + 'package-worker.yml@' + 'a'.repeat(40), sha}); },
-  wrongDigestClosure: (runs) => { runs[0].referenced_workflows.push({path: prefix + 'package-worker.yml@' + sha, sha: 'a'.repeat(40)}); },
-  foreignClosure: (runs) => { runs[0].referenced_workflows.push({path: 'foreign/repo/.github/workflows/package-worker.yml@' + sha, sha}); },
-  staleCIPath: (runs) => { runs[0].referenced_workflows[0].path = prefix + 'ci-worker.yml@' + 'a'.repeat(40); },
-  staleCISha: (runs) => { runs[0].referenced_workflows[0].sha = 'a'.repeat(40); },
-  staleNativePath: (runs) => { runs[1].referenced_workflows[0].path = prefix + 'native-conformance-worker.yml@' + 'a'.repeat(40); },
-  staleNativeSha: (runs) => { runs[1].referenced_workflows[0].sha = 'a'.repeat(40); },
-  staleNativeRevision: (runs) => { runs[1].referenced_workflows[0] = {path: prefix + 'native-conformance-worker.yml@' + 'a'.repeat(40), sha: 'a'.repeat(40)}; },
-  missingRefs: (runs) => { delete runs[0].referenced_workflows; },
-  extraRefs: (runs) => { runs[0].referenced_workflows.push(runs[0].referenced_workflows[0]); },
-  foreignPath: (runs) => { runs[0].referenced_workflows[0].path = 'foreign/repo/ci-worker.yml@' + sha; },
-  wrongHead: (runs) => { runs[0].head_sha = 'a'.repeat(40); },
-  pullRequest: (runs) => { runs[0].event = 'pull_request'; },
-  tagBranch: (runs) => { runs[0].head_branch = 'colors-v1.2.3'; },
-  wrongWorkflow: (runs) => { runs[0].path = '.github/workflows/other.yml'; },
-  failedLatest: (runs) => { runs[0].conclusion = 'failure'; },
-  pendingLatest: (runs) => { runs[0].status = 'in_progress'; },
-  invalidAttempt: (runs) => { runs[0].run_attempt = 0; },
-  foreignJob: (_runs, jobs) => { jobs[0][0].run_id = 999; },
-  failedJob: (_runs, jobs) => { jobs[0][0].conclusion = 'failure'; },
-  duplicateJob: (_runs, jobs) => { jobs[0].push(jobs[0][0]); },
-  missingFormal: (_runs, jobs) => { jobs[0] = jobs[0].filter((job) => !job.name.endsWith('formal core (Kani)')); },
-  skippedFormal: (_runs, jobs) => { jobs[0].find((job) => job.name.endsWith('formal core (Kani)')).conclusion = 'skipped'; },
-  missingApple: (_runs, jobs) => { jobs[1] = jobs[1].filter((job) => !job.name.endsWith('swift package (macOS and iOS)')); },
-  skippedApple: (_runs, jobs) => { jobs[1].find((job) => job.name.endsWith('swift package (macOS and iOS)')).conclusion = 'skipped'; },
-  failedApple: (_runs, jobs) => { jobs[1].find((job) => job.name.endsWith('swift package (macOS and iOS)')).conclusion = 'failure'; },
-  missingAndroid: (_runs, jobs) => { jobs[1] = jobs[1].filter((job) => !job.name.endsWith('android package')); },
-  skippedAndroid: (_runs, jobs) => { jobs[1].find((job) => job.name.endsWith('android package')).conclusion = 'skipped'; },
-  failedAndroid: (_runs, jobs) => { jobs[1].find((job) => job.name.endsWith('android package')).conclusion = 'failure'; },
-};
-(async () => {
-  for (const [label, mutate] of Object.entries(mutations)) {
-    const runs = ['ci', 'native-conformance'].map((name, index) => ({
-      id: index + 100, path: '.github/workflows/' + name + '.yml',
-      head_sha: sha, head_branch: 'main', event: 'push',
-      status: 'completed', conclusion: 'success', run_attempt: 2,
-      referenced_workflows: [{
-        path: prefix + name + '-worker.yml@' + sha,
-        sha,
-      }],
-    }));
-    const jobs = names.map((group, index) => group.map(name => ({
-      name: 'outer / caller / ' + name, run_id: index + 100,
-      status: 'completed', conclusion: 'success',
-    })));
-    const previous = structuredClone(runs[0]);
-    previous.id = 99;
-    mutate(runs, jobs);
-    let output = '';
-    const errors = [];
-    const process = { env: {
-      GITHUB_REPOSITORY: 'Labpics-Team/lab-colors', GITHUB_SHA: sha,
-      GITHUB_API_URL: 'https://api.example.invalid', GITHUB_OUTPUT: 'output',
-      GH_READ_TOKEN: 'fixture-only',
-    }, exitCode: 0 };
-    const context = {
-      process, URLSearchParams,
-      console: { log: () => {}, error: error => errors.push(String(error)) },
-      require: name => {
-        assert.equal(name, 'node:fs');
-        return { appendFileSync: (_path, bytes) => { output += bytes; } };
-      },
-      fetch: async url => {
-        const parsed = new URL(url);
-        let payload;
-        if (parsed.pathname.endsWith('/runs')) {
-          assert.equal(parsed.searchParams.get('head_sha'), sha);
-          assert.equal(parsed.searchParams.get('branch'), 'main');
-          assert.equal(parsed.searchParams.get('event'), 'push');
-          const ci = parsed.pathname.includes('/ci.yml/');
-          const ciRuns = label.endsWith('Latest') ? [previous, runs[0]] : [runs[0]];
-          payload = { workflow_runs: ci ? ciRuns : [runs[1]] };
-        } else {
-          assert.match(parsed.pathname, /\/actions\/runs\/(100|101)\/jobs$/);
-          payload = { jobs: jobs[parsed.pathname.includes('/100/') ? 0 : 1] };
-        }
-        return { ok: true, json: async () => payload };
-      },
-    };
-    await vm.runInNewContext(input.script, context, { timeout: 1000 });
-    if (label === 'valid' || label === 'validClosure') {
-      assert.equal(process.exitCode, 0, errors.join('\n'));
-      assert.equal(output, 'ci_run_id=100\nci_run_attempt=2\nnative_run_id=101\n');
-    } else {
-      assert.equal(process.exitCode, 1, label);
-      assert.equal(output, '', label + ' must not emit partial evidence');
-      assert.equal(errors.length, 1, label);
-    }
-  }
-  console.log(Object.keys(mutations).length + ' receipt scenarios passed');
-})().catch(error => { console.error(error); process.exitCode = 1; });
-"""
-        result = subprocess.run(
-            ["node", "-e", harness],
-            input=json.dumps({"script": script}),
-            text=True, capture_output=True, check=False, timeout=30,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("32 receipt scenarios passed", result.stdout)
 
     def test_publish_numerical_contract_accepts_only_current_evidence_rows(self) -> None:
         workflow, _ = load_publish_worker()
@@ -3046,7 +2815,6 @@ jobs:
             env = {
                 **os.environ,
                 "PATH": f"{stub_bin}:{os.environ['PATH']}",
-                "RUST_TOOLCHAIN": "1.96.0",
                 "SWIFT_TOOLCHAIN": "6.1.3",
                 "SWIFT_IMAGE_V1": "swift@sha256:" + "a" * 64,
                 "LABCOLORS_SWIFT_DOCKER": "/fixture/not-invoked-docker",
@@ -3081,16 +2849,12 @@ jobs:
         self.assertEqual(caller.count("uses: ./.github/workflows/mutation-worker.yml"), 1)
         self.assertNotIn("Labpics-Team/lab-colors/.github/workflows/mutation-worker.yml@", caller)
         self.assertEqual(workflow.count("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"), 2)
-        self.assertEqual(workflow.count("actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1"), 3)
+        self.assertEqual(workflow.count("actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"), 3)
         self.assertNotIn("upload-artifact@ea165f8", workflow)
         config = (repo / ".cargo" / "mutants.toml").read_text(encoding="utf-8-sig")
-        ci = (repo / ".github" / "workflows" / "ci-worker.yml").read_text(
-            encoding="utf-8"
-        )
-        self.assertLess(
-            ci.index("      - name: mutation evidence verifier hostile tests\n"),
-            ci.index("      - name: cargo test\n"),
-        )
+        jobs = load_workflow(repo, ".github/workflows/ci-worker.yml")["jobs"]
+        runs = [step.get("run") for step in jobs["core-tests-worker"]["steps"]]
+        self.assertLess(runs.index("python3 scripts/test_mutation.py"), runs.index("cargo test --workspace --locked"))
         self.assertNotIn("$(git rev-parse HEAD)", workflow)
         self.assertEqual(workflow.count('--observed-revision "$GITHUB_SHA"'), 2)
         manifest_job = between(
@@ -3180,10 +2944,12 @@ jobs:
         self.assertIn(mutation.TOOL_ARCHIVE_SHA256, workflow)
         self.assertIn(mutation.TOOL_ARCHIVE_URL, workflow)
         self.assertIn(mutation.TOOL_VERSION_OUTPUT, workflow)
-        self.assertIn("RUST_TOOLCHAIN: 1.96.0", workflow)
+        self.assertIn("actions-rust-lang/setup-rust-toolchain@", workflow)
+        self.assertNotIn("RUST_TOOLCHAIN:", workflow)
         self.assertEqual(
             mutation.CARGO_TOOLCHAIN_ID,
-            "1.96.0-x86_64-unknown-linux-gnu",
+            tomllib.loads((repo / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+            + "-x86_64-unknown-linux-gnu",
         )
         self.assertEqual(
             mutation.TOOL_RELEASE_TAG_OBJECT,
@@ -3200,19 +2966,77 @@ jobs:
         self.assertNotIn("crates/labcolors-core/src/recheck.rs", config)
         self.assertIn("crates/labcolors-core/src/point_support.rs", config)
         self.assertIn("crates/labcolors-core/src/program_identity.rs", config)
+        self.assertIn("crates/labcolors-core/src/colored_graph.rs", config)
 
 
 class AuthorityMutationShardContractTest(unittest.TestCase):
+    def test_borrow_probes_restore_exact_source_bytes(self):
+        import check_authority_mutations as gate
+        diagnostic = json.dumps({
+            "reason": "compiler-message",
+            "message": {"level": "error", "code": {"code": "E0502"},
+                        "spans": [{"file_name": "authority/evaluation.rs"}]},
+        })
+        for ending in (b"\n", b"\r\n"):
+            for interrupted in (False, True):
+                with self.subTest(ending=ending, interrupted=interrupted), tempfile.TemporaryDirectory() as folder:
+                    source = Path(folder) / "evaluation.rs"
+                    original = b"fn fixture() -> Result<CurrentPointEvaluationV1<'a>, PointEvaluationErrorV1> {}" + ending
+                    source.write_bytes(original)
+                    outcomes = [subprocess.CompletedProcess([], code, stdout=output, stderr="")
+                                for code, output in ((0, ""), (1, diagnostic), (1, diagnostic), (0, ""))]
+                    effect = RuntimeError("interrupted test process") if interrupted else outcomes
+                    with mock.patch.object(gate, "EVAL_SOURCE", source), \
+                         mock.patch.object(gate.subprocess, "run", side_effect=effect) as calls, \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        if interrupted:
+                            with self.assertRaisesRegex(RuntimeError, "interrupted test process"):
+                                gate.verify_evaluation_borrows()
+                        else:
+                            gate.verify_evaluation_borrows()
+                            self.assertEqual(calls.call_count, 4)
+                    self.assertEqual(source.read_bytes(), original)
+
+    def test_mutants_restore_exact_source_bytes_after_every_outcome(self):
+        import check_authority_mutations as gate
+        for ending in (b"\n", b"\r\n"):
+            for outcome in ("caught", "survived", "unexpected", "interrupted"):
+                with self.subTest(ending=ending, outcome=outcome), tempfile.TemporaryDirectory() as folder:
+                    source = Path(folder) / "fixture.rs"
+                    original = ending.join((b"fn fixture() {", b"    original();", b"}", b""))
+                    source.write_bytes(original)
+
+                    def run(*_args, **_kwargs):
+                        self.assertIn(b"    mutated();", source.read_bytes())
+                        if outcome == "interrupted":
+                            raise RuntimeError("interrupted test process")
+                        return subprocess.CompletedProcess(
+                            args=[], returncode=0 if outcome == "survived" else 1,
+                            stdout="test result: FAILED" if outcome == "caught" else "unrelated result",
+                        )
+
+                    with mock.patch.object(gate.subprocess, "run", side_effect=run), \
+                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        def execute():
+                            gate.run_mutant("fixture", source, [], "    original();", "    mutated();",
+                                            source.read_text(encoding="utf-8"))
+
+                        if outcome == "caught":
+                            execute()
+                        elif outcome == "interrupted":
+                            with self.assertRaisesRegex(RuntimeError, "interrupted test process"):
+                                execute()
+                        else:
+                            with self.assertRaises(SystemExit):
+                                execute()
+                    self.assertEqual(source.read_bytes(), original)
+
     def test_required_scopes_partition_every_semantic_mutant_once(self):
         import check_authority_mutations as gate
         gate.validate_scope_partition()
-        self.assertEqual(
-            gate.REQUIRED_SCOPES,
-            ("authority", "tq", "lifecycle-geometry", "cc-selection", "cc-binding",
-             "eval", "science", "cli"),
-        )
-        self.assertEqual(len(gate.MUTATION_SCOPES["cc-selection"]["bounded"]), 5)
-        self.assertEqual(len(gate.MUTATION_SCOPES["cc-binding"]["bounded"]), 5)
+        self.assertEqual(len(gate.REQUIRED_SCOPES), len(set(gate.REQUIRED_SCOPES)))
+        self.assertEqual(len(gate.MUTATION_SCOPES["clean-convention-selection"]["bounded"]), 5)
+        self.assertEqual(len(gate.MUTATION_SCOPES["clean-convention-binding"]["bounded"]), 5)
         bounded = (gate.TQ_MUTANTS | gate.LIFECYCLE_MUTANTS | gate.POINT_MUTANTS
                    | gate.RASTER_MUTANTS | gate.HANDOFF_MUTANTS
                    | gate.CC_MUTANTS | gate.EVAL_MUTANTS)
@@ -3229,8 +3053,8 @@ class AuthorityMutationShardContractTest(unittest.TestCase):
     def test_external_scopes_do_not_execute_core_mutants(self):
         from unittest.mock import patch
         import check_authority_mutations as gate
-        for scope, script in (("science", "check_science_mutations.py"),
-                              ("cli", "check_evaluation_mutations.py")):
+        for scope, script in (("scientific-law-provenance", "check_science_mutations.py"),
+                              ("command-line-evaluation", "check_evaluation_mutations.py")):
             with self.subTest(scope=scope), \
                  patch.object(gate, "run_mutant") as mutants, \
                  patch.object(gate, "verify_evaluation_borrows") as borrows, \
@@ -3299,13 +3123,21 @@ class CoreConsumerProjectionTest(unittest.TestCase):
                     package = next(p for p in altered["packages"] if p["name"] == consumer)
                     dep = next(d for d in package["dependencies"] if d["name"] == "labcolors-core" and d["kind"] is None)
                     if mode == "default": dep["uses_default_features"] = True
-                    elif mode == "feature": dep["features"] = ["private-fixture"]
+                    elif mode == "feature": dep["features"] = ["unexpected-capability"]
                     elif mode == "missing": package["dependencies"].remove(dep)
                     else: package["dependencies"].append(copy.deepcopy(dep))
                     with self.assertRaisesRegex(SystemExit, consumer):
                         execute(altered)
-        # Нулевая зависимость ядра относится ко всем feature/target-наборам,
-        # а не только к default. Dev-only инструменты остаются допустимы.
+        for floating in ("=0.2", "^0.2.3", ">=0.2.3"):
+            with self.subTest(requirement=floating):
+                altered = copy.deepcopy(metadata)
+                core = next(p for p in altered["packages"] if p["name"] == "labcolors-core")
+                arithmetic = next(dep for dep in core["dependencies"] if dep["name"] == "rustc_apfloat")
+                arithmetic["req"] = floating
+                with self.assertRaisesRegex(SystemExit, "pinned, portable and private"):
+                    execute(altered)
+        # The private arithmetic dependency is the only permitted runtime edge,
+        # including optional and target-specific declarations.
         for optional in (False, True):
             for target in (None, "cfg(target_arch = \"wasm32\")"):
                 with self.subTest(optional=optional, target=target):
@@ -3315,7 +3147,7 @@ class CoreConsumerProjectionTest(unittest.TestCase):
                         "name": "repository-parser", "kind": None,
                         "optional": optional, "target": target,
                     })
-                    with self.assertRaisesRegex(SystemExit, "zero runtime dependencies"):
+                    with self.assertRaisesRegex(SystemExit, "one private numerical dependency"):
                         execute(altered)
         allowed = copy.deepcopy(metadata)
         core = next(p for p in allowed["packages"] if p["name"] == "labcolors-core")

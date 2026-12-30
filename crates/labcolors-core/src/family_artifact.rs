@@ -182,13 +182,7 @@ impl FamilyImageCertificateV2 {
         Ok(certificate)
     }
 
-    /// Адрес определения, которому обязан отвечать образ.
-    ///
-    /// Потребитель сверяет его с `ContextualRegionFamilyProviderV1`, иначе
-    /// доверенная запись говорит лишь «этот артефакт цел», но не «этот
-    /// артефакт — образ того региона, который я спрашивал». Сам loader этот
-    /// адрес не интерпретирует: сверка принадлежит `family_definition_binding`
-    /// и является единственным её местом.
+    /// Адрес определения семейства, указанный в записи артефакта.
     pub(crate) const fn definition_digest(self) -> FamilyDefinitionDigestV2 {
         self.definition_digest
     }
@@ -304,15 +298,6 @@ impl FamilyImageCertificateV2 {
         );
         self.artifact_receipt = artifact_receipt(self);
         self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn definition_with_coherent_certificate_for_test(
-        mut self,
-        definition_digest: FamilyDefinitionDigestV2,
-    ) -> Self {
-        self.definition_digest = definition_digest;
-        self.recohere_for_test()
     }
 
     #[cfg(test)]

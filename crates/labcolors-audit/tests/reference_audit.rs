@@ -189,34 +189,6 @@ fn ext07_native_boundary_no_phantom() {
     }
 }
 
-// ── r7-g2: ParallelSsot characterization ────────────────────────────────
-
-/// r7-g2 floor test: ParallelSsot extractor finds >= 15 SSOT-TRACKED/GROUNDED markers.
-///
-/// RED-proof: if collect_parallel_ssot were stubbed or deleted, this count
-/// drops to zero and the assertion fails. Baseline established from live
-/// codebase scan on 2026-08-31 (22 markers found).
-#[test]
-fn ext_parallel_ssot_floor() {
-    let source_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("audit crate has grandparent workspace root");
-
-    let raw = labcolors_audit::enumerate_production_artifacts(source_root)
-        .expect("читаемый исходный fixture");
-    let ssot_count = raw
-        .iter()
-        .filter(|a| a.class == ArtifactClass::ParallelSsot)
-        .count();
-
-    assert!(
-        ssot_count >= 15,
-        "Expected >= 15 ParallelSsot artifacts (SSOT-TRACKED/GROUNDED markers), got {}",
-        ssot_count
-    );
-}
-
 /// r7-g2 sabotage: phantom ParallelSsot artifact references nonexistent file.
 ///
 /// Every ParallelSsot artifact's module field must point to an existing

@@ -19,7 +19,7 @@
 //! surround, units mix-up, matrix typo) blows these bounds by orders of
 //! magnitude.
 
-use crate::lpc::{cam16_jch_from_xyz, contrast_core};
+use crate::lpc::contrast_core;
 use crate::spaces::srgb::{srgb_from_hex, srgb_to_xyz};
 use crate::spaces::vc::ViewingConditions;
 
@@ -183,7 +183,7 @@ const DIM: [Golden; 12] = [
 fn check_table(vc: &ViewingConditions, table: &[Golden]) {
     for &(hex, j_ref, m_ref, h_ref) in table {
         let rgb = srgb_from_hex(hex).expect("golden table hex is valid");
-        let (j, m, h) = cam16_jch_from_xyz(srgb_to_xyz(rgb), vc);
+        let (j, m, h) = crate::spaces::cam16::forward(srgb_to_xyz(rgb), vc);
         let dh = ((h - h_ref + 180.0).rem_euclid(360.0) - 180.0).abs();
         assert!(
             (j - j_ref).abs() < TOL_J,
