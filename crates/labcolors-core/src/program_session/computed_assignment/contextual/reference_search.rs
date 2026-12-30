@@ -1653,14 +1653,18 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 );
             }
         }
-        if !enumerable
-            && self.refine_conditionally(
-                bounds, runtime, epoch, scenarios, arena, &domains, &exact, factors,
-            )?
-        {
-            // Each paint was searched against the composition around it. What
-            // is left are moves that need several paints at once.
-            limit = limit.min(self.evidence.visited + self.budget / JOINT_BUDGET_DIVISOR);
+        let mut terminal = true;
+        if !enumerable && self.best.is_some() {
+            let order = self.repair_order(epoch)?;
+            if order.len() > 1 {
+                // In wide groups polish within each paint's allowance instead
+                // of spending the entire joint pass on single-paint moves.
+                terminal = order.len() <= CONDITIONAL_PAINTS;
+                self.refine_conditionally(
+                    bounds, runtime, epoch, scenarios, arena, &domains, &exact, factors, &order,
+                )?;
+                limit = limit.min(self.evidence.visited + self.budget / JOINT_BUDGET_DIVISOR);
+            }
         }
         let mut polish = None;
         if self.traverse_product(
@@ -1672,7 +1676,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             &mut domains,
             &exact,
             limit,
-            Some(&mut polish),
+            terminal.then_some(&mut polish),
         )? {
             self.evidence.completion = CompletionV1::Complete;
         } else if let Some(proposals) = polish.as_deref() {
@@ -1687,8 +1691,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     /// Once a surface is fixed, uses on it that share no relation are independent.
     /// Searching their product instead spends visits on pairing unrelated choices,
     /// and a neighbour could change a paint it has nothing to do with.
-    ///
-    /// Returns whether there was a feasible composition to refine.
+    /// Visit surfaces first so dependents see the chosen backdrop.
     #[allow(clippy::too_many_arguments)]
     fn refine_conditionally(
         &mut self,
@@ -1700,15 +1703,12 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         whole: &[AssignmentDomainV1<'a>],
         exact: &[Option<Arc<SourceCharacterV1>>],
         factors: &[ComputedFactorV1],
-    ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        order: &[(usize, usize)],
+    ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
-        // Surfaces come first: the uses on them then see the final backdrop.
-        let order = self.repair_order(epoch)?;
-        if self.best.is_none() || order.len() < 2 {
-            return Ok(false);
-        }
         let reserve = self.budget / COORDINATE_BUDGET_DIVISOR;
-        let mut domains = cloned(whole).map_err(allocation)?;
+        let mut tones = Vec::new();
+        let wide = order.len() > CONDITIONAL_PAINTS;
         // Losses of the other paints stay equal on both sides of a comparison.
         // Only a paint sharing a condition or a preference can change the answer.
         let count = whole.len();
@@ -1739,28 +1739,50 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
         }
         let mut pending = buffer(count, false).map_err(allocation)?;
-        for &(_, target) in &order {
+        for &(_, target) in order {
             pending[target] = true;
         }
-        for &(_, target) in order.iter().cycle() {
+        for &(level, target) in order.iter().cycle() {
             if !pending.contains(&true) {
-                return Ok(true);
+                return Ok(());
             }
             if !std::mem::take(&mut pending[target]) {
                 continue;
             }
             let remaining = self.budget.saturating_sub(self.evidence.visited);
             if remaining <= reserve {
-                return Ok(true);
+                return Ok(());
             }
             let best = self.best.expect("refinement keeps a feasible composition");
             let before = self.pending[best].values[target];
+            // On a fixed backdrop, refine a characterized RGB paint along its
+            // tonal path after local descent. Subdivision can reject whole runs
+            // of tones. Keep unrestricted slices for dependent appearances,
+            // sparse domains and small groups. The joint pass still gets every
+            // original domain, including off-path moves of several paints.
+            tones.clear();
+            let paint = &self.context.targets[target];
+            if wide
+                && level == 0
+                && paint.character.is_some()
+                && exact[target].is_none()
+                && matches!(whole[target], AssignmentDomainV1::Cube { .. })
+                && whole[target]
+                    .cardinality()
+                    .is_some_and(|size| size > self.budget)
+            {
+                tones.try_reserve_exact(256).map_err(|_| allocation(()))?;
+                tones.extend(tonal_proposals(paint.character_source(), whole[target]));
+                tones.sort_unstable();
+                tones.dedup();
+            }
+            let mut domains = cloned(whole).map_err(allocation)?;
             for (index, domain) in domains.iter_mut().enumerate() {
-                *domain = if index == target {
-                    whole[index]
-                } else {
-                    whole[index].only(self.pending[best].values[index])
-                };
+                if index != target {
+                    *domain = domain.only(self.pending[best].values[index]);
+                } else if !tones.is_empty() {
+                    *domain = AssignmentDomainV1::Palette(&tones);
+                }
             }
             let open = self.evidence.open_regions;
             let limit = self.evidence.visited
@@ -1793,12 +1815,12 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             self.evidence.open_regions = open;
             let best = self.best.expect("refinement keeps a feasible composition");
             if self.pending[best].values[target] != before {
-                for &(_, other) in &order {
+                for &(_, other) in order {
                     pending[other] |= other != target && related[target * count + other];
                 }
             }
         }
-        Ok(false)
+        Ok(())
     }
 
     /// Move one paint of the best composition to its best adjacent RGB8 color
@@ -1851,7 +1873,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
         arena: &mut ProgramEvaluationArenaV1<E>,
-        domains: &mut [AssignmentDomainV1<'a>],
+        domains: &mut [AssignmentDomainV1<'_>],
         exact: &[Option<Arc<SourceCharacterV1>>],
         limit: u64,
         mut polish: Option<&mut Option<Vec<(usize, Srgb8)>>>,
@@ -1939,7 +1961,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                                 .map(|(index, (target, &domain))| {
                                     (index, target.character_source(), domain)
                                 }),
-                            usize::try_from(maximum_polish_work).map_err(|_| allocation(()))?,
+                            usize::try_from(remaining).map_err(|_| allocation(()))?,
                         )
                         .map_err(allocation)?,
                     );
