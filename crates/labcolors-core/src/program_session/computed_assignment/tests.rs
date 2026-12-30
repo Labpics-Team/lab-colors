@@ -1035,6 +1035,7 @@ fn compiled_preferences_keep_declaration_errors_before_order_validation() {
                 intent: None,
                 appearance: None,
                 derived_character: None,
+                clean_radius: None,
                 domain: domain.into_owned(),
                 anchor: Srgb8::new([160; 3]),
                 max_delta_bits,

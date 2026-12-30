@@ -450,7 +450,7 @@ fn decode_body(
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
                 let mask = reader.read_u8()?;
-                if mask & !15 != 0 || mask & 10 == 10 {
+                if mask & !31 != 0 || mask & 10 == 10 {
                     return Err(reader.declaration_error(entry_offset));
                 }
                 let hue_deviation = if mask & 1 != 0 {
@@ -489,6 +489,15 @@ fn decode_body(
                 } else {
                     identity
                 };
+                let clean_radius = if mask & 16 != 0 {
+                    let radius = reader.read_f64_bits()?;
+                    if !(radius > 0.0 && radius <= 2.0) {
+                        return Err(reader.declaration_error(entry_offset));
+                    }
+                    Some(radius)
+                } else {
+                    None
+                };
                 let max_delta = reader.read_f64_bits()?;
                 if !(0.0..=crate::program_wire::AuthoredRoleLimits::MAX_CHANGE).contains(&max_delta)
                 {
@@ -504,7 +513,7 @@ fn decode_body(
                     5 => Some(ColorAppearanceV1::PhysicalHueChroma),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
-                if character.is_some() && kind.is_none() {
+                if (character.is_some() || clean_radius.is_some()) && kind.is_none() {
                     return Err(reader.declaration_error(entry_offset));
                 }
                 let appearance = kind
@@ -579,6 +588,7 @@ fn decode_body(
                     )
                     .with_palette_domain(palette)
                     .with_appearance(kind)
+                    .with_clean_radius(clean_radius)
                     .with_derived_character(character),
                 );
             }
@@ -908,6 +918,7 @@ const KIND_REFERENCE_PAIR_SEPARATION: u8 = 15;
 const KIND_VISIBLE_LIGHTNESS_ORDER: u8 = 16;
 const KIND_REFERENCE_BACKDROP_SEPARATION: u8 = 17;
 const KIND_VISIBLE_CONTRAST_ORDER: u8 = 18;
+const KIND_VISIBLE_LPC: u8 = 19;
 
 fn decode_constraint(
     reader: &mut WireReader<'_>,
@@ -1014,6 +1025,14 @@ fn decode_constraint(
             } else {
                 draft.push_visible_separation_report_only(id, occurrence, bounds);
             }
+        }
+        KIND_VISIBLE_LPC if hard && version == PROGRAM_WIRE_VERSION_V3 => {
+            let occurrence = OccurrenceIdV1::new(reader.read_u32()?);
+            let minimum = reader.read_f64_bits()?;
+            let maximum = reader.read_f64_bits()?;
+            let bounds = crate::constraints::VisibleLpcBoundsV1::new(minimum, maximum)
+                .ok_or_else(|| reader.declaration_error(entry_offset))?;
+            draft.push_visible_lpc_hard(id, occurrence, bounds);
         }
         KIND_EXACT_VISIBLE_UNARY => {
             let occurrence = OccurrenceIdV1::new(reader.read_u32()?);

@@ -86,10 +86,23 @@ impl ProgramVisibleSeparationMeasurementV1 {
     ) -> Self {
         let mut measurement = measure(left, right, bounds);
         if radii != [0, 0] {
-            let range = crate::spaces::oklab::srgb8_boxes_distance_bounds(
-                crate::emission::rgb_bounds(left.bytes(), radii[0]),
-                crate::emission::rgb_bounds(right.bytes(), radii[1]),
-            );
+            let [a, b] = [left, right].map(Srgb8::bytes);
+            let a = crate::emission::rgb_bounds(a, radii[0]);
+            let b = crate::emission::rgb_bounds(b, radii[1]);
+            let range = crate::spaces::oklab::srgb8_boxes_distance_bounds(a, b);
+            // The interval projection treats LMS roots independently. For a faint
+            // translucent edge this can invent more chroma than the whole step.
+            // Resolve ambiguous single-layer cases on their actual byte domain.
+            let range = if !bounds.contains(range) && bounds.contains([measurement.distance(); 2]) {
+                match radii {
+                    [1..=3, 0] => emission_distances(a, right, bounds),
+                    [0, 1..=3] => emission_distances(b, left, bounds),
+                    _ => None,
+                }
+                .unwrap_or(range)
+            } else {
+                range
+            };
             measurement.distance_bounds_bits = range.map(f64::to_bits);
         }
         measurement
@@ -179,6 +192,29 @@ pub(crate) struct VisibleSeparationViolationV1;
 
 impl private::EvaluatorSealed for VisibleSeparationV1 {}
 impl private::HardClassifierSealed for VisibleSeparationV1 {}
+
+/// Refine at most 7³ emitted colours. One failing sample is enough to keep
+/// the conservative range. Do not enumerate a product of two uncertain layers.
+fn emission_distances(
+    (lo, hi): ([u8; 3], [u8; 3]),
+    ground: Srgb8,
+    bounds: VisibleSeparationBoundsV1,
+) -> Option<[f64; 2]> {
+    let mut range = [f64::INFINITY, 0.0_f64];
+    for r in lo[0]..=hi[0] {
+        for g in lo[1]..=hi[1] {
+            for b in lo[2]..=hi[2] {
+                let distance = measure(Srgb8::new([r, g, b]), ground, bounds).distance();
+                if !bounds.contains([distance; 2]) {
+                    return None;
+                }
+                range[0] = range[0].min(distance);
+                range[1] = range[1].max(distance);
+            }
+        }
+    }
+    Some(range)
+}
 
 fn measure(
     visible: Srgb8,
@@ -283,6 +319,25 @@ mod tests {
             VisibleSeparationBoundsV1::new(0.0, 0.0)
         );
         assert!(VisibleSeparationBoundsV1::new(0.0, 2.0).is_some());
+    }
+
+    #[test]
+    fn narrow_steps_fit_real_emission_colors_in_both_directions() {
+        let bounds = VisibleSeparationBoundsV1::new(0.02, 0.06).unwrap();
+        let paper = Srgb8::new([255; 3]);
+        for value in 225..=255 {
+            let line = Srgb8::new([value; 3]);
+            let a = ProgramVisibleSeparationMeasurementV1::between(line, paper, [3, 0], bounds);
+            let b = ProgramVisibleSeparationMeasurementV1::between(paper, line, [0, 3], bounds);
+            let passes = (value - 3..=value.saturating_add(3)).all(|r| {
+                (value - 3..=value.saturating_add(3)).all(|g| {
+                    (value - 3..=value.saturating_add(3))
+                        .all(|b| measure(Srgb8::new([r, g, b]), paper, bounds).satisfied())
+                })
+            });
+            assert_eq!(a.satisfied(), passes, "gray {value}");
+            assert_eq!(b.satisfied(), passes, "reversed gray {value}");
+        }
     }
 
     #[test]

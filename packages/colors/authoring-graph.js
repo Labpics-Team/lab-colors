@@ -102,7 +102,8 @@ export function lowerColorSystem(entries, options, rasterProposal) {
         const { prefer } = policy;
         builder.colorTarget(target, anchor, {
           ...role.options,
-          character, prefer,
+          maxChange: policy.maxChange ?? role.options.maxChange,
+          character, prefer, cleanRadius: policy.clean?.within,
           ...(options.reference === undefined || prefer === "pigment" ? { appearance: occurrence } : { referenceAppearance: occurrence }),
           tone: typeof policy.tone === "object"
             ? {
@@ -167,6 +168,11 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       builder.wcag22VisibleUnary(true, constraint, occurrence, criteria[policy.contrast]);
       constraints.set(constraint, { node, requirement: "contrast", materialByte: node.materialByte });
     }
+    if (policy.lpc !== undefined) {
+      const constraint = id();
+      builder.visibleLpcHard(constraint, occurrence, ...policy.lpc);
+      constraints.set(constraint, { node, requirement: "lpc", materialByte: node.materialByte });
+    }
     if (policy.separation !== undefined) {
       const constraint = id();
       const reference = policy.separation.reference;
@@ -174,7 +180,8 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       else builder.referenceBackdropSeparationHard(constraint, occurrence, ...reference);
       constraints.set(constraint, { node, requirement: "separation", materialByte: node.materialByte });
     }
-    if (options.cleanliness !== undefined && (node.materialByte === undefined || node.materialByte === 0 || node.visibleMaterialByte !== undefined)) {
+    if ((policy.clean === "require" || options.cleanliness !== undefined) &&
+        (node.materialByte === undefined || node.materialByte === 0 || node.visibleMaterialByte !== undefined)) {
       // Each declared use is an observable point on its actual backdrop. The
       // appearance may equal its backdrop; conformance does not require a
       // causal change to that pixel or terminal materialization authority.
@@ -252,7 +259,12 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     namesByUse.set(node.handle, names);
     outputNames.set(node, names);
   }
-  for (const { name, node } of outputs) outputNames.get(node).push(name);
+  for (const { name, node } of outputs) {
+    outputNames.get(node).push(name);
+    if (node.companions && options.namedUses) {
+      for (const companion of node.companions) namesByUse.get(companion.handle).push(name);
+    }
+  }
   for (const names of namesByUse.values()) Object.freeze(names);
   const wire = builder.finish();
   return {

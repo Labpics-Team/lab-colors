@@ -31,6 +31,10 @@ pub enum ProgramConstraintAssessmentV1 {
         verdict: ProgramAssessmentVerdictV1,
         measurement: crate::constraints::ProgramVisibleSeparationMeasurementV1,
     },
+    VisibleLpc {
+        verdict: ProgramAssessmentVerdictV1,
+        measurement: crate::constraints::ProgramVisibleLpcMeasurementV1,
+    },
     VisibleLightnessOrder {
         verdict: ProgramAssessmentVerdictV1,
         measurement: crate::constraints::ProgramVisibleLightnessOrderMeasurementV1,
@@ -543,6 +547,20 @@ fn copy_assessment(
         ) => ProgramConstraintAssessmentV1::NominalSrgb8VisibleRejected {
             visible: *evidence.measurement().value(),
             rejected_blue_interval: evidence.measurement().classification().endpoints(),
+        },
+        ProgramConstraintResultV1::Pass(ProgramConstraintPassEvidenceV1::VisibleUnary(
+            CoreProgramPassEvidenceV1::VisibleLpc(evidence),
+        )) => ProgramConstraintAssessmentV1::VisibleLpc {
+            verdict,
+            measurement: *evidence.measurement().value(),
+        },
+        ProgramConstraintResultV1::Violation(
+            ProgramConstraintViolationEvidenceV1::VisibleUnary(
+                CoreProgramViolationEvidenceV1::VisibleLpc(evidence),
+            ),
+        ) => ProgramConstraintAssessmentV1::VisibleLpc {
+            verdict,
+            measurement: *evidence.measurement().value(),
         },
         ProgramConstraintResultV1::Pass(ProgramConstraintPassEvidenceV1::VisibleUnary(
             CoreProgramPassEvidenceV1::VisibleSeparation(evidence),

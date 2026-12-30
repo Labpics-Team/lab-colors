@@ -15,8 +15,8 @@ pub use crate::cleanliness::material_selection::{
     RasterPigmentTrials, SwatchDecision, SwatchRaster, SwatchSelection, prefer_cleaner,
 };
 pub use crate::constraints::{
-    ProgramVisibleContrastOrderMeasurementV1, ProgramVisibleSeparationMeasurementV1,
-    TonalHierarchyPairMeasurementV1, TonalPolarityV1,
+    ProgramVisibleContrastOrderMeasurementV1, ProgramVisibleLpcMeasurementV1,
+    ProgramVisibleSeparationMeasurementV1, TonalHierarchyPairMeasurementV1, TonalPolarityV1,
 };
 use crate::observation::{ScenarioId, SchemaOrderedScenarioSourceV1};
 pub use crate::program_session::composition_layout::ProgramCompositionLayout;

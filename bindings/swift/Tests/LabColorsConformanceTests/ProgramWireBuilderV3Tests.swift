@@ -18,6 +18,7 @@ struct AuthoringV3Fixture: Decodable {
     let derivedCharacter: String
     let derivedCharacterReferenceTone: String
     let encodingOnly: String
+    let visibleLpc: String
     let fixedOnly: String
     let referenceSingleton: String
     let referenceHierarchy: String
@@ -148,6 +149,10 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             .pointOccurrence(26, paint: 27, surface: 28)
             .visibleSeparationHard(29, occurrence: 26, minimum: 0, maximum: 2).assignment([])
         XCTAssertEqual(try all.finish(), try bytes(expected.encodingOnly))
+        XCTAssertEqual(try ProgramWireBuilderV3()
+            .visibleLpcHard(0x01020304, occurrence: 0x10203040, minimum: 60, maximum: 75.5)
+            .visibleLpcHard(.max, occurrence: 0x80706050, minimum: -0.0, maximum: 108).finish(), try bytes(expected.visibleLpc))
+        XCTAssertThrowsError(try ProgramWireBuilderV3().visibleLpcHard(1, occurrence: 2, minimum: 75, maximum: 60))
         XCTAssertEqual(try referenceProgram(hierarchy: false), try bytes(expected.referenceSingleton))
         XCTAssertEqual(try referenceProgram(hierarchy: true), try bytes(expected.referenceHierarchy))
         XCTAssertEqual(try ProgramWireBuilderV3().assignment([], options: ProgramWireAssignmentOptionsV3(reference: [])).finish(),

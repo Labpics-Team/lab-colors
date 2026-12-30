@@ -24,6 +24,8 @@ export interface ProgramWireColorOptionsV3 {
     lightness?: readonly [number, number];
   }>;
   readonly maxChange?: number;
+  /** Prefer a nearby clean visible point within this Oklab distance. */
+  readonly cleanRadius?: number;
   readonly appearance?: number;
   /** Anchor и identity относятся к source; visible-опору и maxChange Core выводит из reference occurrence. */
   readonly referenceAppearance?: number;
@@ -55,6 +57,8 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
   pointOccurrence(id: number, paint: number, surface: number): this;
   /** Включённые границы 0..2 расстояния Oklab: final visible против actual backdrop. Порог задаёт клиент. */
   visibleSeparationHard(id: number, occurrence: number, minimum: number, maximum: number): this;
+  /** Включённый диапазон |LPC| 0..108 между видимой краской и её фактической подложкой. */
+  visibleLpcHard(id: number, occurrence: number, minimum: number, maximum: number): this;
   /** Множители нижней и верхней границ различия с фактической подложкой в исходном окружении. */
   referenceBackdropSeparationHard(id: number, occurrence: number, minimumFactor: number, maximumFactor: number): this;
   /** Включённый диапазон 0..2 расстояния Oklab между двумя разными конечными видимыми применениями. */

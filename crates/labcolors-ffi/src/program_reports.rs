@@ -261,6 +261,15 @@ pub enum ProgramConstraintAssessment {
         minimum: f64,
         maximum: f64,
     },
+    /// Contrast is positive for a dark paint on a light ground. Bounds are magnitudes.
+    VisibleLpc {
+        verdict: ProgramAssessmentVerdict,
+        contrast: f64,
+        contrast_lower: f64,
+        contrast_upper: f64,
+        minimum: f64,
+        maximum: f64,
+    },
     ExactSrgb8 {
         verdict: ProgramAssessmentVerdict,
     },
@@ -404,6 +413,21 @@ impl From<core::ProgramConstraintAssessmentV1> for ProgramConstraintAssessment {
                 minimum: measurement.minimum(),
                 maximum: measurement.maximum(),
             },
+            C::VisibleLpc {
+                verdict,
+                measurement,
+            } => {
+                let [contrast_lower, contrast_upper] = measurement.contrast_bounds();
+                let [minimum, maximum] = measurement.declared();
+                Self::VisibleLpc {
+                    verdict: verdict.into(),
+                    contrast: measurement.contrast(),
+                    contrast_lower,
+                    contrast_upper,
+                    minimum,
+                    maximum,
+                }
+            }
             C::ExactSrgb8 { verdict } => Self::ExactSrgb8 {
                 verdict: verdict.into(),
             },

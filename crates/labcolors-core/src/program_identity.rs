@@ -95,6 +95,7 @@ mod release_tag {
     pub(super) const VISIBLE_LIGHTNESS_ORDER_FAMILY_V1: u8 = 14;
     pub(super) const VISIBLE_CONTRAST_ORDER_FAMILY_V1: u8 = 16;
     pub(super) const REFERENCE_BACKDROP_SEPARATION_FAMILY_V1: u8 = 15;
+    pub(super) const VISIBLE_LPC_FAMILY_V1: u8 = 17;
     pub(super) const NOMINAL_SRGB8_VISIBLE_FAMILY_V1: u8 = 11;
     pub(super) const VISIBLE_SEPARATION_IDENTITY_V1: u8 = 1;
     pub(super) const VISIBLE_SEPARATION_RELEASE_V1: u8 = 1;
@@ -748,6 +749,11 @@ fn constraint_color(
         ProgramConstraintContentV1::VisibleContrastOrder { allow_ties } => {
             color.push_u8(release_tag::VISIBLE_CONTRAST_ORDER_FAMILY_V1)?;
             color.push_u8(u8::from(allow_ties))?;
+        }
+        ProgramConstraintContentV1::VisibleLpc { bounds } => {
+            color.push_u8(release_tag::VISIBLE_LPC_FAMILY_V1)?;
+            color.push_u64(bounds.minimum().to_bits())?;
+            color.push_u64(bounds.maximum().to_bits())?;
         }
         ProgramConstraintContentV1::ReferencePairSeparation => {
             color.push_u8(release_tag::REFERENCE_PAIR_SEPARATION_FAMILY_V1)?;

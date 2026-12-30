@@ -12,6 +12,16 @@ use std::cell::{RefCell, RefMut};
 // for unrestricted domain search; mathematical acceptance never uses this split.
 const COORDINATE_BUDGET_DIVISOR: u64 = 4;
 
+// All paints together, after each was searched against a fixed composition.
+// A larger share only repeats combinations of settled choices.
+const JOINT_BUDGET_DIVISOR: u64 = 16;
+
+// One paint against a fixed composition.
+const PAINT_BUDGET_DIVISOR: u64 = 64;
+
+// Up to this many connected paints, repair explores every start.
+const CONDITIONAL_PAINTS: usize = 3;
+
 // On the two authored hue/chroma rays, d² = ΔL² + Δa² + Δb². Split the
 // required lightness gap between the two sources, respecting their available
 // travel. Gamut mapping, byte rounding and compositing make these hints only.
@@ -93,7 +103,7 @@ pub(super) fn execution_profile_identity(budget: u64) -> [u8; 32] {
 }
 
 pub(super) fn reference_peer_profile_identity(base: [u8; 32]) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.reference-peers.v16.reserved-backdrop-work.movable-backdrop-support.physical-source-start.visible-source-order.dependent-reference-start.authored-range-start.typed-mixed-preferences.tuple-dependent-backdrops.domain-opacity-physical-polarity-ceiling.shared-certified-point-tone-and-source.sorted-operational-transport.immutable-expression-cancellation.observed-component-order.exact-marginal-refinement.joint-domain-bounds.single-assessment-per-region.substitution-equivalent-leaf-variables.measured-incumbent-recovery.independent-finite-transport-minimum\0";
+    const DOMAIN: &[u8] = b"labcolors.reference-peers.v17.conditional-paints.reserved-backdrop-work.movable-backdrop-support.physical-source-start.visible-source-order.dependent-reference-start.authored-range-start.typed-mixed-preferences.tuple-dependent-backdrops.domain-opacity-physical-polarity-ceiling.shared-certified-point-tone-and-source.sorted-operational-transport.immutable-expression-cancellation.observed-component-order.exact-marginal-refinement.joint-domain-bounds.single-assessment-per-region.substitution-equivalent-leaf-variables.measured-incumbent-recovery.independent-finite-transport-minimum\0";
     profile_with_policy(base, DOMAIN)
 }
 

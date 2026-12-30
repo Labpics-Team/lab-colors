@@ -219,12 +219,19 @@ export interface ColorInputSurface {
 
 export type ColorSurface = ColorInputSurface | ColorUse;
 
-export interface ColorTonePolicy {
+export type ColorTonePolicy = Readonly<{
   /** Внешний вход кривой. По умолчанию кривая читает видимую подложку этого применения. */
-  readonly from?: ColorInputSurface;
+  from?: ColorInputSurface;
+}> & (Readonly<{
+  /** Ряды уровней от нижнего к верхнему, как в палитре. Каждый образец служит подложкой следующему.
+   * Ряд может чередовать тона или вести в одну сторону. После последнего уровня его шаг повторяется. */
+  layers: readonly (readonly [AuthoredColor, AuthoredColor, ...AuthoredColor[]])[];
+  curve?: never;
+}> | Readonly<{
   /** Пары [светлота входа, предпочтительная светлота]. Число задаёт Oklab L, образец sRGB8 передаёт его L. Абсциссы возрастают от чёрного до белого. */
-  readonly curve: readonly (readonly [number | AuthoredColor, number | AuthoredColor])[];
-}
+  curve: readonly (readonly [number | AuthoredColor, number | AuthoredColor])[];
+  layers?: never;
+}>);
 
 /** Core пробует исходную долю первой, затем разрешённые доли в указанном порядке. */
 export type ColorOpacityDomain =
@@ -258,11 +265,19 @@ export interface ColorCharacterSample {
   readonly at?: never;
 }
 
-/** Диапазон Oklab ΔE или множители его границ для исходного видимого нанесения.
- * Проверяется относительно фактической подложки; не читаемость и не JND. */
-export type ColorSeparation = readonly [number, number] | Readonly<{ reference: readonly [number, number] }>;
+/** Видимый шаг от подложки: ΔE OK, шаги CSS Color 4 (0.02 ΔE OK) или доля исходного отличия. */
+export type ColorSeparation = readonly [number, number]
+  | Readonly<{ reference: readonly [number, number]; jnd?: never }>
+  | Readonly<{ jnd: readonly [number, number]; reference?: never }>;
 
 export interface ColorUsePolicy {
+  /** Наибольшее изменение краски в этом месте, ΔE OK [0, 2]. Заменяет maxChange роли; 0 сохраняет исходный цвет. */
+  readonly maxChange?: number;
+  /** Сила видимого контраста с подложкой, |LPC| 0..108. Верхняя граница делает подпись или линию тише.
+   * Одно и то же число описывает близкую силу тёмного на светлом и светлого на тёмном. */
+  readonly lpc?: readonly [number, number];
+  /** Prefer a clean composite within a paint change of ΔE OK, or require zone membership. */
+  readonly clean?: "require" | Readonly<{within: number}>;
   /** visible подбирает цвет после наложения; в утверждённой сцене целью служит вид исходного нанесения. */
   readonly match?: "visible" | "pigment";
   readonly character?: ColorCharacter | ColorCharacterSample;
@@ -276,7 +291,9 @@ export interface ColorUsePolicy {
   readonly separation?: ColorSeparation;
 }
 
-export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character" | "match"> {
+export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character" | "match" | "clean" | "maxChange"> {
+  readonly maxChange?: never;
+  readonly clean?: "require";
   readonly match?: never;
   readonly tone?: never;
   readonly character?: never;
@@ -414,7 +431,7 @@ export type ColorDiagnostic =
       role: string;
       use: ColorUse;
       outputs: readonly string[];
-      requirement: "contrast" | "identity" | "max-change" | "output-domain" | "separation" | "cleanliness";
+      requirement: "contrast" | "lpc" | "identity" | "max-change" | "output-domain" | "separation" | "cleanliness";
       /** Проверенный нарушивший кандидат; это не минимальное конфликтное множество. */
       evidence: "candidate-witness";
       caseIndex?: number;
@@ -677,6 +694,7 @@ export interface ColorSystem {
   fixed(id: string, source: AuthoredColor): ColorFixedRole;
   /** Та же выбранная RGB-краска на другой подложке. Явная opacity заменяет исходную. */
   reapply<Role extends ColorRole>(application: ColorUse<Role>, surface: ColorSurface, policy?: ColorMaterialPolicy): ColorUse<Role>;
+  reapply<Role extends ColorRole, const S extends readonly ColorSurface[]>(application: ColorUse<Role>, surfaces: S, policy?: ColorMaterialPolicy): {readonly [K in keyof S]: ColorUse<Role>};
   /** Обе границы расстояния Oklab между конечными цветами включены. Каждое применение имеет свою подложку. */
   separate(left: ColorUse, right: ColorUse, range: readonly [number, number]): void;
   /** От тёмного видимого применения к светлому. По умолчанию соседние ступени должны иметь разную светлоту. */

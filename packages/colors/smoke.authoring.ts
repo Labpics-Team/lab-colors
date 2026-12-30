@@ -257,7 +257,8 @@ async function simpleColors(element: HTMLElement) {
     palette: { brand: {color:"#007aff",input:true}, ink: { color: "#111111", fixed: true } },
     materials: { tint: 0.2, coating: {preferred: 0.6, alternatives: [0.8]} },
     tokens: {
-      text: { color: "ink", on: "button", as: "text" },
+      text: { color: "ink", on: ["button", "badge"], as: "text" },
+      line: { color: "brand", on: ["canvas", "card"], as: "decorative", separation: { jnd: [1, 3] }, clean: "require" },
       button: { color: "brand", on: "canvas", as:"surface", match: "pigment" },
       badge: { paint: "button", on: "card", opacity: "tint" },
       glaze: { paint: "button", on: "canvas", opacity: "coating" },

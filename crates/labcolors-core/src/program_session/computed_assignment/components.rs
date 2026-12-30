@@ -389,6 +389,7 @@ impl VisibleDependenciesV1 {
                         self.visible(index, *occurrence, mark_target)?;
                     }
                     ProgramConstraintContentV1::Wcag22Srgb8 { .. }
+                    | ProgramConstraintContentV1::VisibleLpc { .. }
                     | ProgramConstraintContentV1::VisibleSeparation { .. } => {
                         self.visible(index, *occurrence, mark_target)?;
                         self.backdrop(index, *occurrence, mark_target)?;
@@ -845,6 +846,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         ) && group.targets.iter().any(|&index| {
             let target = &selection.targets[index].declaration;
             target.prefer_hue_chroma()
+                || target.clean_radius.is_some()
                 || target
                     .intent
                     .as_ref()
@@ -1376,6 +1378,16 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
             b"labcolors.role-preference.hue-and-chroma.v1.first-frame-refinement.v2.exact-source-boxes.v2\0",
+        );
+    }
+    if selection
+        .targets
+        .iter()
+        .any(|target| target.declaration.clean_radius.is_some())
+    {
+        selection.execution_profile = contextual::profile_with_policy(
+            selection.execution_profile,
+            &crate::clean_set::EXACT_NOMINAL_SRGB8_CLEAN_SET_RELEASE_SHA256_V2,
         );
     }
     if selection.components.iter().any(|component| {

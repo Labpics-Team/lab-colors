@@ -466,6 +466,13 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
     }
     internal fun visibleSeparationV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) =
         backdropSeparationV3(id, occurrence, 11) { writeSeparationBounds(it, minimum, maximum) }
+    internal fun visibleLpcV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) =
+        backdropSeparationV3(id, occurrence, 19) {
+            val lower = bounded(minimum, 108.0, "LPC minimum")
+            val upper = bounded(maximum, 108.0, "LPC maximum")
+            if (lower > upper) throw ProgramWireException.InvalidDeclaration("LPC bounds must be increasing")
+            it.f64(lower); it.f64(upper)
+        }
     internal fun referenceBackdropSeparationV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) =
         backdropSeparationV3(id, occurrence, 17) {
             val lower = bounded(minimum, 1.0, "reference separation minimum factor")
@@ -704,6 +711,11 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
     }
     fun visibleSeparationHard(id: UInt, occurrence: UInt, minimum: Double, maximum: Double): ProgramWireBuilderV3 {
         visibleSeparationV3(id, occurrence, minimum, maximum)
+        return this
+    }
+    /** Диапазон |LPC| 0..108 между видимой краской и её фактической подложкой. */
+    fun visibleLpcHard(id: UInt, occurrence: UInt, minimum: Double, maximum: Double): ProgramWireBuilderV3 {
+        visibleLpcV3(id, occurrence, minimum, maximum)
         return this
     }
     /** Множители различия с подложкой в исходной композиции: 0 ≤ minimumFactor ≤ 1 ≤ maximumFactor. */

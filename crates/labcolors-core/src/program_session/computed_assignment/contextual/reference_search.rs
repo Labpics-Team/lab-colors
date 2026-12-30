@@ -943,7 +943,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let remaining =
             self.budget.saturating_sub(self.evidence.visited) / COORDINATE_BUDGET_DIVISOR;
-        if remaining <= 1 || self.context.targets.len() != 1 || self.authored_exact() {
+        if remaining <= 1
+            || self.context.targets.len() != 1
+            || self.authored_exact()
+            || self.context.targets[0].declaration.clean_radius.is_some()
+        {
             return Ok(false);
         }
         let target = &self.context.targets[0];
@@ -989,7 +993,14 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let Some(peers) = &self.peers else {
             return Ok(false);
         };
-        if self.authored_exact() || self.evidence.visited >= self.budget {
+        if self.authored_exact()
+            || self.evidence.visited >= self.budget
+            || self
+                .context
+                .targets
+                .iter()
+                .any(|t| t.declaration.clean_radius.is_some())
+        {
             return Ok(false);
         }
         let remaining = (self.budget - self.evidence.visited) / COORDINATE_BUDGET_DIVISOR;
@@ -1560,11 +1571,6 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         work: &mut u64,
     ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
-        struct Split<'a> {
-            target: usize,
-            parent: AssignmentDomainV1<'a>,
-            sibling: Option<AssignmentDomainV1<'a>>,
-        }
         let mut domains = cloned(&self.context.domains).map_err(allocation)?;
         let count = domains.len();
         // Restrict only after a fully checked incumbent attains the exact
@@ -1615,6 +1621,140 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
             *work -= original - available;
         }
+        let mut limit = self.budget;
+        // A product small enough to enumerate keeps its complete search.
+        let enumerable = domains
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.context.represents_target(*index))
+            .try_fold(1_u64, |size, (_, domain)| {
+                size.checked_mul(domain.cardinality()?)
+            })
+            .is_some_and(|size| size <= self.budget);
+        if !enumerable
+            && self
+                .refine_conditionally(bounds, runtime, epoch, scenarios, arena, &domains, &exact)?
+        {
+            // Each paint was searched against the composition around it. What
+            // is left are moves that need several paints at once.
+            limit = limit.min(self.evidence.visited + self.budget / JOINT_BUDGET_DIVISOR);
+        }
+        let mut polish = None;
+        if self.traverse_product(
+            bounds,
+            runtime,
+            epoch,
+            scenarios,
+            arena,
+            &mut domains,
+            &exact,
+            limit,
+            Some(&mut polish),
+        )? {
+            self.evidence.completion = CompletionV1::Complete;
+        } else if let Some(proposals) = polish.as_deref() {
+            // Unvisited regions remain open. Local improvement never changes
+            // the evidence for completeness or skips the full acceptance check.
+            self.polish(runtime, epoch, scenarios, arena, proposals)?;
+        }
+        Ok(())
+    }
+
+    /// Improve a feasible composition one paint at a time, holding the others.
+    /// Once a surface is fixed, uses on it that share no relation are independent.
+    /// Searching their product instead spends visits on pairing unrelated choices,
+    /// and a neighbour could change a paint it has nothing to do with.
+    ///
+    /// Returns whether there was a feasible composition to refine.
+    #[allow(clippy::too_many_arguments)]
+    fn refine_conditionally(
+        &mut self,
+        bounds: &mut BoundsV1,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+        arena: &mut ProgramEvaluationArenaV1<E>,
+        whole: &[AssignmentDomainV1<'a>],
+        exact: &[Option<Arc<SourceCharacterV1>>],
+    ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
+        // Surfaces come first: the uses on them then see the final backdrop.
+        let order = self.repair_order(epoch)?;
+        if self.best.is_none() || order.len() < 2 {
+            return Ok(false);
+        }
+        let reserve = self.budget / COORDINATE_BUDGET_DIVISOR;
+        let mut domains = cloned(whole).map_err(allocation)?;
+        let mut unchanged = 0;
+        for &(_, target) in order.iter().cycle() {
+            if unchanged == order.len() {
+                return Ok(true);
+            }
+            let remaining = self.budget.saturating_sub(self.evidence.visited);
+            if remaining <= reserve {
+                return Ok(true);
+            }
+            let best = self.best.expect("refinement keeps a feasible composition");
+            let before = self.pending[best].values[target];
+            for (index, domain) in domains.iter_mut().enumerate() {
+                *domain = if index == target {
+                    whole[index]
+                } else {
+                    whole[index].only(self.pending[best].values[index])
+                };
+            }
+            let open = self.evidence.open_regions;
+            let limit = self.evidence.visited
+                + (remaining - reserve).min(self.budget / PAINT_BUDGET_DIVISOR);
+            self.traverse_product(
+                bounds,
+                runtime,
+                epoch,
+                scenarios,
+                arena,
+                &mut domains,
+                exact,
+                limit,
+                None,
+            )?;
+            // The search of all paints covers this slice again. An unfinished
+            // slice is not an open region of that search.
+            self.evidence.open_regions = open;
+            let best = self.best.expect("refinement keeps a feasible composition");
+            if self.pending[best].values[target] == before {
+                unchanged += 1;
+            } else {
+                unchanged = 1;
+            }
+        }
+        Ok(false)
+    }
+
+    /// Search one product of source domains up to `limit` visits. Returns whether
+    /// it was covered completely.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn traverse_product(
+        &mut self,
+        bounds: &mut BoundsV1,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+        arena: &mut ProgramEvaluationArenaV1<E>,
+        domains: &mut [AssignmentDomainV1<'a>],
+        exact: &[Option<Arc<SourceCharacterV1>>],
+        limit: u64,
+        mut polish: Option<&mut Option<Vec<(usize, Srgb8)>>>,
+    ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
+        struct Split<'a> {
+            target: usize,
+            parent: AssignmentDomainV1<'a>,
+            sibling: Option<AssignmentDomainV1<'a>>,
+        }
+        let count = domains.len();
+        if self.evidence.visited >= limit {
+            return Ok(false);
+        }
         let depth = domains
             .iter()
             .enumerate()
@@ -1639,12 +1779,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             .count() as u64)
             .saturating_mul(256)
             .min(self.budget / COORDINATE_BUDGET_DIVISOR);
-        let mut polish_proposals = None;
 
         self.evidence.visited += 1;
         self.evidence.regions += 1;
         self.evidence.open_regions += 1;
-        let mut active = self.joint_region(bounds, runtime, epoch, scenarios, &domains)?;
+        let mut active = self.joint_region(bounds, runtime, epoch, scenarios, domains)?;
         if !active {
             self.evidence.close_region().map_err(allocation)?;
         }
@@ -1668,16 +1807,17 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     }
                 }
                 if !active {
-                    debug_assert_eq!(self.evidence.open_regions, 0);
-                    self.evidence.completion = CompletionV1::Complete;
-                    return Ok(());
+                    return Ok(true);
                 }
             }
 
-            let remaining = self.budget - self.evidence.visited;
-            if self.best.is_some() && remaining <= maximum_polish_work {
-                if polish_proposals.is_none() {
-                    polish_proposals = Some(
+            let remaining = limit.saturating_sub(self.evidence.visited);
+            if let Some(proposals) = polish
+                .as_deref_mut()
+                .filter(|_| self.best.is_some() && remaining <= maximum_polish_work)
+            {
+                if proposals.is_none() {
+                    *proposals = Some(
                         polish_plan(
                             self.context
                                 .targets
@@ -1693,7 +1833,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                         .map_err(allocation)?,
                     );
                 }
-                if remaining <= polish_proposals.as_ref().expect("prepared reserve").len() as u64 {
+                if remaining <= proposals.as_ref().expect("prepared reserve").len() as u64 {
                     break;
                 }
             }
@@ -1718,7 +1858,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     )
                 });
             let Some((target, &parent)) = split else {
-                for (value, domain) in values.iter_mut().zip(&domains) {
+                for (value, domain) in values.iter_mut().zip(domains.iter()) {
                     *value = Srgb8::new(domain.bounds().0);
                 }
                 self.assess_tuple_inner(runtime, epoch, scenarios, &mut values, arena, true)?;
@@ -1746,7 +1886,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                     .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
             }
             domains[target] = left;
-            let left_possible = self.joint_region(bounds, runtime, epoch, scenarios, &domains)?;
+            let left_possible = self.joint_region(bounds, runtime, epoch, scenarios, domains)?;
             if left_possible {
                 first_profile.copy_from_slice(
                     self.peers
@@ -1758,7 +1898,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 self.evidence.close_region().map_err(allocation)?;
             }
             domains[target] = right;
-            let right_possible = self.joint_region(bounds, runtime, epoch, scenarios, &domains)?;
+            let right_possible = self.joint_region(bounds, runtime, epoch, scenarios, domains)?;
             if !right_possible {
                 self.evidence.close_region().map_err(allocation)?;
             }
@@ -1790,12 +1930,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 sibling,
             });
         }
-        // Unvisited regions remain open. Local improvement never changes
-        // the evidence for completeness or skips the full acceptance check.
-        if let Some(proposals) = polish_proposals.as_deref() {
-            self.polish(runtime, epoch, scenarios, arena, proposals)?;
-        }
-        Ok(())
+        Ok(false)
     }
 
     fn step(
@@ -2537,8 +2672,11 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         // compositions need to repair a downstream relation first. On a chain
         // only depth varies; on a single level only sibling order varies.
         // All starts share the existing quarter-budget; unused work passes on.
+        // The conditional search covers every single-paint move of a feasible
+        // composition. Repair then only has to find the first one.
+        let settled_seeds = search.peers.is_some() && coordinates > CONDITIONAL_PAINTS;
         for start in 0..starts {
-            if search.evidence.visited >= seed_limit {
+            if search.evidence.visited >= seed_limit || settled_seeds && search.best.is_some() {
                 break;
             }
             let limit = search.evidence.visited

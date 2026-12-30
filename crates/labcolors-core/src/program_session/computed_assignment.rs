@@ -49,6 +49,24 @@ impl<P: Into<Arc<[Srgb8]>>> SourceDomainV1<P> {
 }
 
 impl AssignmentDomainV1<'_> {
+    /// The same kind of domain holding one of its own members.
+    fn only(self, rgb: Srgb8) -> Self {
+        match self {
+            Self::Palette(colors) => {
+                let index = colors.partition_point(|&color| color < rgb);
+                Self::Palette(&colors[index..=index])
+            }
+            Self::Gray { .. } => Self::Gray {
+                lower: rgb.bytes()[0],
+                upper: rgb.bytes()[0],
+            },
+            Self::Cube { .. } => Self::Cube {
+                lower: rgb.bytes(),
+                upper: rgb.bytes(),
+            },
+        }
+    }
+
     fn bounds(self) -> ([u8; 3], [u8; 3]) {
         match self {
             Self::Palette(colors) => colors.iter().fold(([255; 3], [0; 3]), |(lo, hi), rgb| {
@@ -233,6 +251,7 @@ pub(crate) struct ComputedTargetV1 {
     intent: Option<ColorUseIntentV1>,
     appearance: Option<ColorAppearanceV1>,
     derived_character: Option<crate::color_intent::DerivedCharacterV1>,
+    clean_radius: Option<std::num::NonZeroU64>,
 }
 
 /// Геометрия авторского характера без знания имён ролей. Explicit appearance
@@ -301,6 +320,7 @@ impl ComputedTargetV1 {
             intent,
             appearance: self.appearance,
             derived_character: self.derived_character,
+            clean_radius: self.clean_radius,
         })
     }
 
@@ -321,6 +341,7 @@ impl ComputedTargetV1 {
             intent: None,
             appearance: None,
             derived_character: None,
+            clean_radius: None,
         }
     }
 
@@ -367,6 +388,11 @@ impl ComputedTargetV1 {
 
     pub(crate) fn with_appearance(mut self, appearance: Option<ColorAppearanceV1>) -> Self {
         self.appearance = appearance;
+        self
+    }
+
+    pub(crate) fn with_clean_radius(mut self, radius: Option<f64>) -> Self {
+        self.clean_radius = radius.and_then(|v| std::num::NonZeroU64::new(v.to_bits()));
         self
     }
 
@@ -436,10 +462,11 @@ impl ComputedTargetV1 {
             .ok_or(ProgramCompileError::InternalInvariant)?;
         let curve = intent.tone.as_ref().and_then(ToneIntentV1::curve);
         let stops = curve.map_or(0, |tone| tone.stops().len());
-        let size = (27 + self.palette_identity_len())
-            .checked_add(46 + 1 + 4)
-            .and_then(|n| stops.checked_mul(16).and_then(|s| n.checked_add(s)))
-            .ok_or(ProgramCompileError::ResourceExhausted)?;
+        let size =
+            (27 + self.palette_identity_len() + usize::from(self.clean_radius.is_some()) * 8)
+                .checked_add(46 + 1 + 4)
+                .and_then(|n| stops.checked_mul(16).and_then(|s| n.checked_add(s)))
+                .ok_or(ProgramCompileError::ResourceExhausted)?;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(size)
@@ -449,7 +476,10 @@ impl ComputedTargetV1 {
         let appearance = self
             .appearance
             .map_or(u8::from(intent.appearance.is_some()), |kind| kind as u8);
-        bytes.push(appearance);
+        bytes.push(appearance | if self.clean_radius.is_some() { 0x80 } else { 0 });
+        if let Some(radius) = self.clean_radius {
+            bytes.extend_from_slice(&radius.get().to_le_bytes());
+        }
         if self.source_identity() {
             bytes.push(u8::from(intent.identity.force_neutral()));
         }
@@ -734,13 +764,16 @@ struct EffectiveColorIntentV1<'a> {
 
 impl CompiledComputedTargetV1 {
     fn has_fixed_source_preference(&self) -> bool {
-        (self.opaque || self.declaration.measures_source())
+        (self.opaque
+            || self.declaration.measures_source() && self.declaration.clean_radius.is_none())
             && !self.declaration.reference_appearance()
             && !self.has_explicit_tone()
     }
 
     fn observes_backdrop(&self) -> bool {
-        self.declaration.reference_appearance() || self.backdrop_curve().is_some()
+        self.declaration.reference_appearance()
+            || self.backdrop_curve().is_some()
+            || self.declaration.clean_radius.is_some() && !self.opaque
     }
 
     fn backdrop_curve(&self) -> Option<&ToneCurveV1> {
@@ -869,7 +902,8 @@ impl CompiledComputedTargetV1 {
         let anchor = self.declaration.anchor;
         // The RGB8 → Oklab projection is injective. At zero physical displacement
         // only the authored paint can pass, including through a transparent layer.
-        if self.declaration.measures_source()
+        // An opaque paint is its own visible color.
+        if (self.declaration.measures_source() || self.opaque && self.effective_anchor() == anchor)
             && f64::from_bits(self.declaration.max_delta_bits) == 0.0
             && domain.contains(anchor)
         {
@@ -1382,10 +1416,10 @@ impl ComputedComponentV1 {
     fn uses_reference_search(&self, selection: &ComputedSelectionV1) -> bool {
         match self.mode {
             ProgramSelectionModeV1::JointReferencePeersV1 => true,
-            ProgramSelectionModeV1::JointPointV1 => self
-                .targets
-                .iter()
-                .any(|&index| selection.targets[index].declaration.prefer_hue_chroma()),
+            ProgramSelectionModeV1::JointPointV1 => self.targets.iter().any(|&index| {
+                let paint = &selection.targets[index].declaration;
+                paint.prefer_hue_chroma() || paint.clean_radius.is_some()
+            }),
             _ => self
                 .targets
                 .iter()
@@ -1817,6 +1851,10 @@ enum RegionConstraintV1 {
         weaker: CompiledOccurrenceSlotV1,
         allow_ties: bool,
     },
+    Lpc {
+        slot: CompiledOccurrenceSlotV1,
+        bounds: crate::constraints::VisibleLpcBoundsV1,
+    },
     LightnessOrder {
         slot: CompiledOccurrenceSlotV1,
         lighter: CompiledOccurrenceSlotV1,
@@ -1850,6 +1888,7 @@ impl RegionConstraintV1 {
     ) -> Option<RegionConstraintPointV1> {
         let slot = match self {
             Self::Wcag { slot, .. }
+            | Self::Lpc { slot, .. }
             | Self::Exact { slot, .. }
             | Self::NominalSrgb8Visible { slot }
             | Self::ContrastOrder { slot, .. }
@@ -1900,6 +1939,7 @@ impl RegionConstraintV1 {
                 Ok(crate::clean_set::ExactNominalSrgb8CleanSetV2
                     .intersects_box(visible.0, visible.1))
             }
+            Self::Lpc { bounds, .. } => Ok(bounds.may_contain(visible, backdrop)),
             Self::ContrastOrder { allow_ties, .. } => {
                 let bound = crate::constraints::visible_contrast_order::contrast_box;
                 let stronger = bound([visible.0, visible.1], [backdrop.0, backdrop.1]);
@@ -2078,6 +2118,9 @@ fn region_constraints<Evaluation: ProgramConstraintEvaluatorSetV1>(
             ProgramConstraintContentV1::NominalSrgb8Visible {
                 release: crate::clean_set::EXACT_NOMINAL_SRGB8_CLEAN_SET_RELEASE_SHA256_V2,
             } => result.push(RegionConstraintV1::NominalSrgb8Visible { slot }),
+            ProgramConstraintContentV1::VisibleLpc { bounds } => {
+                result.push(RegionConstraintV1::Lpc { slot, bounds })
+            }
             ProgramConstraintContentV1::VisibleSeparation { bounds, .. } => {
                 result.push(RegionConstraintV1::Separation {
                     slot,

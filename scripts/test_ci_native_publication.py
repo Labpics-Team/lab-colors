@@ -312,6 +312,7 @@ class NativeRunTest(unittest.TestCase):
             self.assertIn(f"/{self.repository}/actions/runs/41)", notes)
             self.assertEqual((output / "maven/README.md").read_text(), notes)
             self.assertTrue(any(call.args[:3] == ("gh", "release", "create")
+                                and call.args[call.args.index("--title") + 1] == "Lab Colors 1.2.3 · Swift и Kotlin"
                                 and str(output / "release-notes.md") in call.args
                                 for call in command.call_args_list))
 

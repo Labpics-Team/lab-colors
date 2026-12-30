@@ -6,8 +6,6 @@
 подбираются вместе. При смене контекста приложение передаёт новые входы,
 а Lab Colors пересчитывает связанный граф.
 
-[Открыть живой пример](https://raw.githack.com/Labpics-Team/lab-colors/radix-demo/index.html) и выбрать свой фирменный цвет, фон карточки и прозрачность статусов.
-
 [![npm](https://img.shields.io/npm/v/%40labpics%2Fcolors)](https://www.npmjs.com/package/@labpics/colors)
 [![CI](https://github.com/Labpics-Team/lab-colors/actions/workflows/ci.yml/badge.svg)](https://github.com/Labpics-Team/lab-colors/actions/workflows/ci.yml)
 [![Код: MIT](https://img.shields.io/badge/code-MIT-blue)](https://github.com/Labpics-Team/lab-colors/blob/main/LICENSE)
@@ -204,6 +202,24 @@ const statuses = await createColors({
 `color` подбирает краску для этого места. `paint` берёт уже выбранную краску для повторного нанесения. В примере `tint-*` наносит ту же заливку с прозрачностью 0,12. Если прозрачностью управляет пользователь, объявите её один раз в `materials` и передайте новое значение через `view.update({ materials })`.
 
 `distinct` сохраняет различия между статусами из утверждённой композиции. Когда достаточно, чтобы заголовок оставался контрастнее описания на их фактических фонах, используйте `contrastOrder: [["title", "description"]]`. [Пример на компонентах Radix](https://github.com/Labpics-Team/lab-colors/blob/main/docs/how-to/radix-themes.md).
+
+### Свойства вместо готовых цветов
+
+Каждое свойство задают там, где цвет применяют.
+
+| Что нужно | Как объявить |
+| --- | --- |
+| Сохранить фирменный цвет заливки | `maxChange: 0` |
+| Чередовать светлые слои и осветлять тёмные | `tone: { layers: [["#ffffff", "#f7f8fa", "#ffffff"], ["#101012", "#1c1c1e", "#242426"]] }` |
+| Сделать подпись тише заголовка | `lpc: [60, 75]` |
+| Едва отделить линию от фона | `separation: { jnd: [1, 3] }` |
+| Одна надпись для покоя и нажатия | `on: ["fill", "pressed"]` |
+| Предпочесть чистый цвет рядом с исходным | `clean: { within: 0.03 }` |
+| Выбирать только из утверждённых образцов | `domain: { palette: ["#ffffff", "#101012"] }` у цвета палитры |
+
+В `layers` каждый образец служит подложкой следующему. После последнего уровня его шаг повторяется. `lpc` измеряет силу контраста от 0 до 108 по кривой SAPC и дополняет требование WCAG из `as`. Один шаг `jnd` равен 0,02 ΔE OK, как в [CSS Color 4](https://www.w3.org/TR/css-color-4/#GMA-Binary-local-MINDE).
+
+Цвет палитры можно задать и точкой LCS: `lcsFromSrgb` переводит в неё sRGB, а изменённые `jp`, `u`, `v` принимаются и в объявлении, и в `update`.
 
 ## Node.js
 

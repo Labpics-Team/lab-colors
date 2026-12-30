@@ -539,7 +539,9 @@ fn each_fixed_failure_matches_the_corresponding_scalar_composition() -> Result<(
             (13, f64::from(byte) / 255.0),
         ]
     })?;
-    assert_eq!(failures, 154);
+    // Bytes 45..=184. From 185 on, every colour within the emission
+    // allowance keeps the declared distance from the stroke.
+    assert_eq!(failures, 140);
     let bounded = compile_program_wire(&endpoint_document(
         FIXED,
         &[(7, 0.95, 0.15), (13, 0.05, 0.75)],

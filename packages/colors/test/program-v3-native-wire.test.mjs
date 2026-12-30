@@ -67,6 +67,14 @@ test("V3 independent wire vectors cover native and JavaScript authoring", () => 
     .pointOccurrence(26, 27, 28).visibleSeparationHard(29, 26, 0, 2).assignment([])), fixture.encodingOnly);
 });
 
+test("contrast ranges share one native wire vector", () => {
+  assert.equal(hex(new ProgramWireBuilderV3().visibleLpcHard(0x01020304, 0x10203040, 60, 75.5)
+    .visibleLpcHard(0xffffffff, 0x80706050, -0, 108)), fixture.visibleLpc);
+  for (const range of [[75, 60], [-1, 60], [0, 108.1], [0, NaN]]) {
+    assert.throws(() => new ProgramWireBuilderV3().visibleLpcHard(1, 2, ...range));
+  }
+});
+
 test("reference declarations match independent native wire vectors", () => {
   for (const hierarchy of [false, true]) {
     const wire = new ProgramWireBuilderV3().colorTarget(10, [68, 68, 68], { referenceAppearance: 5 });

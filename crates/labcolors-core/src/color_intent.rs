@@ -182,13 +182,19 @@ pub struct IdentityOptionsV1 {
 }
 
 impl IdentityOptionsV1 {
+    const HUE: u8 = 1;
+    const LIGHTNESS: u8 = 4;
+
     pub(crate) fn mask(self) -> u8 {
         let chroma = match self.chroma {
             None => 0,
             Some(AuthoredChroma::Absolute(_)) => 2,
             Some(AuthoredChroma::Relative(_)) => 8,
         };
-        u8::from(self.hue_deviation.is_some()) | chroma | (u8::from(self.lightness.is_some()) << 2)
+        let declared = |present, bound| if present { bound } else { 0 };
+        chroma
+            | declared(self.hue_deviation.is_some(), Self::HUE)
+            | declared(self.lightness.is_some(), Self::LIGHTNESS)
     }
 }
 
@@ -217,7 +223,9 @@ pub(crate) struct ColorIdentityDomainV1 {
     source: Srgb8,
     neutral: bool,
     force_neutral: bool,
-    options: IdentityOptionsV1,
+    /// Which bounds the author declared. Each bound itself is stored once below.
+    authored: u8,
+    authored_chroma: Option<AuthoredChroma>,
     hue: f64,
     hue_deviation: f64,
     chroma: [f64; 2],
@@ -323,22 +331,15 @@ impl ColorIdentityDomainV1 {
             return Err(ColorIntentErrorV1::NeutralChroma);
         }
         let lightness = checked_range(options.lightness.unwrap_or([0.0, 1.0]), 1.0)?;
-        let options = IdentityOptionsV1 {
-            hue_deviation: options
-                .hue_deviation
-                .map(|v| if v == 0.0 { 0.0 } else { v }),
-            chroma: authored_chroma,
-            lightness: options
-                .lightness
-                .map(|v| v.map(|x| if x == 0.0 { 0.0 } else { x })),
-        };
         Ok(Self {
             source,
             neutral,
             force_neutral,
-            options,
+            authored: options.mask(),
+            authored_chroma,
             hue: if neutral { 0.0 } else { hue(lab) },
-            hue_deviation,
+            // A signed zero must not create a second identity.
+            hue_deviation: hue_deviation.abs(),
             chroma,
             lightness,
             neutral_extent: if neutral {
@@ -353,7 +354,7 @@ impl ColorIdentityDomainV1 {
     /// that forbids readable neutral recourse at the edge of the gamut.
     /// Explicit authored chroma bounds still apply.
     pub(crate) fn derived(mut self) -> Self {
-        if self.options.chroma.is_none() {
+        if self.authored_chroma.is_none() {
             self.chroma[0] = 0.0;
         }
         self
@@ -374,7 +375,7 @@ impl ColorIdentityDomainV1 {
     /// A reused pigment may change lightness to meet local conditions. Its
     /// preferred chromatic family keeps the authored hue and chroma policy.
     pub(crate) fn chromatic_family(mut self) -> Self {
-        self.options.lightness = None;
+        self.authored &= !IdentityOptionsV1::LIGHTNESS;
         self.lightness = [0.0, 1.0];
         self.neutral_extent = self.neutral.then_some([0, 255]);
         self
@@ -403,7 +404,7 @@ impl ColorIdentityDomainV1 {
         if c <= self.chroma[1] {
             return true;
         }
-        if self.options.chroma.is_some() {
+        if self.authored_chroma.is_some() {
             return false;
         }
         // A weak authored tint must not become a stronger tint to pay for a
@@ -444,9 +445,7 @@ impl ColorIdentityDomainV1 {
     /// После квантования граница может оказаться снаружи; тогда пробуем внутреннюю
     /// точку. Полный поиск и проверка конечной композиции сохраняются.
     pub(crate) fn source_in_authored_range(&self) -> Option<Srgb8> {
-        if self.options.chroma.is_none() && self.options.lightness.is_none()
-            || self.contains(self.source)
-        {
+        if self.authored & !IdentityOptionsV1::HUE == 0 || self.contains(self.source) {
             return None;
         }
         let lab = oklab(self.source);
@@ -495,14 +494,23 @@ impl ColorIdentityDomainV1 {
         bytes[0] = IDENTITY_POLICY_VERSION;
         bytes[1] = u8::from(self.neutral);
         bytes[2..5].copy_from_slice(&self.source.bytes());
-        bytes[5] = self.options.mask();
-        let chroma = self.options.chroma.map_or([0.0; 2], AuthoredChroma::bounds);
+        bytes[5] = self.authored;
+        let declared = |bound, value| {
+            if self.authored & bound == 0 {
+                0.0
+            } else {
+                value
+            }
+        };
+        let chroma = self
+            .authored_chroma
+            .map_or([0.0; 2], AuthoredChroma::bounds);
         let values = [
-            self.options.hue_deviation.unwrap_or(0.0),
+            declared(IdentityOptionsV1::HUE, self.hue_deviation),
             chroma[0],
             chroma[1],
-            self.options.lightness.unwrap_or([0.0; 2])[0],
-            self.options.lightness.unwrap_or([0.0; 2])[1],
+            declared(IdentityOptionsV1::LIGHTNESS, self.lightness[0]),
+            declared(IdentityOptionsV1::LIGHTNESS, self.lightness[1]),
         ];
         for (slot, value) in bytes[6..].chunks_exact_mut(8).zip(values) {
             slot.copy_from_slice(&value.to_bits().to_le_bytes());

@@ -583,6 +583,13 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
         return try appendBackdropSeparation(id, occurrence, 11, lower, upper)
     }
 
+    /// Диапазон |LPC| 0...108 между видимой краской и её фактической подложкой.
+    @discardableResult public func visibleLpcHard(_ id: UInt32, occurrence: UInt32, minimum: Double, maximum: Double) throws -> Self {
+        let lower = try bounded(minimum, maximum: 108), upper = try bounded(maximum, maximum: 108)
+        guard lower <= upper else { throw ProgramWireError.invalidDeclaration("LPC bounds must be increasing") }
+        return try appendBackdropSeparation(id, occurrence, 19, lower, upper)
+    }
+
     /// Множители различия с подложкой в исходной композиции: 0 ≤ minimumFactor ≤ 1 ≤ maximumFactor.
     @discardableResult public func referenceBackdropSeparationHard(_ id: UInt32, occurrence: UInt32, minimumFactor: Double, maximumFactor: Double) throws -> Self {
         let lower = try bounded(minimumFactor, maximum: 1)

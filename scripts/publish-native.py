@@ -315,20 +315,24 @@ def publish(artifacts, output):
     version = versions.pop()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-" + sha, version):
         raise ValueError("Maven coordinate is not tied to this source revision")
-    tag = "colors-native-v" + version[:-(len(sha) + 1)] + "-" + sha[:12]
+    number = version.removesuffix("-" + sha)
+    tag = "colors-native-v" + number + "-" + sha[:12]
+    title = f"Lab Colors {number} · Swift и Kotlin"
     remote = f"https://github.com/{repository}.git"
     verify_source_tag(remote, tag, sha)
     branch = "maven-" + tag
     url = f"https://raw.githubusercontent.com/{repository}/{branch}/"
-    notes = (f"Native Colors, source `{sha}`.\n\n"
-             f"Maven repository: `{url}`\n\n"
-             f"- Android: `pics.lab:colors-android:{version}`\n"
-             f"- Desktop: `pics.lab:colors-desktop:{version}`\n"
-             "- Apple: `LabColors.swiftpm.zip`, self-contained SwiftPM package and XCFramework.\n\n"
-             f"Exact archives exercised by [Native conformance](https://github.com/{repository}/actions/runs/{run_id}).\n")
-    (maven / "README.md").write_text(notes)
+    source = f"https://github.com/{repository}/blob/{sha}"
+    notes = (f"**Swift** — скачайте `LabColors.swiftpm.zip`, распакуйте и [подключите локальный пакет]({source}/bindings/swift/DISTRIBUTION.md).\n\n"
+             f"**Kotlin** — [Android]({source}/bindings/kotlin/README.md) и [Desktop]({source}/bindings/kotlin/desktop/README.md). Добавьте в Gradle:\n\n"
+             f'```kotlin\nrepositories {{ maven {{ url = uri("{url}") }} }}\n'
+             f'dependencies {{\n    // Выберите свою платформу\n'
+             f'    implementation("pics.lab:colors-android:{version}")\n'
+             f'    // implementation("pics.lab:colors-desktop:{version}")\n}}\n```\n\n'
+             f"[Исходники]({source}/README.md) · [Проверка пакетов](https://github.com/{repository}/actions/runs/{run_id})\n")
+    (maven / "README.md").write_text(notes, encoding="utf-8")
     notes_path = output / "release-notes.md"
-    notes_path.write_text(notes)
+    notes_path.write_text(notes, encoding="utf-8")
     (assets / "SHA256SUMS").write_text("".join(f"{digest(path)}  {path.name}\n" for path in sorted(assets.iterdir())))
     run("git", "init", "-b", branch, cwd=maven)
     run("git", "config", "user.name", "github-actions[bot]", cwd=maven)
@@ -347,7 +351,7 @@ def publish(artifacts, output):
         run("git", "push", remote, "HEAD:refs/heads/" + branch, cwd=maven, env=environment)
     release = subprocess.run(["gh", "release", "view", tag, "--repo", repository, "--json", "assets"], capture_output=True, text=True)
     if release.returncode != 0:
-        run("gh", "release", "create", tag, "--repo", repository, "--target", sha, "--title", tag,
+        run("gh", "release", "create", tag, "--repo", repository, "--target", sha, "--title", title,
             "--notes-file", str(notes_path), *[str(path) for path in sorted(assets.iterdir())])
     else:
         published = {asset["name"]: asset for asset in json.loads(release.stdout)["assets"]}

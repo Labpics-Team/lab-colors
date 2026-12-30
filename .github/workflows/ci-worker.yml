@@ -38,7 +38,7 @@ jobs:
           if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
             if git diff --quiet "$BASE_SHA" HEAD -- scripts/verify_clean_set_receipt.py \
-                proof/clean-set-srgb8/v2 crates/labcolors-core/contracts/clean-set-srgb8-v2 \
+                data/sato crates/labcolors-core/contracts/clean-set-srgb8-v2 \
                 crates/labcolors-core/src/spaces/srgb.rs crates/labcolors-core/src/spaces/srgb/gamma_data.rs; then
               exit 0
             fi

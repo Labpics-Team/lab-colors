@@ -58,6 +58,9 @@ pub(crate) mod visible_contrast_order;
 pub use visible_contrast_order::ProgramVisibleContrastOrderMeasurementV1;
 mod visible_lightness_order;
 pub use visible_lightness_order::ProgramVisibleLightnessOrderMeasurementV1;
+mod visible_lpc;
+pub use visible_lpc::ProgramVisibleLpcMeasurementV1;
+pub(crate) use visible_lpc::{VisibleLpcBoundsV1, VisibleLpcV1};
 mod visible_separation;
 pub use visible_separation::ProgramVisibleSeparationMeasurementV1;
 pub(crate) use visible_separation::{
@@ -557,6 +560,9 @@ pub(crate) enum ProgramConstraintContentV1 {
     },
     NominalSrgb8Visible {
         release: [u8; 32],
+    },
+    VisibleLpc {
+        bounds: VisibleLpcBoundsV1,
     },
     VisibleSeparation {
         identity: VisibleSeparationIdentityV1,

@@ -487,6 +487,9 @@ export function reportSeparation(pair, verdict, vr, vg, vb, br, bg, bb, distance
     distance, distanceBounds: reportFreeze([distanceLower, distanceUpper]), minimum, maximum,
   });
 }
+export function reportLpc(verdict, contrast, lower, upper, minimum, maximum) {
+  return reportFreeze({kind: "visible-lpc", verdict, contrast, contrastBounds: reportFreeze([lower, upper]), minimum, maximum});
+}
 export function reportContrastOrder(verdict, strongerContrast, weakerContrast, strongMin, strongMax, weakMin, weakMax, allowTies) {
   return reportFreeze({kind: "visible-contrast-order", verdict, strongerContrast, weakerContrast,
     strongerBounds: reportFreeze([strongMin, strongMax]), weakerBounds: reportFreeze([weakMin, weakMax]), ties: allowTies ? "allow" : "forbid"});
@@ -756,6 +759,16 @@ extern "C" {
         witness: &JsValue,
         initial_proposals_only: bool,
     ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = reportLpc)]
+    fn report_lpc(
+        verdict: &str,
+        contrast: f64,
+        contrast_lower: f64,
+        contrast_upper: f64,
+        minimum: f64,
+        maximum: f64,
+    ) -> Result<JsValue, JsValue>;
+
     #[wasm_bindgen(catch, js_name = reportSeparation)]
     fn report_separation(
         pair: bool,

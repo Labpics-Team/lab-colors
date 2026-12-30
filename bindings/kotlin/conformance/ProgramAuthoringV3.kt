@@ -1259,6 +1259,10 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>) {
     rejects { builder.computedTarget(2u, ProgramWireDomainV3.Gray(30u, 20u), rgb(1, 2, 3), 2.0) }
     rejects { builder.computedTarget(2u, ProgramWireDomainV3.Gray(0u, 255u), rgb(1, 2, 3), Double.MAX_VALUE) }
     rejects { builder.visibleSeparationHard(3u, 61u, 0.5, 0.4) }
+    rejects { builder.visibleLpcHard(3u, 61u, 75.0, 60.0) }
+    bytesEqual(requireNotNull(fixtures["visibleLpc"]).wireBytes(), ProgramWireBuilderV3()
+        .visibleLpcHard(0x01020304u, 0x10203040u, 60.0, 75.5)
+        .visibleLpcHard(UInt.MAX_VALUE, 0x80706050u, -0.0, 108.0).finish())
     rejects { builder.visiblePairSeparationHard(3u, 61u, 61u, 0.0, 2.0) }
     rejects { builder.visiblePairSeparationHard(3u, 61u, 61u) }
     rejects { builder.visibleLightnessOrderHard(3u, 61u, 61u) }

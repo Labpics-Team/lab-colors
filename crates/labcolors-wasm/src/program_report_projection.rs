@@ -82,7 +82,7 @@ pub(super) fn project_field(
 use super::{
     report_accepted, report_array, report_array_freeze, report_array_push, report_cell,
     report_cleanliness, report_contrast_order, report_domain_absent, report_lightness_order,
-    report_projection, report_reference_capacity, report_reference_case,
+    report_lpc, report_projection, report_reference_capacity, report_reference_case,
     report_reference_selection, report_rejected, report_scenario, report_separation,
     report_summary, report_tonal_hierarchy,
 };
@@ -293,6 +293,21 @@ fn project_assessment(assessment: ProgramConstraintAssessmentV1) -> Result<JsVal
                 measurement.distance_bounds()[1],
                 measurement.minimum(),
                 measurement.maximum(),
+            )
+        }
+        Assessment::VisibleLpc {
+            verdict,
+            measurement,
+        } => {
+            let [lower, upper] = measurement.contrast_bounds();
+            let [minimum, maximum] = measurement.declared();
+            report_lpc(
+                verdict_key(verdict),
+                measurement.contrast(),
+                lower,
+                upper,
+                minimum,
+                maximum,
             )
         }
         Assessment::VisibleContrastOrder {

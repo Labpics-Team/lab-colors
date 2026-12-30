@@ -79,13 +79,16 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     payload.u8(palette !== undefined ? 2 : domain === "neutral" ? 1 : 0);
     if (palette !== undefined) writePalette(payload, palette);
     const chromaMask = relativeChroma ? 8 : chroma === undefined ? 0 : 2;
-    payload.u8((hue === undefined ? 0 : 1) | chromaMask | (lightness === undefined ? 0 : 4));
+    const clean = inputProperty(options, "cleanRadius", "color options");
+    if (clean !== undefined && (clean === 0 || visible === undefined)) invalid("clean preference requires a positive radius and an appearance occurrence");
+    payload.u8((hue === undefined ? 0 : 1) | chromaMask | (lightness === undefined ? 0 : 4) | (clean === undefined ? 0 : 16));
     if (hue !== undefined) payload.f64Bits(bounded(hue, 180, "identity maxHueDeviation"));
     for (const [name, range] of [["chroma", chromaBounds], ["lightness", lightness]]) {
       if (range === undefined) continue;
       const values = checkedPair(range, "identity " + name);
       for (const value of values) payload.f64Bits(value);
     }
+    if (clean !== undefined) payload.f64Bits(bounded(clean, 2, "clean radius"));
     payload.f64Bits(delta);
     const appearanceTag = referenceAppearance !== undefined ? 2 : appearance === undefined ? 0 : 1;
     payload.u8(prefer === "pigment" ? 5 : appearanceTag + (prefer === undefined ? 0 : 2));
@@ -144,6 +147,14 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
   visibleSeparationHard(id, occurrence, minimum, maximum) {
     const [lower, upper] = separationBounds(minimum, maximum);
     return this.#visibleSeparation(id, occurrence, 11, lower, upper);
+  }
+
+  /** Inclusive range of |LPC| between the visible paint and its actual backdrop. */
+  visibleLpcHard(id, occurrence, minimum, maximum) {
+    const lower = bounded(minimum, 108, "LPC minimum");
+    const upper = bounded(maximum, 108, "LPC maximum");
+    if (lower > upper) invalid("LPC minimum must not exceed maximum");
+    return this.#visibleSeparation(id, occurrence, 19, lower, upper);
   }
 
   /** Factors widening the distance range in the authored composition. */

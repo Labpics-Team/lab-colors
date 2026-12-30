@@ -1236,7 +1236,8 @@ macro_rules! define_core_program_evaluators_v1 {
 
             fn reusable_point_verdict(invocation: Self::Invocation) -> bool {
                 matches!(invocation, CoreProgramConstraintInvocationV1::Wcag22Srgb8(_)
-                    | CoreProgramConstraintInvocationV1::VisibleSeparation(_))
+                    | CoreProgramConstraintInvocationV1::VisibleSeparation(_)
+                    | CoreProgramConstraintInvocationV1::VisibleLpc(_))
             }
 
             fn allows_source_hint(&self, target: ProgramPointTargetV1, invocation: Self::Invocation) -> Option<bool> {
@@ -1289,6 +1290,10 @@ define_core_program_evaluators_v1! {
     NominalSrgb8Visible {
         evaluator: crate::constraints::NominalSrgb8VisibleV2 = crate::constraints::NominalSrgb8VisibleV2,
         invocation: ()
+    },
+    VisibleLpc {
+        evaluator: crate::constraints::VisibleLpcV1 = crate::constraints::VisibleLpcV1,
+        invocation: crate::constraints::VisibleLpcBoundsV1
     },
     VisibleSeparation {
         evaluator: VisibleSeparationV1 = VisibleSeparationV1,

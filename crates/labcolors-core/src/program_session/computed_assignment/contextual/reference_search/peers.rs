@@ -265,6 +265,9 @@ pub(super) struct PeerProfiles<'a, 'p, 'program, 'scratch, E: ProgramConstraintE
     preferences: Vec<(usize, Preference)>,
     backdrop_tones: Vec<usize>,
     characters: Vec<(usize, HueChromaReferenceV1)>,
+    clean: Vec<(usize, f64)>,
+    clean_misses: usize,
+    best_clean_misses: usize,
     cases: Vec<UseCase>,
     character_memo: Vec<BoundMemo<RgbBox, f64>>,
     source_memo: Vec<BoundMemo<RgbBox, f64>>,
@@ -292,6 +295,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
         let count = context.targets.len();
         let mut characters = Vec::new();
+        let mut clean = Vec::new();
         let mut preferences = Vec::new();
         preferences
             .try_reserve_exact(count)
@@ -304,6 +308,10 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
             if let Some(character) = &target.character {
                 pushed(&mut characters, (index, character.reference)).map_err(allocation)?;
+            }
+            if let Some(bits) = target.declaration.clean_radius {
+                let radius = f64::from_bits(bits.get());
+                pushed(&mut clean, (index, radius * radius)).map_err(allocation)?;
             }
             let preference = match target.preferred_intent() {
                 CompiledPreferredIntentV1::Point { tone: None, .. }
@@ -373,6 +381,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             preferences,
             backdrop_tones,
             characters,
+            clean,
+            clean_misses: 0,
+            best_clean_misses: 0,
             cases,
             character_memo: buffer(count, BoundMemo::new()).map_err(allocation)?,
             source_memo: buffer(count, BoundMemo::new()).map_err(allocation)?,
@@ -402,6 +413,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     /// source with positive loss from the set of possible improvements.
     pub(super) fn zero_character_prefix(&self, context: &ContextV1<'_>) -> bool {
         self.incumbent.precision().is_some()
+            && self.best_clean_misses == 0
             && !self.characters.is_empty()
             && self
                 .preferences
@@ -441,7 +453,23 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let local_cases = &context.local_cases.order;
         self.prepare(context, points);
         self.candidate.fill(zero());
-        let mut authored_transport_minimum = true;
+        // A bonus, not a veto. The radius limits how far the physical paint
+        // may move to earn it; judge the resulting composite in every case.
+        self.clean_misses = self
+            .clean
+            .iter()
+            .filter(|&&(i, radius)| {
+                squared_distance(lab(values[i]), context.targets[i].source_anchor_lab) > radius
+                    || local_cases.iter().any(|&case| {
+                        let visible = points[case * count + i].visible;
+                        matches!(
+                            crate::clean_set::ExactNominalSrgb8CleanSetV2.classify(visible),
+                            crate::clean_set::ExactNominalSrgb8CleanSetDecisionV1::Rejected(_)
+                        )
+                    })
+            })
+            .count();
+        let mut authored_transport_minimum = self.clean_misses == 0;
         for &(target, reference) in &self.characters {
             let source = values[target];
             let character = reference.loss(source, lab(source));
@@ -485,6 +513,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         if improved {
             std::mem::swap(&mut self.best, &mut self.candidate);
             self.best_values.copy_from_slice(values);
+            self.best_clean_misses = self.clean_misses;
             self.authored_exact = false;
             if authored_transport_minimum
                 && context.shared_point_misses(values) == 0
@@ -530,9 +559,14 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             .copied()
             .chain(include_source.then_some(3))
         {
-            // Explicit tone and any explicitly preferred source character come
-            // first. Compensation that cannot preserve the shared pigment's
-            // chromatic family remains ranked by the original visible goal.
+            // First honour explicit tone. Then favour nearby clean composites
+            // over exact chromatic fidelity. Never buy either with hard failures.
+            if tier == 4 || tier == 1 && self.characters.is_empty() {
+                let order = self.clean_misses.cmp(&self.best_clean_misses);
+                if order != Ordering::Equal {
+                    return Some(order);
+                }
+            }
             if tier == 1 && !context.shared_characters.is_empty() {
                 let order = context
                     .shared_character_misses(domain_at)
@@ -625,6 +659,20 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     ) -> Result<bool, EvaluationError<E>> {
         let count = context.targets.len();
         let refinement = context.case_refinement.borrow();
+        // A whole region can miss the bonus only if no source lies in the
+        // edit budget or at least one rendered case cannot reach the zone.
+        self.clean_misses = self
+            .clean
+            .iter()
+            .filter(|&&(target, radius)| {
+                domain_at(target).lower_score(context.targets[target].source_anchor_lab) > radius
+                    || refinement.cases.iter().any(|&case| {
+                        let [lo, hi] = points[case * count + target];
+                        !crate::clean_set::ExactNominalSrgb8CleanSetV2
+                            .intersects_box(lo.visible, hi.visible)
+                    })
+            })
+            .count();
         self.current.fill(0.0);
         self.candidate.fill(zero());
         let (explicit, remainder) = self.current.split_at_mut(count);

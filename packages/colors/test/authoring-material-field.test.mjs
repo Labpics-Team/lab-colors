@@ -88,14 +88,21 @@ test("a fixed stroke fails at an actual physical byte and the ordinary point pro
     assert.deepEqual(violation.outputs, ["stroke"]);
     const {byte, coordinate} = violation.materialWitness;
     assert.equal(coordinate, "load");
-    assert.ok(byte >= 45 && byte <= 198);
     assert.ok(encoded.materialConstraintBytes.some(([,k]) => k === byte));
     const failures = [];
     for (let k = 0; k <= 255; k++) {
       if (point.resolve({matte, outgoing: (255-k)/255, incoming: k/255}).state === "conflict") failures.push(k);
     }
-    assert.deepEqual(failures, Array.from({length:154}, (_,i)=>i+45));
     assert.ok(failures.includes(byte));
+    // A renderer may land a few codes away from the reference image. No accepted
+    // state may lose the declared distance there, and a state whose reference
+    // image is already too close must be refused.
+    const ink = oklab([141, 187, 206]);
+    for (let k = 0; k <= 255; k++) {
+      const image = imageAt(k), radius = emissionRadius(k);
+      if (distance(ink, oklab(image)) < 0.09) assert.ok(failures.includes(k), `reference ${k}`);
+      if (!failures.includes(k)) assert.ok(nearest(ink, image, radius) >= 0.09, `emitted ${k}`);
+    }
   } finally {
     point.dispose();
     program.dispose();
@@ -109,6 +116,7 @@ test("an anchor update keeps the compact material coordinate and rolls back a re
   const program = await c.compile({stroke}, options);
   const fresh = await freshCard.c.compile({stroke: freshCard.stroke}, options);
   const runtime = compileColorProgram(c.encode({stroke}, {...options, encoding: "compact"}).bytes, 1);
+  const point = await c.compile({stroke});
   try {
     assert.throws(() => runtime.withAnchors(Uint32Array.of(16), new Uint8Array()),
       e => isProgramError(e) && e.operation === "withAnchors" && e.code === "program_update");
@@ -122,11 +130,12 @@ test("an anchor update keeps the compact material coordinate and rolls back a re
     assert.equal(rejected.state, "conflict");
     const witness = rejected.diagnostics.find(d => d.requirement === "separation").materialWitness;
     assert.equal(witness.coordinate, "load");
-    assert.ok(witness.byte >= 45 && witness.byte <= 198);
+    assert.equal(point.resolve({matte, outgoing: (255-witness.byte)/255, incoming: witness.byte/255}).state, "conflict");
     assert.deepEqual(program.resolve({matte}).values.stroke.rgb, [8, 32, 56]);
   } finally {
     program.dispose();
     fresh.dispose();
+    point.dispose();
     runtime.free();
   }
 });
@@ -150,6 +159,21 @@ function oklab(rgb) {
 }
 function distance(left, right) {
   return Math.hypot(...left.map((a,i) => a-right[i]));
+}
+// Each translucent layer adds up to three codes and attenuates what it inherits.
+function emissionRadius(k) {
+  if (k === 0 || k === 255) return 0;
+  return Math.floor((1 - k/255) * 3 + 3);
+}
+function nearest(ink, image, radius) {
+  let result = Infinity;
+  const near = channel => {
+    const low = Math.max(0, channel - radius), high = Math.min(255, channel + radius);
+    return Array.from({length: high - low + 1}, (_, i) => low + i);
+  };
+  const [reds, greens, blues] = image.map(near);
+  for (const r of reds) for (const g of greens) for (const b of blues) result = Math.min(result, distance(ink, oklab([r, g, b])));
+  return result;
 }
 
 test("the blue image outline preserves hue and chroma with no caption or WCAG criterion", async () => {
