@@ -508,6 +508,7 @@ pub(in crate::program_session) struct ComponentPartitionV1 {
     pub(super) factors: Vec<ComputedFactorV1>,
     pub(super) report_only_factors: Vec<ComputedFactorV1>,
     report_choices: Vec<Vec<usize>>,
+    constant_sources: bool,
     fixed: Vec<usize>,
     visible: VisibleDependenciesV1,
 }
@@ -646,6 +647,26 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
             target.opaque = !visible.layers[occurrence].backdrop;
         }
     }
+    // The binding template already holds each authored anchor. If this is the
+    // only searchable source, other factors read a constant, not a variable.
+    // Keep its own objective (including variable backdrops and opacity choices).
+    // Ordered selection retains its legacy prefix and budget accounting.
+    let joint = program
+        .assignment
+        .as_ref()
+        .is_some_and(ComputedSelectionPolicyV1::authored_composition);
+    let mut constant_sources = false;
+    if joint {
+        for slot in &mut selected {
+            let Some(local) = *slot else { continue };
+            let target = &selection.targets[local];
+            let domain = target.search_domain();
+            if domain.cardinality() == Some(1) && domain.value(0) == target.declaration.anchor {
+                *slot = None;
+                constant_sources = true;
+            }
+        }
+    }
     let mut members = Vec::new();
     members
         .try_reserve_exact(count)
@@ -782,11 +803,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     selection.single_state_materials = single_state_materials.into_boxed_slice();
     let mut component_of =
         buffer(variables, usize::MAX).map_err(|_| ProgramCompileError::ResourceExhausted)?;
-    let initial_mode = if program
-        .assignment
-        .as_ref()
-        .is_some_and(ComputedSelectionPolicyV1::authored_composition)
-    {
+    let initial_mode = if joint {
         ProgramSelectionModeV1::JointPointV1
     } else {
         ProgramSelectionModeV1::OrderedV1
@@ -878,6 +895,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         factors,
         report_only_factors,
         report_choices,
+        constant_sources,
         fixed,
         visible,
     })
@@ -1024,6 +1042,7 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
         factors,
         mut report_only_factors,
         report_choices,
+        constant_sources,
         fixed,
         mut visible,
     } = partition;
@@ -1378,6 +1397,12 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
     {
         selection.execution_profile =
             contextual::reference_peer_profile_identity(selection.execution_profile);
+    }
+    if constant_sources {
+        selection.execution_profile = contextual::profile_with_policy(
+            selection.execution_profile,
+            b"labcolors.composition.constant-source-components.v1\0",
+        );
     }
     if selection
         .targets

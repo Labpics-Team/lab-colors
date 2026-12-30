@@ -949,6 +949,47 @@ fn island(parent_id: Option<u32>, input_id: u32) -> Program<Wcag22Srgb8V1> {
 }
 
 #[test]
+fn zero_visible_change_separates_ink_only_on_an_opaque_ground() {
+    for (alpha, max_delta, expected) in [(1.0, 0.0_f64, 2), (0.5, 0.0, 1), (1.0, 1.0, 1)] {
+        let mut p = island(None, 2);
+        p.sources.clear();
+        let mut ground = blue(30, 25, 0);
+        let TargetIntentV1::Computed(value) = &mut ground.intent else {
+            unreachable!()
+        };
+        value.max_delta_bits = max_delta.to_bits();
+        p.targets[1] = ground;
+        p.opacities
+            .push(OpacityInput::new(OpacityInputId::new(50), alpha));
+        p.paints.push(Paint::Opacity {
+            id: PaintId::new(51),
+            source: PaintId::new(23),
+            opacity: OpacityInputId::new(50),
+        });
+        p.occurrences[1].subject = PaintId::new(51);
+        p.assignment = Some(ComputedSelectionPolicyV1::ReferenceComposition(vec![
+            TargetId::new(30),
+            TargetId::new(10),
+        ]));
+        let owner = p.compile().expect("computed ground and ink");
+        let CompiledTargetSelectionV1::Computed(selection) =
+            &owner.owner_generation.target_selection
+        else {
+            unreachable!()
+        };
+        assert_eq!(selection.components.len(), expected);
+        assert_eq!(
+            selection
+                .components
+                .iter()
+                .map(|c| c.constraints.len())
+                .sum::<usize>(),
+            1
+        );
+    }
+}
+
+#[test]
 fn opaque_island_keeps_its_color_when_the_computed_parent_and_input_names_change() {
     let owner = compile_assignment(island(None, 2), 65_536).expect("standalone island");
     let mut standalone = owner
