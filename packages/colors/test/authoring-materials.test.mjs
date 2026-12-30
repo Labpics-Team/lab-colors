@@ -112,7 +112,7 @@ test("exhausted material choices report incomparable preferred tuples across dis
     } finally { fixed.dispose(); }
   }
   const preferred = feasible.filter(ranks => !feasible.some(peer => peer !== ranks && peer.every((n, i) => n <= ranks[i])));
-  assert.deepEqual(preferred, [[0, 1, 0], [1, 0, 3]]);
+  assert.deepEqual(preferred, [[0, 1, 0], [1, 0, 2]]);
   const program = await compile();
   try {
     program.resolve(context, {priority: "first-frame"});

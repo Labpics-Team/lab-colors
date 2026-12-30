@@ -40,8 +40,8 @@ test("actual-surface orders and numeric separation need only their visible uses"
     assert.equal(ordered.resolve({surfaces:{paper:"#ffffff",aside:"#ffffff"}}).ok, true);
     assert.equal(ordered.resolve({surfaces:{paper:"#000000",aside:"#ffffff"}}).frame.state, "conflict");
   } finally { ordered.dispose(); }
-  for (const relation of ["distinct","hierarchy"]) {
-    await assert.rejects(createColors({...definition, [relation]:[["strong","weak"]]}), /authored reference/);
+  for (const [relation, message] of [["distinct", /jnd range or reference surface colors/], ["hierarchy", /authored reference/]]) {
+    await assert.rejects(createColors({...definition, [relation]:[["strong","weak"]]}), message);
   }
   for (const policy of [{tone:"reference"}, {separation:{reference:[0.5,1]}}]) {
     await assert.rejects(createColors({...definition, palette:{...definition.palette, dark:"#000000"}, tokens:{...definition.tokens,
