@@ -64,7 +64,7 @@ pub(super) fn measured<E: ProgramConstraintEvaluatorSetV1>(
 }
 
 pub(in crate::program_session) fn execution_profile_identity(budget: u64) -> [u8; 32] {
-    const DOMAIN: &[u8] = b"labcolors.composition-point.v17.visible-source-order.authored-range-start.transparent-primary.independent-neutral-tone-traversal.bounded-opaque-backdrop-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
+    const DOMAIN: &[u8] = b"labcolors.composition-point.v18.visible-source-order.authored-range-start.transparent-primary.independent-neutral-tone-traversal.bounded-opaque-backdrop-order.paired-source-tones.coupled-material-neighborhood.material-source-discovery.authored-segment-polish.monotone-source-over.nominal-visible-boxes.certified-full-point.worst-case-per-use.explicit-tone-first.substitution-equivalent-leaf-profile.lex-minimax.source-frontier.component-budget.hard-region.byte-discovery.authored-continuous-minimum.reference-visible-minimum.measured-incumbent-recovery\0";
     execution_identity_with_budget(DOMAIN, budget)
 }
 
@@ -1045,7 +1045,13 @@ fn search<E: ProgramConstraintEvaluatorSetV1>(
             .count() as u64;
         let polish_work = if state.incumbent.has_value() {
             let segments = if segment_polish { variables as u64 } else { 0 };
-            (segments + 2 * materials) * u64::from(u8::MAX)
+            // Material polishing moves every connected paint, opaque ones too.
+            let moved = if materials != 0 {
+                2 * variables as u64
+            } else {
+                0
+            };
+            (segments + moved) * u64::from(u8::MAX)
         } else {
             0
         };
