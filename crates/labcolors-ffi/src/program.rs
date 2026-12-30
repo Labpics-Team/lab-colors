@@ -131,24 +131,6 @@ fn authority_error(error: core::ProgramMaterializationAuthorityErrorV1) -> LabCo
     )
 }
 
-fn observation<'a>(
-    ids: &'a [u32],
-    surfaces: &'a [u8],
-    count: u32,
-    operation: &str,
-) -> Result<core::ProgramObservationV1<'a>, LabColorsError> {
-    core::ProgramObservationV1::from_rgb8(ids, surfaces, count as usize).map_err(|_| {
-        LabColorsError::new(
-            if operation == "attachmentUpdateObserved" {
-                "program_attachment_update"
-            } else {
-                "program_update"
-            },
-            operation,
-        )
-    })
-}
-
 /// Методы с `opacities` принимают текущие значения всех управляемых материалов
 /// по их wire id в одной ревизии с поверхностями или пикселями.
 #[derive(uniffi::Object)]
@@ -1523,7 +1505,9 @@ impl ProgramRuntime {
     ) -> Result<Arc<ProgramSnapshot>, LabColorsError> {
         let operation = "updateObserved";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
-        let values = observation(&scenario_ids, &surfaces, surface_count, operation)?;
+        let values =
+            core::ProgramObservationV1::from_rgb8(&scenario_ids, &surfaces, surface_count as usize)
+                .map_err(|_| runtime_error(core::ProgramRuntimeErrorV1::Update, operation))?;
         inner
             .prepare_observed_view_with_goal(
                 revision,
@@ -1685,7 +1669,9 @@ impl ProgramRuntime {
     ) -> Result<bool, LabColorsError> {
         let operation = "updateObservedWith";
         let mut inner = enter(&self.inner, operation, "program_busy")?;
-        let values = observation(&scenario_ids, &surfaces, surface_count, operation)?;
+        let values =
+            core::ProgramObservationV1::from_rgb8(&scenario_ids, &surfaces, surface_count as usize)
+                .map_err(|_| runtime_error(core::ProgramRuntimeErrorV1::Update, operation))?;
         let prepared = inner
             .prepare_observed_view_with_goal(
                 revision,
@@ -2074,7 +2060,11 @@ impl ProgramAttachment {
     ) -> Result<Arc<ProgramAttachedSnapshot>, LabColorsError> {
         let operation = "attachmentUpdateObserved";
         let mut inner = enter(&self.inner, operation, "program_attachment_busy")?;
-        let values = observation(&scenario_ids, &surfaces, surface_count, operation)?;
+        let values =
+            core::ProgramObservationV1::from_rgb8(&scenario_ids, &surfaces, surface_count as usize)
+                .map_err(|_| {
+                    update_error(core::ProgramAttachmentUpdateErrorV1::Update, operation)
+                })?;
         inner
             .update_observed_view(revision, values)
             .map(|inner| Arc::new(ProgramAttachedSnapshot { inner }))
