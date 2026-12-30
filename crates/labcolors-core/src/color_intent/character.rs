@@ -20,8 +20,15 @@ impl HueChromaReferenceV1 {
         }
     }
 
+    // Equal channels encode the same neutral character at every lightness.
+    // Matrix residuals can push its inverse outside the gamut at either end.
+    fn contains_neutral_match(self, lower: [u8; 3], upper: [u8; 3]) -> bool {
+        self.reference.is_achromatic()
+            && lower[0].max(lower[1]).max(lower[2]) <= upper[0].min(upper[1]).min(upper[2])
+    }
+
     pub(crate) fn loss(self, source: Srgb8, lab: [f64; 3]) -> f64 {
-        if source == self.reference {
+        if source == self.reference || self.reference.is_achromatic() && source.is_achromatic() {
             return 0.0;
         }
         let [a, b] = self.ab;
@@ -40,7 +47,9 @@ impl HueChromaReferenceV1 {
             return self.loss(source, oklab(source));
         }
         let reference = self.reference.bytes();
-        if (0..3).all(|axis| (lower[axis]..=upper[axis]).contains(&reference[axis])) {
+        if self.contains_neutral_match(lower, upper)
+            || (0..3).all(|axis| (lower[axis]..=upper[axis]).contains(&reference[axis]))
+        {
             return 0.0;
         }
         let (lo, hi) = srgb8_box_oklab_bounds(lower, upper);
@@ -87,6 +96,17 @@ impl HueChromaReferenceV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neutral_character_is_constant_across_the_entire_byte_axis() {
+        for anchor in 0..=255 {
+            let model = HueChromaReferenceV1::new(Srgb8::new([anchor; 3]));
+            for tone in 0..=255 {
+                let source = Srgb8::new([tone; 3]);
+                assert_eq!(model.loss(source, oklab(source)), 0.0, "{anchor} -> {tone}");
+            }
+        }
+    }
 
     #[test]
     fn boxes_enclose_every_source_loss_including_encoded_equivalents() {

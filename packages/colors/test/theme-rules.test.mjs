@@ -13,6 +13,24 @@ function contrast(a, b) {
   return Math.max(y(a), y(b)) / Math.min(y(a), y(b));
 }
 
+test("a translucent title stays light through the last admissible tint and returns on the reverse transition", async () => {
+  const ui = await createColors({
+    surfaces: ["page"], palette: { ink: "#e1e1e1" },
+    tokens: { title: { color: "ink", as: "decorative", on: "page", opacity: 0.875, lpc: [30, 50] } },
+  });
+  try {
+    for (const green of [181, 182, 183, 182, 181]) {
+      const page = [204, green, 222];
+      const frame = ui.resolve({ surfaces: { page } });
+      assert.ok(frame.ok);
+      const { rgb } = frame.values.title;
+      // At 182 only pure white still reaches the lower LPC bound on the light side.
+      if (green === 183) assert.ok(rgb.every(channel => channel < 183), `${page}: ${rgb}`);
+      else assert.deepEqual(rgb, gray(green === 182 ? 255 : 254), `${page}: ${rgb}`);
+    }
+  } finally { ui.dispose(); }
+});
+
 test("one label must read on the resting and pressed fill even when only the label is exported", async () => {
   const ui = await createColors({
     surfaces: ["page"],
