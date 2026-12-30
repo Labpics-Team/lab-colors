@@ -1802,14 +1802,11 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         let mut start = cloned(&self.pending[best].values).map_err(allocation)?;
         let mut values = cloned(&start).map_err(allocation)?;
         loop {
-            let center = start[target].bytes();
-            for code in 0..27_u8 {
-                let offsets = [code / 9, code / 3 % 3, code % 3];
-                let next = Srgb8::new(std::array::from_fn(|channel| {
-                    center[channel]
-                        .saturating_add(offsets[channel])
-                        .saturating_sub(1)
-                }));
+            let [r, g, b] = start[target].bytes();
+            let near = |v: u8| v.saturating_sub(1)..=v.saturating_add(1);
+            for next in near(r).flat_map(|r| {
+                near(g).flat_map(move |g| near(b).map(move |b| Srgb8::new([r, g, b])))
+            }) {
                 if next == start[target] || !domain.contains(next) {
                     continue;
                 }
@@ -2608,17 +2605,6 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         } else {
             None
         };
-        let limit = search.budget;
-        separation::start(
-            &mut search,
-            &working,
-            limit,
-            work,
-            runtime,
-            epoch,
-            scenarios,
-            arena,
-        )?;
         // A valid incumbent can still be far from the requested surface tone.
         // Let the repaired projection compete under the same joint preference.
         if let Some((mut projected, order, failures)) = failed_projection.filter(|_| *work != 0) {
@@ -2633,6 +2619,17 @@ pub(in crate::program_session::computed_assignment) fn select_component<
                 source_repair::RepairStart::Assessed { failures },
             )?;
         }
+        let limit = search.budget;
+        separation::start(
+            &mut search,
+            &working,
+            limit,
+            work,
+            runtime,
+            epoch,
+            scenarios,
+            arena,
+        )?;
         if search.best.is_none() && search.evidence.visited < search.budget {
             if let Some(source) = search
                 .context
@@ -2672,6 +2669,44 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         {
             search.assess_tuple(runtime, epoch, scenarios, &mut proposal, arena)?;
         }
+        // Try the complete layered composition first. Pair sampling can spend
+        // all proposal work on a relation the projected colors already meet.
+        let repair_order = search.repair_order(epoch)?;
+        let dependent_preference = search.context.targets.iter().any(|target| {
+            target.backdrop_curve().is_some()
+                || (component.mode == ProgramSelectionModeV1::JointReferencePeersV1
+                    && search.evidence.visited < seed_limit
+                    && target.backdrop_level.is_some_and(|level| level > 0)
+                    && matches!(
+                        target.preferred_intent(),
+                        CompiledPreferredIntentV1::ImplicitReference
+                    ))
+        });
+        if *work != 0 && (dependent_preference || search.best.is_none()) {
+            // A shared pigment may be constrained on its support and on another
+            // surface. Repair both uses in physical order when no tuple is viable.
+            proposal.copy_from_slice(&authored);
+            if let Some(failures) = search.project_start(
+                &mut proposal,
+                &repair_order,
+                work,
+                runtime,
+                epoch,
+                scenarios,
+                arena,
+            )? {
+                search.repair_sources(
+                    &mut proposal,
+                    &repair_order,
+                    runtime,
+                    epoch,
+                    scenarios,
+                    work,
+                    arena,
+                    source_repair::RepairStart::Assessed { failures },
+                )?;
+            }
+        }
         // Only the remaining seed budget is available for combinations of physical tones.
         if search.evidence.visited < seed_limit {
             separation::start(
@@ -2708,45 +2743,9 @@ pub(in crate::program_session::computed_assignment) fn select_component<
         let mut proposal_hard_failures =
             buffer(search.context.probe.borrow().cells.len(), false).map_err(allocation)?;
         let mut proposal_scores = buffer(count, 0.0).map_err(allocation)?;
-        let repair_order = search.repair_order(epoch)?;
         let mut opposite_siblings = cloned(&repair_order).map_err(allocation)?;
         let coordinates = repair_order.len();
         let multiple_depths = repair_order[0].0 != repair_order[coordinates - 1].0;
-        let dependent_preference = search.context.targets.iter().any(|target| {
-            target.backdrop_curve().is_some()
-                || (component.mode == ProgramSelectionModeV1::JointReferencePeersV1
-                    && search.evidence.visited < seed_limit
-                    && target.backdrop_level.is_some_and(|level| level > 0)
-                    && matches!(
-                        target.preferred_intent(),
-                        CompiledPreferredIntentV1::ImplicitReference
-                    ))
-        });
-        if *work != 0 && (dependent_preference || search.best.is_none()) {
-            // A shared pigment may be constrained on its support and on another
-            // surface. Repair both uses in physical order when no tuple is viable.
-            proposal.copy_from_slice(&authored);
-            if let Some(failures) = search.project_start(
-                &mut proposal,
-                &repair_order,
-                work,
-                runtime,
-                epoch,
-                scenarios,
-                arena,
-            )? {
-                search.repair_sources(
-                    &mut proposal,
-                    &repair_order,
-                    runtime,
-                    epoch,
-                    scenarios,
-                    work,
-                    arena,
-                    source_repair::RepairStart::Assessed { failures },
-                )?;
-            }
-        }
         for siblings in opposite_siblings.chunk_by_mut(|left, right| left.0 == right.0) {
             siblings.reverse();
         }

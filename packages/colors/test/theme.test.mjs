@@ -453,6 +453,19 @@ test("a family declares all uses once, preserving purpose and stable source inte
   await assert.rejects(createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#101010"},tokens:{label:{color:"ink",on:"canvas"}}}),{code:"color_invalid_definition"});
 });
 
+test("a declaration error points to the bad reference or value, not a missing declaration", async () => {
+  const label = {color: "ink", on: "page", as: "text"};
+  const declare = token => createColors({surfaces: ["page"], palette: {ink: "#000000"}, tokens: {label: token}});
+  await assert.rejects(declare({...label, on: "pgae"}), {path: "tokens.label.on", message: /pgae/});
+  await assert.rejects(declare({...label, opacity: 10}), {path: "tokens.label.opacity", message: /0.*1/});
+  const ui = await declare(label);
+  try {
+    for (const surfaces of [null, new Map(), []]) {
+      assert.throws(() => ui.resolve({surfaces}), {code: "color_invalid_context", path: "update.surfaces"});
+    }
+  } finally { ui.dispose(); }
+});
+
 test("portable reference relations retain original paints across anchor updates", async () => {
   const ui=await createColors({surfaces:{canvas:"#ffffff"},palette:{
     first:{color:"#000000",fixed:true,input:true},second:{color:"#ff0000",fixed:true}},

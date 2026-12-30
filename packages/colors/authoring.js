@@ -127,7 +127,7 @@ function roleId(value) {
 
 function number(value, path, min, max) {
   if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
-    authoringError(path, "number is outside the declared domain");
+    authoringError(path, `expected a finite number in [${min}, ${max}]`);
   }
   return value === 0 ? 0 : value;
 }
@@ -219,15 +219,19 @@ function localUse(value, owner, path) {
   return node;
 }
 
+// CSS Color 4 local-MINDE defines one editing step as 0.02 ΔE OK.
+export function jndRange(value, path) {
+  const step = 0.02;
+  const [min, max] = range(value, path, 0, 2 / step);
+  return Object.freeze([min * step, max * step]);
+}
+
 function separationPolicy(value, path, hasReference) {
   if (value === undefined) return undefined;
   if (Array.isArray(value)) return range(value, path, 0, 2);
   if (Object.hasOwn(record(value, path), "jnd")) {
     allowedKeys(value, ["jnd"], path);
-    // CSS Color 4 local-MINDE defines one editing step as 0.02 ΔE OK.
-    const step = 0.02;
-    const [min, max] = range(read(value, "jnd", path), path + ".jnd", 0, 2 / step);
-    return Object.freeze([min * step, max * step]);
+    return jndRange(read(value, "jnd", path), path + ".jnd");
   }
   allowedKeys(value, ["reference"], path);
   if (!hasReference) authoringError(path, "reference separation requires an authored reference context");
@@ -341,8 +345,8 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
   }
   let prefer = role?.options.prefer;
   if (match === "visible") prefer = undefined;
-  // Keeping a paint unchanged is about the paint, whatever shows through it.
-  else if (match === "pigment" || maxChange === 0 && tone !== "reference") prefer = "pigment";
+  // Widening a local paint limit must not switch it to the composite.
+  else if (match === "pigment" || maxChange !== undefined && tone !== "reference") prefer = "pigment";
   else if (prefer === undefined && character !== undefined) prefer = "hue-and-chroma";
   let copiedCharacter;
   if (character !== undefined) {

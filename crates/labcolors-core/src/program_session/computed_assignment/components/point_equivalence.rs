@@ -7,21 +7,41 @@
 use super::*;
 
 fn same_intent(a: &CompiledComputedTargetV1, b: &CompiledComputedTargetV1) -> bool {
-    let a_decl = &a.declaration;
-    let b_decl = &b.declaration;
-    a_decl.domain == b_decl.domain
+    // Compare everything but schedule position and the occurrence itself.
+    // Destructure exhaustively: a new paint property needs a decision here.
+    fn intent(target: &ComputedTargetV1) -> impl PartialEq + '_ {
+        let ComputedTargetV1 {
+            domain,
+            anchor,
+            max_delta_bits,
+            preference: _,
+            intent,
+            appearance,
+            derived_character,
+            clean_radius,
+        } = target;
+        let usage = intent.as_ref().map(
+            |ColorUseIntentV1 {
+                 identity,
+                 appearance: _,
+                 tone,
+             }| (identity, tone),
+        );
+        (
+            domain,
+            anchor,
+            max_delta_bits,
+            usage,
+            appearance,
+            derived_character,
+            clean_radius,
+        )
+    }
+    intent(&a.declaration) == intent(&b.declaration)
         && a.shared_paint == b.shared_paint
-        && a_decl.anchor == b_decl.anchor
-        && a_decl.max_delta_bits == b_decl.max_delta_bits
-        && a_decl.appearance == b_decl.appearance
         && a.tone_input == b.tone_input
         && a.effective_anchor == b.effective_anchor
         && a.reference_backdrop == b.reference_backdrop
-        && match (&a_decl.intent, &b_decl.intent) {
-            (Some(a), Some(b)) => a.identity == b.identity && a.tone == b.tone,
-            (None, None) => true,
-            _ => false,
-        }
 }
 
 fn own_occurrence<E: ProgramConstraintEvaluatorSetV1>(

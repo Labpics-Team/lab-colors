@@ -137,6 +137,25 @@ test("a local clean zone moves only the requested accent; an impossible edit rej
   } finally { ui.dispose(); }
 });
 
+test("a clean preference belongs to one application even on a computed card", async () => {
+  const brand = [0, 190, 88], clean = [0, 240, 64];
+  for (const opacity of [1, 0.95]) {
+    const mark = { color: "brand", on: "card", as: "decorative", opacity };
+    const ui = await createColors({ surfaces: { page: "#ffffff" }, palette: {
+      paper: { color: "#ffffff", domain: { palette: ["#ffffff", "#fefefe"] } },
+      brand: { color: brand, domain: { palette: [brand, clean] } },
+    }, tokens: {
+      card: { color: "paper", on: "page", as: "surface" },
+      original: mark, accent: { ...mark, clean: { within: 0.18 } },
+    } });
+    try {
+      const { values } = ui.resolve();
+      assert.deepEqual(values.original.rgb, brand);
+      assert.deepEqual(values.accent.rgb, clean);
+    } finally { ui.dispose(); }
+  }
+});
+
 test("a preference improves feasible colors without vetoing a cold neutral or a required contrast", async () => {
   const ui = await createColors({ surfaces: ["canvas"], palette: {
     ink: { color: [0, 199, 64], input: true },
@@ -192,6 +211,37 @@ test("a movable panel gives way to accents that must stay themselves", async () 
         assert.deepEqual(values[name].rgb, [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
         assert.ok(contrast(values[name].rgb, values.panel.rgb) >= 3, `${name} on ${values.panel.rgb}`);
       }
+    }
+  } finally { ui.dispose(); }
+});
+
+test("the local limit always bounds pigment unless the author asks to match the visible result", async () => {
+  for (const maxChange of [0, 0.000001, 0.02]) {
+    const ui = await createColors({ surfaces: { page: "#ffffff" }, palette: { ink: "#007aff" }, tokens: {
+      veil: { color: "ink", on: "page", as: "surface", opacity: 0.5, maxChange },
+    } });
+    try {
+      const { ok, values } = ui.resolve({ surfaces: { page: "#000000" } });
+      assert.ok(ok, `maxChange ${maxChange}`);
+      assert.ok(oklabDistance(values.veil.rgb, [0, 122, 255]) <= maxChange);
+    } finally { ui.dispose(); }
+  }
+});
+
+test("two uses of one ink can differ by a declared number of steps on either theme", async () => {
+  const on = "page", ink = { color: "ink", on, as: "text" };
+  const ui = await createColors({ surfaces: [on], palette: { ink: "#111111" },
+    tokens: { title: ink, hint: ink }, contrastOrder: [["title", "hint"]],
+    distinct: [{ members: ["title", "hint"], jnd: [4, 30] }],
+  });
+  try {
+    for (const page of [gray(255), gray(16)]) {
+      const { ok, values } = ui.resolve({ surfaces: { page } });
+      assert.ok(ok, String(page));
+      const a = values.title.rgb, b = values.hint.rgb;
+      assert.ok(contrast(a, page) > contrast(b, page) && contrast(b, page) >= 4.5);
+      const distance = oklabDistance(a, b);
+      assert.ok(distance >= 0.08 && distance <= 0.6);
     }
   } finally { ui.dispose(); }
 });

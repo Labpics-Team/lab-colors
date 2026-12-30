@@ -29,6 +29,24 @@ test("one contrast order admits both text polarities and locates each end of a r
   } finally { ui.dispose(); }
 });
 
+test("relations compare applications on the same ground, independent of on order and aliases", async () => {
+  for (const [as, color, b, expected] of [["decorative", "#ffffff", "#222222", "conflict"], ["text", "#222222", "#aaaaaa", "ready"]]) {
+    for (const on of [["a", "alias"], ["alias", "a"]]) {
+      const ui = await createColors({
+        surfaces: ["a", "b"],
+        palette: {ink: {color: "#000000", fixed: true}, note: {color, fixed: true}, paper: {color: b, fixed: true}},
+        tokens: {
+          card: {color: "paper", on: "b", as: "surface"}, alias: "card",
+          title: {color: "ink", on: ["a", "card"], as}, hint: {color: "note", on, as},
+        },
+        contrastOrder: [["title", "hint"]],
+      });
+      try { assert.equal(ui.resolve({surfaces: {a: "#ffffff", b}}).frame.state, expected, String(on)); }
+      finally { ui.dispose(); }
+    }
+  }
+});
+
 test("ordered paints on a derived card adapt together across themes and brands", async () => {
   const ui = await createColors({
     surfaces: ["canvas"],

@@ -271,7 +271,7 @@ export type ColorSeparation = readonly [number, number]
   | Readonly<{ jnd: readonly [number, number]; reference?: never }>;
 
 export interface ColorUsePolicy {
-  /** Наибольшее изменение краски в этом месте, ΔE OK [0, 2]. Заменяет maxChange роли; 0 сохраняет исходный цвет. */
+  /** Предел изменения краски в этом месте, ΔE OK [0, 2]. Заменяет maxChange роли. При match: "visible" или tone: "reference" ограничивает результат наложения. */
   readonly maxChange?: number;
   /** Сила видимого контраста с подложкой, |LPC| 0..108. Верхняя граница делает подпись или линию тише.
    * Одно и то же число описывает близкую силу тёмного на светлом и светлого на тёмном. */

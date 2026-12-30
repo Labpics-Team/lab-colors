@@ -111,8 +111,11 @@ export interface ColorThemeDefinition<Surface extends string, Palette extends Pa
   readonly families?: Families;
   /** Paint names expose colors; selected material names expose unitless opacity. Defaults to all paint tokens. */
   readonly outputs?: readonly (Output & (Key<Token> | FamilyToken<Families> | SelectedMaterials<Materials>))[];
-  /** Retain the reference visible separation of every distinct pair in each group. */
-  readonly distinct?: readonly (readonly (Key<Token> | FamilyToken<Families>)[])[];
+  /** Preserve reference distances or specify the visible distance of every pair in CSS Color 4 steps. */
+  readonly distinct?: readonly (readonly (Key<Token> | FamilyToken<Families>)[] | Readonly<{
+    members: readonly (Key<Token> | FamilyToken<Families>)[];
+    jnd: readonly [number, number];
+  }>)[];
   /** Preserve reference contrast hierarchy, stronger to weaker, on a common surface. */
   readonly hierarchy?: readonly (readonly (Key<Token> | FamilyToken<Families>)[])[];
   /** Visible lightness order, darker to lighter. */

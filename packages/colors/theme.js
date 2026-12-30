@@ -1,7 +1,7 @@
 // The ordinary design-system entry point. This is declaration lowering and
 // ownership, not a second color engine. All selection uses the existing graph.
-import { authoredRgb, authoringError, ColorAuthoringError, createAuthoringGraph, prepareAnchorRuntime } from "./authoring.js";
-import { pixelCoverage, pixelScene, registerPlacements, retainPixelScene } from "./authoring-pixels.js";
+import { authoredRgb, authoringError, ColorAuthoringError, createAuthoringGraph, jndRange, prepareAnchorRuntime } from "./authoring.js";
+import { isInputMap, pixelCoverage, pixelScene, registerPlacements, retainPixelScene } from "./authoring-pixels.js";
 
 const tokenKeys = ["color", "paint", "on", "as", "opacity", "tone", "separation", "character", "match", "clean", "maxChange", "lpc"];
 const usages = new Map([
@@ -42,23 +42,30 @@ function lookup(map, key, path) {
   return map.get(key);
 }
 
-function groups(value, path, tokens, visit, allowTies = false) {
+function groups(value, path, tokens, visit, option) {
   if (value === undefined) return;
   if (!Array.isArray(value)) authoringError(path, "expected groups of token names");
   for (const [i, group] of value.entries()) {
     const at = path + "[" + i + "]";
-    const options = allowTies && !Array.isArray(group) ? properties(group, at, ["members", "ties"]) : undefined;
+    const options = option && !Array.isArray(group) ? properties(group, at, ["members", option]) : undefined;
     const members = options ? options.members : group;
-    const ties = options?.ties;
-    if (ties !== undefined && ties !== "allow" && ties !== "forbid") authoringError(at + ".ties", "expected allow or forbid");
     if (!Array.isArray(members) || members.length < 2) authoringError(at, "expected at least two tokens");
     const sets = members.map(name => lookup(tokens, name, at).uses);
     if (new Set(sets).size !== sets.length) authoringError(at, "members must be distinct applications");
-    const count = sets.reduce((size, uses) => Math.max(size, uses.length), 1);
-    if (sets.some(uses => uses.length !== 1 && uses.length !== count)) {
-      authoringError(at, "align the surfaces of grouped tokens or name each application separately");
+    // A singleton is compared to every placement. Shared paints meet on the
+    // same actual ground, even through aliases, never by array position.
+    const shared = sets.find(uses => uses.length > 1);
+    const aligned = sets.map(uses => {
+      if (uses.length === 1 || uses === shared) return uses;
+      const byGround = new Map(uses.map(use => [use.against, use]));
+      if (uses.length !== shared.length || shared.some(use => !byGround.has(use.against))) {
+        authoringError(at, "use the same grounds for shared paints or name each application separately");
+      }
+      return shared.map(use => byGround.get(use.against));
+    });
+    for (let index = 0; index < (shared?.length ?? 1); index++) {
+      visit(aligned.map(uses => uses[index] ?? uses[0]), options, at);
     }
-    for (let index = 0; index < count; index++) visit(sets.map(uses => uses[index] ?? uses[0]), ties);
   }
 }
 
@@ -95,12 +102,12 @@ export function colorFamily(members, variants, options = {}) {
     if (!Array.isArray(declarations)) authoringError("family." + kind, "expected groups of token patterns");
     const result = [];
     groups(declarations, "family." + kind,
-      new Map([...rules.keys()].map(pattern => [pattern, {uses: [pattern]}])), (patterns, ties) => {
+      new Map([...rules.keys()].map(pattern => [pattern, {uses: [pattern]}])), (patterns, options) => {
         for (const member of palette.keys()) {
           const members = Object.freeze(patterns.map(pattern => pattern.replace("*", member)));
-          result.push(ties === undefined ? members : Object.freeze({members, ties}));
+          result.push(options ? Object.freeze({...options, members}) : members);
         }
-      }, kind === "contrastOrder");
+      }, kind === "contrastOrder" ? "ties" : undefined);
     return Object.freeze(result);
   };
   const expand = (value, member, path) => {
@@ -236,9 +243,15 @@ export async function createTheme(definition, projectLcs) {
         if (active.has(name)) authoringError(at, "cyclic token dependency");
         active.add(name);
         stack.push([name, true]);
-        const deps = Object.hasOwn(spec, "alias") ? [spec.alias]
-          : [...spec.on.filter(name => !surfaces.has(name)), ...(Object.hasOwn(spec, "paint") ? [spec.paint] : [])];
-        for (const dep of new Set(deps)) if (!tokens.has(dep)) stack.push([dep, false]);
+        const depend = (dep, path) => {
+          lookup(declarations, dep, path);
+          if (!tokens.has(dep)) stack.push([dep, false]);
+        };
+        if (Object.hasOwn(spec, "alias")) depend(spec.alias, at);
+        else {
+          for (const ground of spec.on) if (!surfaces.has(ground)) depend(ground, at + ".on");
+          if (Object.hasOwn(spec, "paint")) depend(spec.paint, at + ".paint");
+        }
         continue;
       }
       active.delete(name);
@@ -268,22 +281,29 @@ export async function createTheme(definition, projectLcs) {
         tokens.set(name, { use: uses[0], uses, usage });
       } catch (error) {
         if (!(error instanceof ColorAuthoringError)) throw error;
-        throw new ColorAuthoringError(error.code, at, error.message, {cause: error});
+        const path = error.path.replace(/^(role\.on|reapply)\.policy/u, at);
+        throw new ColorAuthoringError(error.code, path, error.message.slice(error.path.length + 2), {cause: error});
       }
     }
   }
   const ids = new Map([...new Set([...tokens.values()].flatMap(token => token.uses))].map((use, i) => [use, i]));
   const pairs = new Set();
-  groups(relations.get("distinct"), "distinct", tokens, members => {
-    for (let i=0; i<members.length; i++) for (let j=i+1; j<members.length; j++) {
-      const key = [ids.get(members[i]), ids.get(members[j])].sort((a,b) => a-b).join(":");
-      if (!pairs.has(key)) { pairs.add(key); graph.separate(members[i], members[j]); }
+  groups(relations.get("distinct"), "distinct", tokens, (members, options, at) => {
+    const bounds = options ? jndRange(options.jnd, at + ".jnd") : undefined;
+    if (!bounds && !reference) authoringError(at, "provide a jnd range or reference surface colors");
+    for (let i = 0; i < members.length; i++) for (let j = i + 1; j < members.length; j++) {
+      const left = members[i], right = members[j];
+      const key = [ids.get(left), ids.get(right)].sort((a, b) => a - b).join(":") + ":" + bounds;
+      if (pairs.has(key)) continue;
+      pairs.add(key);
+      if (bounds) graph.separate(left, right, bounds);
+      else graph.separate(left, right);
     }
-  });
+  }, "jnd");
   groups(relations.get("hierarchy"), "hierarchy", tokens, members => graph.preserveTonalHierarchy(members));
   groups(relations.get("lightness"), "lightness", tokens, members => graph.orderByLightness(members));
   groups(relations.get("contrastOrder"), "contrastOrder", tokens,
-    (members, ties) => graph.orderByContrast(members, {ties}), true);
+    (members, options) => graph.orderByContrast(members, {ties: options?.ties}), "ties");
   const exposed = d.outputs === undefined ? [...declarations.keys()] : d.outputs;
   if (!Array.isArray(exposed) || !exposed.length || new Set(exposed).size !== exposed.length) {
     authoringError("outputs", "expected distinct paint or selected material names");
@@ -309,7 +329,11 @@ export async function createTheme(definition, projectLcs) {
   }
 
   function proposal(previous, changes = {}, previousAnchors = Object.create(null)) {
+    if (!isInputMap(changes)) authoringError("update", "expected named changes", "color_invalid_context");
     const patch = properties(changes, "update", ["surfaces", "palette", "materials", "placements"]);
+    for (const [name, value] of Object.entries(patch)) {
+      if (value !== undefined && !isInputMap(value)) authoringError("update." + name, "expected named inputs", "color_invalid_context");
+    }
     let context = previous;
     function setInput(name, value) {
       if (!Object.hasOwn(defaults, name) || sameInput(previous[name], value)) return;
