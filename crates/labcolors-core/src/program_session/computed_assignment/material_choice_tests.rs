@@ -64,6 +64,31 @@ fn declared_order_selects_and_restores_one_complete_material() {
 }
 
 #[test]
+fn unfinished_rgb_search_leaves_room_for_the_next_material() {
+    let mut p = material_program(literal(&[0.51, 0.9, 1.0]));
+    p.targets[0] = target(10, 0, 0, 255, 0);
+    let owner = compile_assignment(p, 3).expect("compile selectable paint");
+    let mut session = owner
+        .instantiate(ObservationStreamId::new(8))
+        .expect("start session");
+    session
+        .prepare_update(update(1, 255))
+        .expect("observe white")
+        .commit();
+    let current = session
+        .state()
+        .current_verified()
+        .expect("black at 90% passes on white")
+        .computed_for_test();
+    assert_eq!(
+        current.arena.storage.outputs[0].paint.opacity().value(),
+        0.9
+    );
+    assert_eq!(current.search.completion, CompletionV1::BudgetExhausted);
+    assert!(current.search.visited <= 3);
+}
+
+#[test]
 fn equivalent_finite_material_orders_have_one_identity() {
     let steps = OpacityAlternativesV1::Unorm8 {
         from: 128,

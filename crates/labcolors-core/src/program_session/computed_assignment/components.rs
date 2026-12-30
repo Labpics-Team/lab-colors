@@ -1439,9 +1439,9 @@ pub(in crate::program_session) fn compile_components<E: ProgramConstraintEvaluat
         selection.execution_profile = contextual::profile_with_policy(
             selection.execution_profile,
             if selection.components.iter().any(|g| g.choices.len() > 1) {
-                b"labcolors.material.joint-physical-alpha.v2\0"
+                b"labcolors.material.joint-physical-alpha.v3\0"
             } else {
-                b"labcolors.material.ordered-physical-alpha.v1\0"
+                b"labcolors.material.ordered-physical-alpha.v2\0"
             },
         );
         if selection.components.iter().any(|component| {
@@ -2015,6 +2015,7 @@ fn search_colors<E: ProgramConstraintEvaluatorSetV1>(
     ranks: &[usize],
     budget: u64,
 ) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+    let budget = opacity_product::allowance(&component.choices, ranks, budget);
     local_observation.work_limit = budget;
     if component.targets.is_empty() {
         if budget == 0 {
@@ -2354,7 +2355,9 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
         } else {
             searched = true;
             let mut proposal_work = selection.budget.min(EXECUTION_NODE_LIMIT_V1);
-            local_observation.proposal_work = Some(&mut proposal_work);
+            let mut available = opacity_product::allowance(&component.choices, &[], proposal_work);
+            proposal_work -= available;
+            local_observation.proposal_work = Some(&mut available);
             local_observation.shared_paints = &paints.exposed;
             local_observation.retained = retained_for(&[]);
             #[cfg(test)]
@@ -2394,7 +2397,11 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                             scenarios,
                             &epoch.material_ports,
                         )?;
-                        local.proposal_work = Some(&mut proposal_work);
+                        proposal_work += available;
+                        available =
+                            opacity_product::allowance(&component.choices, ranks, proposal_work);
+                        proposal_work -= available;
+                        local.proposal_work = Some(&mut available);
                         local.shared_paints = &paints.exposed;
                         local.retained = retained_for(ranks);
                         search_colors(
