@@ -220,8 +220,15 @@ fn compile_reference_composition(
     p.compile().expect("reference composition compiles")
 }
 
-pub(super) fn white_backdrop_tone_peer() -> CompiledProgram<Wcag22Srgb8V1> {
+pub(super) fn white_backdrop_tone_peer(nested: bool) -> CompiledProgram<Wcag22Srgb8V1> {
     let mut p = hierarchy();
+    if nested {
+        p.surfaces.push(Surface::FromOccurrence {
+            id: SurfaceId::new(14),
+            occurrence: OccurrenceId::new(5),
+        });
+        p.occurrences[1].against = SurfaceId::new(14);
+    }
     let mut white = color(20, 15, 255, 1);
     let TargetIntentV1::Computed(value) = &mut white.intent else {
         unreachable!()

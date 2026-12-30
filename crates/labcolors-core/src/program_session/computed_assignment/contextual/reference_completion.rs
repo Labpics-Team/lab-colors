@@ -714,6 +714,15 @@ fn sort_profile<E: ProgramConstraintEvaluatorSetV1>(
     Ok(())
 }
 
+/// Sources use compiled local indices; losses use representative ordinals.
+/// No physical pass is needed if only transport sources changed and no
+/// continuous preference reads them, even indirectly through a backdrop.
+pub(super) struct PointDelta<'a> {
+    pub(super) sources: &'a [bool],
+    pub(super) terms: &'a [bool],
+    pub(super) physical: Option<&'a CompiledAppearanceConeV1>,
+}
+
 impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
     /// An opaque source under a fixed authored preference has one visible RGB
     /// over every byte. Its certified objective needs one representative even
@@ -881,13 +890,39 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
             primary,
             source_profile,
             measurement,
+            None,
         )
+    }
+
+    pub(super) fn changed_terms(
+        &self,
+        component: &ComputedComponentV1,
+        changed: &[bool],
+        dirty: &mut [bool],
+    ) -> Result<Option<CompiledAppearanceConeV1>, BindingError> {
+        let mut cone = None;
+        for (variable, dirty) in dirty.iter_mut().enumerate() {
+            let local = component.point_variable(variable);
+            let usage = &self.scratch.uses[component.targets[local]];
+            *dirty = usage.point_anchor.is_some()
+                && !self.same_preference_expression(component, local, |index| !changed[index]);
+            if *dirty {
+                if cone.is_none() {
+                    cone = Some(AppearanceConeCompilerV1::new(&self.epoch.graph)?);
+                }
+                if let (Some(compiler), Some(id)) = (&mut cone, usage.occurrence) {
+                    compiler.occurrence(id)?;
+                }
+            }
+        }
+        cone.map(|mut compiler| compiler.finish()).transpose()
     }
 
     /// One physical interpreter for Point and explicit Tone terms, irrespective
     /// of the other preferences or constraints in their connected component.
     /// Domains are supplied in compiled-local order. Implicit reference terms
     /// are measured separately; their physical source distance is still shared.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn measure_point_domains(
         &mut self,
         component: &ComputedComponentV1,
@@ -896,33 +931,42 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
         primary: &mut Vec<CertifiedScalarV1>,
         source_profile: &mut Vec<CertifiedScalarV1>,
         measurement: PointMeasurementV1,
+        delta: Option<PointDelta<'_>>,
     ) -> Result<(), Error<E>> {
         let cases = self.point_objective_cases(component, cases);
-        primary.clear();
-        source_profile.clear();
+        if delta.is_none() {
+            primary.clear();
+            source_profile.clear();
+            primary
+                .try_reserve(component.point_variable_count())
+                .map_err(|_| Error::<E>::ResourceExhausted)?;
+            if matches!(measurement, PointMeasurementV1::Profile(_)) {
+                source_profile
+                    .try_reserve(component.point_variable_count())
+                    .map_err(|_| Error::<E>::ResourceExhausted)?;
+            }
+        }
         let CompiledTargetSelectionV1::Computed(selection) = &self.epoch.target_selection else {
             return Err(Error::<E>::RequiresComputedTargets);
         };
-        primary
-            .try_reserve(component.point_variable_count())
-            .map_err(|_| Error::<E>::ResourceExhausted)?;
         if let PointMeasurementV1::Profile(precision) = measurement {
-            source_profile
-                .try_reserve(component.targets.len())
-                .map_err(|_| Error::<E>::ResourceExhausted)?;
-            for (local, &target) in component.targets.iter().enumerate() {
-                if component.point_representative(local) != local {
+            for variable in 0..component.point_variable_count() {
+                let local = component.point_variable(variable);
+                if delta.as_ref().is_some_and(|d| !d.sources[local]) {
                     continue;
                 }
+                let target = component.targets[local];
                 let (lo, hi) = bounds(local);
                 let lab = precision.oklab(
                     &mut self.scratch.point_transforms,
                     CertifiedRgbV1::from_encoded_bounds(lo, hi)?,
                 )?;
-                source_profile.push(source_distance_squared(
-                    lab,
-                    self.scratch.source_labs[target],
-                )?);
+                let distance = source_distance_squared(lab, self.scratch.source_labs[target])?;
+                if delta.is_some() {
+                    source_profile[variable] = distance;
+                } else {
+                    source_profile.push(distance);
+                }
             }
         }
         // Transport measures its visible loss on emitted RGB8. In a component
@@ -937,9 +981,15 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
             }
             return Ok(());
         }
+        let Some(physical) = delta
+            .as_ref()
+            .map_or(Some(&component.physical), |d| d.physical)
+        else {
+            return Ok(());
+        };
         let authored = self.scratch.bindings.paint_inputs_canonical();
         let mut paints = self.epoch.graph.prepare_certified_surface_cases(
-            Some(&component.physical),
+            Some(physical),
             &self.scratch.bindings,
             |binding| {
                 let rgb = self.scratch.binding_targets[binding]
@@ -968,6 +1018,9 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
             for variable in 0..component.point_variable_count() {
                 let local = component.point_variable(variable);
                 let target = component.targets[local];
+                if delta.as_ref().is_some_and(|d| !d.terms[variable]) {
+                    continue;
+                }
                 let usage = &mut self.scratch.uses[target];
                 let Some(mut preferred) = usage.point_anchor else {
                     if local_case == 0 {
@@ -1021,7 +1074,9 @@ impl<E: ProgramConstraintEvaluatorSetV1> PreparedPointSelectionV1<'_, '_, E> {
                         source_distance_squared(visible, preferred)?
                     }
                 };
-                if local_case == 0 {
+                if local_case == 0 && delta.is_some() {
+                    primary[variable] = loss;
+                } else if local_case == 0 {
                     primary.push(loss);
                 } else {
                     primary[variable] = primary[variable].max(loss)?;

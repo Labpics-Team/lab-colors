@@ -204,8 +204,21 @@ struct ContinuousProfiles<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvalua
     prepared: &'p mut PreparedPointSelectionV1<'program, 'scratch, E>,
     compiled_to_observed: Vec<usize>,
     observed_to_compiled: Vec<usize>,
+    screened: MeasuredDomains,
+    refined: MeasuredDomains,
+}
+
+// Sibling boxes usually change a single paint. Keep the last successful
+// measurement per precision so resolving a tie doesn't evict the screen.
+#[derive(Default)]
+struct MeasuredDomains {
     point: Vec<CertifiedScalarV1>,
     source: Vec<CertifiedScalarV1>,
+    last: Vec<SourceBounds>,
+    valid: bool,
+    changed: Vec<bool>,
+    dirty: Vec<bool>,
+    cone: Option<CompiledAppearanceConeV1>,
 }
 
 impl<E: ProgramConstraintEvaluatorSetV1> ContinuousProfiles<'_, '_, '_, '_, E> {
@@ -217,18 +230,54 @@ impl<E: ProgramConstraintEvaluatorSetV1> ContinuousProfiles<'_, '_, '_, '_, E> {
         precision: PointMeasurementPrecisionV1,
     ) -> Result<bool, EvaluationError<E>> {
         let count = context.targets.len();
-        let measured = measured::<E>(self.prepared.measure_point_domains(
-            self.component,
-            |local| {
-                let (lo, hi) = domain_at(self.compiled_to_observed[local]);
-                (lo.map(f64::from), hi.map(f64::from))
-            },
-            &context.local_cases.order,
-            &mut self.point,
-            &mut self.source,
-            PointMeasurementV1::Profile(precision),
-        ))?;
+        // Bounds can describe a tuple or a region. Cases, bindings and the
+        // component stay fixed for this search. A failed pass may have written
+        // only part of the profile, so invalidate it before measuring.
+        let cache = match precision {
+            PointMeasurementPrecisionV1::Screened => &mut self.screened,
+            PointMeasurementPrecisionV1::Refined => &mut self.refined,
+        };
+        if cache.last.is_empty() {
+            let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
+            cache.last = buffer(count, ([0; 3], [0; 3])).map_err(allocation)?;
+            cache.changed = buffer(count, false).map_err(allocation)?;
+            cache.dirty =
+                buffer(self.component.point_variable_count(), false).map_err(allocation)?;
+        }
+        let incremental = std::mem::take(&mut cache.valid);
+        let mut rebuild = false;
+        for (local, old) in cache.last.iter_mut().enumerate() {
+            let next = domain_at(self.compiled_to_observed[local]);
+            let changed = incremental && *old != next;
+            rebuild |= cache.changed[local] != changed;
+            cache.changed[local] = changed;
+            *old = next;
+        }
+        if rebuild {
+            cache.cone = self
+                .prepared
+                .changed_terms(self.component, &cache.changed, &mut cache.dirty)
+                .map_err(map_program_execution_binding_error)?;
+        }
+        let measured = incremental && !cache.changed.contains(&true)
+            || measured::<E>(self.prepared.measure_point_domains(
+                self.component,
+                |local| {
+                    let (lo, hi) = cache.last[local];
+                    (lo.map(f64::from), hi.map(f64::from))
+                },
+                &context.local_cases.order,
+                &mut cache.point,
+                &mut cache.source,
+                PointMeasurementV1::Profile(precision),
+                incremental.then_some(super::super::reference_completion::PointDelta {
+                    sources: &cache.changed,
+                    terms: &cache.dirty,
+                    physical: cache.cone.as_ref(),
+                }),
+            ))?;
         if measured {
+            cache.valid = true;
             for variable in 0..self.component.point_variable_count() {
                 let local = self.component.point_variable(variable);
                 let target = self.compiled_to_observed[local];
@@ -236,14 +285,14 @@ impl<E: ProgramConstraintEvaluatorSetV1> ContinuousProfiles<'_, '_, '_, '_, E> {
                     CompiledPreferredIntentV1::Point { .. }
                         if context.targets[target].has_explicit_tone() =>
                     {
-                        profile[target] = self.point[variable];
+                        profile[target] = cache.point[variable];
                     }
                     CompiledPreferredIntentV1::Point { .. } => {
-                        profile[2 * count + target] = self.point[variable];
+                        profile[2 * count + target] = cache.point[variable];
                     }
                     CompiledPreferredIntentV1::ImplicitReference => {}
                 }
-                profile[3 * count + target] = self.source[variable];
+                profile[3 * count + target] = cache.source[variable];
             }
         }
         Ok(measured)
@@ -375,8 +424,8 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
                 prepared,
                 compiled_to_observed,
                 observed_to_compiled,
-                point: Vec::new(),
-                source: Vec::new(),
+                screened: MeasuredDomains::default(),
+                refined: MeasuredDomains::default(),
             },
             preferences,
             backdrop_tones,
@@ -924,13 +973,20 @@ pub(super) fn compare(left: &[f64], right: &[f64]) -> Ordering {
         .unwrap_or(Ordering::Equal)
 }
 
-#[test]
-fn traversal_ranks_the_visible_backdrop_ahead_of_the_authored_source() {
+#[cfg(test)]
+fn with_tone_peers(
+    nested: bool,
+    run: impl FnOnce(
+        &ContextV1<'_>,
+        &mut PeerProfiles<'_, '_, '_, '_, Wcag22Srgb8V1>,
+        &mut PeerProfiles<'_, '_, '_, '_, Wcag22Srgb8V1>,
+    ),
+) {
     use super::super::reference_completion::{ReferenceCompletionScratchV1, prepare_selection};
     use crate::program_session::computed_assignment::{
         reference_tests::white_backdrop_tone_peer, tests::update,
     };
-    let owner = white_backdrop_tone_peer();
+    let owner = white_backdrop_tone_peer(nested);
     let epoch = &owner.owner_generation;
     let CompiledTargetSelectionV1::Computed(selection) = &epoch.target_selection else {
         unreachable!()
@@ -966,34 +1022,95 @@ fn traversal_ranks_the_visible_backdrop_ahead_of_the_authored_source() {
     let mut peers = PeerProfiles::new(&context, component, &mut prepared)
         .expect("peer preference profiles exist");
     peers.prepare(&context, &[AppearancePointV1::default(); 2]);
+    let mut other = ReferenceCompletionScratchV1::empty(epoch);
+    let mut independent = prepare_selection(epoch, observation, &mut other).unwrap();
+    let mut reference = PeerProfiles::new(&context, component, &mut independent).unwrap();
+    run(&context, &mut peers, &mut reference);
+}
 
-    let mut priority = |lower, upper| {
-        let mut points = [[RegionPointV1::default(); 2]; 2];
-        let mut domains = [AssignmentDomainV1::Gray {
-            lower: 68,
-            upper: 68,
-        }; 2];
-        for (i, target) in context.targets.iter().enumerate() {
-            if target.id.value() == 20 {
-                domains[i] = AssignmentDomainV1::Gray { lower, upper };
+#[test]
+fn changing_a_ground_remeasures_its_opaque_tone_even_when_the_source_is_fixed() {
+    use PointMeasurementPrecisionV1::{Refined, Screened};
+    for nested in [false, true] {
+        with_tone_peers(nested, |context, peers, reference| {
+            let mut full = vec![zero(); peers.candidate.len()];
+            let mut incremental = full.clone();
+
+            for (ground, ink) in [
+                (0, 255),
+                (90, 255),
+                (90, 127),
+                (90, 127),
+                (255, 192),
+                (0, 192),
+            ] {
+                let domain = |i: usize| {
+                    let value = if context.targets[i].id.value() == 20 {
+                        ink
+                    } else {
+                        ground
+                    };
+                    ([value; 3], [value; 3])
+                };
+                for precision in [Screened, Refined] {
+                    assert!(
+                        peers
+                            .continuous
+                            .measure(context, domain, &mut incremental, precision)
+                            .unwrap()
+                    );
+                    reference.continuous.screened.valid = false;
+                    reference.continuous.refined.valid = false;
+                    assert!(
+                        reference
+                            .continuous
+                            .measure(context, domain, &mut full, precision)
+                            .unwrap()
+                    );
+                    for (&a, &b) in incremental.iter().zip(&full) {
+                        if precision == Refined {
+                            assert_eq!(a.bounds(), b.bounds());
+                        } else {
+                            assert!(!a.strictly_below(b) && !b.strictly_below(a));
+                        }
+                    }
+                }
             }
-            let (lo, hi) = domains[i].bounds();
-            points[i] = [lo, hi].map(|visible| RegionPointV1 {
-                visible,
-                backdrop: [0; 3],
-            });
-        }
+        });
+    }
+}
+
+#[test]
+fn traversal_ranks_the_visible_backdrop_ahead_of_the_authored_source() {
+    with_tone_peers(false, |context, peers, _| {
+        let mut priority = |lower, upper| {
+            let mut points = [[RegionPointV1::default(); 2]; 2];
+            let mut domains = [AssignmentDomainV1::Gray {
+                lower: 68,
+                upper: 68,
+            }; 2];
+            for (i, target) in context.targets.iter().enumerate() {
+                if target.id.value() == 20 {
+                    domains[i] = AssignmentDomainV1::Gray { lower, upper };
+                }
+                let (lo, hi) = domains[i].bounds();
+                points[i] = [lo, hi].map(|visible| RegionPointV1 {
+                    visible,
+                    backdrop: [0; 3],
+                });
+            }
+            assert!(
+                !peers
+                    .lower_profile(context, &points, |i| domains[i])
+                    .expect("region is admissible")
+            );
+            peers.current_profile()[0]
+        };
+        let dark = priority(0, 127);
+        let light = priority(128, 255);
         assert!(
-            !peers
-                .lower_profile(&context, &points, |i| domains[i])
-                .expect("region is admissible")
+            dark < light,
+            "identity tone over black must visit the dark region first: {dark} vs {light}"
         );
-        peers.current_profile()[0]
-    };
-    let dark = priority(0, 127);
-    let light = priority(128, 255);
-    assert!(
-        dark < light,
-        "identity tone over black must visit the dark region first: {dark} vs {light}"
-    );
+    });
 }
