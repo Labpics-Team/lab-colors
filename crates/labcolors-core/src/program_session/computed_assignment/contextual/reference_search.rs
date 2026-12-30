@@ -1745,6 +1745,18 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             let open = self.evidence.open_regions;
             let limit = self.evidence.visited
                 + (remaining - reserve).min(self.budget / PAINT_BUDGET_DIVISOR);
+            // Exact sources are scattered: adjacent colors are not among them.
+            if exact[target].is_none() {
+                self.descend(
+                    runtime,
+                    epoch,
+                    scenarios,
+                    arena,
+                    whole[target],
+                    target,
+                    limit,
+                )?;
+            }
             self.traverse_product(
                 bounds,
                 runtime,
@@ -1767,6 +1779,53 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             }
         }
         Ok(false)
+    }
+
+    /// Move one paint of the best composition to its best adjacent RGB8 color
+    /// until none is better. Subdividing a color cube reaches the last few codes
+    /// late, and a close incumbent lets it reject more regions.
+    #[allow(clippy::too_many_arguments)]
+    fn descend(
+        &mut self,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+        arena: &mut ProgramEvaluationArenaV1<E>,
+        domain: AssignmentDomainV1<'a>,
+        target: usize,
+        limit: u64,
+    ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
+        let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
+        let Some(best) = self.best else {
+            return Ok(());
+        };
+        let mut start = cloned(&self.pending[best].values).map_err(allocation)?;
+        let mut values = cloned(&start).map_err(allocation)?;
+        loop {
+            let center = start[target].bytes();
+            for code in 0..27_u8 {
+                let offsets = [code / 9, code / 3 % 3, code % 3];
+                let next = Srgb8::new(std::array::from_fn(|channel| {
+                    center[channel]
+                        .saturating_add(offsets[channel])
+                        .saturating_sub(1)
+                }));
+                if next == start[target] || !domain.contains(next) {
+                    continue;
+                }
+                if self.evidence.visited >= limit {
+                    return Ok(());
+                }
+                values.copy_from_slice(&start);
+                values[target] = next;
+                self.assess_tuple_inner(runtime, epoch, scenarios, &mut values, arena, true)?;
+            }
+            let best = self.best.expect("descent keeps a feasible composition");
+            if self.pending[best].values[target] == start[target] {
+                return Ok(());
+            }
+            start.copy_from_slice(&self.pending[best].values);
+        }
     }
 
     /// Search one product of source domains up to `limit` visits. Returns whether

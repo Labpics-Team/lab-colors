@@ -98,6 +98,25 @@ test("a system lists its levels once: light alternates, dark climbs, and nesting
   await assert.rejects(declare({ layers, curve: [[0, 0], [1, 1]] }), /layers or a curve/);
 });
 
+test("what lies on a tinted card does not pull the card off its listed level", async () => {
+  const layers = [["#ffffff", "#f7f8fa"], ["#101012", "#1c1c1e"]];
+  const lightness = rgb => oklabDistance(rgb, [0, 0, 0]);
+  for (const content of [
+    { title: { color: "ink", on: "card", as: "text" } },
+    { hint: { color: "ink", on: "card", as: "text", lpc: [60, 75] } },
+    { line: { color: "ink", on: "card", as: "decorative", separation: { jnd: [3, 6] } } },
+  ]) {
+    const ui = await createColors({ surfaces: { page: "#ffffff" }, palette: { paper: "#f7f8fa", ink: "#101012" },
+      tokens: { card: { color: "paper", on: "page", as: "surface", tone: { layers } }, ...content } });
+    try {
+      const { ok, values } = ui.resolve({ surfaces: { page: "#101012" } });
+      assert.ok(ok);
+      assert.ok(Math.abs(lightness(values.card.rgb) - lightness([28, 28, 30])) < 0.004,
+        `${Object.keys(content)}: ${values.card.rgb}`);
+    } finally { ui.dispose(); }
+  }
+});
+
 test("a local clean zone moves only the requested accent; an impossible edit rejects the whole frame", async () => {
   const ui = await createColors({ surfaces: ["canvas"], palette: {
     brand: { color: [0, 199, 64], input: true, maxChange: 0.01 },
