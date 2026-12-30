@@ -5,7 +5,7 @@
     "rust": "1.100.0",
     "rustcCommit": "0ef1bc386059596dada8fb65b50425aab2ea637a",
     "wasmPack": "0.13.1",
-    "wasmBindgen": "0.2.126",
+    "wasmBindgen": "0.2.129",
     "target": "wasm32-unknown-unknown",
     "cargoProfile": "release",
     "node": "24.14.0",
@@ -37,8 +37,8 @@
     ]
   },
   "measurement": {
-    "source": "github-actions-run-52752760475",
+    "source": "github-actions-run-52780364442",
     "platform": "linux-x64",
-    "rawBytes": 1681783
+    "rawBytes": 1672416
   }
 }

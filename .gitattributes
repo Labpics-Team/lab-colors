@@ -26,6 +26,7 @@ conformance/vectors/*.json text eol=lf
 # Bash-скрипт Swift-conformance исполняется в контейнере через `bash <файл>`.
 # Пин к LF: CR в shebang/командах ломает исполнение на Linux.
 bindings/swift/ci/*.sh text eol=lf
+bindings/kotlin/desktop/ci/*.sh text eol=lf
 
 # Точные идентичности clean-set считаются по байтам репозитория. Кодек бинарный;
 # юридические тексты, происхождение и receipt канонизированы как UTF-8 с LF.
