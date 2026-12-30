@@ -61,7 +61,7 @@ npm install @labpics/colors
 - [Перенести тему Radix](docs/how-to/radix-themes.md)
 - [Все руководства](docs/README.md)
 
-Агенту, который собирает дизайн-систему, пригодятся [навыки проекта](.agents/skills/design-system/SKILL.md).
+Агенту, который собирает дизайн-систему, пригодятся [навыки проекта](.agents/skills/design-system/SKILL.md). Чтобы изменить саму библиотеку, начните со [сборки и проверки](docs/how-to/develop.md).
 
 ## Лицензии
 

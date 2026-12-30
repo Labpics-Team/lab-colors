@@ -1561,6 +1561,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
     // together before any one paint is fixed. Both children are disjoint and
     // cover their parent. Branch ranking is the same conservative sorted
     // objective used to reject a region, independent of the incumbent.
+    #[allow(clippy::too_many_arguments)]
     fn joint_search(
         &mut self,
         bounds: &mut BoundsV1,
@@ -1569,6 +1570,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         scenarios: NonEmptyScenarioSetV1<'_>,
         arena: &mut ProgramEvaluationArenaV1<E>,
         work: &mut u64,
+        factors: &[ComputedFactorV1],
     ) -> Result<(), ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
         let mut domains = cloned(&self.context.domains).map_err(allocation)?;
@@ -1632,8 +1634,9 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             })
             .is_some_and(|size| size <= self.budget);
         if !enumerable
-            && self
-                .refine_conditionally(bounds, runtime, epoch, scenarios, arena, &domains, &exact)?
+            && self.refine_conditionally(
+                bounds, runtime, epoch, scenarios, arena, &domains, &exact, factors,
+            )?
         {
             // Each paint was searched against the composition around it. What
             // is left are moves that need several paints at once.
@@ -1676,6 +1679,7 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         arena: &mut ProgramEvaluationArenaV1<E>,
         whole: &[AssignmentDomainV1<'a>],
         exact: &[Option<Arc<SourceCharacterV1>>],
+        factors: &[ComputedFactorV1],
     ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<E>>> {
         let allocation = |_| ProgramSessionEvaluationError::ResourceExhausted;
         // Surfaces come first: the uses on them then see the final backdrop.
@@ -1685,10 +1689,45 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
         }
         let reserve = self.budget / COORDINATE_BUDGET_DIVISOR;
         let mut domains = cloned(whole).map_err(allocation)?;
-        let mut unchanged = 0;
+        // Losses of the other paints stay equal on both sides of a comparison.
+        // Only a paint sharing a condition or a preference can change the answer.
+        let count = whole.len();
+        let indices = self
+            .context
+            .targets
+            .indices
+            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+        let mut related = buffer(
+            count
+                .checked_mul(count)
+                .ok_or(ProgramSessionEvaluationError::ResourceExhausted)?,
+            false,
+        )
+        .map_err(allocation)?;
+        let mut members = buffer(count, false).map_err(allocation)?;
+        for factor in factors {
+            members.fill(false);
+            for (local, global) in indices.iter().enumerate() {
+                if factor.targets.contains(global) {
+                    members[self.context.target_representative(local)] = true;
+                }
+            }
+            for left in (0..count).filter(|&left| members[left]) {
+                for right in (0..count).filter(|&right| members[right]) {
+                    related[left * count + right] = true;
+                }
+            }
+        }
+        let mut pending = buffer(count, false).map_err(allocation)?;
+        for &(_, target) in &order {
+            pending[target] = true;
+        }
         for &(_, target) in order.iter().cycle() {
-            if unchanged == order.len() {
+            if !pending.contains(&true) {
                 return Ok(true);
+            }
+            if !std::mem::take(&mut pending[target]) {
+                continue;
             }
             let remaining = self.budget.saturating_sub(self.evidence.visited);
             if remaining <= reserve {
@@ -1721,10 +1760,10 @@ impl<'a, 'p, 'program, 'scratch, E: ProgramConstraintEvaluatorSetV1>
             // slice is not an open region of that search.
             self.evidence.open_regions = open;
             let best = self.best.expect("refinement keeps a feasible composition");
-            if self.pending[best].values[target] == before {
-                unchanged += 1;
-            } else {
-                unchanged = 1;
+            if self.pending[best].values[target] != before {
+                for &(_, other) in &order {
+                    pending[other] |= other != target && related[target * count + other];
+                }
             }
         }
         Ok(false)
@@ -2857,7 +2896,15 @@ pub(in crate::program_session::computed_assignment) fn select_component<
             buffer(search.appearance.len(), [RegionPointV1::default(); 2]).map_err(allocation)?,
         );
         if search.peers.is_some() {
-            search.joint_search(&mut bounds, runtime, epoch, scenarios, arena, work)?;
+            search.joint_search(
+                &mut bounds,
+                runtime,
+                epoch,
+                scenarios,
+                arena,
+                work,
+                &selection.factors,
+            )?;
         } else {
             let initial = if let Some(best) = search.best {
                 cloned(&search.pending[best].values)
