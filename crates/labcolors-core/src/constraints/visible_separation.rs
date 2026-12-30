@@ -322,8 +322,8 @@ mod tests {
     }
 
     #[test]
-    fn narrow_steps_fit_real_emission_colors_in_both_directions() {
-        let bounds = VisibleSeparationBoundsV1::new(0.02, 0.06).unwrap();
+    fn narrow_steps_fit_real_emission_colors_in_both_directions() -> Result<(), String> {
+        let bounds = VisibleSeparationBoundsV1::new(0.02, 0.06).ok_or("valid bounds")?;
         let paper = Srgb8::new([255; 3]);
         for value in 225..=255 {
             let line = Srgb8::new([value; 3]);
@@ -338,6 +338,7 @@ mod tests {
             assert_eq!(a.satisfied(), passes, "gray {value}");
             assert_eq!(b.satisfied(), passes, "reversed gray {value}");
         }
+        Ok(())
     }
 
     #[test]
