@@ -92,14 +92,18 @@ impl ProgramVisibleSeparationMeasurementV1 {
             let range = crate::spaces::oklab::srgb8_boxes_distance_bounds(a, b);
             // The interval projection treats LMS roots independently. For a faint
             // translucent edge this can invent more chroma than the whole step.
-            // Resolve ambiguous single-layer cases on their actual byte domain.
-            let range = if !bounds.contains(range) && bounds.contains([measurement.distance(); 2]) {
-                match radii {
-                    [1..=3, 0] => emission_distances(a, right, bounds),
-                    [0, 1..=3] => emission_distances(b, left, bounds),
-                    _ => None,
-                }
-                .unwrap_or(range)
+            // Refine only ambiguous small emissions (at most 2 × 9³ projections).
+            let range = if radii[0].max(radii[1]) <= 4
+                && !bounds.contains(range)
+                && bounds.contains([measurement.distance(); 2])
+            {
+                // Break ties by RGB so reversing the pair preserves the range.
+                let (larger, smaller) = if (radii[0], a) >= (radii[1], b) {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                emission_distances(larger, smaller, bounds).unwrap_or(range)
             } else {
                 range
             };
@@ -193,25 +197,38 @@ pub(crate) struct VisibleSeparationViolationV1;
 impl private::EvaluatorSealed for VisibleSeparationV1 {}
 impl private::HardClassifierSealed for VisibleSeparationV1 {}
 
-/// Refine at most 7³ emitted colours. One failing sample is enough to keep
-/// the conservative range. Do not enumerate a product of two uncertain layers.
+fn emitted_lab((lo, hi): ([u8; 3], [u8; 3])) -> impl Iterator<Item = [f64; 3]> {
+    (lo[0]..=hi[0]).flat_map(move |r| {
+        (lo[1]..=hi[1]).flat_map(move |g| {
+            (lo[2]..=hi[2])
+                .map(move |b| crate::spaces::oklab::srgb8_to_oklab(Srgb8::new([r, g, b])))
+        })
+    })
+}
+
+/// Enclose the smaller emission once, then compare each point to that box.
+/// Linear rather than pairwise work; exact when one emission is a singleton.
 fn emission_distances(
-    (lo, hi): ([u8; 3], [u8; 3]),
-    ground: Srgb8,
+    larger: ([u8; 3], [u8; 3]),
+    smaller: ([u8; 3], [u8; 3]),
     bounds: VisibleSeparationBoundsV1,
 ) -> Option<[f64; 2]> {
-    let mut range = [f64::INFINITY, 0.0_f64];
-    for r in lo[0]..=hi[0] {
-        for g in lo[1]..=hi[1] {
-            for b in lo[2]..=hi[2] {
-                let distance = measure(Srgb8::new([r, g, b]), ground, bounds).distance();
-                if !bounds.contains([distance; 2]) {
-                    return None;
-                }
-                range[0] = range[0].min(distance);
-                range[1] = range[1].max(distance);
-            }
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for lab in emitted_lab(smaller) {
+        for axis in 0..3 {
+            lo[axis] = lo[axis].min(lab[axis]);
+            hi[axis] = hi[axis].max(lab[axis]);
         }
+    }
+    let mut range = [f64::INFINITY, 0.0_f64];
+    for lab in emitted_lab(larger) {
+        let [min, max] = crate::spaces::oklab::oklab_boxes_distance_bounds((lab, lab), (lo, hi));
+        if !bounds.contains([min, max]) {
+            return None;
+        }
+        range[0] = range[0].min(min);
+        range[1] = range[1].max(max);
     }
     Some(range)
 }
