@@ -601,6 +601,8 @@ struct CompiledComputedTargetV1 {
     source_anchor_lab: [f64; 3],
     character: Option<Arc<SourceCharacterV1>>,
     anchor_lab: [f64; 3],
+    /// The same appearance before rounding to codes; what the paint wants.
+    wish_lab: [f64; 3],
     effective_anchor: Srgb8,
     reference_backdrop: Option<Srgb8>,
     /// Strength in the original scene, carried to any other ground.
@@ -1125,6 +1127,7 @@ impl ComputedSelectionV1 {
             let (visible, backdrop) = exact
                 .and_then(|value| value.occurrence(occurrence))
                 .ok_or_else(invalid)?;
+            target.wish_lab = fit::encoded_lab(visible.channels());
             target.transport = Some(fit::transport(visible.channels(), backdrop.channels()));
         }
         Ok(())
@@ -1525,6 +1528,7 @@ pub(super) fn compile_selection(
             source_anchor_lab,
             character,
             anchor_lab: source_anchor_lab,
+            wish_lab: source_anchor_lab,
             appearance: declaration
                 .intent
                 .as_ref()

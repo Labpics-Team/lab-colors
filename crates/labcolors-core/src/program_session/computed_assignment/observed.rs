@@ -310,7 +310,7 @@ pub(super) fn reports<E: ProgramConstraintEvaluatorSetV1>(
                 };
                 preferred[0] = curve.preferred_lightness(ground);
             } else if target.has_explicit_tone() {
-                preferred[0] = target.anchor_lab[0];
+                preferred[0] = target.wish_lab[0];
             }
             row.push(ProgramReferenceCaseV1 {
                 case_index: case,

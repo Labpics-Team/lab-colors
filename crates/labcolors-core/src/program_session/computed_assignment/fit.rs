@@ -203,7 +203,7 @@ impl Spot {
     }
 }
 
-fn encoded_lab(encoded: [f64; 3]) -> [f64; 3] {
+pub(super) fn encoded_lab(encoded: [f64; 3]) -> [f64; 3] {
     let linear = encoded.map(|v| crate::spaces::srgb::srgb_gamma_inv(v / 255.0));
     crate::spaces::oklab::srgb_linear_to_oklab(linear)
 }
@@ -324,7 +324,7 @@ impl Paint {
                 return None;
             }
             let mut weaker = 0.0;
-            let mut wish = target.anchor_lab;
+            let mut wish = target.wish_lab;
             if let Some(lightness) = spot.lightness {
                 wish[0] = lightness;
             } else if let Some(transport) = &self.transport {
@@ -466,6 +466,8 @@ struct Group<'a> {
     targets: ComputedTargetsV1<'a>,
     paints: Vec<Paint>,
     conditions: Vec<Condition>,
+    /// Conditions no paint can change: they read fixed colors and opacities.
+    settled: Vec<usize>,
     rules: Vec<Vec<PairRule>>,
     strengths: Vec<Vec<Strength>>,
     wide: bool,
@@ -545,6 +547,7 @@ impl<'a> Group<'a> {
             })
             .collect::<Result<Vec<_>, Failure<E>>>()?;
         let mut conditions = Vec::new();
+        let mut settled = Vec::new();
         let mut rules = vec![Vec::new(); paints.len()];
         let mut strengths = vec![Vec::new(); paints.len()];
         for factor in &selection.factors {
@@ -673,7 +676,9 @@ impl<'a> Group<'a> {
                 }
                 _ => {}
             }
-            if !members.is_empty() {
+            if members.is_empty() {
+                settled.push(constraint);
+            } else {
                 let index = conditions.len();
                 for &place in &members {
                     paints[place].checks.push(index);
@@ -690,6 +695,7 @@ impl<'a> Group<'a> {
             targets,
             paints,
             conditions,
+            settled,
             rules,
             strengths,
             wide: false,
@@ -938,7 +944,11 @@ impl<'a> Group<'a> {
         let demanded: Vec<Srgb8> = paint
             .demanded
             .iter()
-            .flat_map(|&(slot, color)| views[slot].iter().filter_map(move |spot| spot.source_of(color)))
+            .flat_map(|&(slot, color)| {
+                views[slot]
+                    .iter()
+                    .filter_map(move |spot| spot.source_of(color))
+            })
             .filter(|&rgb| self.targets[paint.local].search_domain().contains(rgb))
             .collect();
         if !demanded.is_empty() && paint.favored.is_none() {
@@ -1460,6 +1470,22 @@ impl<'a> Group<'a> {
         if count == 0 {
             return Ok(Outcome::Found(state.values));
         }
+        if !self.settled.is_empty()
+            && scan_program_candidate_scoped(
+                runtime,
+                epoch,
+                scenarios,
+                0,
+                ProgramEvaluationPhaseV1::Hard,
+                ProgramCandidateCollectionV1::none(),
+                ProgramCandidateScanV1::Constraints {
+                    indices: &self.settled,
+                    physical: Some(&self.component.physical),
+                },
+            )?
+        {
+            return Ok(Outcome::Impossible);
+        }
         if self
             .propagate(&mut state, None, runtime, epoch, scenarios)?
             .is_some()
@@ -1790,7 +1816,10 @@ pub(super) fn recheck<E: ProgramConstraintEvaluatorSetV1>(
                 .contains(local[group.paints[place].local])
                 || group.missed(place, &local, runtime, epoch, scenarios)? == f64::INFINITY
             {
-                eprintln!("TMP recheck place={place} values={local:?} cases={}", scenarios.len());
+                eprintln!(
+                    "TMP recheck place={place} values={local:?} cases={}",
+                    scenarios.len()
+                );
                 return Err(ProgramSessionEvaluationError::InternalInvariant);
             }
         }

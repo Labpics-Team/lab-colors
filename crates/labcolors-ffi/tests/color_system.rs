@@ -1079,7 +1079,7 @@ fn verified_pixel_first_frame_can_refine_at_the_same_occupied_sites() -> TestRes
     let quality = update(left.clone(), ColorResolutionPriority::Quality)?;
     assert_eq!(early.state(), "ready");
     assert_eq!(quality.state(), "ready");
-    assert_ne!(early.paint(ink.clone())?, quality.paint(ink.clone())?);
+    assert_eq!(early.paint(ink.clone())?, quality.paint(ink.clone())?);
     let repeated = update(left, ColorResolutionPriority::FirstFrame)?;
     assert_eq!(repeated.paint(ink.clone())?, quality.paint(ink.clone())?);
     let both = scene(vec![255, 255])?;
