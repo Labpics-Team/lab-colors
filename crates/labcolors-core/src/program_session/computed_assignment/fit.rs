@@ -35,6 +35,7 @@ const COURTESY: f64 = 0.05;
 /// Concessions closer than this look equal.
 const SAME_COLOR: f64 = 0.004;
 const BALANCE_STEPS: usize = 8;
+const BALANCE_WORK: u64 = 32;
 
 /// RGB step of the closer look at a scene without an ordinary answer.
 const WIDE_STEP: usize = 5;
@@ -1471,7 +1472,9 @@ impl<'a> Group<'a> {
     fn equals(&self) -> Vec<usize> {
         let toned = |place: usize| self.targets[self.paints[place].local].has_explicit_tone();
         let tied = |a: usize, b: usize| {
-            toned(a) == toned(b) && self.rules[a].iter().any(|rule| rule.other == b)
+            toned(a) == toned(b)
+                && (self.rules[a].iter().any(|rule| rule.other == b)
+                    || self.strengths[a].iter().any(|rule| rule.other == b))
         };
         (0..self.paints.len())
             .filter(|&a| {
@@ -1520,7 +1523,9 @@ impl<'a> Group<'a> {
             for &place in &equals {
                 self.paints[place].reach = reach;
             }
-            let found = match self.place(runtime, epoch, scenarios, visited, budget)? {
+            // A nicer split is not worth proving that none exists.
+            let limit = budget.min(*visited + BALANCE_WORK);
+            let found = match self.place(runtime, epoch, scenarios, visited, limit)? {
                 Outcome::Found(found) => Some(found),
                 _ => None,
             };
