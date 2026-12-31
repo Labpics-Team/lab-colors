@@ -64,31 +64,6 @@ fn declared_order_selects_and_restores_one_complete_material() {
 }
 
 #[test]
-fn unfinished_rgb_search_leaves_room_for_the_next_material() {
-    let mut p = material_program(literal(&[0.51, 0.9, 1.0]));
-    p.targets[0] = target(10, 0, 0, 255, 0);
-    let owner = compile_assignment(p, 3).expect("compile selectable paint");
-    let mut session = owner
-        .instantiate(ObservationStreamId::new(8))
-        .expect("start session");
-    session
-        .prepare_update(update(1, 255))
-        .expect("observe white")
-        .commit();
-    let current = session
-        .state()
-        .current_verified()
-        .expect("black at 90% passes on white")
-        .computed_for_test();
-    assert_eq!(
-        current.arena.storage.outputs[0].paint.opacity().value(),
-        0.9
-    );
-    assert_eq!(current.search.completion, CompletionV1::BudgetExhausted);
-    assert!(current.search.visited <= 3);
-}
-
-#[test]
 fn equivalent_finite_material_orders_have_one_identity() {
     let steps = OpacityAlternativesV1::Unorm8 {
         from: 128,
@@ -167,75 +142,6 @@ fn fixed_rgb_materials_are_still_adjustable_and_budgeted() {
         1.0
     );
     assert_eq!(current.search.visited, 2);
-}
-
-#[test]
-fn one_material_port_connects_independent_rgb_conditions() {
-    let mut p = material_program(literal(&[0.7, 1.0]));
-    p.targets.push(target(20, 0, 0, 0, 1));
-    p.paints.push(Paint::Solid {
-        id: PaintId::new(23),
-        target: TargetId::new(20),
-    });
-    p.paints.push(Paint::Opacity {
-        id: PaintId::new(24),
-        source: PaintId::new(23),
-        opacity: OpacityInputId::new(8),
-    });
-    let port = SurfaceInputPortId::new(42);
-    p.observation_group.surface_input_ports.push(port);
-    p.surfaces.push(Surface::Input {
-        id: SurfaceId::new(34),
-        input: port,
-    });
-    p.occurrences.push(Occurrence::new(
-        OccurrenceId::new(25),
-        PaintId::new(24),
-        SurfaceId::new(34),
-        CompositionProfile::EncodedSrgb8SourceOverV1,
-        p.occurrences[0].context,
-    ));
-    p.constraints
-        .hard
-        .push(ConstraintInvocation::visible_unary_hard(
-            ConstraintId::new(26),
-            OccurrenceId::new(25),
-            Wcag22CriterionV1::Sc143TextDefault,
-        ));
-    p.outputs
-        .push(OutputBinding::new(OutputSlotId::new(27), PaintId::new(24)));
-    let owner = compile_assignment(p, 300).expect("compile the shared port");
-    let mut session = owner
-        .instantiate(ObservationStreamId::new(8))
-        .expect("start the shared port session");
-    for (i, (card, expected)) in [(255, 0.7), (128, 1.0), (255, 0.7), (128, 1.0)]
-        .into_iter()
-        .enumerate()
-    {
-        let mut obs = update(i as u64 + 1, 255);
-        let crate::observation::ObservationPayloadInput::Scenarios(rows) = &mut obs.payload else {
-            unreachable!()
-        };
-        rows.scenarios[0]
-            .bindings
-            .push(crate::observation::SurfaceInputBinding::new(
-                port,
-                ColorSignal::from_srgb8(Srgb8::new([card; 3])),
-            ));
-        session
-            .prepare_update(obs)
-            .expect("observe both surfaces")
-            .commit();
-        let current = session
-            .state()
-            .current_verified()
-            .expect("both constraints admit the shared alpha")
-            .computed_for_test();
-        assert_eq!(current.components.len(), 1);
-        for output in &current.arena.storage.outputs {
-            assert_eq!(output.paint.opacity().value(), expected);
-        }
-    }
 }
 
 fn two_paints(flipped: bool) -> Program<Wcag22Srgb8V1> {

@@ -9,7 +9,7 @@ await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", im
 const wire = new ProgramWireBuilderV3()
   .source(1, [255, 255, 255]).fixedTarget(2, 1).surfaceInputPort(3)
   .solidPaint(5, 2).inputSurface(7, 3).pointOccurrence(8, 5, 7)
-  .presentationRoot(9, 8).presentationTarget(9, 8).output(12, 5).assignment([]).finish();
+  .presentationRoot(9, 8).presentationTarget(9, 8).output(12, 5).compose([]).finish();
 const bytes = (value) => new Uint8Array(value);
 const surfaces = () => bytes([17, 19, 23]);
 const from = () => bytes([0, 0, 0]);

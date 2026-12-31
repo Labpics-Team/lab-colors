@@ -6544,12 +6544,12 @@ where
         &graph,
         &mut program.targets,
         program.joint_selection.as_ref(),
-        program
-            .assignment.as_deref(),
+        program.assignment.as_deref(),
         computed_budget,
     )?;
     if let CompiledTargetSelectionV1::Computed(selection) = &mut target_selection {
-        selection.compile_reference(authored.as_ref())?;
+        let exact = reference::compile_continuous(&mut program, &graph, &binding_template)?;
+        selection.compile_reference(authored.as_ref(), exact.as_ref())?;
     }
     let reference = relation_reference.or(authored);
     let all_occurrence_contexts = compile_occurrence_contexts(&graph, &program.occurrences)?;
@@ -6685,8 +6685,6 @@ where
         )?;
         if let Some(layout) = &compiled_identity.execution {
             selection.canonicalize_inputs(layout, &graph)?;
-        }
-        if let Some(topology) = &compiled_identity.selection_topology {
         }
     }
     let families = program.families.into_boxed_slice();

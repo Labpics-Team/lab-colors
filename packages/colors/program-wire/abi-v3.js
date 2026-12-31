@@ -285,11 +285,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     return this;
   }
 
-  assignment(targetsInPreferenceOrder, options = {}) {
-    return selection(this, targetsInPreferenceOrder, options, 3, "assignment");
-  }
-
-  /** Core composes whole physical components; declaration order only preserves legacy reference behavior. */
+  /** Every adjustable target appears once; their order carries no meaning. */
   compose(targets, options = {}) {
     return selection(this, targets, options, 5, "compose");
   }
@@ -337,7 +333,7 @@ function selection(builder, declaredTargets, options, tag, operation) {
     });
     if (new Set(relationReference.map(([id]) => id)).size !== count) invalid("duplicate reference target");
   }
-  const ports = tag >= 5 ? inputProperty(options, "opacities", operation + " options") : undefined;
+  const ports = inputProperty(options, "opacities", operation + " options");
   let materials = [];
   if (ports !== undefined) {
     const length = inputArrayLength(ports, operation + " opacities");
@@ -345,7 +341,7 @@ function selection(builder, declaredTargets, options, tag, operation) {
     materials = indexedValues(ports, length, operation + " opacities").map(id => u32Value(id, "material port")).sort((a,b) => a-b);
     if (materials.some((id, i) => i > 0 && id === materials[i - 1])) invalid("duplicate material port");
   }
-  const selected = tag >= 5 ? inputProperty(options, "selectedOpacities", operation + " options") : undefined;
+  const selected = inputProperty(options, "selectedOpacities", operation + " options");
   const choices = selectedOpacityRecords(selected, materials);
   const payload = new ByteSink();
   payload.u8((reference === undefined ? tag : tag + 1) | (materials.length ? 0x10 : 0) | (choices.length ? 0x20 : 0) | (relationReference === undefined ? 0 : 0x40));

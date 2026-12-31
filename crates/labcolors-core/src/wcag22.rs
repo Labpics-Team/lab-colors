@@ -233,12 +233,6 @@ pub(crate) fn measure_wcag22_srgb8(
     }
 }
 
-/// Exact minimum ratio in units of one half, projected from the normative
-/// kernel for conservative search. Never used to issue a WCAG decision.
-pub(crate) fn twice_minimum_contrast(criterion: Wcag22CriterionV1) -> u8 {
-    kernel::twice_minimum_contrast(criterion)
-}
-
 /// Total production decision for the admitted final-sRGB8 domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

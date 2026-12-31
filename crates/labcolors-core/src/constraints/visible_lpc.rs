@@ -43,18 +43,6 @@ impl VisibleLpcBoundsV1 {
     fn contains(self, [lower, upper]: [f64; 2]) -> bool {
         lower >= self.minimum() && upper <= self.maximum()
     }
-
-    /// Whether some pair inside the two RGB boxes may satisfy the range.
-    pub(crate) fn may_contain(
-        self,
-        visible: ([u8; 3], [u8; 3]),
-        backdrop: ([u8; 3], [u8; 3]),
-    ) -> bool {
-        // Region bounds only prune. Leave room for the last bits of `powf`.
-        const SLACK: f64 = 1e-6;
-        let [lower, upper] = magnitude_bounds(visible, backdrop);
-        lower <= self.maximum() + SLACK && upper >= self.minimum() - SLACK
-    }
 }
 
 /// The signed curve falls with paint luminance and grows with backdrop

@@ -750,7 +750,6 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     }
     // A visible identity/recourse can couple sources even without a separate
     // contrast constraint. Its own variable remains in the same task.
-    let first_objective = factors.len();
     for (ordinal, target) in selection.targets.iter_mut().enumerate() {
         let appearance = target
             .declaration
@@ -1405,12 +1404,12 @@ impl ComponentReuseHistoryV1 {
 }
 
 impl VerifiedComponentV1 {
-    pub(super) fn proves_optimum(&self, mode: ProgramSelectionModeV1) -> bool {
-        match self.search.completion {
-            CompletionV1::AuthoredExact => true,
-            CompletionV1::Complete => !mode.symmetric() && !self.search.numerical_order_unresolved,
-            CompletionV1::BudgetExhausted | CompletionV1::AmbiguousPreference => false,
-        }
+    /// Whether the choice ran to its end instead of out of steps.
+    pub(super) fn finished(&self) -> bool {
+        matches!(
+            self.search.completion,
+            CompletionV1::AuthoredExact | CompletionV1::Complete
+        )
     }
 }
 

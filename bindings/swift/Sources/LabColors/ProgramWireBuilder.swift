@@ -360,12 +360,6 @@ public struct ProgramWireReferenceInputV3 {
     public init(port: UInt32, rgb: [UInt8]) { self.port = port; self.rgb = rgb }
 }
 
-public struct ProgramWireAssignmentOptionsV3 {
-    /// nil omits the reference; an empty array explicitly declares a reference without input ports.
-    public let reference: [ProgramWireReferenceInputV3]?
-    public init(reference: [ProgramWireReferenceInputV3]? = nil) { self.reference = reference }
-}
-
 /// Предпочтительная доля задана соответствующим opacityInput.
 public enum ProgramWireOpacityAlternativesV3 {
     case values([Double])
@@ -692,11 +686,6 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             for occurrence in occurrences { b.u32(occurrence) }
         }
         return self
-    }
-
-    @discardableResult public func assignment(_ targetsInPreferenceOrder: [UInt32],
-        options: ProgramWireAssignmentOptionsV3 = ProgramWireAssignmentOptionsV3()) throws -> Self {
-        try selectionV3(targetsInPreferenceOrder, reference: options.reference, tag: 3)
     }
 
     /// Every computed target appears once. Core composes whole physical components;

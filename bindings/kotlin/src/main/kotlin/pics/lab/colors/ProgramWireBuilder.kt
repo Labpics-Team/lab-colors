@@ -145,11 +145,6 @@ data class ProgramWireColorOptionsV3(
 data class ProgramWireReferenceInputV3(val port: UInt, val rgb: ByteArray)
 data class ProgramWireReferencePaintV3(val target: UInt, val rgb: ByteArray)
 
-data class ProgramWireAssignmentOptionsV3(
-    /** null omits the reference; an empty list explicitly declares a reference without input ports. */
-    val reference: List<ProgramWireReferenceInputV3>? = null,
-)
-
 /** Предпочтительная доля задана соответствующим opacityInput. */
 sealed class ProgramWireOpacityAlternativesV3 {
     data class Values(val alternatives: List<Double>) : ProgramWireOpacityAlternativesV3()
@@ -571,9 +566,6 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             out.u32(occurrence)
         }
     }
-    internal fun assignmentV3(targets: List<UInt>, options: ProgramWireAssignmentOptionsV3) {
-        selectionV3(targets, options.reference, 3, "assignment")
-    }
     internal fun selectionV3(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>?,
                              tag: Int, operation: String, opacities: List<UInt> = emptyList(),
                              selected: Map<UInt, ProgramWireOpacityAlternativesV3> = emptyMap(),
@@ -779,14 +771,6 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
         preserveTonalHierarchyV3(id, occurrences)
         return this
     }
-    fun assignment(targetsInPreferenceOrder: List<UInt>): ProgramWireBuilderV3 =
-        assignment(targetsInPreferenceOrder, ProgramWireAssignmentOptionsV3())
-
-    fun assignment(targetsInPreferenceOrder: List<UInt>, options: ProgramWireAssignmentOptionsV3): ProgramWireBuilderV3 {
-        assignmentV3(targetsInPreferenceOrder, options)
-        return this
-    }
-
     /** Every computed target appears once. Core composes whole physical components;
      * declaration order only preserves compatibility for implicit-reference components. */
     fun compose(targets: List<UInt>, options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3()): ProgramWireBuilderV3 =

@@ -34,11 +34,6 @@ export interface ProgramWireColorOptionsV3 {
   readonly tone?: "reference" | Readonly<{from?: number; curve: readonly (readonly [number | ProgramWireRgbV1, number | ProgramWireRgbV1])[]}>;
 }
 
-export interface ProgramWireAssignmentOptionsV3 {
-  /** Единственное неизменяемое авторское окружение: [SurfaceInputPortId, RGB]. */
-  readonly reference?: readonly (readonly [number, ProgramWireRgbV1])[];
-}
-
 /** Предпочтительное значение задано в opacityInput соответствующего порта. */
 export type ProgramWireOpacityAlternativesV3 =
   | Readonly<{ alternatives: readonly number[]; throughByte?: never }>
@@ -74,10 +69,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
   preserveTonalHierarchy(id: number, occurrences: readonly number[]): this;
   /** Опора может лежать вне domain; конечный неотрицательный допуск имеет конечный квадрат. */
   computedTarget(id: number, domain: ProgramWireDomainV3, anchor: ProgramWireRgbV1, maxDelta: number): this;
-  /** Лексикографический приоритет: каждый computed target ровно один раз; граф проверяет Core. */
-  assignment(targetsInPreferenceOrder: readonly number[], options?: ProgramWireAssignmentOptionsV3): this;
-  /** Каждый computed target ровно один раз. Core выбирает целые физические компоненты;
-   * порядок деклараций сохраняется только для совместимости implicit-reference компонентов. */
+  /** Every adjustable target appears once; their order carries no meaning. */
   compose(targets: readonly number[], options?: ProgramWireComposeOptionsV3): this;
   /** Core совместно подбирает связанные применения с учётом физических подложек, включая адаптивные. */
   composeReference(targets: readonly number[], reference: NonNullable<ProgramWireComposeOptionsV3["reference"]>, opacities?: readonly number[], selectedOpacities?: ProgramWireComposeOptionsV3["selectedOpacities"], relationReference?: readonly (readonly [target: number, rgb: readonly [number, number, number]])[]): this;

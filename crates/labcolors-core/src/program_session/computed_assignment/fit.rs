@@ -205,6 +205,25 @@ fn encoded_lab(encoded: [f64; 3]) -> [f64; 3] {
     crate::spaces::oklab::srgb_linear_to_oklab(linear)
 }
 
+/// The strength a color has on its ground, ready for any other ground.
+pub(super) fn transport(visible: [f64; 3], backdrop: [f64; 3]) -> ReferenceTransportV1 {
+    use crate::spaces::srgb::{
+        RELATIVE_LUMINANCE_BLUE_WEIGHT as B, RELATIVE_LUMINANCE_GREEN_WEIGHT as G,
+        RELATIVE_LUMINANCE_RED_WEIGHT as R,
+    };
+    let y = |encoded: [f64; 3]| {
+        let [r, g, b] = encoded.map(|v| crate::spaces::srgb::srgb_gamma_inv(v / 255.0));
+        R * r + G * g + B * b
+    };
+    let (visible_y, backdrop_y) = (y(visible), y(backdrop));
+    ReferenceTransportV1::from_continuous(
+        encoded_lab(visible),
+        backdrop_y,
+        crate::spaces::srgb::relative_luminance_ratio(visible_y, backdrop_y),
+        crate::color_intent::reference_transport::luminance_polarity(visible_y, backdrop_y),
+    )
+}
+
 struct Paint {
     /// Position inside the component.
     local: usize,

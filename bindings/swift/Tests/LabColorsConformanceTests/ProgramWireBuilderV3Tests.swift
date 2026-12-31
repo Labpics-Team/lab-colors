@@ -110,8 +110,8 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         if hierarchy {
             try builder.colorTarget(20, anchor: [102, 102, 102], options: ProgramWireColorOptionsV3(referenceAppearance: 15))
         }
-        try builder.assignment(hierarchy ? [10, 20] : [10],
-            options: ProgramWireAssignmentOptionsV3(reference: [ProgramWireReferenceInputV3(port: 2, rgb: [255, 255, 255])]))
+        try builder.compose(hierarchy ? [10, 20] : [10],
+            options: ProgramWireComposeOptionsV3(reference: [ProgramWireReferenceInputV3(port: 2, rgb: [255, 255, 255])]))
             .surfaceInputPort(2).solidPaint(3, target: 10).inputSurface(4, input: 2)
             .pointOccurrence(5, paint: 3, surface: 4)
         if hierarchy {
@@ -152,18 +152,18 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         }
         XCTAssertEqual(try graph(ProgramWireBuilderV3().computedTarget(21,
             domain: .box(lower: [0, 0, 0], upper: [15, 15, 15]), anchor: [8, 9, 10], maxDelta: 2))
-            .assignment([21]).finish(), try bytes(expected.computedBox))
+            .compose([21]).finish(), try bytes(expected.computedBox))
         XCTAssertEqual(try graph(ProgramWireBuilderV3().computedTarget(21,
             domain: .gray(lower: 0, upper: 255), anchor: [128, 128, 128], maxDelta: 2))
-            .assignment([21]).finish(), try bytes(expected.computedGray))
+            .compose([21]).finish(), try bytes(expected.computedGray))
         let relative = ProgramWireColorIdentityV3(maxHueDeviation: 12, chromaRelative: [2.0 / 3.0, 1], lightness: [0.2, 0.9])
         for (options, hex) in [(contextual(), expected.contextual), (contextual(identity: relative), expected.relativeChroma)] {
             XCTAssertEqual(try graph(ProgramWireBuilderV3().colorTarget(21, anchor: [0, 103, 244], options: options), contrast: false)
                 .visibleSeparationHard(81, occurrence: 61, minimum: 0.05, maximum: 0.8)
-                .assignment([21]).finish(), try bytes(hex))
+                .compose([21]).finish(), try bytes(hex))
         }
         XCTAssertEqual(try graph(ProgramWireBuilderV3().source(11, rgb: [0, 0, 0]).fixedTarget(21, source: 11))
-            .assignment([]).finish(), try bytes(expected.fixedOnly))
+            .compose([]).finish(), try bytes(expected.fixedOnly))
         let all = try ProgramWireBuilderV3()
             .colorTarget(21, anchor: [5, 7, 9])
             .colorTarget(22, anchor: [80, 80, 80], options: ProgramWireColorOptionsV3(domain: .neutral))
@@ -171,7 +171,7 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             .computedTarget(24, domain: .box(lower: [1, 2, 3], upper: [4, 5, 6]), anchor: [7, 8, 9], maxDelta: 0)
             .computedTarget(25, domain: .gray(lower: 11, upper: 12), anchor: [13, 14, 15], maxDelta: 3)
             .pointOccurrence(26, paint: 27, surface: 28)
-            .visibleSeparationHard(29, occurrence: 26, minimum: 0, maximum: 2).assignment([])
+            .visibleSeparationHard(29, occurrence: 26, minimum: 0, maximum: 2).compose([])
         XCTAssertEqual(try all.finish(), try bytes(expected.encodingOnly))
         XCTAssertEqual(try ProgramWireBuilderV3()
             .visibleLpcHard(0x01020304, occurrence: 0x10203040, minimum: 60, maximum: 75.5)
@@ -179,7 +179,7 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         XCTAssertThrowsError(try ProgramWireBuilderV3().visibleLpcHard(1, occurrence: 2, minimum: 75, maximum: 60))
         XCTAssertEqual(try referenceProgram(hierarchy: false), try bytes(expected.referenceSingleton))
         XCTAssertEqual(try referenceProgram(hierarchy: true), try bytes(expected.referenceHierarchy))
-        XCTAssertEqual(try ProgramWireBuilderV3().assignment([], options: ProgramWireAssignmentOptionsV3(reference: [])).finish(),
+        XCTAssertEqual(try ProgramWireBuilderV3().compose([], options: ProgramWireComposeOptionsV3(reference: [])).finish(),
             try bytes(expected.referenceEmpty))
         XCTAssertEqual(try ProgramWireBuilderV3().visiblePairSeparationHard(0x01020304,
             left: 0x10203040, right: .max, minimum: -0.0, maximum: 0.75).finish(), try bytes(expected.visiblePairSeparation))
@@ -354,8 +354,8 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             XCTAssertEqual(composition, try bytes(fixture))
             XCTAssertEqual(composition[26], tag)
             composition[26] -= 2
-            XCTAssertEqual(composition, try ProgramWireBuilderV3().assignment(members,
-                options: ProgramWireAssignmentOptionsV3(reference: inputs)).finish())
+            XCTAssertEqual(composition, try ProgramWireBuilderV3().compose(members,
+                options: ProgramWireComposeOptionsV3(reference: inputs)).finish())
         }
     }
 
@@ -385,9 +385,9 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         let composed = try builder.finish()
         targets[0] = 2; rgb[0] = 0; inputs.removeAll()
         XCTAssertThrowsError(try builder.compose([]))
-        XCTAssertThrowsError(try builder.assignment([]))
+        XCTAssertThrowsError(try builder.compose([]))
         XCTAssertEqual(try builder.finish(), composed)
-        let assigned = try ProgramWireBuilderV3().assignment([1])
+        let assigned = try ProgramWireBuilderV3().compose([1])
         let accepted = try assigned.finish()
         XCTAssertThrowsError(try assigned.compose([]))
         XCTAssertEqual(try assigned.finish(), accepted)
@@ -503,7 +503,7 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             .surfaceInputPort(6).surfaceInputPort(7).inputSurface(8, input: 6).inputSurface(9, input: 7)
             .pointOccurrence(10, paint: 5, surface: 8).pointOccurrence(11, paint: 5, surface: 9)
             .visiblePairSeparationHard(12, left: 10, right: 11, minimum: 0.25, maximum: 2)
-            .output(13, paint: 5).assignment([]).finish()
+            .output(13, paint: 5).compose([]).finish()
         let runtime = try compileProgramWire(bytes: wire, streamId: 1)
         let distinct = try runtime.updateObserved(revision: 1, scenarioIds: [1], surfaces: Data([0, 0, 0, 200, 200, 200]), surfaceCount: 2)
         XCTAssertEqual(distinct.state(), "ready")
@@ -588,7 +588,7 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             .surfaceInputPort(6).opacityInput(5, value: 0.5)
             .solidPaint(3, target: 2).opacityPaint(4, source: 3, opacity: 5).inputSurface(7, input: 6)
             .pointOccurrence(8, paint: 4, surface: 7).nominalSrgb8Visible(false, id: 10, occurrence: 8)
-            .output(17, paint: 4).assignment([]).finish()
+            .output(17, paint: 4).compose([]).finish()
     }
 
     func testGradientReportsTheAuthoredStopsAndExactSegmentLocalCoordinates() throws {
@@ -729,7 +729,7 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             XCTAssertThrowsError(try builder.visiblePairSeparationHard(81, left: 61, right: 62, minimum: minimum, maximum: maximum))
             XCTAssertEqual(try builder.finish(), before)
         }
-        XCTAssertThrowsError(try builder.assignment(Array(repeating: 21, count: 4097)))
+        XCTAssertThrowsError(try builder.compose(Array(repeating: 21, count: 4097)))
         let invalidHierarchies: [[UInt32]] = [[], [3], [3, 3], Array(0...4096)]
         for occurrences in invalidHierarchies {
             XCTAssertThrowsError(try builder.preserveTonalHierarchy(7, occurrences: occurrences))
@@ -740,13 +740,13 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             Array(repeating: ProgramWireReferenceInputV3(port: 0, rgb: [1, 2, 3]), count: 2),
             (0...4096).map { ProgramWireReferenceInputV3(port: UInt32($0), rgb: [1, 2, 3]) },
         ] {
-            XCTAssertThrowsError(try builder.assignment([], options: ProgramWireAssignmentOptionsV3(reference: inputs)))
+            XCTAssertThrowsError(try builder.compose([], options: ProgramWireComposeOptionsV3(reference: inputs)))
             XCTAssertEqual(try builder.finish(), before)
         }
         XCTAssertEqual(try builder.finish(), before)
-        try builder.colorTarget(21, anchor: [1, 2, 3]).assignment([21])
+        try builder.colorTarget(21, anchor: [1, 2, 3]).compose([21])
         let accepted = try builder.finish()
-        XCTAssertThrowsError(try builder.assignment([]))
+        XCTAssertThrowsError(try builder.compose([]))
         XCTAssertEqual(try builder.finish(), accepted)
     }
 
@@ -755,12 +755,12 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         var referenceInputs = [ProgramWireReferenceInputV3(port: 0, rgb: referenceRgb)]
         var hierarchyMembers: [UInt32] = [0, 1]
         let referenceBuilder = try ProgramWireBuilderV3().preserveTonalHierarchy(7, occurrences: hierarchyMembers)
-            .assignment([], options: ProgramWireAssignmentOptionsV3(reference: referenceInputs))
+            .compose([], options: ProgramWireComposeOptionsV3(reference: referenceInputs))
         let referenceAccepted = try referenceBuilder.finish()
         referenceRgb[0] = 0; referenceInputs.removeAll(); hierarchyMembers[1] = 0
         XCTAssertEqual(try referenceBuilder.finish(), referenceAccepted)
-        XCTAssertNotEqual(try ProgramWireBuilderV3().assignment([]).finish(),
-            try ProgramWireBuilderV3().assignment([], options: ProgramWireAssignmentOptionsV3(reference: [])).finish())
+        XCTAssertNotEqual(try ProgramWireBuilderV3().compose([]).finish(),
+            try ProgramWireBuilderV3().compose([], options: ProgramWireComposeOptionsV3(reference: [])).finish())
         XCTAssertNotEqual(try ProgramWireBuilderV3().colorTarget(2, anchor: [1, 2, 3], options: ProgramWireColorOptionsV3(referenceAppearance: 0)).finish(),
             try ProgramWireBuilderV3().colorTarget(2, anchor: [1, 2, 3]).finish())
     }

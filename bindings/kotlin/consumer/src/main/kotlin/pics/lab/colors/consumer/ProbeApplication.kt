@@ -47,7 +47,7 @@ class ProbeApplication : Application() {
             surfaceInputPort(31u); solidPaint(41u, 21u); inputSurface(51u, 31u)
             pointOccurrence(61u, 41u, 51u)
             wcag22VisibleUnary(true, 81u, 61u, Wcag22Criterion.SC143_TEXT_DEFAULT)
-            output(91u, 41u); assignment(listOf(21u))
+            output(91u, 41u); compose(listOf(21u))
         }.finish()
         compileProgramWire(computed, 1u).use { runtime ->
             runtime.updateObserved(1uL, listOf(1u), byteArrayOf(-1, -1, -1), 1u).use { light ->

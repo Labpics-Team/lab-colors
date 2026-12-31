@@ -133,10 +133,6 @@ impl CompiledTonalHierarchyV1 {
         })
     }
 
-    pub(crate) fn ratios(&self) -> &[f64] {
-        &self.ratios
-    }
-
     /// Смежные пары разделяют endpoints. Истинность всех пар доказывает общую
     /// ненулевую polarity всей группы, включая полный разворот относительно ref.
     #[cfg(test)]
@@ -176,66 +172,6 @@ impl CompiledTonalHierarchyV1 {
             stronger_polarity: luminance_polarity(stronger, strong_bg),
             weaker_polarity: luminance_polarity(weaker, weak_bg),
         }
-    }
-
-    /// `false` исключает каждую точку входных relative-luminance интервалов.
-    /// Независимые интервалы могут дать ложное `true`; финальное решение всегда
-    /// измеряет encoded RGB тем же point kernel, включая общий backdrop.
-    #[cfg(test)]
-    fn pair_possible(
-        &self,
-        index: usize,
-        stronger_y: [f64; 2],
-        weaker_y: [f64; 2],
-        backdrop_y: [f64; 2],
-    ) -> bool {
-        Self::pair_possible_ratio(self.ratios[index], stronger_y, weaker_y, backdrop_y)
-    }
-
-    pub(crate) fn pair_possible_ratio(
-        required_ratio: f64,
-        stronger_y: [f64; 2],
-        weaker_y: [f64; 2],
-        backdrop_y: [f64; 2],
-    ) -> bool {
-        Self::pair_possible_with_weak_limits(
-            required_ratio,
-            stronger_y,
-            weaker_y,
-            backdrop_y,
-            [0.0, 1.0],
-        )
-    }
-
-    pub(crate) fn pair_possible_with_weak_limits(
-        required_ratio: f64,
-        stronger_y: [f64; 2],
-        weaker_y: [f64; 2],
-        backdrop_y: [f64; 2],
-        weak_limits: [f64; 2],
-    ) -> bool {
-        if !required_ratio.is_finite()
-            || required_ratio <= 1.0
-            || [stronger_y, weaker_y, backdrop_y].iter().any(|range| {
-                !range[0].is_finite()
-                    || !range[1].is_finite()
-                    || range[0] < 0.0
-                    || range[1] > 1.0
-                    || range[0] > range[1]
-            })
-        {
-            // Неопределённая оценка никогда не доказывает отсутствие.
-            return true;
-        }
-        let lighter_min = weaker_y[0].max(backdrop_y[0]).max(weak_limits[0]);
-        let darker_max = weaker_y[1].min(backdrop_y[1]).min(weak_limits[1]);
-        let lighter_possible = stronger_y[1].min(weaker_y[1]) > backdrop_y[0]
-            && lighter_min <= weaker_y[1]
-            && multiplier_upper(stronger_y[1], lighter_min) >= required_ratio;
-        let darker_possible = stronger_y[0].max(weaker_y[0]) < backdrop_y[1]
-            && darker_max >= weaker_y[0]
-            && multiplier_upper(darker_max, stronger_y[0]) >= required_ratio;
-        lighter_possible || darker_possible
     }
 }
 
@@ -397,92 +333,6 @@ mod tests {
                 );
                 assert_eq!(pair.actual_ratio(), pair.required_ratio());
                 assert!(pair.satisfied());
-            }
-        }
-    }
-
-    #[test]
-    fn bounds_prune_impossible_multipliers_and_use_common_backdrop() {
-        let hierarchy = CompiledTonalHierarchyV1::compile(&[gray(0), gray(128)], gray(255))
-            .expect("black and mid-gray reference pair on white should compile");
-        assert!(!hierarchy.pair_possible(0, [0.4, 0.5], [0.45, 0.55], [0.0, 1.0]));
-        assert!(!hierarchy.pair_possible(0, [0.0, 0.1], [0.8, 0.9], [0.4, 0.6]));
-        assert!(hierarchy.pair_possible(0, [0.0, 1.0], [0.0, 1.0], [0.0, 1.0]));
-        assert!(hierarchy.pair_possible(0, [f64::NAN, 1.0], [0.0, 1.0], [0.0, 1.0]));
-    }
-
-    #[test]
-    fn bounds_never_prune_a_valid_small_encoded_domain_tuple() {
-        let values = [0, 64, 128, 192, 255].map(gray);
-        let ys = values.map(luminance);
-        let hierarchy = CompiledTonalHierarchyV1::compile(&[gray(0), gray(32)], gray(255))
-            .expect("black and dark-gray reference pair on white should compile");
-        let mut ranges = Vec::new();
-        for lower in 0..values.len() {
-            for upper in lower..values.len() {
-                ranges.push((lower, upper, [ys[lower], ys[upper]]));
-            }
-        }
-        for &(stronger_lo, stronger_hi, stronger) in &ranges {
-            for &(weaker_lo, weaker_hi, weaker) in &ranges {
-                for &(backdrop_lo, backdrop_hi, backdrop) in &ranges {
-                    if hierarchy.pair_possible(0, stronger, weaker, backdrop) {
-                        continue;
-                    }
-                    for &strong in &values[stronger_lo..=stronger_hi] {
-                        for &weak in &values[weaker_lo..=weaker_hi] {
-                            for &background in &values[backdrop_lo..=backdrop_hi] {
-                                assert!(
-                                    !hierarchy
-                                        .measure_pair(0, strong, weak, background)
-                                        .satisfied(),
-                                    "pruned valid {strong:?}, {weak:?}, {background:?} in {stronger:?}, {weaker:?}, {backdrop:?}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn bounds_include_direct_f64_divisions_at_exact_reference_threshold() {
-        let samples = [
-            gray(0),
-            gray(1),
-            gray(32),
-            gray(64),
-            gray(128),
-            gray(192),
-            gray(254),
-            gray(255),
-            Srgb8::new([0, 0, 255]),
-            Srgb8::new([255, 208, 0]),
-            Srgb8::new([255, 128, 0]),
-        ];
-        for &backdrop in &samples {
-            for &stronger in &samples {
-                for &weaker in &samples {
-                    let Ok(hierarchy) =
-                        CompiledTonalHierarchyV1::compile(&[stronger, weaker], backdrop)
-                    else {
-                        continue;
-                    };
-                    for &runtime_backdrop in &samples {
-                        if hierarchy
-                            .measure_pair(0, stronger, weaker, runtime_backdrop)
-                            .satisfied()
-                        {
-                            assert!(hierarchy.pair_possible(
-                                0,
-                                [luminance(stronger); 2],
-                                [luminance(weaker); 2],
-                                [luminance(runtime_backdrop); 2]
-                            ));
-                        }
-                    }
-                }
             }
         }
     }

@@ -1134,6 +1134,7 @@ impl ComputedSelectionV1 {
     pub(super) fn compile_reference(
         &mut self,
         reference: Option<&reference::ReferenceCompositionV1>,
+        exact: Option<&reference::ReferenceCompositionV1<crate::appearance::ContinuousSrgbV1>>,
     ) -> Result<(), ProgramCompileError> {
         for target in &mut self.targets {
             if !target.declaration.reference_appearance() {
@@ -1156,6 +1157,11 @@ impl ComputedSelectionV1 {
             target.effective_anchor = visible;
             target.anchor_lab = lab(visible);
             target.reference_backdrop = Some(backdrop);
+            // Strength is carried from the scene before its rounding to codes.
+            let (visible, backdrop) = exact
+                .and_then(|value| value.occurrence(occurrence))
+                .ok_or_else(invalid)?;
+            target.transport = Some(fit::transport(visible.channels(), backdrop.channels()));
         }
         Ok(())
     }
@@ -1758,7 +1764,6 @@ pub(super) fn prepare_reference<E: ProgramConstraintEvaluatorSetV1>(
         crate::appearance::ChangedAppearanceInputsV1,
     )>,
 ) -> Result<(), ProgramCompileError> {
-    observed::compile_transports(epoch)?;
     if let Some(((old, verified), changed)) = previous {
         let prior = components::unchanged_components(old, epoch, verified, &changed)?;
         if let CompiledTargetSelectionV1::Computed(selection) = &mut epoch.target_selection {
@@ -1826,14 +1831,7 @@ impl<Evaluation: ProgramConstraintEvaluatorSetV1> ComputedVerifiedV1<Evaluation>
         self.reference_selections.as_ref()
     }
     pub(super) fn optimality(&self) -> ComputedOptimalityV1 {
-        // Each verified component retains its own search proof through observation reuse.
-        // Completing the byte domain suffices only for a discrete selection policy.
-        if self
-            .components
-            .iter()
-            .zip(self.selection_components.iter())
-            .all(|(verified, component)| verified.proves_optimum(component.mode()))
-        {
+        if self.components.iter().all(|component| component.finished()) {
             ComputedOptimalityV1::Exact
         } else {
             ComputedOptimalityV1::Unfinished

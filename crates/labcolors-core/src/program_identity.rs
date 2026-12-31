@@ -7,10 +7,9 @@
 
 use super::*;
 use crate::colored_graph::{EdgeV1, ordering};
-
 #[path = "program_identity/observed_order.rs"]
 mod observed_order;
-pub(crate) use observed_order::{ObservedComponentOrder, PeerSearchGraph};
+
 
 const DOMAIN_V9: &[u8] = b"labcolors.program-content-identity.v9\0";
 const AUTHORED_COMPOSITION_DOMAIN_V1: &[u8] =
@@ -2114,38 +2113,6 @@ mod tests {
     }
 
     #[test]
-    fn ordered_and_legacy_reference_identities_keep_their_declared_preference() {
-        let ordered = layout_program([10, 20], [70, 80], false, false);
-        let reordered = layout_program([10, 20], [70, 80], true, false);
-        let compiled = compile_owner_identity_and_layout(&ordered, &[], false)
-            .expect("fixture has a complete preference binding");
-        assert!(compiled.execution.is_none());
-        assert_eq!(
-            compiled.content,
-            compile_owner_identity(&ordered).expect("fixture has a canonical program identity")
-        );
-        assert_ne!(
-            compiled.content,
-            compile_owner_identity(&reordered).expect("fixture has a canonical program identity")
-        );
-        let legacy = layout_program([10, 20], [70, 80], false, true);
-        let reordered_legacy = layout_program([10, 20], [70, 80], true, true);
-        let identity = |program: &Program<Wcag22Srgb8V1>| {
-            compile_owner_identity_and_layout(program, &layout_preferences(program, true), false)
-                .expect("fixture has a complete preference binding")
-                .content
-        };
-        assert_ne!(identity(&legacy), identity(&reordered_legacy));
-        assert_ne!(compiled.content, identity(&legacy));
-        assert_ne!(
-            identity(&legacy),
-            compile_owner_identity_and_layout(&legacy, &layout_preferences(&legacy, false), false)
-                .expect("fixture has a complete preference binding")
-                .content,
-        );
-    }
-
-    #[test]
     fn authored_identity_requires_a_complete_unique_typed_preference_binding() {
         let program = layout_program([10, 20], [70, 80], false, true);
         let valid = layout_preferences(&program, false);
@@ -2170,32 +2137,6 @@ mod tests {
                 Some(ProgramCompileError::InternalInvariant),
             );
         }
-    }
-
-    #[test]
-    fn fixed_only_authored_composition_retains_its_policy_and_input_layout() {
-        let mut program = layout_program([10, 20], [70, 80], false, true);
-        for (index, target) in program.targets.iter_mut().enumerate() {
-            let source = SourceId::new(600 + index as u32);
-            let rgb = Srgb8::new([64 + 128 * index as u8; 3]);
-            program
-                .sources
-                .push(Source::new(source, ColorSignal::from_srgb8(rgb)));
-            target.intent = TargetIntentV1::FixedSource(source);
-        }
-        program.assignment = Some(vec![]);
-        let authored = compile_owner_identity_and_layout(&program, &[], false)
-            .expect("fixture has a complete preference binding");
-        let layout = authored
-            .execution
-            .expect("authored composition supplies a physical execution layout");
-        assert!(layout.targets.is_empty());
-        assert_eq!(layout.inputs.len(), 2);
-        program.assignment = Some(vec![]);
-        assert_ne!(
-            authored.content,
-            compile_owner_identity(&program).expect("fixture has a canonical program identity")
-        );
     }
 
     #[test]

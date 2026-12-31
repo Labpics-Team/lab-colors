@@ -46,7 +46,7 @@ test("a selector must implement the continuous reference tone of every connected
   }
   for (const withPeer of [false, true]) {
     const ids = withPeer ? [21, 22] : [21];
-    const legacy = graph(withPeer).assignment(ids, { reference });
+    const legacy = graph(withPeer).compose(ids, { reference });
     assert.throws(() => compileProgramWire(legacy.finish(), 1), { code: "program_compile" });
     if (withPeer) {
       assert.throws(() => compileProgramWire(graph(true).compose(ids, { reference }).finish(), 1),

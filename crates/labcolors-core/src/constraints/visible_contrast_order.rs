@@ -28,11 +28,6 @@ fn contrast_range(ink: Range, ground: Range) -> Range {
     [min, lo[1].max(hi[1])]
 }
 
-pub(crate) fn contrast_box(ink: [[u8; 3]; 2], ground: [[u8; 3]; 2]) -> Range {
-    let ys = |box_: [[u8; 3]; 2]| box_.map(|rgb| luminance(Srgb8::new(rgb)));
-    contrast_range(ys(ink), ys(ground))
-}
-
 #[derive(Clone, Copy)]
 struct Endpoint {
     ratio: f64,

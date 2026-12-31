@@ -46,25 +46,25 @@ test("V3 independent wire vectors cover native and JavaScript authoring", () => 
     .visibleContrastOrderHard(0x01020305, 0xffffffff, 0x80706050)
     .visibleContrastOrderHard(0x01020306, 0x10203040, 0x80706050, "allow")), fixture.visibleContrastOrder);
   assert.equal(hex(graph(new ProgramWireBuilderV3().computedTarget(21,
-    { kind: "box", lower: [0, 0, 0], upper: [15, 15, 15] }, [8, 9, 10], 2)).assignment([21])), fixture.computedBox);
+    { kind: "box", lower: [0, 0, 0], upper: [15, 15, 15] }, [8, 9, 10], 2)).compose([21])), fixture.computedBox);
   assert.equal(hex(graph(new ProgramWireBuilderV3().computedTarget(21,
-    { kind: "gray", lower: 0, upper: 255 }, [128, 128, 128], 2)).assignment([21])), fixture.computedGray);
+    { kind: "gray", lower: 0, upper: 255 }, [128, 128, 128], 2)).compose([21])), fixture.computedGray);
   const pigments = [[128, 255, 1], [1, 128, 255], [128, 1, 255]];
   assert.equal(hex(new ProgramWireBuilderV3().computedTarget(21, {kind:"palette", colors:pigments}, [30, 31, 32], 1.5)
     .colorTarget(22, [17, 18, 19], {domain:{palette:pigments}})), fixture.pigmentSets);
   for (const [chroma, expected] of [[contextual.identity.chroma, fixture.contextual], [{relative: [2 / 3, 1]}, fixture.relativeChroma]]) {
     const role = {...contextual, identity: {...contextual.identity, chroma}};
     assert.equal(hex(graph(new ProgramWireBuilderV3().colorTarget(21, [0, 103, 244], role), false)
-      .visibleSeparationHard(81, 61, .05, .8).assignment([21])), expected);
+      .visibleSeparationHard(81, 61, .05, .8).compose([21])), expected);
   }
   assert.equal(hex(graph(new ProgramWireBuilderV3().source(11, [0, 0, 0]).fixedTarget(21, 11))
-    .assignment([])), fixture.fixedOnly);
+    .compose([])), fixture.fixedOnly);
   assert.equal(hex(new ProgramWireBuilderV3()
     .colorTarget(21, [5, 7, 9]).colorTarget(22, [80, 80, 80], { domain: "neutral" })
     .colorTarget(23, [90, 90, 90], { ...contextual, domain: "neutral" })
     .computedTarget(24, { kind: "box", lower: [1, 2, 3], upper: [4, 5, 6] }, [7, 8, 9], 0)
     .computedTarget(25, { kind: "gray", lower: 11, upper: 12 }, [13, 14, 15], 3)
-    .pointOccurrence(26, 27, 28).visibleSeparationHard(29, 26, 0, 2).assignment([])), fixture.encodingOnly);
+    .pointOccurrence(26, 27, 28).visibleSeparationHard(29, 26, 0, 2).compose([])), fixture.encodingOnly);
 });
 
 test("a clean preference shares one native wire vector", () => {
@@ -85,14 +85,14 @@ test("reference declarations match independent native wire vectors", () => {
   for (const hierarchy of [false, true]) {
     const wire = new ProgramWireBuilderV3().colorTarget(10, [68, 68, 68], { referenceAppearance: 5 });
     if (hierarchy) wire.colorTarget(20, [102, 102, 102], { referenceAppearance: 15 });
-    wire.assignment(hierarchy ? [10, 20] : [10], { reference: [[2, [255, 255, 255]]] })
+    wire.compose(hierarchy ? [10, 20] : [10], { reference: [[2, [255, 255, 255]]] })
       .surfaceInputPort(2).solidPaint(3, 10).inputSurface(4, 2).pointOccurrence(5, 3, 4);
     if (hierarchy) wire.solidPaint(13, 20).pointOccurrence(15, 13, 4).preserveTonalHierarchy(30, [5, 15]);
     wire.wcag22VisibleUnary(true, 6, 5, WCAG22_SC143_TEXT_DEFAULT_V1).output(7, 3);
     if (hierarchy) wire.wcag22VisibleUnary(true, 16, 15, WCAG22_SC143_TEXT_DEFAULT_V1).output(17, 13);
     assert.equal(hex(wire), hierarchy ? fixture.referenceHierarchy : fixture.referenceSingleton);
   }
-  assert.equal(hex(new ProgramWireBuilderV3().assignment([], { reference: [] })), fixture.referenceEmpty);
+  assert.equal(hex(new ProgramWireBuilderV3().compose([], { reference: [] })), fixture.referenceEmpty);
 });
 
 test("backdrop tone uses tag 2 and carries only the curve after the occurrence", () => {
@@ -176,6 +176,6 @@ test("composition uses distinct tags with the unchanged assignment field grammar
     // else, including declaration order and an explicitly empty reference, agrees.
     assert.equal(composition[26], tag);
     composition[26] -= 2;
-    assert.deepEqual(composition, new ProgramWireBuilderV3().assignment(members, options).finish());
+    assert.deepEqual(composition, new ProgramWireBuilderV3().compose(members, options).finish());
   }
 });

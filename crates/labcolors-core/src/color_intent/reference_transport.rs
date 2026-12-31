@@ -20,84 +20,6 @@ pub(crate) fn luminance(rgb: Srgb8) -> f64 {
         + RELATIVE_LUMINANCE_BLUE_WEIGHT * linear[2]
 }
 
-fn q55_luminance(rgb: Srgb8) -> crate::wcag22::Wcag22LuminanceBoundsQ55V1 {
-    crate::wcag22::measure_wcag22_srgb8(rgb.bytes(), [0; 3]).foreground_luminance
-}
-
-fn normative_luminance_bounds(rgb: Srgb8) -> [f64; 2] {
-    let bounds = q55_luminance(rgb);
-    let scale = crate::wcag22::Wcag22LuminanceBoundsQ55V1::scale() as f64;
-    [
-        next_down(bounds.lower() as f64 / scale).max(0.0),
-        next_up(bounds.upper() as f64 / scale).min(1.0),
-    ]
-}
-
-// Bridge the two luminance models without inventing a threshold tolerance.
-// Both are sums of three independent byte contributions. Enclose the error
-// of every contribution against the proof-bound Q55 artifact and account for
-// the two rounded additions (absolute rounding error <= EPSILON below 2).
-static LUMINANCE_MODEL_ERROR: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| {
-    let mut total = 0.0;
-    let mut max_sum = 0.0;
-    for channel in 0..3 {
-        let mut maximum = 0.0_f64;
-        let mut channel_max = 0.0_f64;
-        for byte in 0..=u8::MAX {
-            let mut rgb = [0; 3];
-            rgb[channel] = byte;
-            let rgb = Srgb8::new(rgb);
-            let actual = luminance(rgb);
-            if !actual.is_finite() || actual < 0.0 {
-                return f64::INFINITY;
-            }
-            channel_max = channel_max.max(actual);
-            let [lo, hi] = normative_luminance_bounds(rgb);
-            maximum = maximum.max(next_up((actual - lo).abs().max((hi - actual).abs())));
-        }
-        total = next_up(total + maximum);
-        max_sum = next_up(max_sum + channel_max);
-    }
-    if max_sum >= 2.0 {
-        return f64::INFINITY;
-    }
-    next_up(total + 2.0 * f64::EPSILON)
-});
-
-/// Necessary operational-luminance limits for a weak occurrence satisfying a
-/// WCAG contrast floor on an uncertain common backdrop. On the lighter side
-/// its luminance must be >= result[0]; on the darker side <= result[1].
-/// Outward arithmetic retains every normative pass, including near thresholds.
-pub(crate) fn wcag_weak_luminance_limits(
-    backdrop: [Srgb8; 2],
-    criterion: crate::wcag22::Wcag22CriterionV1,
-) -> [f64; 2] {
-    let twice_minimum = i128::from(crate::wcag22::twice_minimum_contrast(criterion));
-    let scale = i128::from(crate::wcag22::Wcag22LuminanceBoundsQ55V1::scale());
-    let offset = (twice_minimum - 2) * scale;
-    let error = *LUMINANCE_MODEL_ERROR;
-    // A passing normative contrast separates the luminances by at least
-    // (minimum - 1) / 20. If the bridge cannot preserve that polarity,
-    // the propagation must be disabled rather than guess the orientation.
-    let gap = next_down((offset / 40) as f64 / scale as f64);
-    if 2.0 * error >= gap {
-        return [0.0, 1.0];
-    }
-    let lo = i128::from(q55_luminance(backdrop[0]).lower());
-    let hi = i128::from(q55_luminance(backdrop[1]).upper());
-    // Clearing denominators from (L + 1/20) / (D + 1/20) >= t/2
-    // gives 40 L >= 20 t D + (t - 2) S, with S the Q55 scale.
-    // Floor the necessary lighter limit and ceil the darker limit on this
-    // integer lattice before crossing into binary64; negative limits are
-    // intentional and prove the respective polarity infeasible.
-    let factor = 20 * twice_minimum;
-    let lighter_q55 = (factor * lo + offset) / 40;
-    let darker_q55 = (40 * hi - offset + factor - 1).div_euclid(factor);
-    let lighter = next_down(lighter_q55 as f64 / scale as f64);
-    let darker = next_up(darker_q55 as f64 / scale as f64);
-    [next_down(lighter - error), next_up(darker + error)]
-}
-
 pub(crate) fn contrast_ratio(visible: Srgb8, backdrop: Srgb8) -> f64 {
     relative_luminance_ratio(luminance(visible), luminance(backdrop))
 }
@@ -162,20 +84,12 @@ impl ReferenceTransportV1 {
         }
     }
 
-    pub(crate) const fn reference_lab(&self) -> [f64; 3] {
-        self.reference_lab
-    }
-
     pub(crate) const fn reference_contrast(&self) -> f64 {
         self.reference_contrast
     }
 
     pub(crate) fn reference_log_contrast(&self) -> f64 {
         self.reference_contrast.ln()
-    }
-
-    pub(crate) const fn reference_polarity(&self) -> TonalPolarityV1 {
-        self.reference_polarity
     }
 
     pub(crate) fn lab_for(&self, backdrop: Srgb8, polarity: TonalPolarityV1) -> [f64; 3] {
@@ -216,34 +130,6 @@ impl ReferenceTransportV1 {
             clipped_luminance,
             upper_branch_floor_luminance: self.curve.floor_y.max(0.0),
         }
-    }
-
-    /// Encloses the operational point function, including the exact-reference
-    /// exception. Invalid intervals are inconclusive, never proof of absence.
-    pub(crate) fn virtual_lightness_bounds(
-        &self,
-        backdrop_y: [f64; 2],
-        polarity: TonalPolarityV1,
-    ) -> [f64; 2] {
-        if !backdrop_y.iter().all(|v| v.is_finite())
-            || backdrop_y[0] < 0.0
-            || backdrop_y[1] > 1.0
-            || backdrop_y[0] > backdrop_y[1]
-        {
-            return [f64::NEG_INFINITY, f64::INFINITY];
-        }
-        let mut bounds = backdrop_y.map(|y| {
-            self.curve
-                .inverse(self.raw_luminance(y, polarity).clamp(0.0, 1.0))
-        });
-        if backdrop_y[0] <= self.reference_backdrop_y
-            && self.reference_backdrop_y <= backdrop_y[1]
-            && self.is_reference_point(self.reference_backdrop_y, polarity)
-        {
-            bounds[0] = bounds[0].min(self.reference_lab[0]);
-            bounds[1] = bounds[1].max(self.reference_lab[0]);
-        }
-        [next_down(bounds[0]), next_up(bounds[1])]
     }
 
     fn is_reference_point(&self, backdrop_y: f64, polarity: TonalPolarityV1) -> bool {
@@ -500,66 +386,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normative_contrast_limits_retain_every_passing_neutral_pair_and_chromatic_sample() {
-        use crate::wcag22::{
-            Wcag22ApplicableDecisionV1, Wcag22AssessmentV1, Wcag22CriterionV1,
-            evaluate_wcag22_srgb8,
-        };
-
-        let check = |foreground: Srgb8, backdrop: Srgb8, criterion| {
-            let result = evaluate_wcag22_srgb8(foreground.bytes(), backdrop.bytes(), criterion)
-                .expect("finite sRGB8 assessment");
-            if matches!(
-                result,
-                Wcag22AssessmentV1::Evaluated {
-                    decision: Wcag22ApplicableDecisionV1::Pass,
-                    ..
-                }
-            ) {
-                let [lighter, darker] = wcag_weak_luminance_limits([backdrop; 2], criterion);
-                let y = luminance(foreground);
-                match polarity(foreground, backdrop) {
-                    TonalPolarityV1::Lighter => assert!(
-                        lighter <= y,
-                        "{foreground:?} {backdrop:?} {criterion:?}: {lighter} > {y}"
-                    ),
-                    TonalPolarityV1::Darker => assert!(
-                        y <= darker,
-                        "{foreground:?} {backdrop:?} {criterion:?}: {y} > {darker}"
-                    ),
-                    TonalPolarityV1::Equal => {
-                        panic!("passing pair has equal operational luminance")
-                    }
-                }
-            }
-        };
-        assert!(LUMINANCE_MODEL_ERROR.is_finite());
-        for criterion in Wcag22CriterionV1::ALL {
-            for foreground in 0..=u8::MAX {
-                for backdrop in 0..=u8::MAX {
-                    check(
-                        Srgb8::new([foreground; 3]),
-                        Srgb8::new([backdrop; 3]),
-                        criterion,
-                    );
-                }
-            }
-            for sample in 0..=u32::from(u16::MAX) {
-                let a = sample.wrapping_mul(0x9e37_79b9).to_le_bytes();
-                let b = sample
-                    .wrapping_mul(0x85eb_ca6b)
-                    .wrapping_add(17)
-                    .to_be_bytes();
-                check(
-                    Srgb8::new([a[0], a[1], a[2]]),
-                    Srgb8::new([b[1], b[2], b[3]]),
-                    criterion,
-                );
-            }
-        }
-    }
-
-    #[test]
     fn neutral_inverse_has_independent_exact_cubic_cases() {
         let curve = UpperLuminanceCurveV1::new(0.0, 0.0);
         for (y, expected) in [(0.0, 0.0), (0.015625, 0.25), (0.125, 0.5), (1.0, 1.0)] {
@@ -596,23 +422,6 @@ mod tests {
     }
 
     #[test]
-    fn reference_is_exact_and_polarity_uses_luminance() {
-        let blue = Srgb8::new([0, 0, 255]);
-        let gray = Srgb8::new([80; 3]);
-        assert!(super::super::oklab(blue)[0] > super::super::oklab(gray)[0]);
-        let reference = ReferenceTransportV1::new(blue, gray);
-        assert_eq!(reference.reference_polarity(), TonalPolarityV1::Darker);
-        assert_eq!(
-            reference.lab_for(gray, reference.reference_polarity()),
-            reference.reference_lab()
-        );
-        assert_eq!(
-            reference.reference_log_contrast(),
-            reference.reference_contrast().ln()
-        );
-    }
-
-    #[test]
     fn yellow_fold_saturates_instead_of_jumping_to_the_lower_root() {
         let lab = super::super::oklab(Srgb8::new([255, 208, 0]));
         let curve = UpperLuminanceCurveV1::new(lab[1], lab[2]);
@@ -633,75 +442,6 @@ mod tests {
             let enclosure = curve.inverse_enclosure(y);
             assert!(enclosure[0] <= curve.inverse(y) && curve.inverse(y) <= enclosure[1]);
             assert!(enclosure[1] - enclosure[0] < 1e-6, "{y}: {enclosure:?}");
-        }
-    }
-
-    #[test]
-    fn visible_chroma_is_not_gamut_compressed_or_lightness_clamped() {
-        let reference =
-            ReferenceTransportV1::new(Srgb8::new([0, 122, 255]), Srgb8::new([16, 16, 18]));
-        let light = reference.target_for(Srgb8::new([255; 3]), TonalPolarityV1::Lighter);
-        assert!(light.raw_luminance > 1.0);
-        assert_eq!(light.clipped_luminance, 1.0);
-        assert!(light.lab[0] > 1.0);
-        assert_eq!(&light.lab[1..], &reference.reference_lab()[1..]);
-        let dark = reference.target_for(Srgb8::new([0; 3]), TonalPolarityV1::Darker);
-        assert!(dark.raw_luminance < 0.0);
-        assert_eq!(&dark.lab[1..], &reference.reference_lab()[1..]);
-    }
-
-    #[test]
-    fn equal_strength_has_one_finite_opponent_chroma_target() {
-        let color = Srgb8::new([128, 96, 48]);
-        let reference = ReferenceTransportV1::new(color, color);
-        assert_eq!(reference.reference_contrast(), 1.0);
-        assert_eq!(reference.reference_polarity(), TonalPolarityV1::Equal);
-        for backdrop in [color, Srgb8::new([0; 3]), Srgb8::new([255; 3])] {
-            let darker = reference.lab_for(backdrop, TonalPolarityV1::Darker);
-            let lighter = reference.lab_for(backdrop, TonalPolarityV1::Lighter);
-            assert_eq!(darker, lighter);
-            assert_eq!(darker, reference.lab_for(backdrop, TonalPolarityV1::Equal));
-            assert!(darker.iter().all(|value| value.is_finite()));
-        }
-    }
-
-    #[test]
-    fn bounds_cover_sampled_points_and_reference_exception() {
-        let sources = [
-            [0; 3],
-            [255; 3],
-            [16, 16, 18],
-            [254, 254, 255],
-            [255, 208, 0],
-            [0, 122, 255],
-        ];
-        let backgrounds = [[0; 3], [255; 3], [80; 3], [0, 127, 255]];
-        for source in sources {
-            for background in backgrounds {
-                let reference =
-                    ReferenceTransportV1::new(Srgb8::new(source), Srgb8::new(background));
-                for polarity in [
-                    TonalPolarityV1::Darker,
-                    TonalPolarityV1::Equal,
-                    TonalPolarityV1::Lighter,
-                ] {
-                    let full = reference.virtual_lightness_bounds([0.0, 1.0], polarity);
-                    for step in 0..=256 {
-                        let y = f64::from(step) / 256.0;
-                        let l = reference.target_for_luminance(y, polarity).lab[0];
-                        let local = reference.virtual_lightness_bounds([y, y], polarity);
-                        assert!(full[0] <= l && l <= full[1]);
-                        assert!(local[0] <= l && l <= local[1]);
-                    }
-                    let y = reference.reference_backdrop_y;
-                    let exact = reference.target_for_luminance(y, polarity).lab[0];
-                    let local = reference.virtual_lightness_bounds(
-                        [next_down(y).max(0.0), next_up(y).min(1.0)],
-                        polarity,
-                    );
-                    assert!(local[0] <= exact && exact <= local[1]);
-                }
-            }
         }
     }
 }

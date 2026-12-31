@@ -6,7 +6,7 @@ const wire = new ProgramWireBuilderV3()
   .colorTarget(20, [128, 128, 128], { appearance: 15, tone: {from: 2, curve: [[0, 0.15], [1, 0.96]]} })
   .colorTarget(30, [255, 255, 255], { appearance: 25 })
   .colorTarget(40, [0, 103, 244], { appearance: 35 })
-  .assignment([10, 20, 30, 40])
+  .compose([10, 20, 30, 40])
   .surfaceInputPort(2)
   .solidPaint(3, 10).solidPaint(13, 20).solidPaint(23, 30).solidPaint(33, 40)
   .inputSurface(4, 2).occurrenceSurface(14, 5).occurrenceSurface(24, 15)
@@ -18,6 +18,6 @@ const wire = new ProgramWireBuilderV3()
 writeFileSync(new URL("contextual-colors.lcpw", import.meta.url), wire);
 
 const fixed = new ProgramWireBuilderV3().source(1, [18, 52, 86]).fixedTarget(2, 1)
-  .assignment([]).surfaceInputPort(3).solidPaint(4, 2).inputSurface(5, 3)
+  .compose([]).surfaceInputPort(3).solidPaint(4, 2).inputSurface(5, 3)
   .pointOccurrence(6, 4, 5).output(7, 4).finish();
 writeFileSync(new URL("fixed-contextual.lcpw", import.meta.url), fixed);

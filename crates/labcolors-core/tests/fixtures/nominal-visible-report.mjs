@@ -8,5 +8,5 @@ const wire = new ProgramWireBuilderV3()
   .surfaceInputPort(6).opacityInput(5, 0.5)
   .solidPaint(3, 2).opacityPaint(4, 3, 5).inputSurface(7, 6)
   .pointOccurrence(8, 4, 7).nominalSrgb8Visible(false, 10, 8)
-  .output(17, 4).assignment([]).finish();
+  .output(17, 4).compose([]).finish();
 writeFileSync(new URL("nominal-visible-report.lcpw", import.meta.url), wire);

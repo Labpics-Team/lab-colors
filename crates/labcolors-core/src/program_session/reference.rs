@@ -1,7 +1,6 @@
 //! Immutable authored composition, evaluated by the same compositor as runtime.
 
 use super::*;
-#[cfg(test)]
 use crate::appearance::{ContinuousPointPaintValueV1, ContinuousSrgbV1};
 use crate::constraints::ProgramVisibleSeparationMeasurementV1;
 
@@ -273,8 +272,7 @@ impl ReferenceCompositionV1 {
 /// Authored appearance before RGB8 realization. Current and reference use the
 /// same continuous interpreter, including every nested SurfaceFrom edge.
 /// Ordered byte selection continues to call `compile` alone.
-#[cfg(test)]
-fn compile_continuous<E: ProgramConstraintEvaluatorSetV1>(
+pub(super) fn compile_continuous<E: ProgramConstraintEvaluatorSetV1>(
     program: &mut Program<E>,
     graph: &CompiledAppearanceGraph,
     bindings: &AdmittedAppearanceBindings,

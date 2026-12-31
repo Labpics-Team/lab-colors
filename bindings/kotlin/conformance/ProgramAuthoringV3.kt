@@ -24,8 +24,8 @@ private fun graph(builder: ProgramWireBuilderV3, contrast: Boolean = true) = bui
 private fun referenceProgram(hierarchy: Boolean) = ProgramWireBuilderV3().apply {
     colorTarget(10u, rgb(68, 68, 68), ProgramWireColorOptionsV3(referenceAppearance = 5u))
     if (hierarchy) colorTarget(20u, rgb(102, 102, 102), ProgramWireColorOptionsV3(referenceAppearance = 15u))
-    assignment(if (hierarchy) listOf(10u, 20u) else listOf(10u),
-        ProgramWireAssignmentOptionsV3(listOf(ProgramWireReferenceInputV3(2u, rgb(255, 255, 255)))))
+    compose(if (hierarchy) listOf(10u, 20u) else listOf(10u),
+        ProgramWireComposeOptionsV3(listOf(ProgramWireReferenceInputV3(2u, rgb(255, 255, 255)))))
     surfaceInputPort(2u); solidPaint(3u, 10u); inputSurface(4u, 2u); pointOccurrence(5u, 3u, 4u)
     if (hierarchy) {
         solidPaint(13u, 20u); pointOccurrence(15u, 13u, 4u); preserveTonalHierarchy(30u, listOf(5u, 15u))
@@ -91,7 +91,7 @@ private fun verifyVisiblePairComparesFinalColorsOnTheirOwnSurfaces() {
         surfaceInputPort(6u); surfaceInputPort(7u); inputSurface(8u, 6u); inputSurface(9u, 7u)
         pointOccurrence(10u, 5u, 8u); pointOccurrence(11u, 5u, 9u)
         visiblePairSeparationHard(12u, 10u, 11u, 0.25, 2.0)
-        output(13u, 5u); assignment(emptyList())
+        output(13u, 5u); compose(emptyList())
     }.finish()
     compileProgramWire(wire, 1u).use { runtime ->
         runtime.updateObserved(1uL, listOf(1u), rgb(0, 0, 0, 200, 200, 200), 2u).use { distinct ->
@@ -167,7 +167,7 @@ private fun verifyPublishedV03AuthoringAbi() {
 
     val builder = ProgramWireBuilderV3()
     ProgramWireBuilderV3::class.java.getMethod("assignment", List::class.java).invoke(builder, emptyList<UInt>())
-    bytesEqual(builder.finish(), ProgramWireBuilderV3().assignment(emptyList(), ProgramWireAssignmentOptionsV3()).finish())
+    bytesEqual(builder.finish(), ProgramWireBuilderV3().compose(emptyList(), ProgramWireComposeOptionsV3()).finish())
 }
 
 private fun verifyGradient(wire: ByteArray) {
@@ -1140,15 +1140,15 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
     check(referenceOptions.copy(referenceAppearance = null) != referenceOptions)
     val box = graph(ProgramWireBuilderV3().apply {
         computedTarget(21u, ProgramWireDomainV3.Box(rgb(0, 0, 0), rgb(15, 15, 15)), rgb(8, 9, 10), 2.0)
-    }).assignment(listOf(21u)).finish()
+    }).compose(listOf(21u)).finish()
     val gray = graph(ProgramWireBuilderV3().apply {
         computedTarget(21u, ProgramWireDomainV3.Gray(0u, 255u), rgb(128, 128, 128), 2.0)
-    }).assignment(listOf(21u)).finish()
+    }).compose(listOf(21u)).finish()
     fun colorWire(options: ProgramWireColorOptionsV3) = graph(ProgramWireBuilderV3().apply {
         colorTarget(21u, rgb(0, 103, 244), options)
     }, contrast = false).apply {
         visibleSeparationHard(81u, 61u, 0.05, 0.8)
-    }.assignment(listOf(21u)).finish()
+    }.compose(listOf(21u)).finish()
     val contextual = colorWire(contextualOptions())
     val relative = ProgramWireColorIdentityV3(maxHueDeviation = 12.0, chromaRelative = 2.0 / 3.0 to 1.0, lightness = 0.2 to 0.9)
     val relativeChroma = colorWire(contextualOptions().copy(identity = relative))
@@ -1183,7 +1183,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
     }
     val fixed = graph(ProgramWireBuilderV3().apply {
         source(11u, rgb(0, 0, 0)); fixedTarget(21u, 11u)
-    }).assignment(emptyList()).finish()
+    }).compose(emptyList()).finish()
     val encodingOnly = ProgramWireBuilderV3().apply {
         colorTarget(21u, rgb(5, 7, 9))
         colorTarget(22u, rgb(80, 80, 80), ProgramWireColorOptionsV3(domain = ProgramWireColorDomainV3.NEUTRAL))
@@ -1191,7 +1191,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
         computedTarget(24u, ProgramWireDomainV3.Box(rgb(1, 2, 3), rgb(4, 5, 6)), rgb(7, 8, 9), -0.0)
         computedTarget(25u, ProgramWireDomainV3.Gray(11u, 12u), rgb(13, 14, 15), 3.0)
         pointOccurrence(26u, 27u, 28u); visibleSeparationHard(29u, 26u, -0.0, 2.0)
-        assignment(emptyList())
+        compose(emptyList())
     }.finish()
     val composeTargets = listOf(0x01020304u, 0xffffffffu, 0u)
     val composeReference = listOf(ProgramWireReferenceInputV3(0x10203040u, rgb(1, 128, 255)),
@@ -1231,7 +1231,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
         bytesEqual(requireNotNull(fixtures[name]).wireBytes(), composition)
         check(composition[26].toInt() == if (inputs == null) 5 else 6)
         composition[26] = (composition[26] - 2).toByte()
-        bytesEqual(ProgramWireBuilderV3().assignment(members, ProgramWireAssignmentOptionsV3(inputs)).finish(), composition)
+        bytesEqual(ProgramWireBuilderV3().compose(members, ProgramWireComposeOptionsV3(inputs)).finish(), composition)
     }
     for ((name, actual) in mapOf("computedBox" to box, "computedGray" to gray,
         "contextual" to contextual, "relativeChroma" to relativeChroma, "backdropTone" to backdropTone, "fixedOnly" to fixed, "encodingOnly" to encodingOnly,
@@ -1248,7 +1248,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
             .visibleContrastOrderHard(0x01020305u, UInt.MAX_VALUE, 0x80706050u)
             .visibleContrastOrderHard(0x01020306u, 0x10203040u, 0x80706050u, allowTies = true).finish(),
         "referenceSingleton" to referenceProgram(false), "referenceHierarchy" to referenceProgram(true),
-        "referenceEmpty" to ProgramWireBuilderV3().assignment(emptyList(), ProgramWireAssignmentOptionsV3(emptyList())).finish())) {
+        "referenceEmpty" to ProgramWireBuilderV3().compose(emptyList(), ProgramWireComposeOptionsV3(emptyList())).finish())) {
         bytesEqual(requireNotNull(fixtures[name]) { "missing independent wire fixture $name" }.wireBytes(), actual)
     }
 
@@ -1303,7 +1303,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
     }
     fun zeroPair(value: Double) = ProgramWireBuilderV3().visiblePairSeparationHard(3u, 61u, 62u, value, value).finish()
     bytesEqual(zeroPair(0.0), zeroPair(-0.0))
-    rejects { builder.assignment(List(4097) { 1u }) }
+    rejects { builder.compose(List(4097) { 1u }) }
     rejects { builder.compose(List(4097) { 1u }) }
     for (bad in listOf(listOf(ProgramWireReferencePaintV3(0u, rgb(1, 2))), List(2) { pigments.first() },
         List(4097) { ProgramWireReferencePaintV3(it.toUInt(), rgb(1, 2, 3)) })) {
@@ -1313,9 +1313,9 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
     rejects { builder.preserveTonalHierarchy(7u, listOf(3u)) }
     rejects { builder.preserveTonalHierarchy(7u, listOf(3u, 3u)) }
     rejects { builder.preserveTonalHierarchy(7u, List(4097) { it.toUInt() }) }
-    rejects { builder.assignment(emptyList(), ProgramWireAssignmentOptionsV3(listOf(ProgramWireReferenceInputV3(0u, rgb(1, 2))))) }
-    rejects { builder.assignment(emptyList(), ProgramWireAssignmentOptionsV3(List(2) { ProgramWireReferenceInputV3(0u, rgb(1, 2, 3)) })) }
-    rejects { builder.assignment(emptyList(), ProgramWireAssignmentOptionsV3(List(4097) { ProgramWireReferenceInputV3(it.toUInt(), rgb(1, 2, 3)) })) }
+    rejects { builder.compose(emptyList(), ProgramWireComposeOptionsV3(listOf(ProgramWireReferenceInputV3(0u, rgb(1, 2))))) }
+    rejects { builder.compose(emptyList(), ProgramWireComposeOptionsV3(List(2) { ProgramWireReferenceInputV3(0u, rgb(1, 2, 3)) })) }
+    rejects { builder.compose(emptyList(), ProgramWireComposeOptionsV3(List(4097) { ProgramWireReferenceInputV3(it.toUInt(), rgb(1, 2, 3)) })) }
     rejects { builder.compose(emptyList(), ProgramWireComposeOptionsV3(listOf(ProgramWireReferenceInputV3(0u, rgb(1, 2))))) }
     rejects { builder.compose(emptyList(), ProgramWireComposeOptionsV3(List(2) { ProgramWireReferenceInputV3(0u, rgb(1, 2, 3)) })) }
     rejects { builder.compose(emptyList(), ProgramWireComposeOptionsV3(List(4097) { ProgramWireReferenceInputV3(it.toUInt(), rgb(1, 2, 3)) })) }
@@ -1326,7 +1326,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
             return 1u
         }
     }
-    rejects { builder.assignment(reentrant) }
+    rejects { builder.compose(reentrant) }
     rejects { builder.compose(reentrant) }
     val reentrantHierarchy = object : AbstractList<UInt>() {
         override val size: Int get() { builder.source(10u, rgb(1, 2, 3)); return 2 }
@@ -1340,17 +1340,17 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
             return ProgramWireReferenceInputV3(0u, rgb(1, 2, 3))
         }
     }
-    rejects { builder.assignment(emptyList(), ProgramWireAssignmentOptionsV3(reentrantReference)) }
+    rejects { builder.compose(emptyList(), ProgramWireComposeOptionsV3(reentrantReference)) }
     rejects { builder.compose(emptyList(), ProgramWireComposeOptionsV3(reentrantReference)) }
     val reentrantReferenceSize = object : AbstractList<ProgramWireReferenceInputV3>() {
         override val size: Int get() { builder.finish(); return 0 }
         override fun get(index: Int) = error("unreachable")
     }
-    rejects { builder.assignment(emptyList(), ProgramWireAssignmentOptionsV3(reentrantReferenceSize)) }
     rejects { builder.compose(emptyList(), ProgramWireComposeOptionsV3(reentrantReferenceSize)) }
-    builder.assignment(listOf(1u))
+    rejects { builder.compose(emptyList(), ProgramWireComposeOptionsV3(reentrantReferenceSize)) }
+    builder.compose(listOf(1u))
     val assigned = builder.finish()
-    try { builder.assignment(emptyList()); error("duplicate assignment was accepted") }
+    try { builder.compose(emptyList()); error("duplicate assignment was accepted") }
     catch (_: ProgramWireException.InvalidDeclaration) { }
     try { builder.compose(emptyList()); error("composition replaced an admitted assignment") }
     catch (_: ProgramWireException.InvalidDeclaration) { }
@@ -1362,7 +1362,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
     val composed = ProgramWireBuilderV3().compose(composedTargets, ProgramWireComposeOptionsV3(composedInputs))
     val composedOwned = composed.finish()
     composedRgb.fill(0); composedTargets.clear(); composedInputs.clear()
-    try { composed.assignment(emptyList()); error("assignment replaced an admitted composition") }
+    try { composed.compose(emptyList()); error("assignment replaced an admitted composition") }
     catch (_: ProgramWireException.InvalidDeclaration) { }
     try { composed.compose(emptyList()); error("duplicate composition was accepted") }
     catch (_: ProgramWireException.InvalidDeclaration) { }
@@ -1384,12 +1384,12 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
     val hierarchyMembers = mutableListOf(0u, 1u)
     val referenceCapture = ProgramWireBuilderV3()
         .preserveTonalHierarchy(7u, hierarchyMembers)
-        .assignment(emptyList(), ProgramWireAssignmentOptionsV3(referenceInputs))
+        .compose(emptyList(), ProgramWireComposeOptionsV3(referenceInputs))
     val referenceOwned = referenceCapture.finish()
     referenceRgb.fill(0); referenceInputs.clear(); hierarchyMembers[1] = 0u
     bytesEqual(referenceOwned, referenceCapture.finish())
-    check(!ProgramWireBuilderV3().assignment(emptyList()).finish().contentEquals(
-        ProgramWireBuilderV3().assignment(emptyList(), ProgramWireAssignmentOptionsV3(emptyList())).finish()))
+    check(!ProgramWireBuilderV3().compose(emptyList()).finish().contentEquals(
+        ProgramWireBuilderV3().compose(emptyList(), ProgramWireComposeOptionsV3(emptyList())).finish()))
     check(!ProgramWireBuilderV3().colorTarget(2u, rgb(1, 2, 3), ProgramWireColorOptionsV3(referenceAppearance = 0u)).finish()
         .contentEquals(ProgramWireBuilderV3().colorTarget(2u, rgb(1, 2, 3)).finish()))
 
@@ -1539,7 +1539,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
         surfaceInputPort(6u); opacityInput(5u, 0.5)
         solidPaint(3u, 2u); opacityPaint(4u, 3u, 5u); inputSurface(7u, 6u)
         pointOccurrence(8u, 4u, 7u); nominalSrgb8Visible(false, 10u, 8u)
-        output(17u, 4u); assignment(emptyList())
+        output(17u, 4u); compose(emptyList())
     }.finish()
     verifyDeclaredField(nominal)
     verifyGradient(nominal)

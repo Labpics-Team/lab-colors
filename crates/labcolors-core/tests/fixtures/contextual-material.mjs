@@ -8,7 +8,7 @@ function declaration(witness) {
     .colorTarget(10, [206, 115, 50], { appearance: 51 })
     .colorTarget(20, [36, 36, 36], { appearance: 52 })
     .colorTarget(30, [0, 103, 244], { appearance: 53 })
-    .assignment([10, 20, 30])
+    .compose([10, 20, 30])
     .surfaceInputPort(2).inputSurface(3, 2)
     .opacityInput(4, .72)
     .solidPaint(41, 10).opacityPaint(42, 41, 4)

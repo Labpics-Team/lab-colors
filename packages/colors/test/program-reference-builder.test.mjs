@@ -28,9 +28,9 @@ test("reference and hierarchy admission is transactional and snapshots caller ar
     () => builder.preserveTonalHierarchy(2, [3]),
     () => builder.preserveTonalHierarchy(2, [3, 3]),
     () => builder.preserveTonalHierarchy(2, [3, NaN]),
-    () => builder.assignment([], { reference: [[1, [0, 0, 0]], [1, [1, 1, 1]]] }),
-    () => builder.assignment([], { reference: [[1, [256, 0, 0]]] }),
-    () => builder.assignment([], { get reference() { throw new Error("getter"); } }),
+    () => builder.compose([], { reference: [[1, [0, 0, 0]], [1, [1, 1, 1]]] }),
+    () => builder.compose([], { reference: [[1, [256, 0, 0]]] }),
+    () => builder.compose([], { get reference() { throw new Error("getter"); } }),
   ];
   for (const run of failures) {
     assert.throws(run, ProgramWireError);
@@ -41,7 +41,7 @@ test("reference and hierarchy admission is transactional and snapshots caller ar
     new ProgramWireBuilderV3().colorTarget(2, [0, 0, 0], { referenceAppearance: undefined }).finish(),
   );
   const rgb = [255, 255, 255], reference = [[4, rgb]], members = [5, 6];
-  builder.preserveTonalHierarchy(7, members).assignment([], { reference });
+  builder.preserveTonalHierarchy(7, members).compose([], { reference });
   const accepted = builder.finish();
   rgb[0] = 0; reference.length = 0; members[0] = 99;
   assert.deepEqual(builder.finish(), accepted);
@@ -50,9 +50,9 @@ test("reference and hierarchy admission is transactional and snapshots caller ar
 test("reference getter reentry cannot overwrite an admitted assignment", () => {
   const builder = new ProgramWireBuilderV3();
   let inner;
-  assert.throws(() => builder.assignment([7], {
+  assert.throws(() => builder.compose([7], {
     get reference() {
-      builder.assignment([8], { reference: [[1, [0, 0, 0]]] });
+      builder.compose([8], { reference: [[1, [0, 0, 0]]] });
       inner = builder.finish();
       return [[1, [255, 255, 255]]];
     },
@@ -72,8 +72,8 @@ test("malformed array lengths reject without reading entries or changing the bui
     });
     for (const declare of [
       (builder) => builder.preserveTonalHierarchy(1, input),
-      (builder) => builder.assignment(input),
-      (builder) => builder.assignment([], { reference: input }),
+      (builder) => builder.compose(input),
+      (builder) => builder.compose([], { reference: input }),
     ]) {
       const builder = new ProgramWireBuilderV3().source(1, [10, 20, 30]);
       const before = builder.finish();

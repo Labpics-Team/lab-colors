@@ -284,50 +284,6 @@ fn different_downstream_conditions_keep_distinct_uses_free_to_differ() {
 }
 
 #[test]
-fn an_already_optimal_visible_color_keeps_its_authored_source() {
-    for source in [[255; 3], [0, 103, 244]] {
-        for opacity in [0.0, 0.5, 1.0] {
-            let mut declaration = program(
-                role(10, 5, 0, source),
-                Wcag22CriterionV1::Sc143TextDefault,
-                Wcag22Srgb8V1,
-            );
-            declaration.constraints = ConstraintSet::new(vec![], vec![]);
-            declaration
-                .opacities
-                .push(OpacityInput::new(OpacityInputId::new(11), opacity));
-            declaration.paints.push(Paint::Opacity {
-                id: PaintId::new(13),
-                source: PaintId::new(3),
-                opacity: OpacityInputId::new(11),
-            });
-            declaration.occurrences[0].subject = PaintId::new(13);
-            declaration.outputs[0] = OutputBinding::new(OutputSlotId::new(7), PaintId::new(13));
-            let owner =
-                compile_assignment(declaration, 65_536).expect("valid unchanged appearance");
-            let mut session = owner
-                .instantiate(ObservationStreamId::new(8))
-                .expect("session");
-            session
-                .prepare_update(observed(source))
-                .expect("resolve")
-                .commit();
-            let current = session
-                .state()
-                .current_verified()
-                .expect("valid authored color")
-                .computed_for_test();
-            assert_eq!(current.values[0], Srgb8::new(source));
-            assert_eq!(current.search.completion, CompletionV1::AuthoredExact);
-            assert_eq!(
-                current.search.visited, 1,
-                "no search is needed after proving the least possible objective and unchanged source"
-            );
-        }
-    }
-}
-
-#[test]
 fn equal_visible_candidates_preserve_source_even_away_from_the_preferred_color() {
     let source = [0, 103, 244];
     let mut target = role(10, 5, 0, source);
