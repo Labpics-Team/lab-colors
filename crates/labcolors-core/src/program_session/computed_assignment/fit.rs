@@ -47,8 +47,8 @@ fn neighbours(rgb: Srgb8) -> impl Iterator<Item = Srgb8> {
 pub(super) struct Known {
     rgb: Srgb8,
     lab: [f64; 3],
-    /// The authored hue and chroma as far as this lightness can show them.
-    tint: [f64; 2],
+    /// Departure from the tint available at this source's lightness.
+    tint_error: f64,
     /// Distance from the authored hue and chroma, when the author asked to keep them.
     character: f64,
     /// The source itself satisfies the authored identity.
@@ -58,23 +58,25 @@ pub(super) struct Known {
 impl Known {
     fn new(target: &CompiledComputedTargetV1, rgb: Srgb8) -> Self {
         let lab = lab(rgb);
-        let intent = target.effective_intent();
+        let intent = target.declaration.intent.as_ref();
+        let own = intent.is_none_or(|intent| intent.identity.contains_lab(rgb, lab));
+        let usable = own || !(target.opaque || target.declaration.source_identity());
         Self {
             rgb,
             lab,
-            tint: intent
-                .as_ref()
-                .filter(|_| {
-                    target.character_source() != target.declaration.anchor
-                        || target.declaration.prefer_hue_chroma()
-                })
-                .map_or([0.0; 2], |intent| intent.identity.tint_at(lab[0])),
+            own,
+            tint_error: intent
+                .filter(|_| usable && target.keeps_tint())
+                .map_or(0.0, |intent| {
+                    let [a, b] = intent.identity.tint_at(lab[0]);
+                    (lab[1] - a).hypot(lab[2] - b)
+                }),
             // An explicit tone outranks it: a white level is white. A loss nobody
             // can see must not outweigh the strength of a text.
             character: target
                 .character
                 .as_ref()
-                .filter(|_| !target.has_explicit_tone())
+                .filter(|_| usable && !target.has_explicit_tone())
                 .map_or(0.0, |character| {
                     let lost = character.reference.loss(rgb, lab).sqrt();
                     if matches!(target.declaration.domain, SourceDomainV1::Palette(_)) {
@@ -83,15 +85,17 @@ impl Known {
                         lost
                     }
                 }),
-            own: intent.is_none_or(|intent| intent.identity.contains(rgb)),
         }
     }
 
     fn list(target: &CompiledComputedTargetV1, paints: impl Iterator<Item = Srgb8>) -> Box<[Self]> {
         let domain = target.search_domain();
+        let physical = target.opaque || target.declaration.source_identity();
         paints
             .filter(|&rgb| domain.contains(rgb))
             .map(|rgb| Self::new(target, rgb))
+            // A visible identity through a film need not hold for its pigment.
+            .filter(|paint| !physical || paint.own)
             .collect()
     }
 }
@@ -109,14 +113,12 @@ fn known(target: &CompiledComputedTargetV1, wide: bool) -> &[Known] {
             (&target.declaration.domain, target.effective_intent())
         {
             for tone in -256..=256 {
-                for chroma in [0.0, 0.25, 0.5, 0.75, 1.0] {
-                    for angle in [-1.0, -0.5, 0.0, 0.5, 1.0] {
-                        paints.extend(intent.identity.sample_source(
-                            f64::from(tone) / 256.0,
-                            chroma,
-                            angle,
-                        ));
-                    }
+                for angle in SAMPLE_ANGLES {
+                    paints.extend(intent.identity.sample_ray(
+                        f64::from(tone) / 256.0,
+                        angle,
+                        [0.0, 0.25, 0.5, 0.75, 1.0],
+                    ));
                 }
             }
             let domain = target.search_domain();
@@ -274,6 +276,12 @@ impl Paint {
             })
     }
 
+    fn failed_contrast(&self, source: Srgb8, views: &[Vec<Spot>]) -> Option<&Contrast> {
+        self.contrasts
+            .iter()
+            .find(|c| !contrast_holds(c.criterion, source, &views[c.slot]))
+    }
+
     /// Whether a cleaner color was in reach and is not used, then hue and
     /// chroma lost by a paint which must keep them, then contrast lost,
     /// then family left, then distance from the wish, then drift from the
@@ -288,7 +296,7 @@ impl Paint {
         let outside = self
             .family
             .as_ref()
-            .is_some_and(|family| !family.contains(source));
+            .is_some_and(|family| !family.contains_lab(source, paint.lab));
         let drift = squared_distance(paint.lab, target.source_anchor_lab);
         if drift > self.allowance {
             return None;
@@ -299,8 +307,7 @@ impl Paint {
         // another, so a white label turns into tinted ink, not into gray.
         // Both count alike: far from its tone a label still keeps its tint.
         // So does a paint whose author asked to keep its hue and chroma.
-        let tinted = target.character_source() != target.declaration.anchor
-            || target.declaration.prefer_hue_chroma();
+        let tinted = target.keeps_tint();
         let reach = target
             .declaration
             .clean_radius
@@ -356,8 +363,7 @@ impl Paint {
             // The physical paint's hue is already measured by `character`.
             // Its composite need not have that hue, even in the authored scene.
             let distance = if tinted && (opaque || measures_source) {
-                let [a, b] = paint.tint;
-                ((seen[0] - wish[0]).abs() + (seen[1] - a).hypot(seen[2] - b)).powi(2)
+                ((seen[0] - wish[0]).abs() + paint.tint_error).powi(2)
             } else {
                 squared_distance(seen, wish)
             };
@@ -860,7 +866,7 @@ impl<'a> Group<'a> {
     }
 
     /// Nearest to the wish last: the search takes paints from the end.
-    fn candidates(&self, paint: &Paint, spots: &[Spot]) -> Vec<Srgb8> {
+    fn candidates(&self, paint: &Paint, spots: &[Spot], views: &[Vec<Spot>]) -> Vec<Srgb8> {
         let target = &self.targets[paint.local];
         let domain = target.search_domain();
         if let Some(favored) = paint.favored {
@@ -873,16 +879,34 @@ impl<'a> Group<'a> {
                 })
                 .collect();
         }
-        self.ranked(paint, spots, Vec::new())
-    }
-
-    /// `mixed` adds sources outside the ordinary list.
-    fn ranked(&self, paint: &Paint, spots: &[Spot], mut mixed: Vec<Srgb8>) -> Vec<Srgb8> {
-        let target = &self.targets[paint.local];
+        // Each channel of a composite, and therefore its luminance, is
+        // monotone in the source. If neither endpoint reads at one use,
+        // no tint can. Different uses may require different polarities.
+        if !paint.contrasts.is_empty() {
+            let (low, high) = domain.bounds();
+            if paint.contrasts.iter().any(|c| {
+                views[c.slot].iter().any(|spot| {
+                    let one = std::slice::from_ref(spot);
+                    !contrast_holds(c.criterion, Srgb8::new(low), one)
+                        && !contrast_holds(c.criterion, Srgb8::new(high), one)
+                })
+            }) {
+                return Vec::new();
+            }
+        }
+        let mut mixed: Vec<_> = paint
+            .demanded
+            .iter()
+            .flat_map(|&(slot, color)| {
+                views[slot]
+                    .iter()
+                    .filter_map(move |spot| spot.source_of(color))
+            })
+            .filter(|&rgb| domain.contains(rgb))
+            .collect();
         let known = known(target, self.wide);
         // Through a translucent paint the wanted colors are the visible ones.
         // Their sources may lie outside every tint of the authored paint.
-        let domain = target.search_domain();
         if matches!(domain, SourceDomainV1::Cube { .. }) && !target.declaration.measures_source() {
             for spot in spots.iter().filter(|s| s.opacity > 0.0) {
                 if spot.lightness.is_some() || spot.opacity < 1.0 {
@@ -916,15 +940,40 @@ impl<'a> Group<'a> {
         }
         mixed.sort_unstable();
         mixed.dedup();
-        let mut ranked: Vec<([f64; 6], Srgb8)> = known
+        let readable = |rgb| paint.failed_contrast(rgb, views).is_none();
+        let score = |sample: &Known| {
+            let loss = paint.loss(target, sample, spots)?;
+            (miss(loss) <= paint.reach).then_some((loss, sample.rgb))
+        };
+        let extra = |rgb| {
+            readable(rgb)
+                .then(|| score(&Known::new(target, rgb)))
+                .flatten()
+        };
+        let mut ranked: Vec<_> = known
             .iter()
-            .filter_map(|known| Some((paint.loss(target, known, spots)?, known.rgb)))
-            .chain(mixed.into_iter().filter_map(|rgb| {
-                Some((paint.loss(target, &Known::new(target, rgb), spots)?, rgb))
-            }))
-            .filter(|&(loss, _)| miss(loss) <= paint.reach)
+            .filter(|p| readable(p.rgb))
+            .filter_map(score)
+            .chain(mixed.into_iter().filter_map(extra))
             .collect();
-        ranked.sort_by(|(a, first), (b, second)| {
+        if self.wide && ranked.len() <= WINDOW * 2 {
+            // Both inputs are unique, so the union has at least half the entries.
+            // Count distinct readable colors before expanding a narrow window.
+            // Keep their scores: only new neighbours need to be judged.
+            ranked.sort_unstable_by_key(|&(_, rgb)| rgb);
+            ranked.dedup_by_key(|p| p.1);
+            if (1..=WINDOW).contains(&ranked.len()) {
+                let mut near: Vec<_> = ranked
+                    .iter()
+                    .flat_map(|&(_, rgb)| neighbours(rgb))
+                    .filter(|&rgb| domain.contains(rgb))
+                    .collect();
+                near.sort_unstable();
+                near.dedup();
+                ranked.extend(near.into_iter().filter_map(extra));
+            }
+        }
+        ranked.sort_unstable_by(|(a, first), (b, second)| {
             b.iter()
                 .zip(a)
                 .map(|(b, a)| b.total_cmp(a))
@@ -960,10 +1009,7 @@ impl<'a> Group<'a> {
             return;
         }
         let passes = |rgb| {
-            paint
-                .contrasts
-                .iter()
-                .all(|c| contrast_holds(c.criterion, rgb, &views[c.slot]))
+            paint.failed_contrast(rgb, views).is_none()
                 && paint.clean.iter().all(|&i| {
                     views[i].iter().all(|s| {
                         matches!(
@@ -1150,55 +1196,17 @@ impl<'a> Group<'a> {
         apply_targets::<E>(self.targets(), runtime, &state.values)?;
         let paint = &self.paints[place];
         let (spots, views) = self.spots(paint, runtime, epoch, scenarios)?;
-        let mut list = self.candidates(paint, &spots);
-        let demanded: Vec<Srgb8> = paint
-            .demanded
-            .iter()
-            .flat_map(|&(slot, color)| {
-                views[slot]
-                    .iter()
-                    .filter_map(move |spot| spot.source_of(color))
-            })
-            .filter(|&rgb| self.targets[paint.local].search_domain().contains(rgb))
-            .collect();
-        if !demanded.is_empty() && paint.favored.is_none() {
-            list = self.ranked(paint, &spots, demanded);
-        }
-        if self.wide && paint.favored.is_none() {
-            // A window of a few codes needs every code around it.
-            let holds = |&source: &Srgb8| {
-                paint.contrasts.iter().all(|contrast| {
-                    contrast_holds(contrast.criterion, source, &views[contrast.slot])
-                })
-            };
-            let window: Vec<Srgb8> = list
-                .iter()
-                .copied()
-                .filter(holds)
-                .take(WINDOW + 1)
-                .collect();
-            if (1..=WINDOW).contains(&window.len()) {
-                let domain = self.targets[paint.local].search_domain();
-                let near = window
-                    .iter()
-                    .flat_map(|&source| neighbours(source))
-                    .filter(|&rgb| domain.contains(rgb))
-                    .collect();
-                list = self.ranked(paint, &spots, near);
-            }
-        }
+        let mut list = self.candidates(paint, &spots, &views);
         self.refine(paint, &spots, &views, &mut list);
         let size = list.len();
         let mut alive = vec![true; size];
         let mut killer = vec![None; size];
-        for (index, &source) in list.iter().enumerate() {
-            if let Some(failed) = paint
-                .contrasts
-                .iter()
-                .find(|contrast| !contrast_holds(contrast.criterion, source, &views[contrast.slot]))
-            {
-                alive[index] = false;
-                killer[index] = failed.ground;
+        // Only a favored singleton bypasses ranking. Keep the particular
+        // ground that ruled it out rather than moving every other ground.
+        if let (Some(favored), 1) = (paint.favored, size) {
+            if let Some(failed) = paint.failed_contrast(favored, &views) {
+                alive[0] = false;
+                killer[0] = failed.ground;
             }
         }
         let generation = state.next_generation;

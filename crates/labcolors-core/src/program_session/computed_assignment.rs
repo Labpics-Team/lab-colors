@@ -730,6 +730,10 @@ impl CompiledComputedTargetV1 {
             .map_or(self.declaration.anchor, |intent| intent.identity.source())
     }
 
+    fn keeps_tint(&self) -> bool {
+        self.character_source() != self.declaration.anchor || self.declaration.prefer_hue_chroma()
+    }
+
     fn effective_anchor(&self) -> Srgb8 {
         self.effective_anchor
     }
@@ -1374,7 +1378,7 @@ fn cube_count(lower: [u8; 3], upper: [u8; 3]) -> u64 {
 }
 
 fn sampled_cube(
-    declaration: &ComputedTargetV1,
+    identity: Option<ColorIdentityDomainV1>,
     lower: [u8; 3],
     upper: [u8; 3],
     path: &[Srgb8],
@@ -1384,7 +1388,7 @@ fn sampled_cube(
         (0..3).all(|axis| lower[axis] <= bytes[axis] && bytes[axis] <= upper[axis])
     };
     let mut colors: Vec<Srgb8> = path.iter().copied().filter(|&rgb| fits(rgb)).collect();
-    if let Some(identity) = declaration.intent.as_ref().map(|intent| intent.identity) {
+    if let Some(identity) = identity {
         if !identity.neutral() {
             for step in 0..=TINT_TONES {
                 let lightness = f64::from(step) / f64::from(TINT_TONES);
@@ -1401,14 +1405,12 @@ fn sampled_cube(
         }
         for step in -SAMPLE_TONES..=SAMPLE_TONES {
             let tone = f64::from(step) / f64::from(SAMPLE_TONES);
-            for chroma in SAMPLE_CHROMAS {
-                for angle in SAMPLE_ANGLES {
-                    if let Some(rgb) = identity.sample_source(tone, chroma, angle) {
-                        if fits(rgb) {
-                            colors.push(rgb);
-                        }
-                    }
-                }
+            for angle in SAMPLE_ANGLES {
+                colors.extend(
+                    identity
+                        .sample_ray(tone, angle, SAMPLE_CHROMAS)
+                        .filter(|&rgb| fits(rgb)),
+                );
             }
         }
     } else {
@@ -1447,7 +1449,8 @@ pub(super) fn compile_selection(
     }
     let mut compiled = Vec::new();
     let mut characters = std::collections::HashMap::new();
-    let mut paths: std::collections::HashMap<Srgb8, Arc<[Srgb8]>> = Default::default();
+    let mut paths = std::collections::HashMap::new();
+    let mut cubes = std::collections::HashMap::new();
     compiled
         .try_reserve_exact(targets.len())
         .map_err(|_| ProgramCompileError::ResourceExhausted)?;
@@ -1525,16 +1528,24 @@ pub(super) fn compile_selection(
                     Arc::from(colors)
                 }
                 SourceDomainV1::Cube { lower, upper } => {
-                    let path = match paths.entry(declaration.anchor) {
+                    let anchor = declaration.anchor;
+                    let path = match paths.entry(anchor) {
                         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(entry) => {
-                            entry.insert(Arc::from(
-                                crate::color_intent::path::pigment_path(declaration.anchor, &[])
-                                    .map_err(|_| ProgramCompileError::InternalInvariant)?,
-                            ))
-                        }
+                        std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                            crate::color_intent::path::pigment_path(anchor, &[])
+                                .map_err(|_| ProgramCompileError::InternalInvariant)?,
+                        ),
                     };
-                    Arc::from(sampled_cube(declaration, *lower, *upper, path))
+                    // The same pigment can serve several roles. Their backgrounds
+                    // and constraints change the ranking, not the sampling grid.
+                    let identity = declaration.intent.as_ref().map(|intent| intent.identity);
+                    Arc::clone(
+                        cubes
+                            .entry((anchor, identity, *lower, *upper))
+                            .or_insert_with(|| {
+                                Arc::from(sampled_cube(identity, *lower, *upper, path))
+                            }),
+                    )
                 }
             },
             known: std::sync::OnceLock::new(),

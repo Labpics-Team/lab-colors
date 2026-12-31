@@ -237,6 +237,12 @@ pub(crate) struct ColorIdentityDomainV1 {
 // Все float-поля проходят admission и канонизацию; NaN непредставим.
 impl Eq for ColorIdentityDomainV1 {}
 
+impl std::hash::Hash for ColorIdentityDomainV1 {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.identity_bytes().hash(state);
+    }
+}
+
 fn checked_range(value: [f64; 2], maximum: f64) -> Result<[f64; 2], ColorIntentErrorV1> {
     if !value.iter().all(|v| v.is_finite()) {
         return Err(ColorIntentErrorV1::NonFinite);
@@ -383,6 +389,13 @@ impl ColorIdentityDomainV1 {
     }
 
     pub(crate) fn contains(&self, rgb: Srgb8) -> bool {
+        if self.neutral && !rgb.is_achromatic() {
+            return false;
+        }
+        self.contains_lab(rgb, oklab(rgb))
+    }
+
+    pub(crate) fn contains_lab(&self, rgb: Srgb8, lab: [f64; 3]) -> bool {
         // Номинальный hue серого от round-off матриц не становится характером.
         if rgb.is_achromatic() {
             return self.chroma[0] == 0.0
@@ -394,7 +407,6 @@ impl ColorIdentityDomainV1 {
         if self.neutral {
             return false;
         }
-        let lab = oklab(rgb);
         if !contains_lightness(self.lightness, lab[0]) {
             return false;
         }
@@ -432,7 +444,7 @@ impl ColorIdentityDomainV1 {
         if own == 0.0 {
             return [0.0; 2];
         }
-        let scale = (crate::scale::max_chroma(lightness, hue(lab)) / own).min(1.0);
+        let scale = (crate::scale::max_chroma(lightness, self.hue) / own).min(1.0);
         [a * scale, b * scale]
     }
 
@@ -459,8 +471,13 @@ impl ColorIdentityDomainV1 {
         srgb8_from_linear(oklab_to_srgb_linear([lightness, a, b]))
     }
 
-    /// Sample the representable part of the authored LCh interval on this ray.
-    pub(crate) fn sample_source(&self, tone: f64, chroma: f64, angle: f64) -> Option<Srgb8> {
+    /// The whole ray shares one gamut boundary, whatever the sampling density.
+    pub(crate) fn sample_ray<const N: usize>(
+        &self,
+        tone: f64,
+        angle: f64,
+        fractions: [f64; N],
+    ) -> impl Iterator<Item = Srgb8> + use<N> {
         let source_l = oklab(self.source)[0].clamp(self.lightness[0], self.lightness[1]);
         let end = if tone < 0.0 {
             self.lightness[0]
@@ -476,12 +493,14 @@ impl ColorIdentityDomainV1 {
         } else {
             high.min(crate::scale::max_chroma(l, hue))
         };
-        if high < low {
-            return None;
-        }
-        let c = low + (high - low) * chroma;
-        let linear = oklab_to_srgb_linear([l, c * cos, c * sin]);
-        in_gamut(linear).then(|| srgb8_from_linear(linear))
+        fractions.into_iter().filter_map(move |fraction| {
+            if high < low {
+                return None;
+            }
+            let c = low + (high - low) * fraction;
+            let linear = oklab_to_srgb_linear([l, c * cos, c * sin]);
+            in_gamut(linear).then(|| srgb8_from_linear(linear))
+        })
     }
 
     /// Только авторские данные и версия политики; derived floats не задают ID.
