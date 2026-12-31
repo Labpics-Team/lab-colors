@@ -13,11 +13,11 @@ const ui = await createColors({
   surfaces: { page: "#ffffff" },
   palette: {
     brand: { color: "#007aff", input: true },
-    ink: "#101012", white: "#ffffff", shade: { color: "#000000", fixed: true },
+    ink: "#101012", white: "#ffffff",
   },
   tokens: {
     fill: { color: "brand", on: "page", as: "surface" },
-    pressed: { color: "shade", on: "fill", as: "decorative", opacity: 0.08 },
+    pressed: { color: "brand", on: "fill", as: "surface", separation: { jnd: [2, 3] }, maxChange: 0.25 },
     label: { color: "ink", on: ["fill", "pressed"], as: "text", prefer: "white" },
     link: { color: "brand", on: "page", as: "text" },
   },
@@ -27,8 +27,9 @@ if (result.ok) console.log(result.css);
 ui.dispose();
 ```
 
-- `color: "brand"` даёт двум применениям одну опору. У каждого свой результат.
-- `on: ["fill", "pressed"]` требует одну физическую краску для обеих подложек. Для нажатия наложите `pressed` **поверх** `fill`, как в декларации.
+- У заливки, нажатия и ссылки одна опора `brand`. У каждого применения свой результат.
+- `separation` задаёт разницу с `fill` в два-три шага. На почти чёрной кнопке нажатие может стать светлее, на белой — темнее. Для этого состояния разрешён больший сдвиг от бренда (`maxChange: 0.25`), чтобы оставить место для второго читаемого оттенка.
+- `on: ["fill", "pressed"]` требует одну надпись для обеих заливок. При нажатии замените `var(--fill)` на `var(--pressed)`, а `var(--label)` оставьте.
 - `paint: "fill"` повторно наносит уже выбранную краску. У повтора может быть другая прозрачность.
 - `fixed: true` закрепляет физический RGB. Условие читаемости при этом не исчезает.
 

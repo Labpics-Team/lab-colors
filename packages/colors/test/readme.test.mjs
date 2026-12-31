@@ -35,12 +35,36 @@ function runReadme(...sections) {
   return JSON.parse(result);
 }
 
-test("the repository front page declares what its picture shows", async () => {
-  const page = readFileSync(new URL("../../../README.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+function themeFrom(file) {
+  const page = readFileSync(new URL(`../../../${file}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const example = page.match(/```js\n([\s\S]*?)\n```/u)[1];
-  const [declaration] = example.split("\nconst view");
+  const [declaration] = example.split(/\nconst (?:view|result) =/u);
   const source = declaration.replace(/^import .*$/mu, "").replace("const ui = await", "return");
-  const ui = await new Function("createColors", source)(createColors);
+  return new Function("createColors", source)(createColors);
+}
+
+test("the guide keeps one readable label and a visible press across brand changes", async () => {
+  const ui = await themeFrom("docs/explanation/color-system.md");
+  try {
+    for (const page of ["#ffffff", "#101012"]) {
+      for (const brand of ["#101012", "#ffd000", "#34c759", "#007aff", "#ffffff"]) {
+        const { ok, values } = ui.resolve({ surfaces: { page }, palette: { brand } });
+        const context = `${brand} on ${page}`;
+        assert.ok(ok, context);
+        const { fill, pressed, label } = values;
+        const down = pressed.rgb.map((v, i) => Math.round(fill.rgb[i] + pressed.opacity * (v - fill.rgb[i])));
+        const gap = oklabDistance(fill.rgb, down);
+        assert.ok(gap >= 0.04 && gap <= 0.06, `${context}: ${gap}`);
+        assert.ok(textPasses(label.rgb, fill.rgb) && textPasses(label.rgb, down), context);
+        if (brand === "#ffd000" || brand === "#ffffff") assert.equal(hex(fill.rgb), brand);
+        else assert.equal(hex(label.rgb), "#ffffff", context);
+      }
+    }
+  } finally { ui.dispose(); }
+});
+
+test("the repository front page declares what its picture shows", async () => {
+  const ui = await themeFrom("README.md");
   try {
     for (const surface of ["#ffffff", "#101012", "#283548"]) for (const brand of [[0, 122, 255], [255, 208, 0]]) {
       const { ok, values } = ui.resolve({ surfaces: { page: surface }, palette: { brand } });

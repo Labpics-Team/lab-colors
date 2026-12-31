@@ -348,14 +348,17 @@ fn decode_body(
 
     // Sources: id u32 + rgb.
     reader.enter(WireSectionV1::Sources);
+    let mut source_colors = std::collections::BTreeMap::new();
     for _ in 0..reader.read_count()? {
         let id = reader.read_u32()?;
         if let Some(layout) = anchors.as_deref_mut() {
             layout.sources.insert(id, reader.offset);
         }
         let rgb = reader.read_rgb()?;
+        source_colors.insert(id, rgb);
         draft.push_source(SourceIdV1::new(id), rgb);
     }
+    let mut fixed_target_anchors = std::collections::BTreeMap::new();
 
     // A derived target edits its original pigment at the same byte offset
     // as a normal anchor. Stable relation references use the same derivation.
@@ -373,6 +376,9 @@ fn decode_body(
                     if let Some(&offset) = layout.sources.get(&source) {
                         layout.targets.insert(id, offset);
                     }
+                }
+                if let Some(&rgb) = source_colors.get(&source) {
+                    fixed_target_anchors.insert(id, rgb);
                 }
                 draft.push_fixed_target(TargetIdV1::new(id), SourceIdV1::new(source));
             }
@@ -464,7 +470,7 @@ fn decode_body(
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
                 let mask = reader.read_u8()?;
-                if mask & !127 != 0 || mask & 10 == 10 {
+                if mask & 160 == 160 || mask & 10 == 10 {
                     return Err(reader.declaration_error(entry_offset));
                 }
                 let hue_deviation = if mask & 1 != 0 {
@@ -512,15 +518,29 @@ fn decode_body(
                 } else {
                     None
                 };
-                let preferred = if mask & 32 != 0 {
-                    let rgb = reader.read_rgb()?;
-                    let Some(Palette(paints) | Path(paints)) = &mut domain else {
-                        return Err(reader.declaration_error(entry_offset));
+                // Bit 128 names a fixed target whose source holds the preferred
+                // paint, so withAnchors can update the wish on recompilation.
+                let preferred = if mask & (32 | 128) != 0 {
+                    let rgb = if mask & 128 != 0 {
+                        let target = reader.read_u32()?;
+                        *fixed_target_anchors
+                            .get(&target)
+                            .ok_or_else(|| reader.declaration_error(entry_offset))?
+                    } else {
+                        reader.read_rgb()?
                     };
-                    if let Err(place) = paints.binary_search(&rgb) {
-                        paints.insert(place, rgb);
+                    match &mut domain {
+                        // A preference can offer an alternative to a generated
+                        // scale, but cannot expand a closed set of inks.
+                        Some(Palette(paints)) => paints.binary_search(&rgb).is_ok().then_some(rgb),
+                        Some(Path(paints)) => {
+                            if let Err(place) = paints.binary_search(&rgb) {
+                                paints.insert(place, rgb);
+                            }
+                            Some(rgb)
+                        }
+                        _ => return Err(reader.declaration_error(entry_offset)),
                     }
-                    Some(rgb)
                 } else {
                     None
                 };

@@ -269,8 +269,6 @@ struct Paint {
 struct Contrast {
     slot: usize,
     criterion: Wcag22CriterionV1,
-    /// The only selected ground of that use, to blame it alone.
-    ground: Option<usize>,
 }
 
 impl Paint {
@@ -682,14 +680,8 @@ impl<'a> Group<'a> {
                         ProgramConstraintContentV1::Wcag22Srgb8 { criterion, .. },
                     ) = (subject(0), epoch.evaluator.constraint_content(*invocation))
                     {
-                        let mut grounds = members.iter().copied().filter(|&member| member != place);
-                        let ground = grounds.next().filter(|_| grounds.next().is_none());
                         let slot = paints[place].slot(*slot);
-                        paints[place].contrasts.push(Contrast {
-                            slot,
-                            criterion,
-                            ground,
-                        });
+                        paints[place].contrasts.push(Contrast { slot, criterion });
                         narrowed = true;
                     }
                 }
@@ -864,7 +856,9 @@ impl<'a> Group<'a> {
                 directions: None,
                 occurrence,
             };
-            if let Some(model) = paint.transport {
+            // A pinned pigment has no competing wish to rank. Its identity,
+            // displacement and every physical contrast still apply.
+            if let Some(model) = paint.transport.filter(|_| paint.favored.is_none()) {
                 let pigment = paint.contrasts.is_empty()
                     && target.declaration.prefer_hue_chroma()
                     && opacity == 1.0;
@@ -1164,11 +1158,14 @@ impl<'a> Group<'a> {
     ) -> Result<Option<Vec<bool>>, Failure<E>> {
         for &check in &self.paints[place].checks {
             let condition = &self.conditions[check];
+            // Pinned ink already has its final RGB. Test its contrast as soon
+            // as this particular backdrop is known, before trying other states.
             if condition.places.len() < 2 && !condition.narrowed
-                || condition
-                    .places
-                    .iter()
-                    .any(|&member| member != place && !state.assigned[member])
+                || condition.places.iter().any(|&member| {
+                    member != place
+                        && !state.assigned[member]
+                        && !(condition.narrowed && self.paints[member].favored.is_some())
+                })
             {
                 continue;
             }
@@ -1233,22 +1230,12 @@ impl<'a> Group<'a> {
         let mut list = self.candidates(paint, wishes, &views);
         self.refine(paint, wishes, &views, &mut list);
         let size = list.len();
-        let mut alive = vec![true; size];
-        let mut killer = vec![None; size];
-        // Only a favored singleton bypasses ranking. Keep the particular
-        // ground that ruled it out rather than moving every other ground.
-        if let (Some(favored), 1) = (paint.favored, size) {
-            if let Some(failed) = paint.failed_contrast(favored, &views) {
-                alive[0] = false;
-                killer[0] = failed.ground;
-            }
-        }
         let generation = state.next_generation;
         state.next_generation += 1;
         state.domains[place] = Some(Domain {
             list,
-            alive,
-            killer,
+            alive: vec![true; size],
+            killer: vec![None; size],
             blamed: Vec::new(),
             uses: PaintUses { spots, views },
             grounds,
@@ -1267,6 +1254,7 @@ impl<'a> Group<'a> {
             .collect();
         if !unary.is_empty() {
             let local = paint.local;
+            let original = state.values[local];
             // Only stop when no later placement, cycle or budgeted check can
             // disqualify the best surviving paint. Otherwise keep every option.
             let alone = self.paints.len() == 1
@@ -1304,7 +1292,7 @@ impl<'a> Group<'a> {
                     break;
                 }
             }
-            state.values[local] = self.targets[local].declaration.anchor;
+            state.values[local] = original;
             apply_targets::<E>(self.targets(), runtime, &state.values)?;
         }
         for i in 0..state.trail.len() {
@@ -1352,7 +1340,7 @@ impl<'a> Group<'a> {
             return Ok(());
         }
         let local = self.paints[place].local;
-        let anchor = self.targets[local].declaration.anchor;
+        let original = state.values[local];
         let Search {
             domains,
             values,
@@ -1428,7 +1416,7 @@ impl<'a> Group<'a> {
             }
         }
         if !checks.is_empty() {
-            values[local] = anchor;
+            values[local] = original;
             apply_targets::<E>(self.targets(), runtime, values)?;
         }
         Ok(())
@@ -1481,32 +1469,27 @@ impl<'a> Group<'a> {
         Ok(true)
     }
 
-    /// Grounds which shaped the list itself. A favored paint is the same on
-    /// any ground, so only a ground that rejects it takes the blame.
-    fn list_grounds(&self, place: usize, state: &Search) -> Vec<bool> {
-        let mut grounds = vec![false; self.paints.len()];
-        let paint = &self.paints[place];
-        let rejected_alone = state.domains[place].as_ref().is_some_and(|domain| {
-            domain
-                .alive
-                .iter()
-                .zip(&domain.killer)
-                .any(|(&alive, killer)| !alive && killer.is_none())
-        });
-        if paint.favored.is_none() || rejected_alone {
-            for &ground in &paint.grounds {
-                grounds[ground] = true;
-            }
-        }
-        grounds
-    }
-
-    /// Paints whose placed values or grounds can explain an empty list.
+    /// Backtrack to paints that can change the options, not just their order.
     fn conflict_set(&self, place: usize, state: &Search) -> Vec<bool> {
-        let mut conflict = self.list_grounds(place, state);
+        let mut conflict = vec![false; self.paints.len()];
         let domain = state.domains[place]
             .as_ref()
             .expect("a conflict needs an existing domain");
+        let paint = &self.paints[place];
+        let target = &self.targets[paint.local];
+        // An opaque pigment with no local checks has the same choices on
+        // every ground. A tone or cleaning pass can generate extra samples,
+        // and balancing may turn a difference in ranking into a rejection.
+        let fixed_choices = target.opaque
+            && paint.slots.is_empty()
+            && !target.has_explicit_tone()
+            && target.declaration.clean_radius.is_none()
+            && !paint.reach.is_finite();
+        if !fixed_choices {
+            for &ground in &paint.grounds {
+                conflict[ground] = true;
+            }
+        }
         for &killer in &domain.killer {
             if let Some(by) = killer {
                 conflict[by] = true;
@@ -1671,6 +1654,7 @@ impl<'a> Group<'a> {
             .list
             .len();
         let local = self.paints[place].local;
+        let original = state.values[local];
         loop {
             let index = {
                 let domain = state.domains[place]
@@ -1688,7 +1672,7 @@ impl<'a> Group<'a> {
                 found
             };
             let Some(index) = index else {
-                state.values[local] = self.targets[local].declaration.anchor;
+                state.values[local] = original;
                 return Ok(Step::Conflict(blame));
             };
             state.cursor[place] = index;
@@ -1723,7 +1707,7 @@ impl<'a> Group<'a> {
                     self.undo_to(state.marks[place], state);
                     state.trail.pop();
                     state.assigned[place] = false;
-                    state.values[local] = self.targets[local].declaration.anchor;
+                    state.values[local] = original;
                     if conflict[place] {
                         for (other, &bit) in conflict.iter().enumerate() {
                             if other != place {
@@ -1763,6 +1747,11 @@ impl<'a> Group<'a> {
         };
         if count == 0 {
             return Ok(Outcome::Found(state.values));
+        }
+        for paint in &self.paints {
+            if let Some(rgb) = paint.favored {
+                state.values[paint.local] = rgb;
+            }
         }
         if !self.settled.is_empty()
             && scan_program_candidate_scoped(
@@ -1971,7 +1960,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
     }
     // The refused scene was examined even when no paint was ever placed.
     visited = visited.max(1);
-    let completion = match &first {
+    let mut completion = match &first {
         Outcome::OutOfBudget => CompletionV1::BudgetExhausted,
         _ => CompletionV1::Complete,
     };
@@ -1993,7 +1982,11 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
         }
         match group.place(runtime, epoch, scenarios, &mut visited, budget)? {
             Outcome::Found(found) => values = Some(found),
-            _ => {
+            Outcome::OutOfBudget => {
+                completion = CompletionV1::BudgetExhausted;
+                break;
+            }
+            Outcome::Impossible => {
                 group.paints[place].favored = None;
                 for ground in changed {
                     group.paints[ground].favored = None;
@@ -2002,8 +1995,10 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             }
         }
     }
-    if let Some(found) = values.take() {
-        values = Some(group.balance(found, runtime, epoch, scenarios, &mut visited, budget)?);
+    if completion == CompletionV1::Complete {
+        if let Some(found) = values.take() {
+            values = Some(group.balance(found, runtime, epoch, scenarios, &mut visited, budget)?);
+        }
     }
     let mut reference_selections = None;
     if let Some(values) = &values {

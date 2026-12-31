@@ -26,6 +26,8 @@ export interface ProgramWireColorOptionsV3 {
   }>;
   readonly maxChange?: number;
   readonly preferred?: ProgramWireRgbV1;
+  /** Фиксированная цель, чей anchor задаёт желаемую краску; цель должна быть объявлена раньше. */
+  readonly preferredTarget?: number;
   /** Prefer a nearby clean visible point within this Oklab distance. */
   readonly cleanRadius?: number;
   readonly appearance?: number;

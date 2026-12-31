@@ -85,9 +85,15 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     const clean = inputProperty(options, "cleanRadius", "color options");
     if (clean !== undefined && (clean === 0 || visible === undefined)) invalid("clean preference requires a positive radius and an appearance occurrence");
     const preferred = inputProperty(options, "preferred", "color options");
-    if (preferred !== undefined && !listed) invalid("a preferred paint needs a path or a palette to return to");
+    const preferredTarget = inputProperty(options, "preferredTarget", "color options");
+    if (preferred !== undefined && preferredTarget !== undefined) {
+      invalid("a preferred paint cannot be both a color and a target");
+    }
+    if ((preferred !== undefined || preferredTarget !== undefined) && !listed) {
+      invalid("a preferred paint needs a path or a palette to return to");
+    }
     payload.u8((hue === undefined ? 0 : 1) | chromaMask | (lightness === undefined ? 0 : 4) | (clean === undefined ? 0 : 16)
-      | (preferred === undefined ? 0 : 32) | (rawDelta === 2 ? 64 : 0));
+      | (preferred === undefined ? 0 : 32) | (rawDelta === 2 ? 64 : 0) | (preferredTarget === undefined ? 0 : 128));
     if (hue !== undefined) payload.f64Bits(bounded(hue, 180, "identity maxHueDeviation"));
     for (const [name, range] of [["chroma", chromaBounds], ["lightness", lightness]]) {
       if (range === undefined) continue;
@@ -96,6 +102,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     }
     if (clean !== undefined) payload.f64Bits(bounded(clean, 2, "clean radius"));
     if (preferred !== undefined) payload.rgb24(rgb24(preferred, "preferred paint"));
+    else if (preferredTarget !== undefined) payload.u32(u32Value(preferredTarget, "preferred target"));
     payload.f64Bits(delta);
     const appearanceTag = referenceAppearance !== undefined ? 2 : appearance === undefined ? 0 : 1;
     payload.u8(prefer === "pigment" ? 5 : appearanceTag + (prefer === undefined ? 0 : 2));

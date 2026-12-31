@@ -165,6 +165,40 @@ pub(super) fn rgb<Evaluation: ProgramConstraintEvaluatorSetV1>(
 }
 
 #[test]
+fn a_stopped_preference_keeps_readable_ink_without_claiming_the_search_finished() {
+    for (budget, expected, completion) in [
+        (1, 150, CompletionV1::BudgetExhausted),
+        (2, 255, CompletionV1::Complete),
+    ] {
+        let mut ink = target(10, 150, 0, 255, 0);
+        let TargetIntentV1::Computed(declaration) = &mut ink.intent else {
+            unreachable!()
+        };
+        declaration.preferred = Some(Srgb8::new([255; 3]));
+        let compiled = compile_assignment(
+            program(ink, Wcag22CriterionV1::Sc143TextDefault, Wcag22Srgb8V1),
+            budget,
+        )
+        .expect("valid ink");
+        let mut session = compiled
+            .instantiate(ObservationStreamId::new(8))
+            .expect("session");
+        session
+            .prepare_update(update(1, 0))
+            .expect("resolve")
+            .commit();
+        let result = session
+            .state()
+            .current_verified()
+            .expect("readable ink")
+            .computed_for_test();
+        assert_eq!(rgb(&session), Srgb8::new([expected; 3]));
+        assert_eq!(result.search.completion, completion);
+        assert!(result.search.visited <= budget);
+    }
+}
+
+#[test]
 fn opposite_consumer_ids_and_computed_identity_are_data_driven() {
     let make = |id, budget| {
         compile_assignment(

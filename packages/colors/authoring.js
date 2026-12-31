@@ -68,7 +68,6 @@ export function resolutionPriority(options, operation, allowAnchors = false) {
   return priority;
 }
 
-const roleTargetIndex = new WeakMap();
 const runtimeAnchors = new WeakMap();
 export function acceptedAnchors(runtime) { return runtimeAnchors.get(runtime); }
 
@@ -85,16 +84,7 @@ export function prepareAnchorRuntime(runtime, graph, options, operation) {
 }
 
 function roleTargets(graph) {
-  let byRole = roleTargetIndex.get(graph);
-  if (byRole === undefined) {
-    byRole = new Map();
-    for (const [target, {role}] of graph.targets) {
-      if (!byRole.has(role.id)) byRole.set(role.id, []);
-      byRole.get(role.id).push(target);
-    }
-    roleTargetIndex.set(graph, byRole);
-  }
-  return byRole;
+  return graph.roleTargets;
 }
 
 export function colorAnchorEdits(graph, changes, path) {
@@ -317,7 +307,16 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
   }
   const declaredPreferred = read(value, "prefer", path);
   if (declaredPreferred !== undefined && !role) authoringError(path + ".prefer", "only the original application selects the shared paint");
-  const preferred = declaredPreferred === undefined ? undefined : authoredRgb(declaredPreferred, path + ".prefer");
+  const declaredRole = declaredPreferred !== null && typeof declaredPreferred === "object" && !Array.isArray(declaredPreferred)
+    ? roles.get(declaredPreferred) : undefined;
+  let preferred, preferredRole;
+  if (declaredPreferred !== undefined) {
+    if (declaredRole === undefined) preferred = authoredRgb(declaredPreferred, path + ".prefer");
+    else {
+      if (declaredRole.owner !== owner) authoringError(path + ".prefer", "preferred paint belongs to another declaration", "color_foreign_reference");
+      preferredRole = declaredPreferred;
+    }
+  }
   const match = read(value, "match", path);
   if (match !== undefined && match !== "visible" && match !== "pigment") {
     authoringError(path + ".match", "expected visible or pigment");
@@ -409,8 +408,8 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
     }
     copiedTone = Object.freeze({ from, curve: Object.freeze(curve) });
   }
-  if (preferred && !role.adaptive && !copiedCharacter) authoringError(path + ".prefer", "a fixed paint cannot choose another color");
-  return Object.freeze({ contrast, lpc, opacity, clean, maxChange, preferred, match, tone: copiedTone, character: copiedCharacter, prefer,
+  if ((preferred || preferredRole) && !role.adaptive && !copiedCharacter) authoringError(path + ".prefer", "a fixed paint cannot choose another color");
+  return Object.freeze({ contrast, lpc, opacity, clean, maxChange, preferred, preferredRole, match, tone: copiedTone, character: copiedCharacter, prefer,
     separation: separationPolicy(separation, `${path}.separation`, hasReference) });
 }
 

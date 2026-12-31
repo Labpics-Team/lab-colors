@@ -276,7 +276,7 @@ export async function createTheme(definition, projectLcs) {
         ? { ...spec.tone, ...(spec.tone.from === undefined ? {} : {from: lookup(surfaces, spec.tone.from, at + ".tone.from")}) }
         : spec.tone;
       const { character, match, separation, clean, maxChange, lpc } = spec;
-      const prefer = spec.prefer === undefined ? undefined : lookup(roles, spec.prefer, at + ".prefer").anchor;
+      const prefer = spec.prefer === undefined ? undefined : lookup(roles, spec.prefer, at + ".prefer");
       if (clean?.within !== undefined && on.length !== 1) authoringError(at + ".clean", "use require for a shared paint on multiple surfaces");
       const policy = { contrast, opacity, tone, character, match, separation, clean, maxChange, lpc, prefer };
       try {
@@ -324,7 +324,7 @@ export async function createTheme(definition, projectLcs) {
 
   const defaults = Object.freeze(Object.fromEntries(program.inputs.map(name =>
     [name, surfaces.has(name) ? reference?.[name] : materialDefaults[name]])));
-  const activeRoles = new Set([...colorProgramSource(program).graph.targets.values()].map(({role}) => role.id));
+  const activeRoles = new Set(colorProgramSource(program).graph.roleTargets.keys());
   const scopes = new Set();
   let disposed = false, operations = 0;
   function ensureLive() {
