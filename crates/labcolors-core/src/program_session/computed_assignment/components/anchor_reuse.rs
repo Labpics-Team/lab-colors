@@ -1,8 +1,6 @@
 //! Transfer local evidence across an edit to authored RGB values.
 use super::*;
 
-type PriorPoints =
-    std::collections::HashMap<usize, contextual::reference_completion::RetainedPointV1>;
 type PriorComponents = std::collections::HashMap<usize, ComponentReuseEntryV1>;
 
 // One independently selected opaque pigment may have several visible uses.
@@ -23,14 +21,14 @@ fn unary_target<E: ProgramConstraintEvaluatorSetV1>(
         .then_some(index)
 }
 
-pub(in crate::program_session::computed_assignment) fn unchanged_anchors<
+pub(in crate::program_session::computed_assignment) fn unchanged_components<
     E: ProgramConstraintEvaluatorSetV1,
 >(
     old_epoch: &ProgramEpochV1<E>,
     new_epoch: &ProgramEpochV1<E>,
     accepted: Option<&ComputedVerifiedV1<E>>,
     changed: &crate::appearance::ChangedAppearanceInputsV1,
-) -> Result<(PriorPoints, PriorComponents), ProgramCompileError> {
+) -> Result<PriorComponents, ProgramCompileError> {
     let (CompiledTargetSelectionV1::Computed(old), CompiledTargetSelectionV1::Computed(new)) =
         (&old_epoch.target_selection, &new_epoch.target_selection)
     else {
@@ -44,7 +42,6 @@ pub(in crate::program_session::computed_assignment) fn unchanged_anchors<
             by_id.insert(old.targets[target].id, (index, target));
         }
     }
-    let mut points = PriorPoints::new();
     let mut entries = PriorComponents::new();
     for (index, component) in new.components.iter().enumerate() {
         let Some(target) = unary_target(new_epoch, new, component) else {
@@ -63,10 +60,6 @@ pub(in crate::program_session::computed_assignment) fn unchanged_anchors<
             || old_value.reference_backdrop != new_target.reference_backdrop
         {
             continue;
-        }
-        if let Some(anchor) = &old.point_anchors {
-            points.try_reserve(1).map_err(exhausted)?;
-            points.insert(target, anchor.point(old_target));
         }
         if prior.mode != component.mode
             || prior.inputs != component.inputs
@@ -136,7 +129,7 @@ pub(in crate::program_session::computed_assignment) fn unchanged_anchors<
             },
         );
     }
-    Ok((points, entries))
+    Ok(entries)
 }
 
 #[cfg(test)]

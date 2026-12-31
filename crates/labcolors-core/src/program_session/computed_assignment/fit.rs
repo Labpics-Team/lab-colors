@@ -491,7 +491,6 @@ impl<'a> Group<'a> {
             places.dedup();
             places
         };
-        let anchors = selection.point_anchors.as_deref();
         let mut paints: Vec<Paint> = order
             .iter()
             .map(|&local| -> Result<Paint, Failure<E>> {
@@ -500,19 +499,7 @@ impl<'a> Group<'a> {
                     !target.has_explicit_tone() && !target.declaration.measures_source();
                 let exposed = target.shared_paint == SharedPaintExposureV1::Always
                     || shared_paints.get(component.targets[local]) == Some(&true);
-                let transport = if carries_strength && target.reference_backdrop.is_some() {
-                    match anchors.and_then(|anchors| {
-                        anchors.reference_transport(component.targets[local])
-                    }) {
-                        Some(Ok(transport)) => Some(transport),
-                        Some(Err(_)) => return Err(Failure::<E>::InternalInvariant),
-                        None => target.reference_backdrop.map(|ground| {
-                            ReferenceTransportV1::new(target.effective_anchor(), ground)
-                        }),
-                    }
-                } else {
-                    None
-                };
+                let transport = target.transport.filter(|_| carries_strength);
                 Ok(Paint {
                     local,
                     transport,
@@ -1645,7 +1632,7 @@ impl<'a> Group<'a> {
 pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
     selection: &ComputedSelectionV1,
     component: &ComputedComponentV1,
-    observation: contextual::LocalObservationV1<'_, '_>,
+    observation: &observed::LocalObservationV1<'_, '_>,
     runtime: &mut ProgramEvaluationRuntimeV1<'_>,
     epoch: &ProgramEpochV1<E>,
     scenarios: NonEmptyScenarioSetV1<'_>,
@@ -1703,19 +1690,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
     let mut reference_selections = None;
     if let Some(values) = &values {
         apply_targets::<E>(group.targets, runtime, values)?;
-        if group
-            .targets
-            .iter()
-            .any(|target| target.declaration.reference_appearance())
-        {
-            reference_selections = Some(contextual::reports_of(
-                selection,
-                observation,
-                runtime,
-                epoch,
-                values,
-            )?);
-        }
+        reference_selections = observed::reports(selection, observation, runtime, epoch, values)?;
     }
     Ok(SearchResultV1 {
         values,
@@ -1731,4 +1706,30 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             open_regions: 0,
         },
     })
+}
+
+/// The accepted colors again, against every use and every case of the whole
+/// program. A miss here is an error of the choice, never a scene to refuse.
+pub(super) fn recheck<E: ProgramConstraintEvaluatorSetV1>(
+    selection: &ComputedSelectionV1,
+    runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+    epoch: &ProgramEpochV1<E>,
+    scenarios: NonEmptyScenarioSetV1<'_>,
+    values: &[Srgb8],
+) -> Result<(), Failure<E>> {
+    for component in &selection.components {
+        let local: Vec<Srgb8> = component.targets.iter().map(|&target| values[target]).collect();
+        let group = Group::new(selection, component, &[], epoch)?;
+        for place in 0..group.paints.len() {
+            let target = &group.targets[group.paints[place].local];
+            if !target
+                .search_domain()
+                .contains(local[group.paints[place].local])
+                || group.missed(place, &local, runtime, epoch, scenarios)? == f64::INFINITY
+            {
+                return Err(ProgramSessionEvaluationError::InternalInvariant);
+            }
+        }
+    }
+    apply::<E>(selection, runtime, values)
 }
