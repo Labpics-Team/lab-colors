@@ -252,6 +252,8 @@ pub(crate) struct ComputedTargetV1 {
     appearance: Option<ColorAppearanceV1>,
     derived_character: Option<crate::color_intent::DerivedCharacterV1>,
     clean_radius: Option<std::num::NonZeroU64>,
+    /// Tried before the ordinary color, while the grounds can give way to it.
+    preferred: Option<Srgb8>,
 }
 
 /// Геометрия авторского характера без знания имён ролей. Explicit appearance
@@ -321,6 +323,7 @@ impl ComputedTargetV1 {
             appearance: self.appearance,
             derived_character: self.derived_character,
             clean_radius: self.clean_radius,
+            preferred: self.preferred,
         })
     }
 
@@ -342,6 +345,7 @@ impl ComputedTargetV1 {
             appearance: None,
             derived_character: None,
             clean_radius: None,
+            preferred: None,
         }
     }
 
@@ -393,6 +397,11 @@ impl ComputedTargetV1 {
 
     pub(crate) fn with_clean_radius(mut self, radius: Option<f64>) -> Self {
         self.clean_radius = radius.and_then(|v| std::num::NonZeroU64::new(v.to_bits()));
+        self
+    }
+
+    pub(crate) fn with_preferred(mut self, preferred: Option<Srgb8>) -> Self {
+        self.preferred = preferred;
         self
     }
 
@@ -509,6 +518,10 @@ impl ComputedTargetV1 {
             bytes.extend_from_slice(b"derived-character.v1");
             bytes.extend_from_slice(&character.identity_bytes());
         }
+        if let Some(preferred) = self.preferred {
+            bytes.extend_from_slice(b"preferred-paint.v1");
+            bytes.extend_from_slice(&preferred.bytes());
+        }
         Ok(*crate::sha256::digest(&bytes).as_bytes())
     }
 
@@ -620,6 +633,8 @@ struct CompiledComputedTargetV1 {
     // Longest path of selected paints read by this preference. A cycle has no
     // dependency-first position, even though each appearance renders in order.
     backdrop_level: Option<usize>,
+    /// Grounds below this paint across all its uses. None inside a cycle.
+    depth: Option<usize>,
     // A local curve downstream of a selected paint without an explicit tone.
     dependent_tone: bool,
     shared_paint: SharedPaintExposureV1,
@@ -1660,6 +1675,7 @@ pub(super) fn compile_selection(
             reference_backdrop: None,
             independent_backdrop: false,
             backdrop_level: Some(0),
+            depth: Some(0),
             dependent_tone: false,
             shared_paint: SharedPaintExposureV1::Observed(Vec::new()),
             appearance_inputs: Box::new([]),
@@ -3050,6 +3066,7 @@ where
 mod components;
 mod contextual;
 mod contrast_bounds;
+mod fit;
 pub(super) use components::{ComponentReuseHistoryV1, compile_components, partition_components};
 pub(super) use contextual::reference_completion::ReferenceCompletionScratchV1;
 #[cfg(test)]

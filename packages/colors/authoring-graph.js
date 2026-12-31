@@ -103,7 +103,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
         builder.colorTarget(target, anchor, {
           ...role.options,
           maxChange: policy.maxChange ?? role.options.maxChange,
-          character, prefer, cleanRadius: policy.clean?.within,
+          character, prefer, cleanRadius: policy.clean?.within, preferred: policy.preferred,
           ...(options.reference === undefined || prefer === "pigment" ? { appearance: occurrence } : { referenceAppearance: occurrence }),
           tone: typeof policy.tone === "object"
             ? {

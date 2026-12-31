@@ -458,7 +458,7 @@ fn decode_body(
                     derived_characters.insert(id, recipe);
                 }
                 let anchor = character.map_or(pigment, DerivedCharacterV1::anchor);
-                let (neutral, palette) = match reader.read_u8()? {
+                let (neutral, mut palette) = match reader.read_u8()? {
                     0 => (false, None),
                     1 => (true, None),
                     2 => (false, Some(reader.read_palette(entry_offset)?)),
@@ -466,7 +466,7 @@ fn decode_body(
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
                 let mask = reader.read_u8()?;
-                if mask & !31 != 0 || mask & 10 == 10 {
+                if mask & !63 != 0 || mask & 10 == 10 {
                     return Err(reader.declaration_error(entry_offset));
                 }
                 let hue_deviation = if mask & 1 != 0 {
@@ -511,6 +511,18 @@ fn decode_body(
                         return Err(reader.declaration_error(entry_offset));
                     }
                     Some(radius)
+                } else {
+                    None
+                };
+                let preferred = if mask & 32 != 0 {
+                    let rgb = reader.read_rgb()?;
+                    let Some(paints) = &mut palette else {
+                        return Err(reader.declaration_error(entry_offset));
+                    };
+                    if let Err(place) = paints.binary_search(&rgb) {
+                        paints.insert(place, rgb);
+                    }
+                    Some(rgb)
                 } else {
                     None
                 };
@@ -605,6 +617,7 @@ fn decode_body(
                     .with_palette_domain(palette)
                     .with_appearance(kind)
                     .with_clean_radius(clean_radius)
+                    .with_preferred(preferred)
                     .with_derived_character(character),
                 );
             }

@@ -19,6 +19,7 @@ fn same_intent(a: &CompiledComputedTargetV1, b: &CompiledComputedTargetV1) -> bo
             appearance,
             derived_character,
             clean_radius,
+            preferred,
         } = target;
         let usage = intent.as_ref().map(
             |ColorUseIntentV1 {
@@ -35,6 +36,7 @@ fn same_intent(a: &CompiledComputedTargetV1, b: &CompiledComputedTargetV1) -> bo
             appearance,
             derived_character,
             clean_radius,
+            preferred,
         )
     }
     intent(&a.declaration) == intent(&b.declaration)

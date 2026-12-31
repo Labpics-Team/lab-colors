@@ -568,6 +568,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     }
     let mut marked = FactorTargetsV1::new(program.targets.len())?;
     let mut visible = VisibleDependenciesV1::new(program, graph, bindings, material_ports)?;
+    let mut supports = Vec::new();
     for occurrence in 0..visible.layers.len() {
         let layer = visible.layers[occurrence];
         if !layer.source {
@@ -577,6 +578,9 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         let Some(local) = selected[source] else {
             continue;
         };
+        visible.backdrop(index, program.occurrences[occurrence].id, &mut |other| {
+            supports.extend(selected[other].map(|ground| (ground, local)));
+        })?;
         let target = &mut selection.targets[local];
         let Some(own) = target
             .declaration
@@ -634,6 +638,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
             }
         }
     }
+    compile_depths(&mut selection.targets, &supports);
     for target in &mut selection.targets {
         if let Some(appearance) = target
             .declaration
@@ -899,6 +904,28 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
         fixed,
         visible,
     })
+}
+
+/// Longest chain of grounds below every paint.
+fn compile_depths(targets: &mut [CompiledComputedTargetV1], supports: &[(usize, usize)]) {
+    let mut depths = vec![0; targets.len()];
+    let mut settled = false;
+    // Without a cycle no chain is longer than the number of paints.
+    for _ in 0..=targets.len() {
+        settled = true;
+        for &(ground, content) in supports {
+            if depths[content] <= depths[ground] {
+                depths[content] = depths[ground] + 1;
+                settled = false;
+            }
+        }
+        if settled {
+            break;
+        }
+    }
+    for (target, depth) in targets.iter_mut().zip(depths) {
+        target.depth = settled.then_some(depth);
+    }
 }
 
 // Objective factors already name the selected paints that can change each
@@ -2107,6 +2134,9 @@ fn search_colors<E: ProgramConstraintEvaluatorSetV1>(
                 numerical_order_unresolved: false,
             },
         });
+    }
+    if fit::applies(selection, component) {
+        return fit::select(selection, component, runtime, epoch, scenarios, budget);
     }
     let result = if matches!(
         component.mode,

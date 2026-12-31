@@ -3,7 +3,7 @@
 import { authoredRgb, authoringError, ColorAuthoringError, createAuthoringGraph, jndRange, prepareAnchorRuntime } from "./authoring.js";
 import { isInputMap, pixelCoverage, pixelScene, registerPlacements, retainPixelScene } from "./authoring-pixels.js";
 
-const tokenKeys = ["color", "paint", "on", "as", "opacity", "tone", "separation", "character", "match", "clean", "maxChange", "lpc"];
+const tokenKeys = ["color", "paint", "on", "as", "opacity", "tone", "separation", "character", "match", "clean", "maxChange", "lpc", "prefer"];
 const usages = new Map([
   ["decorative", undefined], ["surface", undefined], ["text", "wcag22-text"], ["large-text", "wcag22-large-text"],
   ["ui", "wcag22-ui"], ["graphic", "wcag22-graphic"],
@@ -276,8 +276,9 @@ export async function createTheme(definition, projectLcs) {
         ? { ...spec.tone, ...(spec.tone.from === undefined ? {} : {from: lookup(surfaces, spec.tone.from, at + ".tone.from")}) }
         : spec.tone;
       const { character, match, separation, clean, maxChange, lpc } = spec;
+      const prefer = spec.prefer === undefined ? undefined : lookup(roles, spec.prefer, at + ".prefer").anchor;
       if (clean?.within !== undefined && on.length !== 1) authoringError(at + ".clean", "use require for a shared paint on multiple surfaces");
-      const policy = { contrast, opacity, tone, character, match, separation, clean, maxChange, lpc };
+      const policy = { contrast, opacity, tone, character, match, separation, clean, maxChange, lpc, prefer };
       try {
         const uses = shared ? graph.reapply(shared.use, on, policy) : role.on(on, policy);
         tokens.set(name, { use: uses[0], uses, usage });

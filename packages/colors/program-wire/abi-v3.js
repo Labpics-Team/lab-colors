@@ -84,7 +84,10 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     const chromaMask = relativeChroma ? 8 : chroma === undefined ? 0 : 2;
     const clean = inputProperty(options, "cleanRadius", "color options");
     if (clean !== undefined && (clean === 0 || visible === undefined)) invalid("clean preference requires a positive radius and an appearance occurrence");
-    payload.u8((hue === undefined ? 0 : 1) | chromaMask | (lightness === undefined ? 0 : 4) | (clean === undefined ? 0 : 16));
+    const preferred = inputProperty(options, "preferred", "color options");
+    if (preferred !== undefined && !listed) invalid("a preferred paint needs a path or a palette to return to");
+    payload.u8((hue === undefined ? 0 : 1) | chromaMask | (lightness === undefined ? 0 : 4) | (clean === undefined ? 0 : 16)
+      | (preferred === undefined ? 0 : 32));
     if (hue !== undefined) payload.f64Bits(bounded(hue, 180, "identity maxHueDeviation"));
     for (const [name, range] of [["chroma", chromaBounds], ["lightness", lightness]]) {
       if (range === undefined) continue;
@@ -92,6 +95,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
       for (const value of values) payload.f64Bits(value);
     }
     if (clean !== undefined) payload.f64Bits(bounded(clean, 2, "clean radius"));
+    if (preferred !== undefined) payload.rgb24(rgb24(preferred, "preferred paint"));
     payload.f64Bits(delta);
     const appearanceTag = referenceAppearance !== undefined ? 2 : appearance === undefined ? 0 : 1;
     payload.u8(prefer === "pigment" ? 5 : appearanceTag + (prefer === undefined ? 0 : 2));

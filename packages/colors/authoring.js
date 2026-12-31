@@ -302,7 +302,7 @@ function layerCurve(value, path) {
 
 function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
   if (value === undefined) value = {};
-  allowedKeys(value, ["contrast", "opacity", "tone", "separation", "character", "match", "clean", "maxChange", "lpc"], path);
+  allowedKeys(value, ["contrast", "opacity", "tone", "separation", "character", "match", "clean", "maxChange", "lpc", "prefer"], path);
   let maxChange = read(value, "maxChange", path);
   if (maxChange !== undefined) {
     if (!role) authoringError(path + ".maxChange", "only the original application selects the shared paint");
@@ -315,6 +315,9 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
     allowedKeys(clean, ["within"], at);
     clean = Object.freeze({within: number(read(clean, "within", at), at + ".within", Number.MIN_VALUE, 2)});
   }
+  const declaredPreferred = read(value, "prefer", path);
+  if (declaredPreferred !== undefined && !role) authoringError(path + ".prefer", "only the original application selects the shared paint");
+  const preferred = declaredPreferred === undefined ? undefined : authoredRgb(declaredPreferred, path + ".prefer");
   const match = read(value, "match", path);
   if (match !== undefined && match !== "visible" && match !== "pigment") {
     authoringError(path + ".match", "expected visible or pigment");
@@ -406,7 +409,7 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
     }
     copiedTone = Object.freeze({ from, curve: Object.freeze(curve) });
   }
-  return Object.freeze({ contrast, lpc, opacity, clean, maxChange, tone: copiedTone, character: copiedCharacter, prefer,
+  return Object.freeze({ contrast, lpc, opacity, clean, maxChange, preferred, tone: copiedTone, character: copiedCharacter, prefer,
     separation: separationPolicy(separation, `${path}.separation`, hasReference) });
 }
 
