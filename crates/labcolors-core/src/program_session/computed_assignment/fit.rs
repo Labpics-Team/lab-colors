@@ -75,12 +75,16 @@ impl Known {
             tint: intent
                 .as_ref()
                 .map_or([0.0; 2], |intent| intent.identity.tint_at(seen[0])),
-            // An explicit tone outranks it: a white level is white.
+            // An explicit tone outranks it: a white level is white. A loss nobody
+            // can see must not outweigh the strength of a text.
             character: target
                 .character
                 .as_ref()
                 .filter(|_| !target.has_explicit_tone())
-                .map_or(0.0, |character| character.reference.loss(rgb, lab)),
+                .map_or(0.0, |character| {
+                    let lost = character.reference.loss(rgb, lab).sqrt();
+                    (lost / SAME_COLOR).floor() * SAME_COLOR
+                }),
             own: intent.is_none_or(|intent| intent.identity.contains(rgb)),
         }
     }
@@ -369,7 +373,7 @@ impl Paint {
 
 /// Distance from the wish, with lost contrast and lost chroma counted in.
 fn miss([_, character, weaker, _, wish, _]: [f64; 6]) -> f64 {
-    character.sqrt() + weaker * SAME_STRENGTH + wish.sqrt()
+    character + weaker * SAME_STRENGTH + wish.sqrt()
 }
 
 struct Condition {
@@ -1544,6 +1548,10 @@ impl<'a> Group<'a> {
     ) -> Result<Option<Srgb8>, Failure<E>> {
         let mut wished = values.to_vec();
         for &ground in &self.paints[place].grounds {
+            // A layer holds its level: a card must not depend on its link.
+            if self.targets[self.paints[ground].local].has_explicit_tone() {
+                return Ok(None);
+            }
             if let Some(wish) = self.wish(ground, values, runtime, epoch, scenarios)? {
                 wished[self.paints[ground].local] = wish;
             }
@@ -1605,8 +1613,8 @@ impl<'a> Group<'a> {
             .collect()
     }
 
-    /// Lowers the largest concession among equals while the scene still holds
-    /// and nobody else pays for it.
+    /// Lowers the largest concession among equals while the scene still holds.
+    /// Everyone else, their ground included, stays where it is.
     fn balance<E: ProgramConstraintEvaluatorSetV1>(
         &mut self,
         mut values: Vec<Srgb8>,
@@ -1620,15 +1628,12 @@ impl<'a> Group<'a> {
         if equals.is_empty() {
             return Ok(values);
         }
+        for place in (0..self.paints.len()).filter(|place| !equals.contains(place)) {
+            self.paints[place].favored = Some(values[self.paints[place].local]);
+        }
         let mut worst = 0.0_f64;
-        let mut others = 0.0;
-        for place in 0..self.paints.len() {
-            let missed = self.missed(place, &values, runtime, epoch, scenarios)?;
-            if equals.contains(&place) {
-                worst = worst.max(missed);
-            } else {
-                others += missed;
-            }
+        for &place in &equals {
+            worst = worst.max(self.missed(place, &values, runtime, epoch, scenarios)?);
         }
         let mut least = 0.0;
         for _ in 0..BALANCE_STEPS {
@@ -1641,32 +1646,16 @@ impl<'a> Group<'a> {
             }
             // A nicer split is not worth proving that none exists.
             let limit = budget.min(*visited + BALANCE_WORK);
-            let found = match self.place(runtime, epoch, scenarios, visited, limit)? {
-                Outcome::Found(found) => Some(found),
-                _ => None,
-            };
-            let mut paid = 0.0;
-            let mut furthest = 0.0_f64;
-            if let Some(found) = &found {
-                for place in 0..self.paints.len() {
-                    let missed = self.missed(place, found, runtime, epoch, scenarios)?;
-                    if equals.contains(&place) {
-                        furthest = furthest.max(missed);
-                    } else {
-                        paid += missed;
+            match self.place(runtime, epoch, scenarios, visited, limit)? {
+                Outcome::Found(found) => {
+                    worst = 0.0;
+                    for &place in &equals {
+                        worst = worst.max(self.missed(place, &found, runtime, epoch, scenarios)?);
                     }
-                }
-            }
-            match found {
-                Some(found) if paid <= others + 1e-9 => {
-                    worst = furthest;
                     values = found;
                 }
                 _ => least = reach,
             }
-        }
-        for &place in &equals {
-            self.paints[place].reach = f64::INFINITY;
         }
         Ok(values)
     }
@@ -1816,10 +1805,6 @@ pub(super) fn recheck<E: ProgramConstraintEvaluatorSetV1>(
                 .contains(local[group.paints[place].local])
                 || group.missed(place, &local, runtime, epoch, scenarios)? == f64::INFINITY
             {
-                eprintln!(
-                    "TMP recheck place={place} values={local:?} cases={}",
-                    scenarios.len()
-                );
                 return Err(ProgramSessionEvaluationError::InternalInvariant);
             }
         }
