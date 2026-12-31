@@ -443,12 +443,11 @@ impl ColorIdentityDomainV1 {
         let short = crate::scale::max_chroma(lightness, hue) < own;
         (-8..=8)
             .filter(move |&turn| short && turn != 0)
-            .filter_map(move |turn| {
+            .map(move |turn| {
                 let hue = hue + deviation * f64::from(turn) / 8.0;
                 let c = crate::scale::max_chroma(lightness, hue).min(own);
                 let (sin, cos) = hue.to_radians().sin_cos();
-                let linear = oklab_to_srgb_linear([lightness, c * cos, c * sin]);
-                in_gamut(linear).then(|| srgb8_from_linear(linear))
+                srgb8_from_linear(oklab_to_srgb_linear([lightness, c * cos, c * sin]))
             })
     }
 

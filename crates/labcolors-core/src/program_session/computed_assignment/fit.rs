@@ -4,6 +4,7 @@
 //! preferred paint reverses that: its grounds give way first, inside their own
 //! limits, and only when they cannot does it return to its ordinary color.
 //! A ground that has to move anyway moves to where its content keeps its color.
+//! Neighbours on one ground are equals and share what they have to give up.
 //!
 //! What a paint wants depends on where it lies. A layer steps from its ground,
 //! text keeps the strength it had in the original scene, a translucent paint is
@@ -31,8 +32,22 @@ const SAME_STRENGTH: f64 = 0.02;
 /// content keeps its own color. More than that and the ground loses itself.
 const COURTESY: f64 = 0.05;
 
+/// Concessions closer than this look equal.
+const SAME_COLOR: f64 = 0.004;
+const BALANCE_STEPS: usize = 8;
+
 /// RGB step of the closer look at a scene without an ordinary answer.
 const WIDE_STEP: usize = 5;
+/// Fewer readable paints than this make a narrow window.
+const WINDOW: usize = 32;
+
+fn neighbours(rgb: Srgb8) -> impl Iterator<Item = Srgb8> {
+    let around = |v: u8| v.saturating_sub(3)..=v.saturating_add(3);
+    let [r, g, b] = rgb.bytes();
+    around(r).flat_map(move |r| {
+        around(g).flat_map(move |g| around(b).map(move |b| Srgb8::new([r, g, b])))
+    })
+}
 
 /// One paint of a list with everything that does not depend on the ground.
 pub(super) struct Known {
@@ -206,6 +221,8 @@ struct Paint {
     transport: Option<ReferenceTransportV1>,
     /// The one paint to try here instead of the ordinary list.
     favored: Option<Srgb8>,
+    /// The furthest from its wish this paint may be placed.
+    reach: f64,
     /// Chromatic character this pigment shows in more than one place.
     family: Option<ColorIdentityDomainV1>,
     /// Places this paint lies on.
@@ -310,6 +327,11 @@ impl Paint {
         }
         Some(worst)
     }
+}
+
+/// Distance from the wish, with lost contrast counted in.
+fn miss([_, weaker, _, wish, _]: [f64; 5]) -> f64 {
+    weaker * SAME_STRENGTH + wish.sqrt()
 }
 
 struct Condition {
@@ -483,6 +505,7 @@ impl<'a> Group<'a> {
                     local,
                     transport,
                     favored: None,
+                    reach: f64::INFINITY,
                     family: exposed
                         .then(|| target.shared_chromatic_family())
                         .flatten(),
@@ -701,15 +724,15 @@ impl<'a> Group<'a> {
         if let Some(favored) = paint.favored.filter(|&favored| domain.contains(favored)) {
             return vec![favored];
         }
-        self.ranked(paint, spots)
+        self.ranked(paint, spots, Vec::new())
     }
 
-    fn ranked(&self, paint: &Paint, spots: &[Spot]) -> Vec<Srgb8> {
+    /// `mixed` adds sources outside the ordinary list.
+    fn ranked(&self, paint: &Paint, spots: &[Spot], mut mixed: Vec<Srgb8>) -> Vec<Srgb8> {
         let target = &self.targets[paint.local];
         let known = known(target, self.wide);
         // Through a translucent paint the wanted colors are the visible ones.
         // Their sources may lie outside every tint of the authored paint.
-        let mut mixed = Vec::new();
         if self.wide && !target.declaration.source_identity() {
             let domain = target.search_domain();
             for spot in spots
@@ -720,15 +743,16 @@ impl<'a> Group<'a> {
                     spot.source_of(paint.rgb).filter(|&rgb| domain.contains(rgb))
                 }));
             }
-            mixed.sort_unstable();
-            mixed.dedup();
         }
+        mixed.sort_unstable();
+        mixed.dedup();
         let mut ranked: Vec<([f64; 5], Srgb8)> = known
             .iter()
             .filter_map(|known| Some((paint.loss(target, known, spots)?, known.rgb)))
             .chain(mixed.into_iter().filter_map(|rgb| {
                 Some((paint.loss(target, &Known::new(target, rgb), spots)?, rgb))
             }))
+            .filter(|&(loss, _)| miss(loss) <= paint.reach)
             .collect();
         ranked.sort_by(|(a, first), (b, second)| {
             b.iter()
@@ -863,7 +887,26 @@ impl<'a> Group<'a> {
         apply_targets::<E>(self.targets(), runtime, &state.values)?;
         let paint = &self.paints[place];
         let (spots, views) = self.spots(paint, runtime, epoch, scenarios)?;
-        let list = self.candidates(paint, &spots);
+        let mut list = self.candidates(paint, &spots);
+        if self.wide && paint.favored.is_none() {
+            // A window of a few codes needs every code around it.
+            let holds = |&source: &Srgb8| {
+                paint
+                    .contrasts
+                    .iter()
+                    .all(|contrast| contrast_holds(contrast.criterion, source, &views[contrast.slot]))
+            };
+            let window: Vec<Srgb8> = list.iter().copied().filter(holds).take(WINDOW + 1).collect();
+            if (1..=WINDOW).contains(&window.len()) {
+                let domain = self.targets[paint.local].search_domain();
+                let near = window
+                    .iter()
+                    .flat_map(|&source| neighbours(source))
+                    .filter(|&rgb| domain.contains(rgb))
+                    .collect();
+                list = self.ranked(paint, &spots, near);
+            }
+        }
         let size = list.len();
         let mut alive = vec![true; size];
         let mut killer = vec![None; size];
@@ -1347,8 +1390,7 @@ impl<'a> Group<'a> {
         }
     }
 
-    /// What this paint would be on its placed grounds without any neighbours,
-    /// and how far its placed value is from that wish.
+    /// What this paint would be on its placed grounds without any neighbours.
     fn wish<E: ProgramConstraintEvaluatorSetV1>(
         &self,
         place: usize,
@@ -1356,17 +1398,29 @@ impl<'a> Group<'a> {
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
-    ) -> Result<(Option<Srgb8>, f64), Failure<E>> {
+    ) -> Result<Option<Srgb8>, Failure<E>> {
+        apply_targets::<E>(self.targets, runtime, values)?;
+        let paint = &self.paints[place];
+        let (spots, _) = self.spots(paint, runtime, epoch, scenarios)?;
+        Ok(self.ranked(paint, &spots, Vec::new()).pop())
+    }
+
+    /// How far a placed paint is from what it wants there.
+    fn missed<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        place: usize,
+        values: &[Srgb8],
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<f64, Failure<E>> {
         apply_targets::<E>(self.targets, runtime, values)?;
         let paint = &self.paints[place];
         let target = &self.targets[paint.local];
         let (spots, _) = self.spots(paint, runtime, epoch, scenarios)?;
-        let missed = paint
+        Ok(paint
             .loss(target, &Known::new(target, values[paint.local]), &spots)
-            .map_or(f64::INFINITY, |[_, weaker, _, wish, _]| {
-                weaker * SAME_STRENGTH + wish.sqrt()
-            });
-        Ok((self.ranked(paint, &spots).pop(), missed))
+            .map_or(f64::INFINITY, miss))
     }
 
     /// The paint this content would be on the grounds as they wished to be,
@@ -1381,33 +1435,119 @@ impl<'a> Group<'a> {
     ) -> Result<Option<Srgb8>, Failure<E>> {
         let mut wished = values.to_vec();
         for &ground in &self.paints[place].grounds {
-            if let (Some(wish), _) = self.wish(ground, values, runtime, epoch, scenarios)? {
+            if let Some(wish) = self.wish(ground, values, runtime, epoch, scenarios)? {
                 wished[self.paints[ground].local] = wish;
             }
         }
         if wished == values {
             return Ok(None);
         }
-        let (wish, _) = self.wish(place, &wished, runtime, epoch, scenarios)?;
+        let wish = self.wish(place, &wished, runtime, epoch, scenarios)?;
         Ok(wish.filter(|&wish| wish != values[self.paints[place].local]))
     }
 
-    /// How far the grounds of this paint, and it together with them, are from
-    /// what they want.
-    fn missed<E: ProgramConstraintEvaluatorSetV1>(
+    /// Whether the content gets its wish without the grounds losing theirs.
+    fn worth_moving<E: ProgramConstraintEvaluatorSetV1>(
         &self,
         place: usize,
-        values: &[Srgb8],
+        better: &[Srgb8],
+        current: &[Srgb8],
         runtime: &mut ProgramEvaluationRuntimeV1<'_>,
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
-    ) -> Result<[f64; 2], Failure<E>> {
+    ) -> Result<bool, Failure<E>> {
         let mut grounds = 0.0;
         for &ground in &self.paints[place].grounds {
-            grounds += self.wish(ground, values, runtime, epoch, scenarios)?.1;
+            grounds += self.missed(ground, better, runtime, epoch, scenarios)?
+                - self.missed(ground, current, runtime, epoch, scenarios)?;
         }
-        let own = self.wish(place, values, runtime, epoch, scenarios)?.1;
-        Ok([grounds, grounds + own])
+        let own = self.missed(place, better, runtime, epoch, scenarios)?
+            - self.missed(place, current, runtime, epoch, scenarios)?;
+        Ok(grounds <= COURTESY && grounds + own < 0.0)
+    }
+
+    /// Paints which must differ from a neighbour of the same standing: on the
+    /// same grounds, and both or neither with a declared tone.
+    fn equals(&self) -> Vec<usize> {
+        let toned = |place: usize| self.targets[self.paints[place].local].has_explicit_tone();
+        let tied = |a: usize, b: usize| {
+            toned(a) == toned(b) && self.rules[a].iter().any(|rule| rule.other == b)
+        };
+        (0..self.paints.len())
+            .filter(|&a| {
+                self.paints[a].favored.is_none()
+                    && (0..self.paints.len()).any(|b| {
+                        b != a
+                            && self.paints[b].favored.is_none()
+                            && self.paints[a].grounds == self.paints[b].grounds
+                            && tied(a, b)
+                    })
+            })
+            .collect()
+    }
+
+    /// Lowers the largest concession among equals while the scene still holds
+    /// and nobody else pays for it.
+    fn balance<E: ProgramConstraintEvaluatorSetV1>(
+        &mut self,
+        mut values: Vec<Srgb8>,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+        visited: &mut u64,
+        budget: u64,
+    ) -> Result<Vec<Srgb8>, Failure<E>> {
+        let equals = self.equals();
+        if equals.is_empty() {
+            return Ok(values);
+        }
+        let mut worst = 0.0_f64;
+        let mut others = 0.0;
+        for place in 0..self.paints.len() {
+            let missed = self.missed(place, &values, runtime, epoch, scenarios)?;
+            if equals.contains(&place) {
+                worst = worst.max(missed);
+            } else {
+                others += missed;
+            }
+        }
+        let mut least = 0.0;
+        for _ in 0..BALANCE_STEPS {
+            if worst - least <= SAME_COLOR {
+                break;
+            }
+            let reach = (least + worst) / 2.0;
+            for &place in &equals {
+                self.paints[place].reach = reach;
+            }
+            let found = match self.place(runtime, epoch, scenarios, visited, budget)? {
+                Outcome::Found(found) => Some(found),
+                _ => None,
+            };
+            let mut paid = 0.0;
+            let mut furthest = 0.0_f64;
+            if let Some(found) = &found {
+                for place in 0..self.paints.len() {
+                    let missed = self.missed(place, found, runtime, epoch, scenarios)?;
+                    if equals.contains(&place) {
+                        furthest = furthest.max(missed);
+                    } else {
+                        paid += missed;
+                    }
+                }
+            }
+            match found {
+                Some(found) if paid <= others + 1e-9 => {
+                    worst = furthest;
+                    values = found;
+                }
+                _ => least = reach,
+            }
+        }
+        for &place in &equals {
+            self.paints[place].reach = f64::INFINITY;
+        }
+        Ok(values)
     }
 
     /// The source colors of the group, when they break none of its limits.
@@ -1469,6 +1609,8 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
         group.wide = true;
         first = group.place(runtime, epoch, scenarios, &mut visited, budget)?;
     }
+    // The refused scene was examined even when no paint was ever placed.
+    visited = visited.max(1);
     let completion = match &first {
         Outcome::OutOfBudget => CompletionV1::BudgetExhausted,
         _ => CompletionV1::Complete,
@@ -1495,9 +1637,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             _ => None,
         };
         if let (Some(found), None) = (&better, preferred) {
-            let [ground, together] = group.missed(place, found, runtime, epoch, scenarios)?;
-            let [nearest, apart] = group.missed(place, current, runtime, epoch, scenarios)?;
-            if ground > nearest + COURTESY || together >= apart {
+            if !group.worth_moving(place, found, current, runtime, epoch, scenarios)? {
                 better = None;
             }
         }
@@ -1505,6 +1645,9 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             Some(better) => values = Some(better),
             None => group.paints[place].favored = None,
         }
+    }
+    if let Some(found) = values.take() {
+        values = Some(group.balance(found, runtime, epoch, scenarios, &mut visited, budget)?);
     }
     let mut reference_selections = None;
     if let Some(values) = &values {
