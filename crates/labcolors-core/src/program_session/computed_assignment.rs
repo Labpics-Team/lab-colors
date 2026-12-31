@@ -589,11 +589,6 @@ impl ComputedTargetV1 {
                 bytes.extend_from_slice(&value[..18]);
                 bytes.push(3);
             }
-            identity::CanonicalPreferenceV1::LegacyReferenceOrdered(rank) => {
-                value[18..].copy_from_slice(&rank.to_le_bytes());
-                bytes.extend_from_slice(&value);
-                bytes.push(2);
-            }
         }
         if let SourceDomainV1::Palette(palette) = &self.domain {
             bytes.extend_from_slice(&(palette.len() as u32).to_le_bytes());

@@ -227,6 +227,11 @@ mod tests {
     const BLUE: Srgb8 = Srgb8::new([0, 103, 244]);
     const AMBER: Srgb8 = Srgb8::new([178, 80, 0]);
 
+    fn path_for(pigment: Srgb8, samples: &[Srgb8]) -> Vec<Srgb8> {
+        pigment_path(pigment, samples)
+            .unwrap_or_else(|error| panic!("path for {pigment:?} via {samples:?}: {error:?}"))
+    }
+
     fn at(path: &[Srgb8], lightness: f64) -> [f64; 3] {
         path.iter()
             .map(|&rgb| oklab(rgb))
@@ -272,21 +277,21 @@ mod tests {
     fn yellow_deepens_towards_orange_and_blue_lightens_towards_cyan() {
         let red = Srgb8::new([255, 59, 48]);
         for yellow in [YELLOW, Srgb8::new([255, 255, 0]), Srgb8::new([234, 179, 8])] {
-            let deep = at(&pigment_path(yellow, &[]).unwrap(), 0.55);
+            let deep = at(&path_for(yellow, &[]), 0.55);
             assert!(turn(yellow, deep) < -20.0, "{yellow:?} turns to mustard");
             assert!(turn(red, deep) > 15.0, "{yellow:?} reads as an error");
         }
         let lime = Srgb8::new([163, 230, 53]);
-        let deep = at(&pigment_path(lime, &[]).unwrap(), 0.55);
+        let deep = at(&path_for(lime, &[]), 0.55);
         assert!(turn(lime, deep).abs() < 12.0, "lime stays green");
-        let blue = pigment_path(BLUE, &[]).unwrap();
+        let blue = path_for(BLUE, &[]);
         assert!(turn(BLUE, at(&blue, 0.85)) < -3.0);
     }
 
     #[test]
     fn a_path_keeps_the_pigment_and_has_no_visible_gaps() {
         for pigment in pigments() {
-            let path = pigment_path(pigment, &[]).unwrap();
+            let path = path_for(pigment, &[]);
             assert!(path.contains(&pigment), "{pigment:?}");
             assert_continuous(&path);
         }
@@ -296,7 +301,7 @@ mod tests {
     fn nearly_equal_brands_stay_nearly_equal_when_they_deepen() {
         for green in 120_u8..=254 {
             let deep = |green| {
-                let path = pigment_path(Srgb8::new([255, green, 0]), &[]).unwrap();
+                let path = path_for(Srgb8::new([255, green, 0]), &[]);
                 at(&path, 0.55)
             };
             let (a, b) = (deep(green), deep(green + 1));
@@ -307,18 +312,18 @@ mod tests {
 
     #[test]
     fn samples_lead_the_path_instead_of_the_default_blend() {
-        let path = pigment_path(YELLOW, &[AMBER]).unwrap();
+        let path = path_for(YELLOW, &[AMBER]);
         assert!(path.contains(&YELLOW) && path.contains(&AMBER));
         assert_continuous(&path);
         let middle = turn(YELLOW, at(&path, 0.7));
         assert!(turn(YELLOW, oklab(AMBER)) < middle && middle < 0.0);
-        assert_eq!(path, pigment_path(AMBER, &[YELLOW]).unwrap());
+        assert_eq!(path, path_for(AMBER, &[YELLOW]));
     }
 
     #[test]
     fn continuous_shades_keep_a_readable_dark_blue_window() {
         let blue = Srgb8::new([0, 122, 255]);
-        let path = pigment_path(blue, &[]).unwrap();
+        let path = path_for(blue, &[]);
         let readable_near_blue = path
             .iter()
             .any(|&rgb| rgb == Srgb8::new([0, 0, 125]) || rgb == Srgb8::new([0, 0, 124]));
@@ -333,7 +338,7 @@ mod tests {
 
     #[test]
     fn gray_stays_gray() {
-        let path = pigment_path(Srgb8::new([120; 3]), &[]).unwrap();
+        let path = path_for(Srgb8::new([120; 3]), &[]);
         assert_eq!(path.len(), 256);
         assert!(path.iter().all(|rgb| rgb.is_achromatic()));
     }

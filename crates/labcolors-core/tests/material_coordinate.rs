@@ -11,8 +11,10 @@ const VARYING_OUTPUT: &[u8] = include_bytes!("fixtures/material-coordinate-varyi
 
 fn outline(context: &str) -> [u8; 3] {
     let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../../conformance/program-runtime-v1.json")).unwrap();
-    serde_json::from_value(fixture["materialOutline"][context].clone()).unwrap()
+        serde_json::from_str(include_str!("../../../conformance/program-runtime-v1.json"))
+            .expect("shared program samples must be JSON");
+    serde_json::from_value(fixture["materialOutline"][context].clone())
+        .unwrap_or_else(|error| panic!("missing or invalid outline for {context}: {error}"))
 }
 
 #[test]

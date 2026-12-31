@@ -143,7 +143,6 @@ impl ProgramContentIdentityV9 {
 pub(crate) enum CanonicalPreferenceV1 {
     Ordered(u64),
     JointPoint,
-    LegacyReferenceOrdered(u64),
     JointReferencePeers,
 }
 
@@ -1938,7 +1937,6 @@ mod tests {
         target_ids: [u32; 2],
         input_ids: [u32; 2],
         reverse: bool,
-        authored: bool,
     ) -> Program<Wcag22Srgb8V1> {
         use crate::color_intent::{ColorIdentityDomainV1, IdentityOptionsV1};
         use crate::lcs_occurrence::{
@@ -2022,27 +2020,21 @@ mod tests {
             outputs,
             Wcag22Srgb8V1,
         );
-        program.assignment = Some(if authored { order } else { Vec::from(order) });
+        program.assignment = Some(order);
         program
     }
 
     fn layout_preferences(
         program: &Program<Wcag22Srgb8V1>,
-        legacy: bool,
     ) -> Vec<ComputedTargetIdentityPreferenceV1> {
         let mut result: Vec<_> = program
             .assignment
             .as_ref()
             .expect("authored program declares a selection policy")
             .iter()
-            .enumerate()
-            .map(|(rank, &target)| ComputedTargetIdentityPreferenceV1 {
+            .map(|&target| ComputedTargetIdentityPreferenceV1 {
                 target,
-                preference: if legacy {
-                    CanonicalPreferenceV1::LegacyReferenceOrdered(rank as u64)
-                } else {
-                    CanonicalPreferenceV1::JointPoint
-                },
+                preference: CanonicalPreferenceV1::JointPoint,
             })
             .collect();
         result.sort_unstable_by_key(|entry| entry.target);
@@ -2051,11 +2043,11 @@ mod tests {
 
     #[test]
     fn authored_layout_ignores_chronology_and_binds_typed_renamed_targets_and_ports() {
-        let baseline = layout_program([10, 20], [70, 80], false, true);
-        let reversed = layout_program([10, 20], [70, 80], true, true);
-        let renamed = layout_program([91, 7], [99, 3], true, true);
+        let baseline = layout_program([10, 20], [70, 80], false);
+        let reversed = layout_program([10, 20], [70, 80], true);
+        let renamed = layout_program([91, 7], [99, 3], true);
         let compile = |program: &Program<Wcag22Srgb8V1>| {
-            compile_owner_identity_and_layout(program, &layout_preferences(program, false), false)
+            compile_owner_identity_and_layout(program, &layout_preferences(program), false)
                 .expect("fixture has a complete preference binding")
         };
         let baseline = compile(&baseline);
@@ -2108,8 +2100,8 @@ mod tests {
 
     #[test]
     fn authored_identity_requires_a_complete_unique_typed_preference_binding() {
-        let program = layout_program([10, 20], [70, 80], false, true);
-        let valid = layout_preferences(&program, false);
+        let program = layout_program([10, 20], [70, 80], false);
+        let valid = layout_preferences(&program);
         let mut duplicate = valid.clone();
         duplicate[1].target = duplicate[0].target;
         let mut absent = valid.clone();

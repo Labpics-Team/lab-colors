@@ -282,11 +282,9 @@ pub(super) fn reports<E: ProgramConstraintEvaluatorSetV1>(
         runtime.workspace,
     )
     .map_err(map_program_execution_binding_error)?;
-    for case in 0..scenarios.len().get() {
+    for (case, &first) in observation.cases.representatives.iter().enumerate() {
         // Repeated physical cases answer with their first occurrence.
-        let inputs = scenarios
-            .physical_values(observation.cases.representatives[case])
-            .ok_or_else(broken)?;
+        let inputs = scenarios.physical_values(first).ok_or_else(broken)?;
         let view = paints.evaluate_physical_case(inputs);
         let referenced = targets
             .iter()

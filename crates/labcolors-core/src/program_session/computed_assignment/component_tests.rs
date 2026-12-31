@@ -46,7 +46,6 @@ mod independent_fields {
 
     fn compile_fields(
         mut declaration: Program<Wcag22Srgb8V1>,
-        authored: bool,
         reverse: bool,
     ) -> CompiledProgram<Wcag22Srgb8V1> {
         let mut order: Vec<_> = declaration
@@ -58,7 +57,7 @@ mod independent_fields {
         if reverse {
             order.reverse();
         }
-        declaration.assignment = Some(if authored { order } else { Vec::from(order) });
+        declaration.assignment = Some(order);
         declaration.computed_budget = Some(256);
         declaration.compile().expect("valid two-input declaration")
     }
@@ -76,80 +75,74 @@ mod independent_fields {
 
     #[test]
     fn local_report_only_accepts_both_independent_fields_in_every_target_order() {
-        for authored in [false, true] {
-            for reverse in [false, true] {
-                for occurrence in [5, 15] {
-                    let mut declaration = two_inputs();
-                    add_report(&mut declaration, occurrence);
-                    let owner = compile_fields(declaration, authored, reverse);
-                    assert!(
-                        owner.accepts_independent_fields(&[0, 1]),
-                        "local report must stay local: authored={authored}, reverse={reverse}, occurrence={occurrence}"
-                    );
-                }
+        for reverse in [false, true] {
+            for occurrence in [5, 15] {
+                let mut declaration = two_inputs();
+                add_report(&mut declaration, occurrence);
+                let owner = compile_fields(declaration, reverse);
+                assert!(
+                    owner.accepts_independent_fields(&[0, 1]),
+                    "local report must stay local: reverse={reverse}, occurrence={occurrence}"
+                );
             }
         }
     }
 
     #[test]
     fn report_only_expands_selected_color_dependencies_before_admitting_fields() {
-        for authored in [false, true] {
-            for reverse in [false, true] {
-                let mut declaration = two_inputs();
-                // This opaque occurrence directly reads input 12 for contrast.
-                // Its selected source still depends on input 2 through hard 6.
-                declaration.occurrences.push(Occurrence::new(
-                    OccurrenceId::new(25),
-                    PaintId::new(3),
-                    SurfaceId::new(14),
-                    CompositionProfile::EncodedSrgb8SourceOverV1,
-                    declaration.occurrences[0].context,
-                ));
-                add_report(&mut declaration, 25);
-                let owner = compile_fields(declaration, authored, reverse);
-                assert!(owner.accepts_independent_fields(&[0]));
-                assert!(owner.accepts_independent_fields(&[1]));
-                assert!(
-                    !owner.accepts_independent_fields(&[0, 1]),
-                    "report reads two independently selected inputs: authored={authored}, reverse={reverse}"
-                );
-            }
+        for reverse in [false, true] {
+            let mut declaration = two_inputs();
+            // This opaque occurrence directly reads input 12 for contrast.
+            // Its selected source still depends on input 2 through hard 6.
+            declaration.occurrences.push(Occurrence::new(
+                OccurrenceId::new(25),
+                PaintId::new(3),
+                SurfaceId::new(14),
+                CompositionProfile::EncodedSrgb8SourceOverV1,
+                declaration.occurrences[0].context,
+            ));
+            add_report(&mut declaration, 25);
+            let owner = compile_fields(declaration, reverse);
+            assert!(owner.accepts_independent_fields(&[0]));
+            assert!(owner.accepts_independent_fields(&[1]));
+            assert!(
+                !owner.accepts_independent_fields(&[0, 1]),
+                "report reads two independently selected inputs: reverse={reverse}"
+            );
         }
     }
 
     #[test]
     fn report_only_between_opaque_selected_colors_expands_both_components() {
-        for authored in [false, true] {
-            for reverse in [false, true] {
-                let mut declaration = two_inputs();
-                declaration.surfaces.push(Surface::FromOccurrence {
-                    id: SurfaceId::new(24),
-                    occurrence: OccurrenceId::new(15),
-                });
-                declaration.occurrences.push(Occurrence::new(
-                    OccurrenceId::new(25),
-                    PaintId::new(3),
-                    SurfaceId::new(24),
-                    CompositionProfile::EncodedSrgb8SourceOverV1,
-                    declaration.occurrences[0].context,
-                ));
-                add_report(&mut declaration, 25);
-                let owner = compile_fields(declaration, authored, reverse);
-                let CompiledTargetSelectionV1::Computed(selection) =
-                    &owner.owner_generation.target_selection
-                else {
-                    panic!("computed selection");
-                };
-                assert_eq!(
-                    selection.components.len(),
-                    2,
-                    "reports preserve separate searches"
-                );
-                assert!(
-                    !owner.accepts_independent_fields(&[0, 1]),
-                    "both opaque colors inherit their selecting component's inputs"
-                );
-            }
+        for reverse in [false, true] {
+            let mut declaration = two_inputs();
+            declaration.surfaces.push(Surface::FromOccurrence {
+                id: SurfaceId::new(24),
+                occurrence: OccurrenceId::new(15),
+            });
+            declaration.occurrences.push(Occurrence::new(
+                OccurrenceId::new(25),
+                PaintId::new(3),
+                SurfaceId::new(24),
+                CompositionProfile::EncodedSrgb8SourceOverV1,
+                declaration.occurrences[0].context,
+            ));
+            add_report(&mut declaration, 25);
+            let owner = compile_fields(declaration, reverse);
+            let CompiledTargetSelectionV1::Computed(selection) =
+                &owner.owner_generation.target_selection
+            else {
+                panic!("computed selection");
+            };
+            assert_eq!(
+                selection.components.len(),
+                2,
+                "reports preserve separate searches"
+            );
+            assert!(
+                !owner.accepts_independent_fields(&[0, 1]),
+                "both opaque colors inherit their selecting component's inputs"
+            );
         }
     }
 
@@ -165,7 +158,7 @@ mod independent_fields {
             entry.intent = TargetIntentV1::FixedSource(source);
         }
         add_report(&mut declaration, 5);
-        let owner = compile_fields(declaration, true, false);
+        let owner = compile_fields(declaration, false);
         assert!(owner.accepts_independent_fields(&[0, 1]));
         let mut session = owner
             .instantiate(ObservationStreamId::new(8))
@@ -222,7 +215,7 @@ mod independent_fields {
                 TargetId::new(10),
                 Srgb8::new([255; 3]),
             ));
-        let owner = compile_fields(declaration, true, false);
+        let owner = compile_fields(declaration, false);
         assert!(owner.accepts_independent_fields(&[0, 1]));
         let mut session = owner
             .instantiate(ObservationStreamId::new(8))
@@ -286,23 +279,21 @@ mod independent_fields {
 
     #[test]
     fn tonal_hierarchy_includes_its_backdrop_and_selected_endpoint_dependencies() {
-        for authored in [false, true] {
-            for reverse in [false, true] {
-                for cross_input in [false, true] {
-                    let owner = compile_fields(hierarchy(cross_input), authored, reverse);
-                    assert_eq!(
-                        owner.accepts_independent_fields(&[0, 1]),
-                        !cross_input,
-                        "hierarchy scope: authored={authored}, reverse={reverse}, cross_input={cross_input}"
-                    );
-                }
+        for reverse in [false, true] {
+            for cross_input in [false, true] {
+                let owner = compile_fields(hierarchy(cross_input), reverse);
+                assert_eq!(
+                    owner.accepts_independent_fields(&[0, 1]),
+                    !cross_input,
+                    "hierarchy scope: reverse={reverse}, cross_input={cross_input}"
+                );
             }
         }
     }
 
     #[test]
     fn tonal_hierarchy_violation_is_attributed_to_its_own_field() {
-        let owner = compile_fields(hierarchy(false), false, false);
+        let owner = compile_fields(hierarchy(false), false);
         assert!(owner.accepts_independent_fields(&[0, 1]));
         let mut session = owner
             .instantiate(ObservationStreamId::new(8))
@@ -377,7 +368,7 @@ mod independent_fields {
         });
         declaration.occurrences[0].subject = PaintId::new(31);
         declaration.outputs[0] = OutputBinding::new(OutputSlotId::new(7), PaintId::new(31));
-        let owner = compile_fields(declaration, false, false);
+        let owner = compile_fields(declaration, false);
         assert!(owner.accepts_independent_fields(&[0, 1]));
         let mut session = owner
             .instantiate(ObservationStreamId::new(8))
