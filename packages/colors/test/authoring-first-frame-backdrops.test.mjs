@@ -183,7 +183,15 @@ test("a first-frame surface can move locally to support its dependent pigment", 
           assert.ok(oklab(gray(byte - 1))[0] <= requestedBase && requestedBase <= oklab(gray(byte + 1))[0]);
           const requested = oklab(v.sideBase.rgb)[0] + step;
           assert.ok(Math.abs(oklab(v.side.rgb)[0] - requested) <= Math.abs(oklab(gray(117))[0] - requested));
-        } else assert.deepEqual(v.side, original.values.side);
+        } else {
+          assert.deepEqual(v.side.rgb, gray(v.side.rgb[0]));
+          // On an unchanged neighbor a surface may still move to support its
+          // shared dependent pigment, but only when the pigment cannot read there.
+          if (v.side.rgb.some((byte, i) => byte !== original.values.side.rgb[i])) {
+            assert.notEqual(evaluateWcag22(hex(v.originalInk.rgb), hex(original.values.side.rgb),
+              "sc-1.4.3-text-default").decision, "pass");
+          }
+        }
         assert.deepEqual(v.originalInk.rgb, v.mark.rgb);
         readable(v.originalInk.rgb, v.side.rgb);
       }

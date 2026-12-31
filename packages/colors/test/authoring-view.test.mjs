@@ -528,7 +528,7 @@ test("a proposed anchor can invalidate strict order and can change the reference
   }
 });
 
-test("a preview rechecks an accepted contour over both field axes before installing and refining it", async () => {
+test("a preview rechecks an accepted contour over both field axes before installing its exact frame", async () => {
   function program(anchor = "#8dbbce") {
     const c = colors(), out = c.opacity("out",1), incoming = c.opacity("incoming",0);
     const placeholder = c.fixed("placeholder","#f1f5f9").on(c.surface("matte"),{opacity:out});
@@ -550,38 +550,38 @@ test("a preview rechecks an accepted contour over both field axes before install
     assert.equal(accepted.state,"committed");
     assert.equal(accepted.frame.state,"modeled");
     assert.equal(accepted.frame.optimality,"exact");
-    assert.deepEqual(accepted.frame.values.stroke,original.values.stroke);
+    assert.deepEqual(accepted.frame.values,reference.resolve(context(60)).values);
+    assert.notDeepEqual(accepted.frame.values.stroke.rgb,original.values.stroke.rgb);
     assert.notDeepEqual(accepted.frame.field.witnesses,original.field.witnesses);
     assert.deepEqual(accepted.frame.field.witnesses.map(w=>w.nominal[0]).sort(),[60,61,62]);
     assert.equal(accepted.frame.materialField.stateCount,256);
     assert.equal(accepted.frame.coverage.rendering,"unknown");
     assert.ok(h.sheet.includes("--stroke:"+accepted.frame.values.stroke.css));
     incoming.matte.from[0]=0;
-    const refined = v.refine();
-    assert.deepEqual(refined.frame.values,reference.resolve(context(60)).values);
-    assert.deepEqual(refined.frame.values.stroke.rgb,materialOutline.lighterBand);
+    // The exact first frame already equals the full observation, so no refinement is pending.
+    assert.deepEqual(v.current,accepted.frame);
     assert.equal(v.refine(),null);
 
     const reset = v.set(context(18)).frame;
     const darker = v.set(context(15),fast);
     assert.equal(darker.state,"committed");
     assert.notDeepEqual(darker.frame.values,reset.values);
-    const css = h.sheet;
-    // The saturated anchor needs more than the initial proposals to enter the chroma range.
+    // The saturated anchor enters the chroma range in the same first-frame search.
     const blue = {anchors:{stroke:"#0055ff"}};
-    const refused = v.set(context(15),{...fast,...blue});
-    assert.equal(refused.state,"rejected");
-    assert.equal(refused.proposed.state,"unresolved");
-    assert.equal(refused.proposed.diagnostics[0].stoppedAfter,"initial-proposals");
-    assert.equal("values" in refused.proposed,false);
-    assert.equal(v.current,darker.frame);
-    assert.equal(h.sheet,css);
+    const blueFast = v.set(context(15),{...fast,...blue});
+    assert.equal(blueFast.state,"committed");
+    assert.equal(blueFast.frame.state,"modeled");
+    assert.equal(blueFast.frame.optimality,"exact");
+    assert.deepEqual(blueFast.frame.values,reference.resolve(context(15),blue).values);
+    assert.notDeepEqual(blueFast.frame.values.stroke.rgb,darker.frame.values.stroke.rgb);
+    assert.ok(h.sheet.includes("--stroke:"+blueFast.frame.values.stroke.css));
     assert.deepEqual(v.set(context(15),blue).frame.values,reference.resolve(context(15),blue).values);
 
     const fresh = await program("#b291b9");
     try {
       const changed = v.set(context(18),{...fast,anchors:{stroke:"#b291b9"}});
-      if (changed.state === "committed") assert.notDeepEqual(changed.frame.values,reset.values);
+      assert.equal(changed.state,"committed");
+      assert.notDeepEqual(changed.frame.values,reset.values);
       const normal = v.set(context(18),{anchors:{stroke:"#b291b9"}});
       assert.deepEqual(normal.frame.values,fresh.resolve(context(18)).values);
     } finally {fresh.dispose();}

@@ -149,14 +149,22 @@ test("a missing separation start leaves the full physical domain available", asy
     const program = await c.compile({ left, right });
     try {
       const early = program.resolve({ paper: "#ffffff" }, firstFrame);
-      if (early.state !== "ready") assert.equal(early.reason, "search-limit");
       const result = program.resolve({ paper: "#ffffff" });
       const pairs = grays.flatMap(a => grays.filter(b => oklabDistance(rgb(a), rgb(b)) >= minimum).map(b => [a, b]));
       if (pairs.length === 0) {
+        assert.equal(early.state, "conflict");
+        assert.equal("values" in early, false);
         assert.equal(result.state, "conflict");
       } else {
-        // Source and reference are identical here. The two peers minimize their worst displacement first.
+        // Source and reference are identical here. Without an initial separation
+        // proposal, the first frame still checks the full physical domain and
+        // minimizes the worst displacement first.
         const worst = pair => Math.max(...pair.map(n => oklabDistance(rgb(n), rgb(34))));
+        assert.equal(early.state, "ready");
+        assert.equal(early.optimality, "exact");
+        const earlySelected = [early.values.left.rgb[0], early.values.right.rgb[0]];
+        assert.ok(pairs.some(([a, b]) => a === earlySelected[0] && b === earlySelected[1]));
+        assert.equal(worst(earlySelected), Math.min(...pairs.map(worst)));
         assert.equal(result.state, "ready");
         const selected = [result.values.left.rgb[0], result.values.right.rgb[0]];
         assert.ok(pairs.some(([a, b]) => a === selected[0] && b === selected[1]));
@@ -245,7 +253,7 @@ function checkedDistances(frame) {
   });
 }
 
-test("quality refines a complete first frame on the same observation and preserves it for later requests", async () => {
+test("a first frame selects the exact composition on its observation and preserves it for later requests", async () => {
   const { c, outputs } = mapRoles(), bytes = c.encode(outputs).bytes;
   const program = await c.compile(outputs), independent = await c.compile(outputs);
   try {
@@ -256,7 +264,8 @@ test("quality refines a complete first frame on the same observation and preserv
     assert.equal(early.optimality, "exact");
     const refined = program.resolve(context);
     const distances = checkedDistances(refined);
-    distances.forEach((distance, i) => assert.ok(distance < initial[i]));
+    assert.deepEqual(refined.values, early.values);
+    assert.deepEqual(distances, initial);
     assert.deepEqual(refined.values, independent.resolve(context).values);
     assert.deepEqual(program.resolve(context, firstFrame).values, refined.values);
     assert.deepEqual(program.resolve(context, { priority: "quality" }).values, refined.values);
@@ -265,7 +274,7 @@ test("quality refines a complete first frame on the same observation and preserv
   } finally { program.dispose(); independent.dispose(); }
 });
 
-test("a first frame and its refinement each return one shared physical RGBA", async () => {
+test("a first frame and its later quality request share one physical RGBA", async () => {
   const { c, outputs } = mapRoles(true);
   const program = await c.compile(outputs);
   try {
@@ -276,39 +285,46 @@ test("a first frame and its refinement each return one shared physical RGBA", as
     assert.equal(early.optimality, "exact");
     const initial = checkedDistances(early), next = checkedDistances(refined);
     for (const frame of [early, refined]) assert.deepEqual(frame.values.high, frame.values.repeat);
-    assert.notDeepEqual(early.values.high.rgb, refined.values.high.rgb);
-    next.forEach((distance, i) => assert.ok(distance < initial[i]));
+    assert.deepEqual(refined.values, early.values);
+    assert.deepEqual(next, initial);
   } finally { program.dispose(); }
 });
 
-test("a changed surface with no admissible initial proposal yields no outputs, and a quality update can recover", async () => {
+test("a changed surface gets a readable first frame, and a quality update preserves it", async () => {
   const c = colors(), map = c.surface("map");
   const ink = c.role("ink", "#666666").on(map, { contrast: "wcag22-text", opacity: 0.98 });
   const program = await c.compile({ ink });
+  const visible = (paint, ground) => Array.from(paint.rgb,
+    (byte, i) => Math.round(byte * paint.opacity + ground[i] * (1 - paint.opacity)));
+  const hex = rgb => "#" + Buffer.from(rgb).toString("hex");
   try {
     assert.equal(program.resolve({}, firstFrame).state, "unknown");
     const accepted = program.resolve({ map: "#ffffff" }, firstFrame);
     assert.equal(accepted.state, "ready");
-    const unavailable = program.resolve({ map: "#666666" }, firstFrame);
-    assert.equal(unavailable.state, "unresolved");
-    assert.equal(unavailable.reason, "search-limit");
-    assert.equal("values" in unavailable, false);
-    const stopped = unavailable.diagnostics.find(d => d.kind === "search-limit");
-    assert.equal(stopped.stoppedAfter, "initial-proposals");
-    assert.ok(stopped.visited > 0n && stopped.visited < stopped.budget);
+    assert.equal(accepted.optimality, "exact");
+    // With opacity the frame preserves the authored visible color #666666 on white.
+    assert.deepEqual(visible(accepted.values.ink, [255, 255, 255]), [102, 102, 102]);
+    const changed = program.resolve({ map: "#666666" }, firstFrame);
+    assert.equal(changed.state, "ready");
+    assert.equal(changed.optimality, "exact");
+    const changedVisible = visible(changed.values.ink, [102, 102, 102]);
+    assert.notDeepEqual(changedVisible, [102, 102, 102]);
+    assert.equal(evaluateWcag22(hex(changedVisible), "#666666", "sc-1.4.3-text-default").decision, "pass");
     const refined = program.resolve({ map: "#666666" });
     assert.equal(refined.state, "ready");
-    const hex = "#" + refined.values.ink.rgb.map(byte =>
-      Math.round(byte * 0.98 + 102 * 0.02).toString(16).padStart(2, "0")).join("");
-    assert.equal(evaluateWcag22(hex, "#666666", "sc-1.4.3-text-default").decision, "pass");
-    assert.deepEqual(accepted.values.ink.rgb, [102, 102, 102]);
+    assert.deepEqual(refined.values, changed.values);
+    const kept = visible(refined.values.ink, [102, 102, 102]);
+    assert.equal(evaluateWcag22(hex(kept), "#666666", "sc-1.4.3-text-default").decision, "pass");
     const stale = program.resolve({}, firstFrame);
     assert.equal(stale.state, "stale");
     assert.equal("values" in stale, false);
     assert.throws(() => program.resolve(context, { priority: "quick" }), { code: "color_invalid_definition" });
     const field = { map: { kind: "affine-srgb8", from: "#ffffff", to: "#eeeeee" } };
-    assert.equal(program.resolve(field, firstFrame).state, "modeled");
-    assert.equal(program.resolve(field, { priority: "quality" }).state, "modeled");
+    const earlyField = program.resolve(field, firstFrame);
+    assert.equal(earlyField.state, "modeled");
+    const fullField = program.resolve(field, { priority: "quality" });
+    assert.equal(fullField.state, "modeled");
+    assert.deepEqual(earlyField.values, fullField.values);
   } finally { program.dispose(); }
   const fixed = await c.compile({ ink: c.fixed("fixed ink", "#666666").on(map, { contrast: "wcag22-text" }) });
   try {
@@ -334,7 +350,7 @@ test("declining a prepared first frame leaves the revision available for a full 
     const quality = runtime.updateObserved(1n, scenarios, surface, 1);
     try {
       assert.equal(quality.state, "ready");
-      assert.notDeepEqual(Array.from(quality.outputRgb(0)), seen);
+      assert.deepEqual(Array.from(quality.outputRgb(0)), seen);
     } finally { quality.free(); }
   } finally { runtime.free(); }
 });
@@ -371,8 +387,13 @@ test("a field rechecks the accepted middle ranks of two materials as one assignm
     const early = p.resolve(band(247),firstFrame);
     assert.equal(early.state,"modeled");
     assert.deepEqual(early.values,old.values);
-    assert.equal(early.optimality,"exact");
-    assert.deepEqual(p.resolve(band(247)).values,oracle.resolve(band(247)).values);
+    // The retained middle ranks are admissible here, but preference for other
+    // ranks on the new field is not proven until the full update.
+    assert.equal(early.optimality,"unfinished");
+    const full = p.resolve(band(247));
+    assert.equal(full.state,"modeled");
+    assert.equal(full.optimality,"exact");
+    assert.deepEqual(full.values,oracle.resolve(band(247)).values);
     const impossible = p.resolve(band(0),firstFrame);
     assert.ok(impossible.state === "unresolved" || impossible.state === "conflict");
     assert.equal("values" in impossible,false);

@@ -667,10 +667,10 @@ test("an independent opacity choice preserves the spatial report budget after an
 });
 
 test("an early contour has the same complete current hard evidence as the independently pinned pigment", () => {
-  const adaptive = card(), pinned = card(true, outline.dark);
+  const adaptive = card();
   const options = {materialField:field,encoding:"compact"};
   const open = ({c,stroke}) => compileProgramWire(c.encode({stroke},options).bytes,1);
-  const active = open(adaptive), oracle = open(pinned), fresh = open(adaptive);
+  const active = open(adaptive), fresh = open(adaptive);
   const gray = n => Uint8Array.of(n,n,n);
   const draw = (runtime, rev, lo, priority) => runtime.updateDeclaredField(
     rev,gray(lo),0,gray(lo),gray(lo+2),undefined,priority);
@@ -678,20 +678,27 @@ test("an early contour has the same complete current hard evidence as the indepe
   try {
     const first = draw(active,1n,18);
     try { assert.deepEqual([...first.outputRgb(0)],outline.dark); } finally {first.free();}
-    const early = draw(active,2n,60,"first-frame"), held = draw(oracle,1n,60);
+    const early = draw(active,2n,60,"first-frame");
+    let earlyRgb;
     try {
       assert.equal(early.state,"ready");
       assert.equal(early.optimality,"exact");
-      assert.deepEqual(early.outputRgb(0),held.outputRgb(0));
-      const measured = rows(early);
-      assert.equal(measured.length,3*256);
-      assert.deepEqual(measured,rows(held));
-      assert.deepEqual(early.fieldAssessment(),held.fieldAssessment());
-    } finally {early.free();held.free();}
+      earlyRgb = [...early.outputRgb(0)];
+      const pinned = open(card(true,"#" + Buffer.from(earlyRgb).toString("hex")));
+      const held = draw(pinned,1n,60);
+      try {
+        assert.deepEqual(earlyRgb,[...held.outputRgb(0)]);
+        const measured = rows(early);
+        assert.equal(measured.length,3*256);
+        assert.deepEqual(measured,rows(held));
+        assert.deepEqual(early.fieldAssessment(),held.fieldAssessment());
+      } finally {held.free();pinned.free();}
+    } finally {early.free();}
     const refined = draw(active,3n,60), independent = draw(fresh,1n,60);
     try {
+      assert.deepEqual(earlyRgb,[...independent.outputRgb(0)]);
       assert.deepEqual(refined.copyOutputTable(),independent.copyOutputTable());
       assert.deepEqual(rows(refined),rows(independent));
     } finally {refined.free();independent.free();}
-  } finally {active.free();oracle.free();fresh.free();}
+  } finally {active.free();fresh.free();}
 });
