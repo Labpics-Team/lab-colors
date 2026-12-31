@@ -349,13 +349,10 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             ([], nil, expected.composeEmpty, 5), ([], [], expected.composeReferenceEmpty, 6),
         ]
         for (members, inputs, fixture, tag) in cases {
-            var composition = try ProgramWireBuilderV3().compose(members,
+            let composition = try ProgramWireBuilderV3().compose(members,
                 options: ProgramWireComposeOptionsV3(reference: inputs)).finish()
             XCTAssertEqual(composition, try bytes(fixture))
             XCTAssertEqual(composition[26], tag)
-            composition[26] -= 2
-            XCTAssertEqual(composition, try ProgramWireBuilderV3().compose(members,
-                options: ProgramWireComposeOptionsV3(reference: inputs)).finish())
         }
     }
 

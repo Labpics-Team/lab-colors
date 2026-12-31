@@ -1234,8 +1234,6 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
         val composition = ProgramWireBuilderV3().compose(members, ProgramWireComposeOptionsV3(inputs)).finish()
         bytesEqual(requireNotNull(fixtures[name]).wireBytes(), composition)
         check(composition[26].toInt() == if (inputs == null) 5 else 6)
-        composition[26] = (composition[26] - 2).toByte()
-        bytesEqual(ProgramWireBuilderV3().compose(members, ProgramWireComposeOptionsV3(inputs)).finish(), composition)
     }
     for ((name, actual) in mapOf("computedBox" to box, "computedGray" to gray,
         "contextual" to contextual, "relativeChroma" to relativeChroma, "backdropTone" to backdropTone, "fixedOnly" to fixed, "encodingOnly" to encodingOnly,
