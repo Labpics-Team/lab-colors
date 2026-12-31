@@ -32,6 +32,13 @@ const SAME_STRENGTH: f64 = 0.02;
 /// content keeps its own color. More than that and the ground loses itself.
 const COURTESY: f64 = 0.05;
 
+/// How far a ground gives way to a preferred paint when its author set no
+/// limit. Enough for white text on green, which then reads as GitHub's green;
+/// not enough to turn yellow into orange.
+const YIELD: f64 = 0.2;
+/// The distance limit which stands for none.
+const UNLIMITED: f64 = 2.0;
+
 /// Concessions closer than this look equal.
 const SAME_COLOR: f64 = 0.004;
 const BALANCE_STEPS: usize = 8;
@@ -1563,7 +1570,13 @@ impl<'a> Group<'a> {
         Ok(wish.filter(|&wish| wish != values[self.paints[place].local]))
     }
 
-    /// Whether the content gets its wish without the grounds losing theirs.
+    /// How far a placed paint is from its source color.
+    fn drift(&self, place: usize, values: &[Srgb8]) -> f64 {
+        let local = self.paints[place].local;
+        squared_distance(lab(values[local]), self.targets[local].source_anchor_lab).sqrt()
+    }
+
+    /// Whether the content gets its wish while its grounds stay themselves.
     fn worth_moving<E: ProgramConstraintEvaluatorSetV1>(
         &self,
         place: usize,
@@ -1573,22 +1586,24 @@ impl<'a> Group<'a> {
         epoch: &ProgramEpochV1<E>,
         scenarios: NonEmptyScenarioSetV1<'_>,
     ) -> Result<bool, Failure<E>> {
-        let mut grounds = 0.0;
-        // A paler brand may stand out more and still be less of a brand, so
-        // the distance from the source color counts on its own.
-        let mut faded = 0.0;
-        for &ground in &self.paints[place].grounds {
-            let local = self.paints[ground].local;
-            let drift = |values: &[Srgb8]| {
-                squared_distance(lab(values[local]), self.targets[local].source_anchor_lab).sqrt()
-            };
-            faded += drift(better) - drift(current);
-            grounds += self.missed(ground, better, runtime, epoch, scenarios)?
-                - self.missed(ground, current, runtime, epoch, scenarios)?;
-        }
+        let faded: f64 = self.paints[place]
+            .grounds
+            .iter()
+            .map(|&ground| self.drift(ground, better) - self.drift(ground, current))
+            .sum();
         let own = self.missed(place, better, runtime, epoch, scenarios)?
             - self.missed(place, current, runtime, epoch, scenarios)?;
-        Ok(grounds <= COURTESY && faded <= COURTESY && grounds + own < 0.0)
+        Ok(faded <= COURTESY && faded + own < 0.0)
+    }
+
+    /// Whether the grounds give way to a preferred paint no further than their
+    /// authors allow. Without a declared limit a color must stay recognizable.
+    fn within_yield(&self, place: usize, values: &[Srgb8]) -> bool {
+        self.paints[place].grounds.iter().all(|&ground| {
+            let target = &self.targets[self.paints[ground].local];
+            f64::from_bits(target.declaration.max_delta_bits) < UNLIMITED
+                || self.drift(ground, values) <= YIELD
+        })
     }
 
     /// Paints which must differ from a neighbour of the same standing: on the
@@ -1748,8 +1763,12 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             Outcome::Found(better) => Some(better),
             _ => None,
         };
-        if let (Some(found), None) = (&better, preferred) {
-            if !group.worth_moving(place, found, current, runtime, epoch, scenarios)? {
+        if let Some(found) = &better {
+            let kept = match preferred {
+                Some(_) => group.within_yield(place, found),
+                None => group.worth_moving(place, found, current, runtime, epoch, scenarios)?,
+            };
+            if !kept {
                 better = None;
             }
         }

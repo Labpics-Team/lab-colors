@@ -200,6 +200,8 @@ export async function createTheme(definition, projectLcs) {
     if (input) paletteInputs.add(name);
     if (fixed !== undefined && typeof fixed !== "boolean") authoringError(at + ".fixed", "expected a boolean");
     if (fixed && Object.keys(options).length) authoringError(at, "fixed paints cannot have adaptation options");
+    // A color deepens and lightens along its own path unless the author bounds it another way.
+    if (!fixed && options.domain === undefined && options.identity === undefined) options.domain = { path: [] };
     roles.set(name, fixed ? graph.fixed(name, color) : graph.role(name, color, {
       ...options, prefer: reference === undefined ? "pigment" : "hue-and-chroma",
     }));
