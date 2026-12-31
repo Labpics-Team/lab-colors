@@ -92,14 +92,20 @@ impl ProgramVisibleSeparationMeasurementV1 {
             let range = crate::spaces::oklab::srgb8_boxes_distance_bounds(a, b);
             // The interval projection treats LMS roots independently. For a faint
             // translucent edge this can invent more chroma than the whole step.
-            // Refine only ambiguous small emissions (at most 2 × 9³ projections).
-            // Colors are compared pairwise only where their boxes cannot decide.
-            let range = if radii[0].max(radii[1]) <= 4
-                && !bounds.contains(range)
+            // Budget the pair, not each radius. A solid ink over two fading
+            // layers costs 1 + 11³ projections, less than two 9³ emissions.
+            const MAX_PROJECTIONS: u32 = 2 * 9 * 9 * 9;
+            let count = |(lo, hi): ([u8; 3], [u8; 3])| {
+                (0..3)
+                    .map(|i| u32::from(hi[i] - lo[i]) + 1)
+                    .product::<u32>()
+            };
+            let range = if !bounds.contains(range)
                 && bounds.contains([measurement.distance(); 2])
+                && count(a) + count(b) <= MAX_PROJECTIONS
             {
                 // Break ties by RGB so reversing the pair preserves the range.
-                let (larger, smaller) = if (radii[0], a) >= (radii[1], b) {
+                let (larger, smaller) = if (count(a), a) >= (count(b), b) {
                     (a, b)
                 } else {
                     (b, a)

@@ -95,15 +95,15 @@ test("a fixed stroke fails at an actual physical byte and the ordinary point pro
       if (point.resolve({matte, outgoing: (255-k)/255, incoming: k/255}).state === "conflict") failures.push(k);
     }
     assert.ok(failures.includes(byte));
-    // A renderer may land a few codes away from the reference image. No accepted
-    // state may lose the declared distance there, and a state whose reference
-    // image is already too close must be refused.
+    // Compare every reported phase to the nearest actual RGB in the raster
+    // allowance. An enclosing Oklab box alone can reject a readable outline.
     const ink = oklab([141, 187, 206]);
+    const expected = [];
     for (let k = 0; k <= 255; k++) {
-      const image = imageAt(k), radius = emissionRadius(k);
-      if (distance(ink, oklab(image)) < 0.09) assert.ok(failures.includes(k), `reference ${k}`);
-      if (!failures.includes(k)) assert.ok(nearest(ink, image, radius) >= 0.09, `emitted ${k}`);
+      if (nearest(ink, imageAt(k), emissionRadius(k)) < 0.09) expected.push(k);
     }
+    assert.deepEqual(failures, expected);
+    assert.deepEqual(frame.diagnostics.map(d => d.materialWitness.byte), expected);
   } finally {
     point.dispose();
     program.dispose();

@@ -55,7 +55,7 @@ final class ColorSystemTests: XCTestCase {
         let violation = try XCTUnwrap(update.frame.violations(application: outline).first)
         XCTAssertEqual(violation.requirement, .pairSeparation)
         guard case let .hardConstraint(_, byte, _, _) = violation.detail else { return XCTFail("expected a material byte") }
-        XCTAssertTrue((45...198).contains(byte))
+        XCTAssertTrue((56...184).contains(byte))
         XCTAssertEqual(try program.resolve(surfaces: context).paint(application: outline)?.rgb, rgb(8, 32, 56))
         let gradient = ColorGradient(stops: [ProgramGradientStop(at: 0, color: rgb(16, 16, 16)),
                                              ProgramGradientStop(at: 1, color: rgb(20, 20, 20))], coordinate: "position")
@@ -67,8 +67,15 @@ final class ColorSystemTests: XCTestCase {
                                               host: UnexpectedColorInstall())
         XCTAssertFalse(failure.accepted)
         let locations = try failure.frame.fieldViolations(application: outline)
-        XCTAssertEqual(locations.count, 773)
-        XCTAssertTrue(locations.contains { $0.materialByte == 80 && $0.gradients["matte"]?.local.nominal == rgb(18,18,18) })
+        // Nearest emitted RGB to the outline at each gray, including both
+        // fading layers. Check the coordinates, not just the number of rows.
+        let phases: [UInt8: ClosedRange<UInt8>] = [16: 56...185, 17: 56...185, 18: 56...184,
+                                                   19: 56...183, 20: 58...183]
+        XCTAssertEqual(locations.count, phases.values.reduce(0) { $0 + $1.count })
+        for (gray, expected) in phases {
+            let matches = locations.filter { $0.gradients["matte"]?.local.nominal == rgb(gray, gray, gray) }
+            XCTAssertEqual(matches.compactMap(\.materialByte).sorted(), Array(expected), "matte \(gray)")
+        }
         XCTAssertEqual(try program.resolve(gradients: fields).paint(application: outline)?.rgb, rgb(8, 32, 56))
     }
 
