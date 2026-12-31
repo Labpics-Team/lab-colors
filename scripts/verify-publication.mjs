@@ -26,18 +26,12 @@ export function artifactAdmissionScript(workflow) {
   }).join("\n");
 }
 
-export function platformAdmissionScript(source, {
-  platform = process.platform,
-  npm = npmInvocation(),
-  python = pythonInvocation(),
-} = {}) {
-  if (platform !== "win32") {
-    assert.equal(npm.commandName, "npm");
-    assert.equal(npm.argsPrefix.length, 0);
-    assert.equal(python.commandName, "python3");
-    assert.equal(python.argsPrefix.length, 0);
-    return source;
-  }
+export function platformAdmissionScript(source) {
+  // On the publisher's platform replay the actual workflow unchanged, even
+  // when npm run supplied its own npm_execpath to the parent process.
+  if (process.platform !== "win32") return source;
+  const npm = npmInvocation();
+  const python = pythonInvocation();
   // The workflow runs on Ubuntu, where npm and python3 are executable names.
   // Replaying its exact script on Windows needs the same argv-only adapters
   // used by the release verifier instead of .cmd shims CreateProcess cannot run.
