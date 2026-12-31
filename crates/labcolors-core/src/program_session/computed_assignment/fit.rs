@@ -952,7 +952,11 @@ impl<'a> Group<'a> {
             return;
         }
         let material = !target.opaque && !target.declaration.measures_source();
-        if !material && paint.clean.is_empty() && paint.contrasts.is_empty() {
+        if !material
+            && paint.clean.is_empty()
+            && target.declaration.clean_radius.is_none()
+            && paint.contrasts.is_empty()
+        {
             return;
         }
         let passes = |rgb| {

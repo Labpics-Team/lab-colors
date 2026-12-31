@@ -59,7 +59,7 @@ private fun verifyAuthoredComposition() {
         compileProgramWire(wire(reverse, true), 1u).use { runtime ->
             val first = runtime.updateObserved(1uL, listOf(1u), rgb(0, 0, 0), 1u)
             try {
-                check(first.state() == "ready" && first.optimality() == "unfinished")
+                check(first.state() == "ready" && first.optimality() == "exact")
                 val components = requireNotNull(first.selectionComponents())
                 check(components == requireNotNull(first.assessmentReport()).selectionComponents)
                 check(components.single().mode == ProgramSelectionMode.JOINT_POINT_V1)
@@ -79,7 +79,7 @@ private fun verifyAuthoredComposition() {
     compileProgramWire(wire(false, false), 1u).use { runtime ->
         runtime.updateObserved(1uL, listOf(1u), rgb(0, 0, 0), 1u).use { snapshot ->
             check(snapshot.state() == "ready")
-            check(requireNotNull(snapshot.selectionComponents()).single().mode == ProgramSelectionMode.ORDERED_REFERENCE_V1)
+            check(requireNotNull(snapshot.selectionComponents()).single().mode == ProgramSelectionMode.JOINT_REFERENCE_PEERS_V1)
         }
     }
 }
@@ -610,17 +610,18 @@ private fun verifyAuthoredMaterialField(expected: Map<String, List<Int>>) {
                 check(it.paint(outline)?.rgb == pigment("dark"))
             }
             program.resolve(gradients = band(60), priority = ColorResolutionPriority.FIRST_FRAME).use {
-                check(it.state() == "modeled" && it.paint(outline)?.rgb == pigment("dark"))
+                check(it.state() == "modeled" && it.paint(outline)?.rgb == pigment("lighterBand"))
             }
             program.resolve(gradients = band(60)).use { check(it.paint(outline)?.rgb == pigment("lighterBand")) }
             program.resolve(gradients = band(18)).close()
             program.resolve(gradients = band(15), priority = ColorResolutionPriority.FIRST_FRAME).use {
                 check(it.state() == "modeled" && requireNotNull(it.paint(outline)).rgb != pigment("dark"))
             }
-            val early = program.resolveWith(gradients = band(15), anchors = mapOf("outline" to color(0, 85, 255)),
-                priority = ColorResolutionPriority.FIRST_FRAME,
-                host = object : ColorUpdateHost { override fun accept(frame: ColorFrame): Boolean = error("unverified field") })
-            early.frame.use { check(!early.accepted && it.state() == "incomplete" && it.paint(outline) == null) }
+            val blue = mapOf("outline" to color(0, 85, 255))
+            program.resolve(gradients = band(15), anchors = blue, priority = ColorResolutionPriority.FIRST_FRAME).use { early ->
+                check(early.state() == "modeled" && early.paint(outline)?.rgb == pigment("blueOnDark"))
+                program.resolve(gradients = band(15)).use { check(it.paint(outline) == early.paint(outline)) }
+            }
             try {
                 program.resolve(gradients = mapOf("matte" to spatial.copy(coordinate = "load"))).close()
                 error("spatial and material coordinates cannot be aliased")
@@ -763,10 +764,10 @@ private fun verifyJointOpacityChoices() {
         c.compile(listOf(text)).use { program ->
             program.resolve(white, priority = ColorResolutionPriority.FIRST_FRAME).close()
             val context = mapOf("paper" to gray(102u))
-            program.resolve(context, priority = ColorResolutionPriority.FIRST_FRAME).use { stopped ->
-                check(stopped.reason() == "limit" && stopped.paint(text) == null)
+            program.resolve(context, priority = ColorResolutionPriority.FIRST_FRAME).use { early ->
+                check(early.state() == "ready" && early.paint(text)?.rgb == gray(234u))
+                program.resolve(context).use { check(it.paint(text) == early.paint(text)) }
             }
-            program.resolve(context).use { check(it.state() == "ready") }
         }
     }
 }
@@ -801,8 +802,8 @@ private fun verifyFirstFrameRefinement() {
                 check(early.state() == "ready")
                 program.resolve(context, alpha).use { refined ->
                     val initial = requireNotNull(early.paint(ink))
-                    check(initial.rgb == anchor && initial.opacity == 0.7)
                     val paint = requireNotNull(refined.paint(ink))
+                    check(initial == paint && initial.opacity == 0.7)
                     check(paint.rgb == rgb(183, 66, 100))
                     program.resolve(context, alpha, priority = ColorResolutionPriority.FIRST_FRAME).use { displayed ->
                         check(displayed.paint(ink) == paint)
@@ -1420,8 +1421,7 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
             check(referenceCase.actualContrast == referenceCase.referenceContrast && referenceCase.referenceContrast > 9.0)
             check(referenceCase.polarity == ProgramTonalPolarity.DARKER && referenceCase.strengthLoss == 0.0)
             check(referenceCase.virtualDistanceSquared == 0.0)
-            val capacity = requireNotNull(strong.capacity)
-            check(capacity.ratioLower <= capacity.ratioUpper && capacity.ratioLower >= 1.0)
+            check(strong.capacity == null)
             runtime.updateObserved(2uL, listOf(1u), rgb(0, 0, 0), 1u).use { dark ->
                 check(dark.state() == "ready")
                 check(!dark.outputRgb(0u).contentEquals(original.outputRgb(0u)))

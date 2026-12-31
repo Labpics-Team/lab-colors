@@ -97,18 +97,16 @@ final class ColorSystemTests: XCTestCase {
         let early = try program.resolve(gradients: band(60), priority: .firstFrame)
         XCTAssertEqual(early.state(), "modeled")
         XCTAssertEqual(try early.copyPaints(), [try XCTUnwrap(early.paint(application: mark))])
-        XCTAssertEqual(try early.paint(application: mark), try original.paint(application: mark))
+        XCTAssertEqual(try early.paint(application: mark)?.rgb, try outline("lighterBand"))
         XCTAssertEqual(try program.resolve(gradients: band(60)).paint(application: mark)?.rgb, try outline("lighterBand"))
         _ = try program.resolve(gradients: band(18))
         let darker = try program.resolve(gradients: band(15), priority: .firstFrame)
         XCTAssertEqual(darker.state(), "modeled")
         XCTAssertNotEqual(try darker.paint(application: mark), try original.paint(application: mark))
-        let declined = try program.resolveWith(gradients: band(15), anchors: ["stroke": rgb(0,85,255)],
-                                               priority: .firstFrame, host: UnexpectedColorInstall())
-        XCTAssertFalse(declined.accepted)
-        XCTAssertEqual(declined.frame.state(), "incomplete")
-        XCTAssertNil(try declined.frame.copyPaints())
-        XCTAssertNil(try declined.frame.paint(application: mark))
+        let blue = try program.resolve(gradients: band(15), anchors: ["stroke": rgb(0,85,255)], priority: .firstFrame)
+        XCTAssertEqual(blue.state(), "modeled")
+        XCTAssertEqual(try blue.paint(application: mark)?.rgb, try outline("blueOnDark"))
+        XCTAssertEqual(try program.resolve(gradients: band(15)).paint(application: mark), try blue.paint(application: mark))
     }
 
     func testChangedAnchorsAreRetainedOnlyAfterTheWholeFrameIsAccepted() throws {
@@ -219,7 +217,7 @@ final class ColorSystemTests: XCTestCase {
         XCTAssertEqual(try frame.paint(application: local)?.opacity, 0.25)
     }
 
-    func testTwoOpacityDomainsDistinguishSelectionAmbiguityAndTheFirstFrameLimit() throws {
+    func testAmbiguousOpacityIsRefusedButAReadableFirstFrameIsAccepted() throws {
         func gray(_ value: UInt8) -> ProgramRgb8 { ProgramRgb8(red: value, green: value, blue: value) }
         let c = colors(), paper = try c.surface(name: "paper"), white = ["paper": gray(255)]
         let ink = try c.fixed(name: "ink", anchor: gray(0))
@@ -247,10 +245,11 @@ final class ColorSystemTests: XCTestCase {
         let text = try c.role(name: "text", anchor: gray(102)).on(surface: paper, opacity: 0.98, contrast: .sc143TextDefault)
         let program = try c.compile(outputs: [text])
         _ = try program.resolve(surfaces: white, priority: .firstFrame)
-        let stopped = try program.resolve(surfaces: ["paper": gray(102)], priority: .firstFrame)
-        XCTAssertEqual(stopped.reason(), "limit")
-        XCTAssertNil(try stopped.paint(application: text))
-        XCTAssertEqual(try program.resolve(surfaces: ["paper": gray(102)]).state(), "ready")
+        let context = ["paper": gray(102)]
+        let early = try program.resolve(surfaces: context, priority: .firstFrame)
+        XCTAssertEqual(early.state(), "ready")
+        XCTAssertEqual(try early.paint(application: text)?.rgb, gray(234))
+        XCTAssertEqual(try program.resolve(surfaces: context).paint(application: text), try early.paint(application: text))
     }
 
     func testDistinctMaterialRolesWithIncomparableRanksHaveNoQualityPaint() throws {
@@ -283,9 +282,9 @@ final class ColorSystemTests: XCTestCase {
         XCTAssertEqual(early.state(), "ready")
         let refined = try program.resolve(surfaces: context, opacities: alpha)
         let saved = try XCTUnwrap(early.paint(application: use))
-        XCTAssertEqual(saved.rgb, anchor)
-        XCTAssertEqual(saved.opacity, 0.7)
         let paint = try XCTUnwrap(refined.paint(application: use))
+        XCTAssertEqual(saved, paint)
+        XCTAssertEqual(saved.opacity, 0.7)
         XCTAssertEqual(paint.rgb, ProgramRgb8(red: 183, green: 66, blue: 100))
         let redisplayed = try program.resolve(surfaces: context, opacities: alpha, priority: .firstFrame)
         XCTAssertEqual(try redisplayed.paint(application: use), paint)

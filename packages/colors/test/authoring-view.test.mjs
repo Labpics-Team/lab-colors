@@ -573,6 +573,7 @@ test("a preview rechecks an accepted contour over both field axes before install
     assert.equal(blueFast.frame.state,"modeled");
     assert.equal(blueFast.frame.optimality,"exact");
     assert.deepEqual(blueFast.frame.values,reference.resolve(context(15),blue).values);
+    assert.deepEqual(blueFast.frame.values.stroke.rgb,materialOutline.blueOnDark);
     assert.notDeepEqual(blueFast.frame.values.stroke.rgb,darker.frame.values.stroke.rgb);
     assert.ok(h.sheet.includes("--stroke:"+blueFast.frame.values.stroke.css));
     assert.deepEqual(v.set(context(15),blue).frame.values,reference.resolve(context(15),blue).values);

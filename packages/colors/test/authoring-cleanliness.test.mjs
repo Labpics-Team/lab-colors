@@ -47,6 +47,22 @@ test("the declared profile searches for a nearby conforming color and retains th
   } finally { program.dispose(); }
 });
 
+test("a local preference can reach the same nearby clean boundary as a requirement", async () => {
+  const c = colors(), canvas = c.surface("canvas"), anchor = [0, 199, 64];
+  const ink = c.role("ink", anchor, { maxChange: 0.01 });
+  const program = await c.compile({
+    original: ink.on(canvas),
+    preferred: ink.on(canvas, { clean: { within: 0.01 } }),
+    required: ink.on(canvas, { clean: "require" }),
+  });
+  try {
+    const { values } = program.resolve({ canvas: "#ffffff" });
+    assert.deepEqual(values.original.rgb, anchor);
+    assert.notDeepEqual(values.required.rgb, anchor);
+    assert.deepEqual(values.preferred.rgb, values.required.rgb);
+  } finally { program.dispose(); }
+});
+
 test("a conforming authored color is retained by the same automatic search", async () => {
   const { program } = await point([0, 199, 63]);
   try {

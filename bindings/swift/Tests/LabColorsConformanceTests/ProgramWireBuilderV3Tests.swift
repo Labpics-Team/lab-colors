@@ -415,9 +415,7 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
             XCTAssertEqual(referenceCase.polarity, .darker)
             XCTAssertEqual(referenceCase.strengthLoss, 0)
             XCTAssertEqual(referenceCase.virtualDistanceSquared, 0)
-            let capacity = try XCTUnwrap(strong.capacity)
-            XCTAssertLessThanOrEqual(capacity.ratioLower, capacity.ratioUpper)
-            XCTAssertGreaterThanOrEqual(capacity.ratioLower, 1)
+            XCTAssertNil(strong.capacity)
 
             let dark = try XCTUnwrap(runtime).updateObserved(revision: 2, scenarioIds: [1], surfaces: Data([0, 0, 0]), surfaceCount: 1)
             XCTAssertEqual(dark.state(), "ready")
