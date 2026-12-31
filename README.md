@@ -18,7 +18,7 @@ const ui = await createColors({
     paper: "#ffffff",
     ink: "#101012",
     brand: { color: "#007aff", input: true },
-    onBrand: { color: "#ffffff", domain: { palette: ["#ffffff", "#101012"] } },
+    white: "#ffffff",
   },
   tokens: {
     card: { color: "paper", on: "page", as: "surface", opacity: 0.6, tone: { layers: [
@@ -28,8 +28,8 @@ const ui = await createColors({
     title: { color: "ink", on: "card", as: "text" },
     hint: { color: "ink", on: "card", as: "text", lpc: [60, 75] },
     line: { color: "ink", on: "card", as: "decorative", separation: { jnd: [3, 6] } },
-    button: { color: "brand", on: "card", as: "surface", match: "pigment" },
-    label: { color: "onBrand", on: "button", as: "large-text", lpc: [60, 108] },
+    button: { color: "brand", on: "card", as: "surface" },
+    label: { color: "ink", prefer: "white", on: "button", as: "text" },
     link: { color: "brand", on: "card", as: "text" },
   },
   contrastOrder: [["title", "hint"]],
@@ -52,7 +52,7 @@ if (!next.ok) console.warn(next.frame.state, next.frame.diagnostics);
   </picture>
 </a>
 
-- **Кнопка сохраняет фирменный цвет, пока на нём читается надпись.** `match: "pigment"` ставит в приоритет саму краску. Если её менять нельзя даже ради читаемости, задайте `maxChange: 0`. Когда условия несовместимы, `update` оставит предыдущую тему.
+- **Кнопка сохраняет фирменный цвет, а надпись на ней белая, пока это возможно.** `prefer: "white"` просит белую надпись. Ради неё заливка может стать темнее, но остаётся узнаваемой: зелёная останется зелёной. Жёлтый и оранжевый при затемнении стали бы коричневыми, поэтому на них надпись тёмная. Если заливку нельзя менять совсем, задайте `maxChange: 0`.
 - **Ссылка того же оттенка, но читается.** Она берёт тот же `brand`, а `as: "text"` требует контраста с карточкой.
 - **Слои ведут себя по-разному в светлой и тёмной теме.** В `layers` перечислены образцы снизу вверх. На светлом они чередуются, на тёмном становятся светлее. Для фона, которого нет в списке, шаг берётся между соседними образцами.
 - **Подпись тише заголовка.** `contrastOrder` задаёт порядок, `distinct` — насколько должны отличаться два цвета с одной опорой. `lpc` ограничивает силу контраста подписи.

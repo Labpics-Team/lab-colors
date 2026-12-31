@@ -88,6 +88,15 @@ impl ReferenceTransportV1 {
         self.reference_contrast
     }
 
+    pub(crate) fn reference_polarity(&self) -> TonalPolarityV1 {
+        self.reference_polarity
+    }
+
+    pub(crate) fn at_least(mut self, contrast: f64) -> Self {
+        self.reference_contrast = self.reference_contrast.max(contrast);
+        self
+    }
+
     pub(crate) fn reference_log_contrast(&self) -> f64 {
         self.reference_contrast.ln()
     }

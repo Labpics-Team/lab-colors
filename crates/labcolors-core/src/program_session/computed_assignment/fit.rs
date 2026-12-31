@@ -28,6 +28,10 @@ type Failure<E> = ProgramSessionEvaluationError<ProgramEvaluatorError<E>>;
 /// Contrast losses closer than this read as the same strength.
 const SAME_STRENGTH: f64 = 0.02;
 
+/// A ground which costs the source color less contrast than this asks nothing
+/// of it: a brand keeps its exact value on a slightly gray card.
+const UNNOTICED: f64 = 0.1;
+
 /// How much further than necessary a ground may move, in Oklab, so that its
 /// content keeps its own color. More than that and the ground loses itself.
 const COURTESY: f64 = 0.05;
@@ -36,6 +40,8 @@ const COURTESY: f64 = 0.05;
 /// limit. Enough for white text on green, which then reads as GitHub's green;
 /// not enough to turn yellow into orange.
 const YIELD: f64 = 0.2;
+/// The same for a color which turns brown when it darkens.
+const BROWN_YIELD: f64 = 0.05;
 /// The distance limit which stands for none.
 const UNLIMITED: f64 = 2.0;
 
@@ -163,6 +169,8 @@ struct Spot {
     opacity: f64,
     /// Lightness asked by a curve or an application input.
     lightness: Option<f64>,
+    /// The source color is still as strong here as in the original scene.
+    settled: bool,
     /// Resolved occurrence of this use, for material radii of a pair check.
     occurrence: Option<ResolvedOccurrence>,
 }
@@ -338,7 +346,7 @@ impl Paint {
             let mut wish = target.wish_lab;
             if let Some(lightness) = spot.lightness {
                 wish[0] = lightness;
-            } else if let Some(transport) = &self.transport {
+            } else if let Some(transport) = self.transport.as_ref().filter(|_| !spot.settled) {
                 let lost = transport.reference_log_contrast()
                     - contrast_ratio(visible, spot.backdrop).ln();
                 weaker = (lost.max(0.0) / SAME_STRENGTH).round();
@@ -542,7 +550,16 @@ impl<'a> Group<'a> {
                     !target.has_explicit_tone() && !target.declaration.measures_source();
                 let exposed = target.shared_paint == SharedPaintExposureV1::Always
                     || shared_paints.get(component.targets[local]) == Some(&true);
-                let transport = target.transport.filter(|_| carries_strength);
+                // A label which prefers white was meant to read as white does,
+                // even where its ordinary color would be lost on the fill.
+                let transport = target.transport.filter(|_| carries_strength).map(|own| {
+                    match (target.declaration.preferred, target.reference_backdrop) {
+                        (Some(preferred), Some(ground)) => {
+                            own.at_least(contrast_ratio(preferred, ground))
+                        }
+                        _ => own,
+                    }
+                });
                 Ok(Paint {
                     local,
                     transport,
@@ -760,12 +777,21 @@ impl<'a> Group<'a> {
                 (Some(curve), _) => Some(curve.preferred_lightness(backdrop)),
                 _ => None,
             };
-            spots.push(Spot {
+            let mut spot = Spot {
                 backdrop,
                 opacity,
                 lightness,
+                settled: false,
                 occurrence,
+            };
+            spot.settled = paint.transport.as_ref().is_some_and(|transport| {
+                let visible = spot.composite(target.declaration.anchor);
+                let strength = contrast_ratio(visible, backdrop).ln();
+                transport.reference_log_contrast() - strength <= UNNOTICED
+                    && (paint.contrasts.is_empty()
+                        || polarity(visible, backdrop) == transport.reference_polarity())
             });
+            spots.push(spot);
             for (view_spots, &slot) in views.iter_mut().zip(&paint.slots) {
                 let sample = view.occurrence_at(slot).ok_or_else(broken)?;
                 let certificate = sample.certificate();
@@ -773,6 +799,7 @@ impl<'a> Group<'a> {
                     backdrop: Srgb8::new(certificate.backdrop_rgb()),
                     opacity: certificate.subject_opacity().value(),
                     lightness: None,
+                    settled: false,
                     occurrence: Some(*sample),
                 });
             }
@@ -1601,8 +1628,13 @@ impl<'a> Group<'a> {
     fn within_yield(&self, place: usize, values: &[Srgb8]) -> bool {
         self.paints[place].grounds.iter().all(|&ground| {
             let target = &self.targets[self.paints[ground].local];
+            let limit = if crate::color_intent::turns_brown(target.declaration.anchor) {
+                BROWN_YIELD
+            } else {
+                YIELD
+            };
             f64::from_bits(target.declaration.max_delta_bits) < UNLIMITED
-                || self.drift(ground, values) <= YIELD
+                || self.drift(ground, values) <= limit
         })
     }
 
