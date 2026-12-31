@@ -227,7 +227,8 @@ impl ColorAppearanceV1 {
 pub(crate) struct ComputedTargetV1 {
     domain: SourceDomainV1<Arc<[Srgb8]>>,
     anchor: Srgb8,
-    max_delta_bits: u64,
+    /// Omission leaves a ground's default response to preferences in force.
+    max_delta_bits: Option<u64>,
     preference: u64,
     intent: Option<ColorUseIntentV1>,
     appearance: Option<ColorAppearanceV1>,
@@ -304,16 +305,14 @@ impl ComputedTargetV1 {
     pub(crate) fn declared<P: Into<Arc<[Srgb8]>>>(
         domain: SourceDomainV1<P>,
         anchor: Srgb8,
-        max_delta: f64,
+        max_delta: impl Into<Option<f64>>,
     ) -> Self {
         Self {
             domain: domain.into_owned(),
             anchor,
-            max_delta_bits: if max_delta == 0.0 {
-                0
-            } else {
-                max_delta.to_bits()
-            },
+            max_delta_bits: max_delta
+                .into()
+                .map(|d| if d == 0.0 { 0 } else { d.to_bits() }),
             preference: u64::MAX,
             intent: None,
             appearance: None,
@@ -321,6 +320,13 @@ impl ComputedTargetV1 {
             clean_radius: None,
             preferred: None,
         }
+    }
+
+    fn max_delta(&self) -> f64 {
+        self.max_delta_bits.map_or(
+            crate::program_wire::AuthoredRoleLimits::MAX_CHANGE,
+            f64::from_bits,
+        )
     }
 
     fn source_domain(&self) -> AssignmentDomainV1<'_> {
@@ -340,7 +346,11 @@ impl ComputedTargetV1 {
         self.identity_bytes_for(identity::CanonicalPreferenceV1::Ordered(self.preference))
     }
 
-    pub(crate) fn color(anchor: Srgb8, max_delta: f64, intent: ColorUseIntentV1) -> Self {
+    pub(crate) fn color(
+        anchor: Srgb8,
+        max_delta: impl Into<Option<f64>>,
+        intent: ColorUseIntentV1,
+    ) -> Self {
         let domain = if intent.appearance.is_none() && intent.identity.neutral() {
             AssignmentDomainV1::Gray {
                 lower: 0,
@@ -525,7 +535,9 @@ impl ComputedTargetV1 {
         let mut bytes = [0; 26];
         bytes[..7].copy_from_slice(&self.source_domain().identity_bytes());
         bytes[7..10].copy_from_slice(&self.anchor.bytes());
-        bytes[10..18].copy_from_slice(&self.max_delta_bits.to_le_bytes());
+        // All declared limits are finite and nonnegative. Reserve a non-number
+        // for absence so a full allowance has its own program identity.
+        bytes[10..18].copy_from_slice(&self.max_delta_bits.unwrap_or(u64::MAX).to_le_bytes());
         bytes[18..].copy_from_slice(&self.preference.to_le_bytes());
         bytes
     }
@@ -723,7 +735,7 @@ impl CompiledComputedTargetV1 {
     }
 
     fn admits_displacement(&self, visible_lab: [f64; 3]) -> bool {
-        let limit = f64::from_bits(self.declaration.max_delta_bits);
+        let limit = self.declaration.max_delta();
         squared_distance(visible_lab, self.anchor_lab) <= limit * limit
     }
 
@@ -759,7 +771,7 @@ impl CompiledComputedTargetV1 {
         // only the authored paint can pass, including through a transparent layer.
         // An opaque paint is its own visible color.
         if (self.declaration.measures_source() || self.opaque && self.effective_anchor() == anchor)
-            && f64::from_bits(self.declaration.max_delta_bits) == 0.0
+            && self.declaration.max_delta() == 0.0
             && domain.contains(anchor)
         {
             return AssignmentDomainV1::Palette(std::slice::from_ref(&self.declaration.anchor));
@@ -1123,12 +1135,17 @@ impl ComputedSelectionV1 {
             target.effective_anchor = visible;
             target.anchor_lab = lab(visible);
             target.reference_backdrop = Some(backdrop);
-            // Strength is carried from the scene before its rounding to codes.
-            let (visible, backdrop) = exact
+            // Transport the displayed contrast reported to the caller. Tone
+            // and the authored appearance retain their sub-byte coordinates.
+            target.transport = Some(
+                crate::color_intent::reference_transport::ReferenceTransportV1::new(
+                    visible, backdrop,
+                ),
+            );
+            let (visible, _) = exact
                 .and_then(|value| value.occurrence(occurrence))
                 .ok_or_else(invalid)?;
             target.wish_lab = fit::encoded_lab(visible.channels());
-            target.transport = Some(fit::transport(visible.channels(), backdrop.channels()));
         }
         Ok(())
     }
@@ -1442,7 +1459,7 @@ pub(super) fn compile_selection(
             .source_domain()
             .cardinality()
             .ok_or(invalid(ComputedAdmissionErrorV1::InvalidDomain))?;
-        let delta = f64::from_bits(declaration.max_delta_bits);
+        let delta = declaration.max_delta();
         if !delta.is_finite() || delta < 0.0 || !(delta * delta).is_finite() {
             return Err(invalid(ComputedAdmissionErrorV1::InvalidTolerance));
         }

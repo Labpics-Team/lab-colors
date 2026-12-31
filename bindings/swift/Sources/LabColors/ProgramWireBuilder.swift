@@ -325,20 +325,20 @@ public struct ProgramWireCharacterSampleV3 {
 public struct ProgramWireColorOptionsV3 {
     public let domain: ProgramWireColorDomainV3
     public let identity: ProgramWireColorIdentityV3?
-    public let maxChange: Double
+    public let maxChange: Double?
     public let appearance: UInt32?
     public let tone: ProgramWireToneV3?
     public let referenceAppearance: UInt32?
     public let character: ProgramWireColorCharacterV3?
     public let cleanRadius: Double?
     public init(domain: ProgramWireColorDomainV3 = .srgb, identity: ProgramWireColorIdentityV3? = nil,
-                maxChange: Double = 2, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
+                maxChange: Double? = nil, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
                 referenceAppearance: UInt32? = nil) {
         self.init(domain: domain, identity: identity, maxChange: maxChange, appearance: appearance,
                   tone: tone, referenceAppearance: referenceAppearance, character: nil)
     }
     public init(domain: ProgramWireColorDomainV3 = .srgb, identity: ProgramWireColorIdentityV3? = nil,
-                maxChange: Double = 2, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
+                maxChange: Double? = nil, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
                 referenceAppearance: UInt32? = nil, character: ProgramWireColorCharacterV3? = nil,
                 cleanRadius: Double? = nil) {
         self.cleanRadius = cleanRadius
@@ -475,7 +475,7 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             let chromaFlag: UInt8 = identity?.chromaRelative != nil ? 8 : (identity?.chroma != nil ? 2 : 0)
             let flags: UInt8 = (identity?.maxHueDeviation == nil ? 0 : 1)
                 | chromaFlag | (identity?.lightness == nil ? 0 : 4)
-            b.u8(flags | (options.cleanRadius == nil ? 0 : 16))
+            b.u8(flags | (options.cleanRadius == nil ? 0 : 16) | (options.maxChange == 2 ? 64 : 0))
             if let hue = identity?.maxHueDeviation { b.f64(try bounded(hue, maximum: 180)) }
             if let chroma = identity?.chroma ?? identity?.chromaRelative {
                 for value in try pair(chroma) { b.f64(value) }
@@ -487,7 +487,7 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
                 }
                 b.f64(try bounded(radius, maximum: 2))
             }
-            b.f64(try bounded(options.maxChange, maximum: 2))
+            b.f64(try bounded(options.maxChange ?? 2, maximum: 2))
             guard options.appearance == nil || options.referenceAppearance == nil else {
                 throw ProgramWireError.invalidDeclaration("appearance and referenceAppearance are mutually exclusive")
             }

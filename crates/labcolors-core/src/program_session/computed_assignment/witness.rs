@@ -98,7 +98,7 @@ impl ProgramPhysicalCaseObserverV1 for IntentWitnessV1<'_> {
             let origin = target.declaration.operand(identity_origin, visible_origin);
             let occurrence_id = target.declaration.operand(None, occurrence_id);
             let distance_squared = squared_distance(lab(actual), target.anchor_lab);
-            let maximum_distance = f64::from_bits(target.declaration.max_delta_bits);
+            let maximum_distance = target.declaration.max_delta();
             if origin != ProgramCaseOriginV1::OtherMarginal
                 && distance_squared > maximum_distance * maximum_distance
             {

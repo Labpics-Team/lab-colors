@@ -87,7 +87,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     const preferred = inputProperty(options, "preferred", "color options");
     if (preferred !== undefined && !listed) invalid("a preferred paint needs a path or a palette to return to");
     payload.u8((hue === undefined ? 0 : 1) | chromaMask | (lightness === undefined ? 0 : 4) | (clean === undefined ? 0 : 16)
-      | (preferred === undefined ? 0 : 32));
+      | (preferred === undefined ? 0 : 32) | (rawDelta === 2 ? 64 : 0));
     if (hue !== undefined) payload.f64Bits(bounded(hue, 180, "identity maxHueDeviation"));
     for (const [name, range] of [["chroma", chromaBounds], ["lightness", lightness]]) {
       if (range === undefined) continue;

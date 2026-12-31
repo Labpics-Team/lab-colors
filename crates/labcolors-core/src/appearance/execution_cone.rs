@@ -139,8 +139,6 @@ impl AppearanceExecutionOrderV1 {
         paints: &[usize],
         render: &[RenderNode],
         shape: AppearanceWorkspaceShape,
-        surfaces: &[CompiledSurfaceSpec],
-        occurrences: &[CompiledOccurrenceSpec],
     ) -> Result<Self, BindingError> {
         let mut paint_rank = slots(shape.paints, 0)?;
         let mut surface_rank = slots(shape.surfaces, 0)?;

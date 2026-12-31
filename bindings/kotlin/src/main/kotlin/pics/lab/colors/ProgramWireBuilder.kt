@@ -414,7 +414,8 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
         }
         val chromaFlag = if (relative != null) 8 else if (chroma != null) 2 else 0
         val cleanFlag = if (options.cleanRadius != null) 16 else 0
-        out.u8((if (hue != null) 1 else 0) or chromaFlag or (if (lightness != null) 4 else 0) or cleanFlag)
+        val fullChange = if (options.maxChange == 2.0) 64 else 0
+        out.u8((if (hue != null) 1 else 0) or chromaFlag or (if (lightness != null) 4 else 0) or cleanFlag or fullChange)
         if (hue != null) out.f64(bounded(hue, 180.0, "identity maxHueDeviation"))
         (chroma ?: relative)?.let { writeRange(out, it, "identity chroma") }
         if (lightness != null) writeRange(out, lightness, "identity lightness")

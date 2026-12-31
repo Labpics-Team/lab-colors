@@ -61,35 +61,20 @@ impl Eq for ReferenceTransportV1 {}
 
 impl ReferenceTransportV1 {
     pub(crate) fn new(visible: Srgb8, backdrop: Srgb8) -> Self {
-        Self::from_continuous(
-            super::oklab(visible),
-            luminance(backdrop),
-            contrast_ratio(visible, backdrop),
-            polarity(visible, backdrop),
-        )
-    }
-
-    pub(crate) fn from_continuous(
-        reference_lab: [f64; 3],
-        reference_backdrop_y: f64,
-        reference_contrast: f64,
-        reference_polarity: TonalPolarityV1,
-    ) -> Self {
+        let reference_lab = super::oklab(visible);
+        let y = luminance(visible);
+        let reference_backdrop_y = luminance(backdrop);
         Self {
             reference_lab,
             reference_backdrop_y,
-            reference_contrast,
-            reference_polarity,
+            reference_contrast: relative_luminance_ratio(y, reference_backdrop_y),
+            reference_polarity: luminance_polarity(y, reference_backdrop_y),
             curve: UpperLuminanceCurveV1::new(reference_lab[1], reference_lab[2]),
         }
     }
 
     pub(crate) const fn reference_contrast(&self) -> f64 {
         self.reference_contrast
-    }
-
-    pub(crate) fn reference_polarity(&self) -> TonalPolarityV1 {
-        self.reference_polarity
     }
 
     pub(crate) fn at_least(mut self, contrast: f64) -> Self {

@@ -729,14 +729,9 @@ impl ProgramWireBuilderV1 {
             out.push(u8::from(role.neutral));
         }
         let identity = limits.identity;
-        out.push(
-            identity.mask()
-                | if appearance.clean_radius.is_some() {
-                    16
-                } else {
-                    0
-                },
-        );
+        let clean = u8::from(appearance.clean_radius.is_some()) * 16;
+        let full_change = u8::from(limits.max_change == Some(AuthoredRoleLimits::MAX_CHANGE)) * 64;
+        out.push(identity.mask() | clean | full_change);
         if let Some(hue) = identity.hue_deviation {
             push_f64_bits(out, hue);
         }

@@ -16,6 +16,7 @@
 use super::*;
 use crate::appearance::ResolvedOccurrence;
 use crate::color_intent::reference_transport::{ReferenceTransportV1, contrast_ratio, polarity};
+use crate::constraints::TonalPolarityV1;
 use crate::constraints::{ProgramVisibleSeparationMeasurementV1, VisibleSeparationBoundsV1};
 use crate::wcag22::{Wcag22ApplicableDecisionV1, Wcag22AssessmentV1, Wcag22CriterionV1};
 use std::cell::RefCell;
@@ -23,9 +24,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 type Failure<E> = ProgramSessionEvaluationError<ProgramEvaluatorError<E>>;
-
-/// Contrast losses closer than this read as the same strength.
-const SAME_STRENGTH: f64 = 0.02;
 
 /// Concessions closer than this look equal.
 const SAME_COLOR: f64 = 0.004;
@@ -49,7 +47,6 @@ fn neighbours(rgb: Srgb8) -> impl Iterator<Item = Srgb8> {
 pub(super) struct Known {
     rgb: Srgb8,
     lab: [f64; 3],
-    seen: [f64; 3],
     /// The authored hue and chroma as far as this lightness can show them.
     tint: [f64; 2],
     /// Distance from the authored hue and chroma, when the author asked to keep them.
@@ -61,15 +58,17 @@ pub(super) struct Known {
 impl Known {
     fn new(target: &CompiledComputedTargetV1, rgb: Srgb8) -> Self {
         let lab = lab(rgb);
-        let seen = encoded_lab(rgb.bytes().map(f64::from));
         let intent = target.effective_intent();
         Self {
             rgb,
             lab,
-            seen,
             tint: intent
                 .as_ref()
-                .map_or([0.0; 2], |intent| intent.identity.tint_at(seen[0])),
+                .filter(|_| {
+                    target.character_source() != target.declaration.anchor
+                        || target.declaration.prefer_hue_chroma()
+                })
+                .map_or([0.0; 2], |intent| intent.identity.tint_at(lab[0])),
             // An explicit tone outranks it: a white level is white. A loss nobody
             // can see must not outweigh the strength of a text.
             character: target
@@ -78,7 +77,11 @@ impl Known {
                 .filter(|_| !target.has_explicit_tone())
                 .map_or(0.0, |character| {
                     let lost = character.reference.loss(rgb, lab).sqrt();
-                    (lost / SAME_COLOR).floor() * SAME_COLOR
+                    if matches!(target.declaration.domain, SourceDomainV1::Palette(_)) {
+                        (lost / SAME_COLOR).floor() * SAME_COLOR
+                    } else {
+                        lost
+                    }
                 }),
             own: intent.is_none_or(|intent| intent.identity.contains(rgb)),
         }
@@ -153,8 +156,8 @@ struct Spot {
     opacity: f64,
     /// Lightness asked by a curve or an application input.
     lightness: Option<f64>,
-    /// The source color is still as strong here as in the original scene.
-    settled: bool,
+    /// A reference has one destination per polarity, not one per candidate.
+    directions: Option<[(f64, [f64; 3]); 3]>,
     /// Resolved occurrence of this use, for material radii of a pair check.
     occurrence: Option<ResolvedOccurrence>,
 }
@@ -168,6 +171,23 @@ impl Spot {
         Srgb8::new(std::array::from_fn(|i| {
             crate::composition::source_over_channel_srgb8(over[i], self.opacity, under[i])
         }))
+    }
+
+    /// A side that cannot reach the reference even at its lightest or
+    /// darkest loses to a side that can. Within a side, approach its target
+    /// color instead of maximizing contrast at the expense of the pigment.
+    fn directions(
+        &self,
+        model: ReferenceTransportV1,
+        domain: AssignmentDomainV1<'_>,
+    ) -> [(f64, [f64; 3]); 3] {
+        use TonalPolarityV1::{Darker, Equal, Lighter};
+        let (low, high) = domain.bounds();
+        let end = |color| contrast_ratio(self.composite(Srgb8::new(color)), self.backdrop);
+        [(Darker, end(low)), (Equal, 1.0), (Lighter, end(high))].map(|(direction, limit)| {
+            let shortfall = 1.0 - (limit / model.reference_contrast()).min(1.0);
+            (shortfall, model.lab_for(self.backdrop, direction))
+        })
     }
 
     /// The source which shows this color here, if any does.
@@ -209,25 +229,6 @@ pub(super) fn encoded_lab(encoded: [f64; 3]) -> [f64; 3] {
     crate::spaces::oklab::srgb_linear_to_oklab(linear)
 }
 
-/// The strength a color has on its ground, ready for any other ground.
-pub(super) fn transport(visible: [f64; 3], backdrop: [f64; 3]) -> ReferenceTransportV1 {
-    use crate::spaces::srgb::{
-        RELATIVE_LUMINANCE_BLUE_WEIGHT as B, RELATIVE_LUMINANCE_GREEN_WEIGHT as G,
-        RELATIVE_LUMINANCE_RED_WEIGHT as R,
-    };
-    let y = |encoded: [f64; 3]| {
-        let [r, g, b] = encoded.map(|v| crate::spaces::srgb::srgb_gamma_inv(v / 255.0));
-        R * r + G * g + B * b
-    };
-    let (visible_y, backdrop_y) = (y(visible), y(backdrop));
-    ReferenceTransportV1::from_continuous(
-        encoded_lab(visible),
-        backdrop_y,
-        crate::spaces::srgb::relative_luminance_ratio(visible_y, backdrop_y),
-        crate::color_intent::reference_transport::luminance_polarity(visible_y, backdrop_y),
-    )
-}
-
 struct Paint {
     /// Position inside the component.
     local: usize,
@@ -235,6 +236,8 @@ struct Paint {
     transport: Option<ReferenceTransportV1>,
     /// The one paint to try here instead of the ordinary list.
     favored: Option<Srgb8>,
+    /// Squared source displacement allowed when yielding to preferred ink.
+    allowance: f64,
     /// The furthest from its wish this paint may be placed.
     reach: f64,
     /// Chromatic character this pigment shows in more than one place.
@@ -246,6 +249,8 @@ struct Paint {
     /// Uses of this paint which some condition reads, apart from its own spots.
     slots: Vec<CompiledOccurrenceSlotV1>,
     contrasts: Vec<Contrast>,
+    /// Uses with a required nominal cleanliness check.
+    clean: Vec<usize>,
     /// Colors a condition demands by value, with the use which must show them.
     demanded: Vec<(usize, Srgb8)>,
 }
@@ -285,6 +290,9 @@ impl Paint {
             .as_ref()
             .is_some_and(|family| !family.contains(source));
         let drift = squared_distance(paint.lab, target.source_anchor_lab);
+        if drift > self.allowance {
+            return None;
+        }
         let measures_source = target.declaration.measures_source();
         let source_identity = target.declaration.source_identity();
         // A derived paint takes its tone from one color and its tint from
@@ -332,14 +340,16 @@ impl Paint {
             let mut wish = target.wish_lab;
             if let Some(lightness) = spot.lightness {
                 wish[0] = lightness;
-            } else if let Some(transport) = self.transport.as_ref().filter(|_| !spot.settled) {
-                let lost = transport.reference_log_contrast()
-                    - contrast_ratio(visible, spot.backdrop).ln();
-                weaker = (lost.max(0.0) / SAME_STRENGTH).round();
-                wish = transport.lab_for(spot.backdrop, polarity(visible, spot.backdrop));
+            } else if let Some(directions) = &spot.directions {
+                let side = match polarity(visible, spot.backdrop) {
+                    TonalPolarityV1::Darker => 0,
+                    TonalPolarityV1::Equal => 1,
+                    TonalPolarityV1::Lighter => 2,
+                };
+                (weaker, wish) = directions[side];
             }
-            let seen = if opaque || measures_source {
-                paint.seen
+            let seen = if opaque || measures_source || spot.directions.is_some() {
+                point
             } else {
                 spot.composite_lab(source)
             };
@@ -366,9 +376,10 @@ impl Paint {
     }
 }
 
-/// Distance from the wish, with lost contrast and lost chroma counted in.
-fn miss([_, character, weaker, _, wish, _]: [f64; 6]) -> f64 {
-    character + weaker * SAME_STRENGTH + wish.sqrt()
+/// A ground's contrast ceiling decides which polarity to aim for. It is
+/// not a color error to trade against the visible distance of a neighbour.
+fn miss([_, character, _, _, wish, _]: [f64; 6]) -> f64 {
+    character + wish.sqrt()
 }
 
 struct Condition {
@@ -555,12 +566,14 @@ impl<'a> Group<'a> {
                     local,
                     transport,
                     favored: None,
+                    allowance: f64::INFINITY,
                     reach: f64::INFINITY,
                     family: exposed.then(|| target.shared_chromatic_family()).flatten(),
                     grounds: places(&target.grounds),
                     checks: Vec::new(),
                     slots: Vec::new(),
                     contrasts: Vec::new(),
+                    clean: Vec::new(),
                     demanded: Vec::new(),
                 })
             })
@@ -638,6 +651,12 @@ impl<'a> Group<'a> {
                 CompiledProgramConstraintBodyV1::VisibleUnary {
                     slot, invocation, ..
                 } => {
+                    if let (Some(place), ProgramConstraintContentV1::NominalSrgb8Visible { .. }) =
+                        (subject(0), epoch.evaluator.constraint_content(*invocation))
+                    {
+                        let slot = paints[place].slot(*slot);
+                        paints[place].clean.push(slot);
+                    }
                     if let (Some(place), ProgramConstraintContentV1::ExactSrgb8 { expected, .. }) =
                         (subject(0), epoch.evaluator.constraint_content(*invocation))
                     {
@@ -810,20 +829,19 @@ impl<'a> Group<'a> {
                 under,
                 opacity,
                 lightness,
-                settled: false,
+                directions: None,
                 occurrence,
             };
-            spot.settled = paint.transport.as_ref().is_some_and(|transport| {
-                let visible = spot.composite(target.declaration.anchor);
-                // An unconstrained pigment need not gain separation from its
-                // surroundings. Text carries its strength in both directions.
-                paint.contrasts.is_empty()
+            if let Some(model) = paint.transport {
+                let pigment = paint.contrasts.is_empty()
                     && target.declaration.prefer_hue_chroma()
-                    && opacity == 1.0
-                    || target.reference_backdrop == Some(backdrop)
-                        && target.effective_anchor() == visible
-                        && polarity(visible, backdrop) == transport.reference_polarity()
-            });
+                    && opacity == 1.0;
+                let original = target.reference_backdrop == Some(backdrop)
+                    && target.effective_anchor() == spot.composite(target.declaration.anchor);
+                if !pigment && !original {
+                    spot.directions = Some(spot.directions(model, target.search_domain()));
+                }
+            }
             spots.push(spot);
             for (view_spots, &slot) in views.iter_mut().zip(&paint.slots) {
                 let sample = view.occurrence_at(slot).ok_or_else(broken)?;
@@ -833,7 +851,7 @@ impl<'a> Group<'a> {
                     under: certificate.backdrop_rgb().map(f64::from),
                     opacity: certificate.subject_opacity().value(),
                     lightness: None,
-                    settled: false,
+                    directions: None,
                     occurrence: Some(*sample),
                 });
             }
@@ -916,6 +934,95 @@ impl<'a> Group<'a> {
         });
         ranked.dedup();
         ranked.into_iter().map(|(_, source)| source).collect()
+    }
+
+    /// A tint ramp has no reason to pass through the nearest RGB code on a
+    /// hard boundary. Refine the best admissible sample in the source cube.
+    /// Keep the old list: other uses can still reject this proposal.
+    fn refine(&self, paint: &Paint, spots: &[Spot], views: &[Vec<Spot>], list: &mut Vec<Srgb8>) {
+        let target = &self.targets[paint.local];
+        let domain = target.search_domain();
+        if paint.favored.is_some()
+            || !matches!(domain, SourceDomainV1::Cube { .. })
+            || domain
+                .cardinality()
+                .is_none_or(|n| n <= CUBE_ENUMERATION_LIMIT)
+            || !paint.demanded.is_empty()
+        {
+            return;
+        }
+        let material = !target.opaque && !target.declaration.measures_source();
+        if !material && paint.clean.is_empty() && paint.contrasts.is_empty() {
+            return;
+        }
+        let passes = |rgb| {
+            paint
+                .contrasts
+                .iter()
+                .all(|c| contrast_holds(c.criterion, rgb, &views[c.slot]))
+                && paint.clean.iter().all(|&i| {
+                    views[i].iter().all(|s| {
+                        matches!(
+                            crate::clean_set::ExactNominalSrgb8CleanSetV2
+                                .classify(s.composite(rgb)),
+                            crate::clean_set::ExactNominalSrgb8CleanSetDecisionV1::Accepted
+                        )
+                    })
+                })
+        };
+        let Some(start) = list.iter().rev().copied().find(|&rgb| passes(rgb)) else {
+            return;
+        };
+        let score = |rgb| paint.loss(target, &Known::new(target, rgb), spots);
+        let Some(first) = score(start) else { return };
+        if first == [0.0; 6] {
+            return;
+        }
+        let mut best = (first, start);
+        // Two scales per grid let two channels move at different speeds
+        // along sloped gamut, hue and contrast boundaries.
+        for step in [64, 32, 16, 8, 4, 2, 1] {
+            let axis = |v: u8| {
+                let mut values = [
+                    v.saturating_sub(step),
+                    v.saturating_sub(step / 4),
+                    v,
+                    v.saturating_add(step / 4),
+                    v.saturating_add(step),
+                ];
+                values.sort_unstable();
+                values
+            };
+            for _ in 0..4 {
+                let center = best.1;
+                let [r, g, b] = center.bytes().map(axis);
+                let unique = |a: [u8; 5]| {
+                    (0..5).filter_map(move |i| (i == 0 || a[i] != a[i - 1]).then_some(a[i]))
+                };
+                for red in unique(r) {
+                    for green in unique(g) {
+                        for blue in unique(b) {
+                            let rgb = Srgb8::new([red, green, blue]);
+                            if rgb == center || !domain.contains(rgb) || !passes(rgb) {
+                                continue;
+                            }
+                            if let Some(loss) = score(rgb) {
+                                if (loss, rgb) < best && miss(loss) <= paint.reach {
+                                    best = (loss, rgb);
+                                }
+                            }
+                        }
+                    }
+                }
+                if best.1 == center {
+                    break;
+                }
+            }
+        }
+        if best.1 != start {
+            list.retain(|&v| v != best.1);
+            list.push(best.1);
+        }
     }
 
     /// Whether the constraint of one condition rejects the current values.
@@ -1076,6 +1183,7 @@ impl<'a> Group<'a> {
                 list = self.ranked(paint, &spots, near);
             }
         }
+        self.refine(paint, &spots, &views, &mut list);
         let size = list.len();
         let mut alive = vec![true; size];
         let mut killer = vec![None; size];
@@ -1653,24 +1761,30 @@ impl<'a> Group<'a> {
     /// to neutral at the same lightness. This default is a design choice, not
     /// a perceptual threshold. A declared limit replaces it, and mandatory
     /// changes made by the ordinary solve are never undone by this policy.
-    fn keeps_grounds(&self, place: usize, current: &[Srgb8], proposal: &[Srgb8]) -> bool {
-        self.paints[place].grounds.iter().all(|&ground| {
-            let local = self.paints[ground].local;
-            let target = &self.targets[local];
-            if current[local] == proposal[local]
-                || f64::from_bits(target.declaration.max_delta_bits)
-                    < crate::program_wire::AuthoredRoleLimits::MAX_CHANGE
+    fn prefer(&mut self, place: usize, ink: Srgb8, current: &[Srgb8]) -> Vec<usize> {
+        self.paints[place].favored = Some(ink);
+        let mut changed = Vec::new();
+        for i in 0..self.paints[place].grounds.len() {
+            let ground = self.paints[place].grounds[i];
+            let paint = &mut self.paints[ground];
+            let target = &self.targets[paint.local];
+            if target.declaration.max_delta_bits.is_some()
+                || paint.favored.is_some()
+                || paint.allowance.is_finite()
             {
-                return true;
+                continue;
             }
+            let color = current[paint.local];
             if target.has_explicit_tone() {
-                return false;
+                paint.favored = Some(color);
+            } else {
+                let origin = target.source_anchor_lab;
+                let [_, a, b] = origin;
+                paint.allowance = squared_distance(lab(color), origin).max(a * a + b * b);
             }
-            let origin = target.source_anchor_lab;
-            let [_, a, b] = origin;
-            let prior = squared_distance(lab(current[local]), origin);
-            squared_distance(lab(proposal[local]), origin) <= prior.max(a * a + b * b)
-        })
+            changed.push(ground);
+        }
+        changed
     }
 
     /// Paints which must differ from a neighbour of the same standing: on the
@@ -1688,7 +1802,7 @@ impl<'a> Group<'a> {
                     && (0..self.paints.len()).any(|b| {
                         b != a
                             && self.paints[b].favored.is_none()
-                            && self.paints[a].grounds == self.paints[b].grounds
+                            && (toned(a) || self.paints[a].grounds == self.paints[b].grounds)
                             && tied(a, b)
                     })
             })
@@ -1719,7 +1833,7 @@ impl<'a> Group<'a> {
         }
         let mut least = 0.0;
         for _ in 0..BALANCE_STEPS {
-            if worst - least <= SAME_COLOR {
+            if worst <= least {
                 break;
             }
             let reach = (least + worst) / 2.0;
@@ -1819,15 +1933,19 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
         let Some(preferred) = group.targets[local].declaration.preferred else {
             continue;
         };
-        group.paints[place].favored = Some(preferred);
+        let changed = group.prefer(place, preferred, current);
         if current[local] == preferred {
             continue;
         }
         match group.place(runtime, epoch, scenarios, &mut visited, budget)? {
-            Outcome::Found(found) if group.keeps_grounds(place, current, &found) => {
-                values = Some(found)
+            Outcome::Found(found) => values = Some(found),
+            _ => {
+                group.paints[place].favored = None;
+                for ground in changed {
+                    group.paints[ground].favored = None;
+                    group.paints[ground].allowance = f64::INFINITY;
+                }
             }
-            _ => group.paints[place].favored = None,
         }
     }
     if let Some(found) = values.take() {

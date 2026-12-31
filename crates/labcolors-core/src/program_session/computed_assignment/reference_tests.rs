@@ -753,7 +753,7 @@ fn explicit_reference_tone_retains_lightness_below_rgb8_resolution() {
     let TargetIntentV1::Computed(target) = &mut p.targets[0].intent else {
         unreachable!("singleton fixture declares a computed target")
     };
-    target.max_delta_bits = 0.0_f64.to_bits();
+    target.max_delta_bits = Some(0.0_f64.to_bits());
     target
         .intent
         .as_mut()

@@ -365,7 +365,7 @@ mod independent_fields {
             unreachable!();
         };
         color.domain = SourceDomainV1::Gray { lower: 0, upper: 0 };
-        color.max_delta_bits = 0.01_f64.to_bits();
+        color.max_delta_bits = Some(0.01_f64.to_bits());
         declaration.targets[0] = first;
         declaration
             .opacities
@@ -923,7 +923,7 @@ fn zero_visible_change_separates_ink_only_on_an_opaque_ground() {
         let TargetIntentV1::Computed(value) = &mut ground.intent else {
             unreachable!()
         };
-        value.max_delta_bits = max_delta.to_bits();
+        value.max_delta_bits = Some(max_delta.to_bits());
         p.targets[1] = ground;
         p.opacities
             .push(OpacityInput::new(OpacityInputId::new(50), alpha));

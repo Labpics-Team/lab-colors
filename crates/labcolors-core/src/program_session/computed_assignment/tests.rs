@@ -203,7 +203,7 @@ fn opposite_consumer_ids_and_computed_identity_are_data_driven() {
     let TargetIntentV1::Computed(declaration) = &mut altered.intent else {
         panic!()
     };
-    declaration.max_delta_bits = 0.25_f64.to_bits();
+    declaration.max_delta_bits = Some(0.25_f64.to_bits());
     let altered = compile_assignment(
         program(altered, Wcag22CriterionV1::Sc143TextDefault, Wcag22Srgb8V1),
         300,
@@ -367,7 +367,7 @@ fn cube_search_and_tolerance_never_expand_authored_domain() -> Result<(), String
         SessionState::Failed { .. }
     ));
     let mut strict = declaration;
-    strict.max_delta_bits = 0;
+    strict.max_delta_bits = Some(0);
     let owner = compile_assignment(
         program(
             Target::new(TargetId::new(10), TargetIntentV1::Computed(strict)),
@@ -771,7 +771,7 @@ fn compiled_preferences_keep_declaration_errors_before_order_validation() {
                 preferred: None,
                 domain: domain.into_owned(),
                 anchor: Srgb8::new([160; 3]),
-                max_delta_bits,
+                max_delta_bits: Some(max_delta_bits),
                 preference: 1,
             }),
         );

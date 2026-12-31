@@ -89,8 +89,14 @@ test("a preferred label cannot spend more color than its grounds have", async ()
 });
 
 test("an explicit allowance can opt into a deeper fill; a preference never defeats the ink limit", async () => {
-  const ui = await button({ fill: "#ffd000" }, { shift: 0.5 });
-  try { assert.equal(hex(ui.on("#ffffff").label), "#ffffff"); } finally { ui.dispose(); }
+  for (const shift of [0.5, 2]) {
+    const ui = await button({ fill: "#ffd000" }, { shift });
+    try {
+      const { label, fill } = ui.on("#ffffff");
+      assert.equal(hex(label), "#ffffff", `maxChange: ${shift}`);
+      assert.ok(reads(label, fill));
+    } finally { ui.dispose(); }
+  }
   const locked = await createColors({
     surfaces: { page: "#ffffff" }, palette: { ink: "#101012", white: "#ffffff", brand: "#007aff" },
     tokens: {

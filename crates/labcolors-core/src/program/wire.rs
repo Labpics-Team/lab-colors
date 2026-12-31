@@ -463,7 +463,7 @@ fn decode_body(
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
                 let mask = reader.read_u8()?;
-                if mask & !63 != 0 || mask & 10 == 10 {
+                if mask & !127 != 0 || mask & 10 == 10 {
                     return Err(reader.declaration_error(entry_offset));
                 }
                 let hue_deviation = if mask & 1 != 0 {
@@ -523,11 +523,15 @@ fn decode_body(
                 } else {
                     None
                 };
-                let max_delta = reader.read_f64_bits()?;
-                if !(0.0..=crate::program_wire::AuthoredRoleLimits::MAX_CHANGE).contains(&max_delta)
-                {
+                // The old encoding uses the largest distance for omission.
+                // Only an explicit request for that same distance needs a bit.
+                let limit = reader.read_f64_bits()?;
+                let max = crate::program_wire::AuthoredRoleLimits::MAX_CHANGE;
+                let full_change = mask & 64 != 0;
+                if !(0.0..=max).contains(&limit) || full_change && limit != max {
                     return Err(reader.declaration_error(entry_offset));
                 }
+                let max_delta = (limit < max || full_change).then_some(limit);
                 use crate::program_session::computed_assignment::ColorAppearanceV1;
                 let kind = match reader.read_u8()? {
                     0 => None,
