@@ -639,6 +639,10 @@ struct CompiledComputedTargetV1 {
     grounds: Box<[usize]>,
     /// Everything this paint may become. One path serves every use of a pigment.
     paints: Arc<[Srgb8]>,
+    /// What is true of those paints on any background, and of a denser list
+    /// used only when the ordinary one holds no answer.
+    known: std::sync::OnceLock<Box<[fit::Known]>>,
+    known_wide: std::sync::OnceLock<Box<[fit::Known]>>,
     // A local curve downstream of a selected paint without an explicit tone.
     dependent_tone: bool,
     shared_paint: SharedPaintExposureV1,
@@ -1203,6 +1207,9 @@ impl ComputedSelectionV1 {
             for target in &mut factor.targets {
                 *target = old_to_new[*target];
             }
+            for target in factor.subjects.iter_mut().flatten() {
+                *target = old_to_new[*target];
+            }
         }
         for target in &mut self.targets {
             for ground in target.grounds.iter_mut() {
@@ -1506,6 +1513,8 @@ struct ComputedFactorV1 {
     targets: Box<[usize]>,
     inputs: Box<[usize]>,
     kind: ComputedFactorKindV1,
+    /// The selected paint of every visible use, in the constraint's own order.
+    subjects: Box<[Option<usize>]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1793,6 +1802,8 @@ pub(super) fn compile_selection(
                     Arc::from(sampled_cube(declaration, *lower, *upper, path))
                 }
             },
+            known: std::sync::OnceLock::new(),
+            known_wide: std::sync::OnceLock::new(),
             dependent_tone: false,
             shared_paint: SharedPaintExposureV1::Observed(Vec::new()),
             appearance_inputs: Box::new([]),

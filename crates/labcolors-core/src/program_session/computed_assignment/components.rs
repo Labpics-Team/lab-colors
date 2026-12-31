@@ -457,7 +457,33 @@ fn copy_factor(
         targets: copy_indices(targets)?,
         inputs: copy_indices(inputs)?,
         kind,
+        subjects: Box::default(),
     })
+}
+
+/// The selected paint shown by every visible use a constraint compares.
+fn constraint_subjects<Invocation>(
+    body: &CompiledProgramConstraintBodyV1<Invocation>,
+    index: &IndexedProgramDependenciesV1,
+    layers: &[LayerDependencies],
+    selected: &[Option<usize>],
+) -> Box<[Option<usize>]> {
+    let subject = |id: OccurrenceId| {
+        let occurrence = index.occurrence(id)?;
+        layers[occurrence]
+            .source
+            .then(|| selected[index.occurrence_target(occurrence)])
+            .flatten()
+    };
+    match body {
+        CompiledProgramConstraintBodyV1::VisibleUnary { occurrence, .. } => {
+            Box::new([subject(*occurrence)])
+        }
+        CompiledProgramConstraintBodyV1::ComputedVisibleRelation { occurrences, .. } => {
+            occurrences.iter().map(|use_| subject(use_.occurrence)).collect()
+        }
+        _ => Box::default(),
+    }
 }
 
 /// Sparse program-target incidences of one factor. Preserve the previous
@@ -722,6 +748,10 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
             &visible.materials,
             ComputedFactorKindV1::Constraint(ordinal),
         )?);
+        if let Some(factor) = factors.last_mut() {
+            factor.subjects =
+                constraint_subjects(&constraint.body, index, &visible.layers, &selected);
+        }
         members.extend(visible.choices.iter().map(|i| count + *i));
         join(&mut parents, &members);
         constraint_members.push((ordinal, members.first().copied()));
