@@ -247,13 +247,6 @@ fn checked_range(value: [f64; 2], maximum: f64) -> Result<[f64; 2], ColorIntentE
     Ok(value.map(|v| if v == 0.0 { 0.0 } else { v }))
 }
 
-/// Orange and yellow exist only as light colors: darkened, they are brown.
-/// Every other hue keeps its name on the way down.
-pub(crate) fn turns_brown(rgb: Srgb8) -> bool {
-    let lab = oklab(rgb);
-    chroma(lab) > 0.08 && (35.0..=110.0).contains(&hue(lab))
-}
-
 pub(crate) fn oklab(rgb: Srgb8) -> [f64; 3] {
     srgb8_to_oklab(rgb)
 }

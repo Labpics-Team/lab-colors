@@ -36,15 +36,6 @@ const UNNOTICED: f64 = 0.1;
 /// content keeps its own color. More than that and the ground loses itself.
 const COURTESY: f64 = 0.05;
 
-/// How far a ground gives way to a preferred paint when its author set no
-/// limit. Enough for white text on green, which then reads as GitHub's green;
-/// not enough to turn yellow into orange.
-const YIELD: f64 = 0.2;
-/// The same for a color which turns brown when it darkens.
-const BROWN_YIELD: f64 = 0.05;
-/// The distance limit which stands for none.
-const UNLIMITED: f64 = 2.0;
-
 /// Concessions closer than this look equal.
 const SAME_COLOR: f64 = 0.004;
 const BALANCE_STEPS: usize = 8;
@@ -1623,21 +1614,6 @@ impl<'a> Group<'a> {
         Ok(faded <= COURTESY && faded + own < 0.0)
     }
 
-    /// Whether the grounds give way to a preferred paint no further than their
-    /// authors allow. Without a declared limit a color must stay recognizable.
-    fn within_yield(&self, place: usize, values: &[Srgb8]) -> bool {
-        self.paints[place].grounds.iter().all(|&ground| {
-            let target = &self.targets[self.paints[ground].local];
-            let limit = if crate::color_intent::turns_brown(target.declaration.anchor) {
-                BROWN_YIELD
-            } else {
-                YIELD
-            };
-            f64::from_bits(target.declaration.max_delta_bits) < UNLIMITED
-                || self.drift(ground, values) <= limit
-        })
-    }
-
     /// Paints which must differ from a neighbour of the same standing: on the
     /// same grounds, and both or neither with a declared tone.
     fn equals(&self) -> Vec<usize> {
@@ -1796,10 +1772,10 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             _ => None,
         };
         if let Some(found) = &better {
-            let kept = match preferred {
-                Some(_) => group.within_yield(place, found),
-                None => group.worth_moving(place, found, current, runtime, epoch, scenarios)?,
-            };
+            // A preferred paint keeps the ground only inside the ground's own
+            // declared limits; its domain and maxChange are already enforced.
+            let kept = preferred.is_some()
+                || group.worth_moving(place, found, current, runtime, epoch, scenarios)?;
             if !kept {
                 better = None;
             }
