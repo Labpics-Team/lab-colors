@@ -330,9 +330,9 @@ impl Paint {
     }
 }
 
-/// Distance from the wish, with lost contrast counted in.
-fn miss([_, weaker, _, wish, _]: [f64; 5]) -> f64 {
-    weaker * SAME_STRENGTH + wish.sqrt()
+/// Distance from the wish, with lost contrast and lost chroma counted in.
+fn miss([character, weaker, _, wish, _]: [f64; 5]) -> f64 {
+    character.sqrt() + weaker * SAME_STRENGTH + wish.sqrt()
 }
 
 struct Condition {
@@ -1458,13 +1458,21 @@ impl<'a> Group<'a> {
         scenarios: NonEmptyScenarioSetV1<'_>,
     ) -> Result<bool, Failure<E>> {
         let mut grounds = 0.0;
+        // A paler brand may stand out more and still be less of a brand, so
+        // the distance from the source color counts on its own.
+        let mut faded = 0.0;
         for &ground in &self.paints[place].grounds {
+            let local = self.paints[ground].local;
+            let drift = |values: &[Srgb8]| {
+                squared_distance(lab(values[local]), self.targets[local].source_anchor_lab).sqrt()
+            };
+            faded += drift(better) - drift(current);
             grounds += self.missed(ground, better, runtime, epoch, scenarios)?
                 - self.missed(ground, current, runtime, epoch, scenarios)?;
         }
         let own = self.missed(place, better, runtime, epoch, scenarios)?
             - self.missed(place, current, runtime, epoch, scenarios)?;
-        Ok(grounds <= COURTESY && grounds + own < 0.0)
+        Ok(grounds <= COURTESY && faded <= COURTESY && grounds + own < 0.0)
     }
 
     /// Paints which must differ from a neighbour of the same standing: on the
