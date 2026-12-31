@@ -1135,7 +1135,7 @@ output.
 
 ## Непрерывный declared context в runtime
 
-Этот путь поддержан для computed V3 с `assignment`. Программы V1/V2 получают
+Этот путь поддержан для computed V3 с `compose`. Программы V1/V2 получают
 `program_update`; они не подменяют непрерывную декларацию конечными сценариями.
 
 `runtime.updateGradient(revision, surfaceRgb, varyingInput, positions, colors)`
@@ -1175,7 +1175,7 @@ observations, неизвестного или устаревшего текущ�
 создавать причинное отличие или собирать presentation authority для такой оценки не требуется. Его же
 использует `colors({ cleanliness: "nominal-srgb8-v2" })`.
 
-В программах с конечным выбором V2 или `assignment` V3 метод
+В программах с конечным выбором V2 или `compose` V3 метод
 `snapshot.cleanlinessAssessment()` возвращает узкую неизменяемую сводку
 актуального Ready-снимка. Та же запись находится в
 `snapshot.assessmentReport().cleanliness`. Без объявленного профиля её статус —
@@ -1185,7 +1185,7 @@ observations, неизвестного или устаревшего текущ�
 Вне актуального готового результата отдельный метод возвращает `null`.
 Фиксированный V1 проверяет ограничение и сохраняет прежний контракт чтения:
 `assessmentReport()` и `cleanlinessAssessment()` возвращают `null`, в том числе при `ready`.
-Для сводки фиксированного графа используйте V3 с `assignment([])`; набор
+Для сводки фиксированного графа используйте V3 с `compose([])`; набор
 выдаваемых цветов от этого не меняется. Обычный `colors()` всегда компилирует V3
 и предоставляет `frame.cleanliness` в каждом готовом кадре.
 
@@ -1199,7 +1199,7 @@ const fixedBytes = new ProgramWireBuilderV3()
   .opacityInput(4, 0.5).solidPaint(5, 2).opacityPaint(6, 5, 4)
   .inputSurface(7, 3).pointOccurrence(8, 6, 7)
   .nominalSrgb8Visible(true, 11, 8).output(12, 6)
-  .assignment([]).finish();
+  .compose([]).finish();
 ```
 
 `compileProgramWire`, наблюдение контекста и освобождение снимка остаются теми же,
@@ -1925,12 +1925,11 @@ V1 сохраняет прежние байты и отказывается от
 
 `ProgramWireBuilderV3` из `@labpics/colors/program-wire/abi-v3.js` добавляет
 вычисляемый sRGB8-domain, `colorTarget`, стандартный `pointOccurrence` и
-`visibleSeparationHard`. `assignment(targetIds)` объявляет лексикографический
-порядок предпочтений; пустой список допустим для полностью фиксированного графа.
-`compose(targetIds, { reference })` объявляет совместный выбор Point-компонент
-(`joint-point-v1`). Для implicit-reference этот прежний низкоуровневый вход
-сохраняет `ordered-reference-v1` для совместимости.
-`composeReference(targetIds, reference)` передаёт декларацию совместного выбора.
+`visibleSeparationHard`. `compose(targetIds, { reference })` объявляет единый
+совместный выбор; пустой список допустим для полностью фиксированного графа.
+`composeReference(targetIds, reference)` передаёт декларацию совместного выбора
+вместе с исходными поверхностями. Одна композиция объявляется один раз:
+повторная заменяющая запись отклоняется без изменения принятых байт.
 Для производной краски `colorTarget` принимает `character: { strength, at? }`
 с идентификатором нанесения. При `appearance` характер задаёт опору для
 видимого цвета. При `referenceAppearance` он задаёт краску в исходной сцене.
@@ -1990,7 +1989,8 @@ RGB8 её статус остаётся `unfinished`. Для всей компо
 что каждая компонента достигла минимума своего режима выбора.
 
 `colorTarget(..., { referenceAppearance: occurrenceId })` связывает применение
-с окружением из `assignment(order, { reference: [[portId, rgb], ...] })`.
+с окружением из `composeReference(targets, [[portId, rgb], ...])` или
+`compose(targets, { reference: [[portId, rgb], ...] })`.
 `visiblePairSeparationHard(id, left, right, minimum, maximum)` задаёт обязательный
 диапазон расстояния между конечными цветами двух разных occurrence по их ID.
 В форме `visiblePairSeparationHard(id, left, right)` Core выводит минимум

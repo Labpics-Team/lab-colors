@@ -83,7 +83,7 @@ worker вызывает [Native conformance](../../.github/workflows/native-conf
 
 [Wire-векторы V3](../../conformance/program-authoring-v3.json) независимо
 задают байты computed domains, visible identity, tone, separation, reference
-appearance, тональной иерархии и пустого assignment. Swift, Kotlin и JavaScript
+appearance, тональной иерархии и пустой композиции. Swift, Kotlin и JavaScript
 сравнивают полные декларации с ними. Нативный потребитель проверяет смену
 светлого и тёмного контекста, возврат к исходному виду, типизированные оценки
 reference и сохранность предыдущего снимка после освобождения runtime.

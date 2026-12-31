@@ -800,6 +800,33 @@ fn one_registered_coating_restores_two_pigments_under_the_same_viewing_condition
     }
     let rgb = |red, green, blue| ProgramRgb8 { red, green, blue };
     let paper = rgb(160, 160, 160);
+    let changed = rgb(140, 140, 140);
+    let over = |half_down: bool, source: u8, ground: u8| -> u8 {
+        if half_down {
+            ((u16::from(source) + u16::from(ground)) / 2) as u8
+        } else {
+            (f64::from(source) * 0.5 + f64::from(ground) * 0.5).round() as u8
+        }
+    };
+    // A role palette names the authored pigment and one pigment that renders
+    // to the same visible byte on the changed ground under this renderer's
+    // quantization. The test then exercises restoration itself, not which
+    // continuous shade a path happens to generate.
+    let inverse_palette = |anchor: ProgramRgb8, half_down: bool| -> Vec<ProgramRgb8> {
+        let channel = |source: u8| -> u8 {
+            let target = over(half_down, source, 160);
+            (0..=255u8)
+                .find(|&candidate| over(half_down, candidate, 140) == target)
+                .expect("a byte has an inverse on the changed ground")
+        };
+        let inverse = rgb(
+            channel(anchor.red),
+            channel(anchor.green),
+            channel(anchor.blue),
+        );
+        assert_ne!(inverse, anchor);
+        vec![anchor, inverse]
+    };
     // The second renderer quantizes half-byte ties down. Its two endpoints miss
     // different regions, and only the mixed physical sources restore the field.
     for (protected, half_down, mark) in [
@@ -810,11 +837,11 @@ fn one_registered_coating_restores_two_pigments_under_the_same_viewing_condition
         let c = colors(Some(context(paper).surfaces));
         let base = c.clone().surface("paper".into())?;
         let coat = declare_color_opacity(c.clone(), "coat".into(), 0.5)?;
-        let film = c.clone().role_with_options(
+        let film = c.clone().role_from_palette(
             "film".into(),
             rgb(80, 80, 80),
+            inverse_palette(rgb(80, 80, 80), half_down),
             ColorRoleOptions {
-                neutral: true,
                 max_change: Some(0.25),
                 prefer: Some(ColorRolePreference::HueAndChroma),
                 ..Default::default()
@@ -823,9 +850,10 @@ fn one_registered_coating_restores_two_pigments_under_the_same_viewing_condition
         let stamp = if protected {
             c.clone().fixed("stamp".into(), mark)?
         } else {
-            c.clone().role_with_options(
+            c.clone().role_from_palette(
                 "stamp".into(),
                 mark,
+                inverse_palette(mark, half_down),
                 ColorRoleOptions {
                     max_hue_deviation: Some(180.),
                     chroma: Some(ColorRange {
@@ -859,7 +887,6 @@ fn one_registered_coating_restores_two_pigments_under_the_same_viewing_condition
         let original = program.prefer_authored_field(observation(paper), draw(false))?;
         assert_eq!(original.decision, "at-reference");
         let expected = original.image.expect("authored field").rgba;
-        let changed = rgb(140, 140, 140);
         let result = program.prefer_authored_field(observation(changed), draw(false))?;
         let selected = result.rendering.expect("selected rendering");
         assert_eq!(selected.field_relation(false), "unavailable");
@@ -871,10 +898,8 @@ fn one_registered_coating_restores_two_pigments_under_the_same_viewing_condition
             assert_eq!(result.decision, "restored");
             assert_eq!(selected.field_relation(true), "not-dirtier");
             assert_eq!(result.image.expect("selected field").rgba, expected);
-            if half_down {
-                assert_eq!(selected.paint(film.clone())?.rgb, rgb(100, 100, 100));
-                assert_eq!(selected.paint(stamp.clone())?.rgb, rgb(178, 103, 50));
-            }
+            assert_ne!(selected.paint(film.clone())?.rgb, rgb(80, 80, 80));
+            assert_ne!(selected.paint(stamp.clone())?.rgb, mark);
             assert_eq!(draw(false).draw(selected)?.rgba, expected);
             let neighbor = program.prefer_authored_field(observation(changed), draw(true))?;
             assert_ne!(neighbor.decision, "restored");

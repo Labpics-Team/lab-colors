@@ -259,7 +259,7 @@ val wire = ProgramWireBuilderV3().apply {
     pointOccurrence(61u, 41u, 51u)
     wcag22VisibleUnary(true, 81u, 61u, Wcag22Criterion.SC143_TEXT_DEFAULT)
     output(91u, 41u)
-    assignment(listOf(21u))
+    compose(listOf(21u))
 }.finish()
 compileProgramWire(wire, 1u).use { runtime ->
     val backgrounds = listOf(byteArrayOf(-1, -1, -1), byteArrayOf(0, 0, 0))
@@ -279,12 +279,13 @@ compileProgramWire(wire, 1u).use { runtime ->
 
 `UInt` и `ULong` сохраняют полный диапазон идентификаторов и ревизий.
 `ByteArray` содержит необработанные байты, а `finish()` выдаёт независимую копию.
-JVM-вызовы `assignment` и `ProgramWireColorOptionsV3`, скомпилированные с v0.3,
-сохраняются. Прежние constructor/copy-перегрузки остаются в байткоде;
-новый Kotlin-код может передать `referenceAppearance` и `character`.
-Builder принадлежит одному вызывающему контексту; отказ не меняет принятую
-декларацию. Сессия допускает перенос между потоками, но одновременная запись
-и повторный вход получают явный отказ, не скрытую очередь.
+Прежний JVM-метод `assignment` удалён из публичного builder-API: используйте
+`compose` или `composeReference`, а `ProgramWireColorOptionsV3` принимает
+`referenceAppearance` и `character`. Одна композиция объявляется один раз;
+повторная заменяющая запись отклоняется без изменения принятой декларации.
+Builder принадлежит одному вызывающему контексту. Сессия допускает перенос
+между потоками, но одновременная запись и повторный вход получают явный отказ,
+не скрытую очередь.
 
 ## Настройки цвета и связи
 
@@ -344,16 +345,17 @@ Core вычисляет Oklab L образцов при компиляции.
 Для собственной конечной области поиска есть
 `computedTarget(id, ProgramWireDomainV3.Box(lower, upper), anchor, maxDelta)`
 и `ProgramWireDomainV3.Gray(lower, upper)`. `maxDelta` неотрицателен, его квадрат
-должен быть конечным. `assignment(targetsInPreferenceOrder)` объявляется один
-раз и задаёт порядок предпочтений вычисляемых targets; для графа только с
-фиксированными цветами список пуст. Семантическую совместимость деклараций
-проверяет `compileProgramWire`.
+должен быть конечным. `compose(targets)` объявляется один раз и задаёт единый
+подбор для вычисляемых targets; для графа только с фиксированными цветами
+список пуст. Семантическую совместимость деклараций проверяет
+`compileProgramWire`.
 
-`assignment(targetsInPreferenceOrder, ProgramWireAssignmentOptionsV3(reference = ...))`
-передаёт исходные поверхности как список `ProgramWireReferenceInputV3(port, rgb)`.
-`null` оставляет reference неуказанным, пустой список явно задаёт reference без
-входных поверхностей. Каждый port встречается один раз. Входы и RGB копируются
-при добавлении декларации; дальнейшее изменение исходных коллекций её не меняет.
+`compose(targets, ProgramWireComposeOptionsV3(reference = ...))` и
+`composeReference(targets, reference)` передают исходные поверхности как список
+`ProgramWireReferenceInputV3(port, rgb)`. `null` оставляет reference
+неуказанным, пустой список явно задаёт reference без входных поверхностей.
+Каждый port встречается один раз. Входы и RGB копируются при добавлении
+декларации; дальнейшее изменение исходных коллекций её не меняет.
 
 `preserveTonalHierarchy(id, occurrences)` связывает минимум два различных
 occurrence. Core выводит исходные отношения тонального контраста из reference и

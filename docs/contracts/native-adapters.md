@@ -176,7 +176,7 @@ runtime не отзывает сохранённые снимки.
 При исчерпании ресурсов новая ревизия не устанавливается.
 
 
-Computed V3 с `assignment` принимает один непрозрачный affine encoded-sRGB
+Computed V3 с `compose` принимает один непрозрачный affine encoded-sRGB
 вход на всей нормированной области `[0, 1]`; прочие входы постоянны.
 `update_declared_field(revision, surfaces, varying_input, from, to)` принимает
 обычный schema-ordered `Vec<u8>`, индекс изменяемого входа и два `ProgramRgb8`.

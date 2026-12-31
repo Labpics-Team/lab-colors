@@ -440,25 +440,34 @@ fn first_frame_refusal_keeps_outputs_and_host_bound_to_the_right_observation() -
         ColorResolutionPriority::FirstFrame,
         None,
     )?;
-    assert_eq!(old.paint(ink.clone())?.unwrap().rgb, gray(102));
+    let old_paint = old.paint(ink.clone())?.ok_or("missing first paint")?;
     let installations = Arc::new(AtomicUsize::new(0));
+    // On a middle gray neither black nor white reaches 4.5:1 text contrast.
     let update = resolve_point_colors_with(
         program.clone(),
-        context(102),
+        context(117),
         ColorResolutionPriority::FirstFrame,
         Box::new(Install(installations.clone())),
         None,
     )?;
     assert!(!update.accepted);
     assert_eq!(installations.load(Ordering::SeqCst), 0);
-    assert_eq!(update.frame.state(), "incomplete");
-    assert!(stopped_after_initial_proposals(update.frame.snapshot()));
+    assert_eq!(update.frame.state(), "unsatisfied");
+    assert!(!stopped_after_initial_proposals(update.frame.snapshot()));
+    assert!(update.frame.copy_paints()?.is_none());
     assert!(update.frame.paint(ink.clone())?.is_none());
-    let refined = program.resolve(context(102))?;
+    let refined = program.resolve(context(140))?;
     assert_eq!(refined.state(), "ready");
-    assert!(!stopped_after_initial_proposals(refined.snapshot()));
-    assert_ne!(refined.paint(ink.clone())?.unwrap().rgb, gray(102));
-    assert_eq!(old.paint(ink)?.unwrap().rgb, gray(102));
+    assert_ne!(refined.paint(ink.clone())?.unwrap().rgb, old_paint.rgb);
+    assert_eq!(old.paint(ink.clone())?, Some(old_paint));
+    assert_eq!(
+        program
+            .resolve(context(255))?
+            .paint(ink)?
+            .ok_or("missing old paint")?
+            .rgb,
+        old_paint.rgb
+    );
     Ok(())
 }
 
@@ -1084,7 +1093,8 @@ fn verified_pixel_first_frame_can_refine_at_the_same_occupied_sites() -> TestRes
     assert_eq!(repeated.paint(ink.clone())?, quality.paint(ink.clone())?);
     let both = scene(vec![255, 255])?;
     let limited = update(both.clone(), ColorResolutionPriority::FirstFrame)?;
-    assert_eq!(limited.state(), "incomplete");
+    assert_eq!(limited.state(), "unsatisfied");
+    assert!(limited.copy_paints()?.is_none());
     let conflict = update(both, ColorResolutionPriority::Quality)?;
     assert_eq!(conflict.state(), "unsatisfied");
     assert!(
@@ -1098,7 +1108,7 @@ fn verified_pixel_first_frame_can_refine_at_the_same_occupied_sites() -> TestRes
     );
     let whole = grid.scene(HashMap::from([("ground".into(), plane)]), vec![], None)?;
     let limited = update(whole.clone(), ColorResolutionPriority::FirstFrame)?;
-    assert_eq!(limited.state(), "incomplete");
+    assert_eq!(limited.state(), "unsatisfied");
     let conflict = update(whole, ColorResolutionPriority::Quality)?;
     assert_eq!(conflict.state(), "unsatisfied");
     assert!(conflict.located_pixel_region().is_none());
@@ -1382,9 +1392,42 @@ fn a_reapplied_material_keeps_the_original_roles_character_preference() -> TestR
             ("rail".into(), gray(20)),
         ]))?;
     let selected = f.paint(text)?.ok_or("missing source")?.rgb;
-    assert_eq!(selected, rgb(255, 188, 241));
-    assert_eq!(f.paint(tint)?.ok_or("missing material")?.rgb, selected);
+    assert_eq!(
+        f.paint(tint.clone())?.ok_or("missing material")?.rgb,
+        selected
+    );
+    assert_eq!(f.paint(tint)?.ok_or("missing material")?.opacity, 0.03);
+    let anchor = oklab(rgb(110, 20, 76));
+    let chosen = oklab(selected);
+    let hue = |lab: [f64; 3]| lab[2].atan2(lab[1]).to_degrees();
+    let difference = (hue(chosen) - hue(anchor) + 540.0) % 360.0 - 180.0;
+    assert!(
+        difference.abs() < 10.0,
+        "a lighter berry must keep its hue, not drift by {difference} degrees"
+    );
+    assert!(chosen[1].hypot(chosen[2]) > 0.03);
+    assert!(chosen[0] > anchor[0]);
     Ok(())
+}
+
+fn oklab(rgb: ProgramRgb8) -> [f64; 3] {
+    let linear = |channel: u8| {
+        let value = f64::from(channel) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let [r, g, b] = [linear(rgb.red), linear(rgb.green), linear(rgb.blue)];
+    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+    [
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    ]
 }
 
 fn curve() -> ColorToneCurve {
