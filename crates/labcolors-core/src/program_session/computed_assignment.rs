@@ -1662,6 +1662,11 @@ fn sampled_cube(
                 if fits(rgb) {
                     colors.push(rgb);
                 }
+                // Where sRGB cannot hold the authored chroma, a slightly
+                // turned hue may stay closer to it than the exact one.
+                if declaration.prefer_hue_chroma() && step % 2 == 0 {
+                    colors.extend(identity.turned(lightness).filter(|&rgb| fits(rgb)));
+                }
             }
         }
         for step in -SAMPLE_TONES..=SAMPLE_TONES {

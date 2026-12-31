@@ -436,6 +436,22 @@ impl ColorIdentityDomainV1 {
         [a * scale, b * scale]
     }
 
+    /// The most saturated neighbours of the hue where the hue itself is short of chroma.
+    pub(crate) fn turned(&self, lightness: f64) -> impl Iterator<Item = Srgb8> + use<> {
+        let own = chroma(oklab(self.source));
+        let (hue, deviation) = (self.hue, self.hue_deviation.min(DEFAULT_HUE_DEVIATION_DEGREES));
+        let short = crate::scale::max_chroma(lightness, hue) < own;
+        (-8..=8)
+            .filter(move |&turn| short && turn != 0)
+            .filter_map(move |turn| {
+                let hue = hue + deviation * f64::from(turn) / 8.0;
+                let c = crate::scale::max_chroma(lightness, hue).min(own);
+                let (sin, cos) = hue.to_radians().sin_cos();
+                let linear = oklab_to_srgb_linear([lightness, c * cos, c * sin]);
+                in_gamut(linear).then(|| srgb8_from_linear(linear))
+            })
+    }
+
     pub(crate) fn tinted(&self, lightness: f64) -> Srgb8 {
         let [a, b] = self.tint_at(lightness);
         srgb8_from_linear(oklab_to_srgb_linear([lightness, a, b]))

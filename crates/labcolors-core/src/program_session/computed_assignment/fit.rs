@@ -31,6 +31,9 @@ const SAME_STRENGTH: f64 = 0.02;
 /// content keeps its own color. More than that and the ground loses itself.
 const COURTESY: f64 = 0.05;
 
+/// RGB step of the closer look at a scene without an ordinary answer.
+const WIDE_STEP: usize = 5;
+
 /// One paint of a list with everything that does not depend on the ground.
 pub(super) struct Known {
     rgb: Srgb8,
@@ -56,9 +59,11 @@ impl Known {
             tint: intent
                 .as_ref()
                 .map_or([0.0; 2], |intent| intent.identity.tint_at(seen[0])),
+            // An explicit tone outranks it: a white level is white.
             character: target
                 .character
                 .as_ref()
+                .filter(|_| !target.has_explicit_tone())
                 .map_or(0.0, |character| character.reference.loss(rgb, lab)),
             own: intent.is_none_or(|intent| intent.identity.contains(rgb)),
         }
@@ -93,6 +98,18 @@ fn known(target: &CompiledComputedTargetV1, wide: bool) -> &[Known] {
                             chroma,
                             angle,
                         ));
+                    }
+                }
+            }
+            let domain = target.search_domain();
+            let steps = || (0..=255_u8).step_by(WIDE_STEP).chain([255]);
+            for r in steps() {
+                for g in steps() {
+                    for b in steps() {
+                        let rgb = Srgb8::new([r, g, b]);
+                        if domain.contains(rgb) && intent.identity.contains(rgb) {
+                            paints.push(rgb);
+                        }
                     }
                 }
             }
@@ -1216,7 +1233,8 @@ impl<'a> Group<'a> {
         let Some(place) = self.next_place(state) else {
             return Ok(Step::Conflict(vec![false; count]));
         };
-        let mut blame = self.list_grounds(place, state);
+        // Neighbours which crossed paints off this list share the blame when it runs out.
+        let mut blame = self.conflict_set(place, state);
         state.cursor[place] = state.domains[place]
             .as_ref()
             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?
