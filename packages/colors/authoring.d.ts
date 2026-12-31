@@ -205,7 +205,7 @@ export interface ColorIdentity {
 export interface ColorRoleOptions {
   /** После обязательных условий и собственной tone предпочитает оттенок и цветность краски. */
   readonly prefer?: "hue-and-chroma" | "pigment";
-  /** path: краска темнеет наложением на себя и светлеет экраном. Образцы автора поправляют этот путь. */
+  /** path: непрерывный путь от тёмного к светлому; краска темнеет наложением на себя и светлеет экраном, образцы автора задают остановки. Достижимы все оттенки между остановками. */
   readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]; path?: never}>
     | Readonly<{path: readonly AuthoredColor[]; palette?: never}>;
   readonly identity?: ColorIdentity;

@@ -34,6 +34,21 @@ test("readable yellow deepens towards orange, and a new brand gets its own path"
   } finally { ui.dispose(); }
 });
 
+test("a continuous path keeps narrow readable windows on its way to the stops", async () => {
+  const title = { color: "ink", on: "page", as: "text", maxChange: 0.341 };
+  const page = "#878787";
+  const ui = await createColors({ surfaces: ["page"], palette: { ink: "#007aff" },
+    tokens: { title, hint: { ...title, opacity: { preferred: 1, alternatives: [0.1] } } },
+    contrastOrder: [["title", "hint"]],
+  });
+  try {
+    const { ok, values } = ui.resolve({ surfaces: { page } });
+    assert.equal(ok, true, "the only readable paints near dark blue were skipped");
+    assert.equal(values.hint.opacity, 1);
+    assert.ok(values.hint.rgb[0] < 8 && values.hint.rgb[1] < 8 && values.hint.rgb[2] > 118);
+  } finally { ui.dispose(); }
+});
+
 test("an author who wants mustard gets mustard", async () => {
   const [plain, guided] = [await link([]), await link(["#8a6d00"])];
   try {

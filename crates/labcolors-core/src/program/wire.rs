@@ -185,11 +185,8 @@ impl<'a> WireReader<'a> {
         for _ in 0..count {
             samples.push(self.read_rgb()?);
         }
-        let mut paints = crate::color_intent::path::pigment_path(pigment, &samples)
-            .map_err(|_| self.declaration_error(site))?;
-        // A computed domain is looked up by RGB.
-        paints.sort_unstable();
-        Ok(paints)
+        crate::color_intent::path::pigment_path(pigment, &samples)
+            .map_err(|_| self.declaration_error(site))
     }
 
     fn read_tone_coordinate(&mut self, swatch: bool) -> Result<f64, ProgramWireErrorV1> {

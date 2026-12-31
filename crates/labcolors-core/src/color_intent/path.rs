@@ -1,10 +1,10 @@
 //! The paints one pigment turns into as it gets lighter or darker.
 //!
-//! A darker paint is the dimmed pigment with a share of the pigment multiplied
-//! by itself, a lighter one is its tint with a share of the pigment screened by
-//! itself. Yellow therefore deepens towards orange instead of olive, and blue
-//! lightens towards cyan. Samples chosen by the author replace this default
-//! wherever they are given.
+//! A darker paint keeps the pigment's hue and chroma as far as sRGB allows, a
+//! lighter one is its tint with a share of the pigment screened by itself.
+//! Yellow therefore deepens towards orange instead of olive, and blue lightens
+//! towards cyan. Samples chosen by the author replace this default wherever
+//! they are given.
 //!
 //! Everything is mixed as linear light, so a paint stays inside sRGB without
 //! cutting its chroma. Such a cut makes pure blues jump next to the pigment.
@@ -19,8 +19,9 @@ type Light = [f64; 3];
 /// Neighbours differ by about a fifth of a visible step (0.02 in Oklab).
 const LIGHTNESS_STEPS: u32 = 256;
 
-/// A full blend turns the hue too far. The share was fitted on Tailwind CSS
-/// palettes only, then checked on Radix, Open Color and IBM Carbon.
+/// Share of the pigment screened by itself in a lighter tint. The share was
+/// fitted on Tailwind CSS palettes only, then checked on Radix, Open Color and
+/// IBM Carbon.
 const BLEND_SHARE: f64 = 0.15;
 
 /// Dark yellow keeps nothing of yellow: it reads as mustard, then khaki. It is
@@ -45,7 +46,7 @@ fn yellowness(pigment: [f64; 3]) -> f64 {
         * ramp(pigment[0], ember, ember + 0.1)
 }
 
-/// Paints of a pigment from dark to light, including the pigment and samples.
+/// All distinct displayed paints, in RGB order for domain lookup.
 pub(crate) fn pigment_path(
     pigment: Srgb8,
     samples: &[Srgb8],
@@ -68,21 +69,65 @@ pub(crate) fn pigment_path(
         return Err(ColorIntentErrorV1::InvalidCurve);
     }
 
-    let mut paints = authored.clone();
+    // The lightness grid controls the shape, not which paints are allowed.
+    // Split at every authored stop too, even when several fall in one step.
+    let mut paints = Vec::new();
+    let mut previous = [0.0; 3];
+    let mut next = 0;
     for step in 0..=LIGHTNESS_STEPS {
         let lightness = f64::from(step) / f64::from(LIGHTNESS_STEPS);
-        let next = authored.partition_point(|&rgb| oklab(rgb)[0] < lightness);
-        paints.push(srgb8_from_linear(if next == 0 {
+        while next < authored.len() && oklab(authored[next])[0] <= lightness {
+            let stop = srgb_linear_from_srgb8(authored[next]);
+            segment(previous, stop, &mut paints);
+            previous = stop;
+            next += 1;
+        }
+        if step == 0 || step == LIGHTNESS_STEPS {
+            continue;
+        }
+        let point = if next == 0 {
             blended(authored[0], lightness)
         } else if next == authored.len() {
             blended(authored[next - 1], lightness)
         } else {
             between(authored[next - 1], authored[next], lightness)
-        }));
+        };
+        segment(previous, point, &mut paints);
+        previous = point;
     }
-    paints.sort_unstable_by(by_lightness);
+    segment(previous, [1.0; 3], &mut paints);
+    paints.sort_unstable();
     paints.dedup();
     Ok(paints)
+}
+
+/// A linear-light segment changes its displayed paint only at the half-code
+/// boundaries of its three channels. Visit intervals, not a fixed number of
+/// samples: two crossings can be arbitrarily close. Equal crossings move
+/// together (a neutral segment must never introduce colored paints).
+fn segment(from: Light, to: Light, paints: &mut Vec<Srgb8>) {
+    let mut code = srgb8_from_linear(from).bytes();
+    let end = srgb8_from_linear(to).bytes();
+    paints.push(Srgb8::new(code));
+    let crossing = |i: usize, value: u8| {
+        if value == end[i] {
+            return f64::INFINITY;
+        }
+        let half = if value < end[i] { 0.5 } else { -0.5 };
+        let wall = srgb_gamma_inv((f64::from(value) + half) / 255.0);
+        (wall - from[i]) / (to[i] - from[i])
+    };
+    let mut times: Light = std::array::from_fn(|i| crossing(i, code[i]));
+    while code != end {
+        let first = times[0].min(times[1]).min(times[2]);
+        for i in 0..3 {
+            if times[i] == first {
+                code[i] = if code[i] < end[i] { code[i] + 1 } else { code[i] - 1 };
+                times[i] = crossing(i, code[i]);
+            }
+        }
+        paints.push(Srgb8::new(code));
+    }
 }
 
 fn mix(from: Light, to: Light, share: f64) -> Light {
@@ -150,15 +195,17 @@ fn blended(pigment: Srgb8, lightness: f64) -> Light {
         })
     });
     if darker {
-        let dimmed = reach(lightness, |t| mix(light, [0.0; 3], t));
+        // Keep the pigment's hue and chroma as far as sRGB allows. Dimming
+        // channels alone lifts their gamma-shifted ratios toward gray, and a
+        // brand blue loses its recognizable deep shade.
+        let dimmed = oklab_to_srgb_linear([lightness, a, b]).map(|v| v.clamp(0.0, 1.0));
         let ember = srgb_linear_from_srgb8(EMBER);
         let warm = if lightness < oklab(EMBER)[0] {
             reach(lightness, |t| mix(ember, [0.0; 3], t))
         } else {
             reach(lightness, |t| mix(ember, light, t))
         };
-        let own_blend = mix(dimmed, itself, BLEND_SHARE);
-        mix(own_blend, warm, EMBER_SHARE * yellowness(origin))
+        mix(dimmed, warm, EMBER_SHARE * yellowness(origin))
     } else {
         // Mixing with white light alone turns blue to violet.
         let fade = (1.0 - lightness) / (1.0 - own);
@@ -204,7 +251,10 @@ mod tests {
     }
 
     fn assert_continuous(path: &[Srgb8]) {
-        for pair in path.windows(2) {
+        assert!(path.windows(2).all(|pair| pair[0] < pair[1]));
+        let mut ordered = path.to_vec();
+        ordered.sort_unstable_by(|a, b| oklab(*a)[0].total_cmp(&oklab(*b)[0]));
+        for pair in ordered.windows(2) {
             let (dark, light) = (oklab(pair[0]), oklab(pair[1]));
             assert!(dark[0] <= light[0], "{pair:?}");
             // Codes next to black are themselves further apart than a step.
@@ -261,6 +311,19 @@ mod tests {
         let middle = turn(YELLOW, at(&path, 0.7));
         assert!(turn(YELLOW, oklab(AMBER)) < middle && middle < 0.0);
         assert_eq!(path, pigment_path(AMBER, &[YELLOW]).unwrap());
+    }
+
+    #[test]
+    fn continuous_shades_keep_a_readable_dark_blue_window() {
+        let blue = Srgb8::new([0, 122, 255]);
+        let path = pigment_path(blue, &[]).unwrap();
+        let readable_near_blue = path.iter().any(|&rgb| {
+            rgb == Srgb8::new([0, 0, 125]) || rgb == Srgb8::new([0, 0, 124])
+        });
+        assert!(readable_near_blue, "a continuous shade cannot skip the dark blue window");
+        // Every visible intermediate shade costs a code, but the path stays tiny
+        // next to the RGB cube it replaces.
+        assert!(path.len() <= 1024, "path swelled to {} paints", path.len());
     }
 
     #[test]
