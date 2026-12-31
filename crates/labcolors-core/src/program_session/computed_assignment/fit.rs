@@ -78,7 +78,10 @@ impl Known {
                 .filter(|_| usable && !target.has_explicit_tone())
                 .map_or(0.0, |character| {
                     let lost = character.reference.loss(rgb, lab).sqrt();
-                    if matches!(target.declaration.domain, SourceDomainV1::Palette(_)) {
+                    if matches!(
+                        target.declaration.domain,
+                        SourceDomainV1::Palette(_) | SourceDomainV1::Path(_)
+                    ) {
                         (lost / SAME_COLOR).floor() * SAME_COLOR
                     } else {
                         lost

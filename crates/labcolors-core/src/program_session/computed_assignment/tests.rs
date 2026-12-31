@@ -18,6 +18,7 @@ fn raw_computed_identity_binds_each_admitted_pigment_in_one_vertex()
     };
     let pigments: Vec<_> = (0..=255).map(|v| Srgb8::new([v, v, v])).collect();
     let full = palette(pigments.clone());
+    let path = ComputedTargetV1::declared(SourceDomainV1::Path(pigments.clone()), anchor, 0.3);
     let mut without_middle = pigments;
     without_middle.remove(100);
     let reduced = palette(without_middle);
@@ -28,6 +29,7 @@ fn raw_computed_identity_binds_each_admitted_pigment_in_one_vertex()
         let key = full.identity_bytes_for(preference)?;
         assert_eq!(key.len(), 32);
         assert_ne!(key, reduced.identity_bytes_for(preference)?);
+        assert_ne!(key, path.identity_bytes_for(preference)?);
     }
     // Non-palette graphs keep their original fixed preference preimages.
     for domain in [

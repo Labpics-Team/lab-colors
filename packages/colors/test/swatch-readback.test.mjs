@@ -140,6 +140,33 @@ test("wire composition readback carries intrinsic pigment pins independently of 
   } finally { palette.free(); }
 });
 
+test("a path proposes the authored paint, a palette tries only its listed paints", async () => {
+  const {readFileSync} = await import("node:fs");
+  const {default:init, compileProgramWire} = await import("../index.js");
+  const {ProgramWireBuilderV3} = await import("../program-wire/abi-v3.js");
+  await init({module_or_path:readFileSync(new URL("../pkg/labcolors_bg.wasm",import.meta.url))});
+  const image = gray => [1,1,new Uint8ClampedArray([gray,gray,gray,255])];
+  const registration = [new Uint32Array([62,0]),new Float64Array([0x606060,1]),new Float64Array([0x626262,1])];
+  for (const domain of [{path:[]}, {path:[[50,60,70],[96,96,96]]}, {palette:[[97,97,97],[98,98,98]]}]) {
+    const wire = new ProgramWireBuilderV3().colorTarget(12,[98,98,98],{appearance:62,domain})
+      .surfaceInputPort(31).solidPaint(42,12).inputSurface(51,31).pointOccurrence(62,42,51)
+      .output(92,42).compose([12]).finish();
+    const program = compileProgramWire(wire,1);
+    const reference = program.captureRasterReference(...image(96));
+    const proposals = [];
+    try {
+      const selected = program.preferReferenceComposition(reference, {gray:98}, undefined, (_ports,pins) => {
+        assert.equal(pins[0],12);
+        proposals.push(pins[1]);
+        return {gray:pins[1] & 255};
+      }, frame => image(frame.gray), registration);
+      assert.equal(selected[1],"toward-reference");
+      assert.equal(selected[0].gray,domain.path ? 96 : 97);
+      assert.deepEqual(new Set(proposals),new Set(domain.path ? [0x606060] : [0x616161,0x626262]));
+    } finally { reference.free(); program.free(); }
+  }
+});
+
 test("authored source paints survive WASM memory growth during renderer readback", async () => {
   const {readFileSync} = await import("node:fs");
   const {default:init, compileProgramWire} = await import("../index.js");

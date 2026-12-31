@@ -258,6 +258,8 @@ mod tests {
     }
 
     fn assert_continuous(path: &[Srgb8]) {
+        assert_eq!(path.first(), Some(&Srgb8::new([0; 3])));
+        assert_eq!(path.last(), Some(&Srgb8::new([255; 3])));
         assert!(path.windows(2).all(|pair| pair[0] < pair[1]));
         let mut ordered = path.to_vec();
         ordered.sort_unstable_by(|a, b| oklab(*a)[0].total_cmp(&oklab(*b)[0]));

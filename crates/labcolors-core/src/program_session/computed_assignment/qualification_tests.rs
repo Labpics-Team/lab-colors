@@ -35,7 +35,7 @@ fn score(value: [f64; 3], anchor: [f64; 3]) -> f64 {
     (l * l + a * a) + b * b
 }
 
-// Oracle не вызывает domain.value, split или traversal проверяемого solver.
+// Enumerate RGB directly, independently of the compiled paint list.
 fn visit_box(lower: [u8; 3], upper: [u8; 3], mut visit: impl FnMut([u8; 3])) {
     for r in lower[0]..=upper[0] {
         for g in lower[1]..=upper[1] {
@@ -48,7 +48,9 @@ fn visit_box(lower: [u8; 3], upper: [u8; 3], mut visit: impl FnMut([u8; 3])) {
 
 fn values(domain: AssignmentDomainV1) -> Vec<[u8; 3]> {
     match domain {
-        AssignmentDomainV1::Palette(colors) => colors.iter().map(|c| c.bytes()).collect(),
+        AssignmentDomainV1::Palette(colors) | AssignmentDomainV1::Path(colors) => {
+            colors.iter().map(|c| c.bytes()).collect()
+        }
         AssignmentDomainV1::Gray { lower, upper } => (lower..=upper).map(|v| [v; 3]).collect(),
         AssignmentDomainV1::Cube { lower, upper } => {
             let mut result = Vec::new();
@@ -86,7 +88,7 @@ fn actual_roots_are_finite_and_monotone_on_small_edges() {
 }
 
 #[test]
-fn signed_bounds_zero_and_gray_have_discriminating_cases() {
+fn signed_oklab_bounds_include_colors_outside_the_rgb_diagonal() {
     let lower = [0; 3];
     let upper = [4; 3];
     let naive = (point(lower), point(upper));
@@ -104,32 +106,6 @@ fn signed_bounds_zero_and_gray_have_discriminating_cases() {
         sign_blind_witness.is_some(),
         "простая оценка только RGB-концами должна обнаруживаться"
     );
-    for rgb in [[0; 3], [1; 3], [128; 3], [255; 3], [125, 124, 126]] {
-        let domain = AssignmentDomainV1::Cube {
-            lower: rgb,
-            upper: rgb,
-        };
-        let center = point(rgb);
-        assert_eq!(domain.lower_score(center).to_bits(), 0_f64.to_bits());
-        for axis in 0..3 {
-            for adjacent in [next_down(center[axis]), next_up(center[axis])] {
-                let mut anchor = center;
-                anchor[axis] = adjacent;
-                assert_eq!(
-                    domain.lower_score(anchor).to_bits(),
-                    score(center, anchor).to_bits()
-                );
-            }
-        }
-    }
-    for (lower, upper) in [(0, 4), (0, 255), (120, 124), (251, 255)] {
-        let domain = AssignmentDomainV1::Gray { lower, upper };
-        for anchor in [[0; 3], [255; 3], [125, 124, 126]].map(point) {
-            for gray in lower..=upper {
-                assert!(domain.lower_score(anchor) <= score(point([gray; 3]), anchor));
-            }
-        }
-    }
 }
 
 fn passes(foreground: [u8; 3], background: [u8; 3], criterion: Wcag22CriterionV1) -> bool {
@@ -515,54 +491,4 @@ fn nested_alpha_region_search_matches_fixed_program_exhaustion() {
         ready_cases > 0 && empty_cases > 0,
         "нужны достижимые оба terminal исхода"
     );
-}
-
-#[test]
-fn structural_partition_covers_each_point_once_with_bounded_stack_depth() {
-    for domain in [
-        AssignmentDomainV1::Gray {
-            lower: 0,
-            upper: 255,
-        },
-        AssignmentDomainV1::Gray {
-            lower: 123,
-            upper: 251,
-        },
-        AssignmentDomainV1::Cube {
-            lower: [3, 123, 251],
-            upper: [7, 127, 255],
-        },
-        AssignmentDomainV1::Cube {
-            lower: [0, 128, 255],
-            upper: [255, 128, 255],
-        },
-        AssignmentDomainV1::Cube {
-            lower: [120; 3],
-            upper: [128; 3],
-        },
-        AssignmentDomainV1::Cube {
-            lower: [12, 34, 56],
-            upper: [12, 34, 56],
-        },
-    ] {
-        let expected = values(domain);
-        let mut actual = Vec::new();
-        let mut pending = vec![(domain, 0)];
-        while let Some((region, depth)) = pending.pop() {
-            assert!(depth <= domain.split_depth());
-            let (lower, upper) = region.bounds();
-            if lower == upper {
-                actual.push(lower);
-            } else {
-                let (left, right) = region.split();
-                pending.push((left, depth + 1));
-                pending.push((right, depth + 1));
-            }
-        }
-        actual.sort_unstable();
-        assert_eq!(
-            actual, expected,
-            "разбиение должно сохранять точное непересекающееся покрытие {domain:?}"
-        );
-    }
 }

@@ -14,9 +14,18 @@ pub(crate) struct ComputedIdentityV1(pub(super) [u8; 32]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SourceDomainV1<P> {
-    Cube { lower: [u8; 3], upper: [u8; 3] },
-    Gray { lower: u8, upper: u8 },
+    Cube {
+        lower: [u8; 3],
+        upper: [u8; 3],
+    },
+    Gray {
+        lower: u8,
+        upper: u8,
+    },
+    /// An unordered set the author wants tried in full, including at readback.
     Palette(P),
+    /// Displayable samples of a scale, not independent raster proposals.
+    Path(P),
 }
 
 pub(crate) type AssignmentDomainV1<'a> = SourceDomainV1<&'a [Srgb8]>;
@@ -33,6 +42,7 @@ impl<P: AsRef<[Srgb8]>> SourceDomainV1<P> {
                 upper: *upper,
             },
             Self::Palette(colors) => AssignmentDomainV1::Palette(colors.as_ref()),
+            Self::Path(colors) => AssignmentDomainV1::Path(colors.as_ref()),
         }
     }
 }
@@ -43,6 +53,7 @@ impl<P: Into<Arc<[Srgb8]>>> SourceDomainV1<P> {
             Self::Cube { lower, upper } => SourceDomainV1::Cube { lower, upper },
             Self::Gray { lower, upper } => SourceDomainV1::Gray { lower, upper },
             Self::Palette(colors) => SourceDomainV1::Palette(colors.into()),
+            Self::Path(colors) => SourceDomainV1::Path(colors.into()),
         }
     }
 }
@@ -50,6 +61,8 @@ impl<P: Into<Arc<[Srgb8]>>> SourceDomainV1<P> {
 impl AssignmentDomainV1<'_> {
     fn bounds(self) -> ([u8; 3], [u8; 3]) {
         match self {
+            // Every pigment path includes black and white, unlike a closed palette.
+            Self::Path(_) => ([0; 3], [255; 3]),
             Self::Palette(colors) => colors.iter().fold(([255; 3], [0; 3]), |(lo, hi), rgb| {
                 let value = rgb.bytes();
                 (
@@ -62,83 +75,9 @@ impl AssignmentDomainV1<'_> {
         }
     }
 
-    fn lower_score(self, anchor: [f64; 3]) -> f64 {
-        let (lower, upper) = self.bounds();
-        let (lower, upper) = crate::spaces::oklab::srgb8_box_oklab_bounds(lower, upper);
-        let nearest = std::array::from_fn(|i| {
-            if anchor[i] < lower[i] {
-                lower[i]
-            } else if anchor[i] > upper[i] {
-                upper[i]
-            } else {
-                anchor[i]
-            }
-        });
-        squared_distance(nearest, anchor)
-    }
-
-    fn split(self) -> (Self, Self) {
-        match self {
-            Self::Palette(colors) => {
-                let (left, right) = colors.split_at(colors.len().div_ceil(2));
-                (Self::Palette(left), Self::Palette(right))
-            }
-            Self::Gray { lower, upper } => {
-                let middle = lower + (upper - lower) / 2;
-                (
-                    Self::Gray {
-                        lower,
-                        upper: middle,
-                    },
-                    Self::Gray {
-                        lower: middle + 1,
-                        upper,
-                    },
-                )
-            }
-            Self::Cube { lower, upper } => {
-                let mut axis = 0;
-                for i in 1..3 {
-                    if upper[i] - lower[i] > upper[axis] - lower[axis] {
-                        axis = i;
-                    }
-                }
-                let middle = lower[axis] + (upper[axis] - lower[axis]) / 2;
-                let mut left_upper = upper;
-                let mut right_lower = lower;
-                left_upper[axis] = middle;
-                right_lower[axis] = middle + 1;
-                (
-                    Self::Cube {
-                        lower,
-                        upper: left_upper,
-                    },
-                    Self::Cube {
-                        lower: right_lower,
-                        upper,
-                    },
-                )
-            }
-        }
-    }
-
-    // Целочисленное деление пополам требует не более ceil(log2 длины) шагов на ось.
-    fn split_depth(self) -> usize {
-        let axis_depth = |lower, upper| {
-            (u16::from(upper) - u16::from(lower) + 1)
-                .next_power_of_two()
-                .trailing_zeros() as usize
-        };
-        match self {
-            Self::Palette(colors) => colors.len().next_power_of_two().trailing_zeros() as usize,
-            Self::Cube { lower, upper } => (0..3).map(|i| axis_depth(lower[i], upper[i])).sum(),
-            Self::Gray { lower, upper } => axis_depth(lower, upper),
-        }
-    }
-
     fn cardinality(self) -> Option<u64> {
         match self {
-            Self::Palette(colors) => Some(colors.len() as u64),
+            Self::Palette(colors) | Self::Path(colors) => Some(colors.len() as u64),
             Self::Cube { lower, upper } => (0..3).try_fold(1_u64, |count, i| {
                 count.checked_mul(u64::from(upper[i].checked_sub(lower[i])?) + 1)
             }),
@@ -146,26 +85,10 @@ impl AssignmentDomainV1<'_> {
         }
     }
 
-    fn value(self, ordinal: u64) -> Srgb8 {
-        match self {
-            Self::Palette(colors) => colors[ordinal as usize],
-            Self::Gray { lower, .. } => Srgb8::new([lower + ordinal as u8; 3]),
-            Self::Cube { lower, upper } => {
-                let blue = u64::from(upper[2]) - u64::from(lower[2]) + 1;
-                let green = u64::from(upper[1]) - u64::from(lower[1]) + 1;
-                Srgb8::new([
-                    lower[0] + (ordinal / (blue * green)) as u8,
-                    lower[1] + ((ordinal / blue) % green) as u8,
-                    lower[2] + (ordinal % blue) as u8,
-                ])
-            }
-        }
-    }
-
     fn contains(self, rgb: Srgb8) -> bool {
         let [r, g, b] = rgb.bytes();
         match self {
-            Self::Palette(colors) => colors.binary_search(&rgb).is_ok(),
+            Self::Palette(colors) | Self::Path(colors) => colors.binary_search(&rgb).is_ok(),
             Self::Gray { lower, upper } => r == g && g == b && lower <= r && r <= upper,
             Self::Cube { lower, upper } => rgb
                 .bytes()
@@ -176,7 +99,7 @@ impl AssignmentDomainV1<'_> {
     }
 
     fn gray_intersection(self) -> Option<Self> {
-        if let Self::Palette(_) = self {
+        if let Self::Palette(_) | Self::Path(_) = self {
             // Preserve its members. The identity condition will check each physical source.
             return Some(self);
         }
@@ -192,6 +115,7 @@ impl AssignmentDomainV1<'_> {
                 0, lower[0], lower[1], lower[2], upper[0], upper[1], upper[2],
             ],
             Self::Palette(_) => [2, 0, 0, 0, 0, 0, 0],
+            Self::Path(_) => [3, 0, 0, 0, 0, 0, 0],
             Self::Gray { lower, upper } => [1, lower, lower, lower, upper, upper, upper],
         }
     }
@@ -367,9 +291,9 @@ impl ComputedTargetV1 {
         value
     }
 
-    pub(crate) fn with_palette_domain(mut self, colors: Option<Vec<Srgb8>>) -> Self {
-        if let Some(colors) = colors {
-            self.domain = SourceDomainV1::Palette(colors.into());
+    pub(crate) fn with_domain(mut self, domain: Option<SourceDomainV1<Vec<Srgb8>>>) -> Self {
+        if let Some(domain) = domain {
+            self.domain = domain.into_owned();
         }
         self
     }
@@ -551,7 +475,10 @@ impl ComputedTargetV1 {
             .try_reserve_exact(32_usize.max(27 + self.palette_identity_len()))
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
         self.append_identity_bytes_for(&mut bytes, preference);
-        if matches!(self.domain, SourceDomainV1::Palette(_)) {
+        if matches!(
+            self.domain,
+            SourceDomainV1::Palette(_) | SourceDomainV1::Path(_)
+        ) {
             // A graph vertex has a fixed key; every admissible physical color
             // contributes even when two sets have identical channel bounds.
             let mut digest = crate::sha256::Hasher::new();
@@ -565,7 +492,7 @@ impl ComputedTargetV1 {
 
     fn palette_identity_len(&self) -> usize {
         match &self.domain {
-            SourceDomainV1::Palette(rgb) => 4 + 3 * rgb.len(),
+            SourceDomainV1::Palette(rgb) | SourceDomainV1::Path(rgb) => 4 + 3 * rgb.len(),
             _ => 0,
         }
     }
@@ -590,7 +517,7 @@ impl ComputedTargetV1 {
                 bytes.push(3);
             }
         }
-        if let SourceDomainV1::Palette(palette) = &self.domain {
+        if let SourceDomainV1::Palette(palette) | SourceDomainV1::Path(palette) = &self.domain {
             bytes.extend_from_slice(&(palette.len() as u32).to_le_bytes());
             for color in palette.iter() {
                 bytes.extend_from_slice(&color.bytes());
@@ -614,7 +541,6 @@ struct CompiledComputedTargetV1 {
     reference_backdrop: Option<Srgb8>,
     /// Strength in the original scene, carried to any other ground.
     transport: Option<crate::color_intent::reference_transport::ReferenceTransportV1>,
-    independent_backdrop: bool,
     /// Grounds below this paint across all its uses.
     depth: usize,
     /// Lies on itself through other paints, so no order can place it last.
@@ -1496,12 +1422,13 @@ pub(super) fn compile_selection(
             effective_anchor: declaration.anchor,
             reference_backdrop: None,
             transport: None,
-            independent_backdrop: false,
             depth: 0,
             cyclic: false,
             grounds: Box::new([]),
             paints: match &declaration.domain {
-                SourceDomainV1::Palette(colors) => Arc::clone(colors),
+                SourceDomainV1::Palette(colors) | SourceDomainV1::Path(colors) => {
+                    Arc::clone(colors)
+                }
                 SourceDomainV1::Gray { lower, upper } => {
                     (*lower..=*upper).map(|v| Srgb8::new([v; 3])).collect()
                 }

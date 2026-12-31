@@ -455,11 +455,12 @@ fn decode_body(
                     derived_characters.insert(id, recipe);
                 }
                 let anchor = character.map_or(pigment, DerivedCharacterV1::anchor);
-                let (neutral, mut palette) = match reader.read_u8()? {
+                use crate::program_session::computed_assignment::SourceDomainV1::{Palette, Path};
+                let (neutral, mut domain) = match reader.read_u8()? {
                     0 => (false, None),
                     1 => (true, None),
-                    2 => (false, Some(reader.read_palette(entry_offset)?)),
-                    3 => (false, Some(reader.read_path(anchor, entry_offset)?)),
+                    2 => (false, Some(Palette(reader.read_palette(entry_offset)?))),
+                    3 => (false, Some(Path(reader.read_path(anchor, entry_offset)?))),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
                 let mask = reader.read_u8()?;
@@ -494,7 +495,7 @@ fn decode_body(
                         chroma,
                         lightness,
                     },
-                    palette.is_some(),
+                    domain.is_some(),
                 )
                 .map_err(|_| reader.declaration_error(entry_offset))?;
                 let identity = if character.is_some_and(|recipe| !recipe.sampled()) {
@@ -513,7 +514,7 @@ fn decode_body(
                 };
                 let preferred = if mask & 32 != 0 {
                     let rgb = reader.read_rgb()?;
-                    let Some(paints) = &mut palette else {
+                    let Some(Palette(paints) | Path(paints)) = &mut domain else {
                         return Err(reader.declaration_error(entry_offset));
                     };
                     if let Err(place) = paints.binary_search(&rgb) {
@@ -615,7 +616,7 @@ fn decode_body(
                             tone,
                         },
                     )
-                    .with_palette_domain(palette)
+                    .with_domain(domain)
                     .with_appearance(kind)
                     .with_clean_radius(clean_radius)
                     .with_preferred(preferred)

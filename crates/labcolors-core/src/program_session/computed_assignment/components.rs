@@ -685,7 +685,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
             let Some(local) = *slot else { continue };
             let target = &selection.targets[local];
             let domain = target.search_domain();
-            if domain.cardinality() == Some(1) && domain.value(0) == target.declaration.anchor {
+            if domain.cardinality() == Some(1) && domain.contains(target.declaration.anchor) {
                 *slot = None;
             }
         }
@@ -761,16 +761,8 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
             visible.visible(index, appearance, &mut |target| marked.mark(target))?;
             target.appearance_inputs = copy_indices(&visible.inputs)?;
             target.appearance_materials = copy_indices(&visible.materials)?;
-            let observes_backdrop = target.observes_backdrop();
-            if observes_backdrop || !target.opaque {
-                let mut independent = true;
-                visible.backdrop(index, appearance, &mut |source| {
-                    independent &= selected[source].is_none();
-                    if observes_backdrop {
-                        marked.mark(source);
-                    }
-                })?;
-                target.independent_backdrop = independent;
+            if target.observes_backdrop() {
+                visible.backdrop(index, appearance, &mut |source| marked.mark(source))?;
             }
         }
         if let Some(ToneSourceV1::Input(input)) = target.tone_input {

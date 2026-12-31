@@ -189,7 +189,8 @@ async function verifyManagedFirstFrame(api, host) {
     if (view.refine() !== null) return false;
     view.set({ map: "#505050", alpha: 0.4 }, options);
     const early = view.set(inputs, options);
-    if (early.state !== "committed" || early.frame.values.ink.rgb.join() !== "128,0,38") return false;
+    if (early.state !== "committed" || early.frame.optimality !== "exact" ||
+        early.frame.values.ink.css !== expected.values.ink.css || view.refine() !== null) return false;
     const sheet = document.querySelector(`style[data-lab-colors="${element.getAttribute("data-lab-colors-scope")}"]`);
     const before = sheet.textContent;
     inputs.map.fill(0);
@@ -207,23 +208,23 @@ async function verifyManagedFirstFrame(api, host) {
         || unavailable.proposed.state !== "unresolved" || unavailable.proposed.reason !== "ambiguous-preference"
         || "values" in unavailable.proposed
         || view.current !== early.frame || sheet.textContent !== before) return false;
+    const next = { map: "#606060", alpha: 0.6 };
     element.style.setProperty("--ink", "red");
     let refused;
-    try { view.refine(); } catch (error) { refused = error.code; }
+    try { view.set(next, options); } catch (error) { refused = error.code; }
     element.style.removeProperty("--ink");
-    if (refused !== "color_host_changed" || view.current !== early.frame || sheet.textContent !== before) return false;
-    const refined = view.refine();
-    if (refined?.state !== "committed" || refined.frame.values.ink.css !== expected.values.ink.css
-        || refined.frame.context.map.join() !== "112,112,112" || refined.frame.opacities.alpha !== 0.7
+    if (refused !== "color_host_changed" || view.current !== early.frame || sheet.textContent !== before
+        || view.current.context.map.join() !== "112,112,112" || view.current.opacities.alpha !== 0.7
         || getComputedStyle(element).getPropertyValue("--ink").trim() !== expected.values.ink.css
         || view.refine() !== null) return false;
-    const swapped = view.replace(program, { map: "#606060", alpha: 0.6 }, options);
-    if (swapped.state !== "committed") return false;
+    const swapped = view.replace(program, next, options);
+    if (swapped.state !== "committed" || swapped.frame.values.ink.css !== program.resolve(next).values.ink.css) return false;
     replacement = swapped.view;
     const disposedError = (old) => {
       try { old.refine(); return false; } catch (error) { return error.code === "color_disposed"; }
     };
-    if (!disposedError(view) || replacement.refine()?.frame?.context.map.join() !== "96,96,96") return false;
+    if (!disposedError(view) || replacement.current.context.map.join() !== "96,96,96"
+        || replacement.refine() !== null) return false;
     replacement.dispose();
     return disposedError(replacement);
   } finally {
@@ -377,7 +378,7 @@ async function verifyThemeRefinement(api, host) {
     const scope = await ui.attach(element, dark);
     const early = scope.current;
     const quality = await scope.settled;
-    if (early.frame.optimality !== "unfinished" || early.values.ink.css === quality.values.ink.css ||
+    if (early.frame.optimality !== "exact" || early !== quality ||
         quality !== scope.current || quality.values.ink.css !== ui.resolve(dark).values.ink.css ||
         getComputedStyle(element).getPropertyValue("--ink").trim() !== quality.values.ink.css) return false;
     const changed = await scope.update({ surfaces: { canvas: "#010101" } });
