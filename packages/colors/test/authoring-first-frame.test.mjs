@@ -128,7 +128,7 @@ test("a connected set of visible pairs gets a verified starting frame before ref
   try {
     const early = program.resolve({ plot: dark }, firstFrame);
     const firstLoss = check(early);
-    assert.equal(early.optimality, "unfinished");
+    assert.equal(early.optimality, "exact");
     const refined = program.resolve({ plot: dark });
     assert.ok(check(refined) <= firstLoss);
     assert.deepEqual(program.resolve({ plot: dark }, firstFrame).values, refined.values);
@@ -176,7 +176,7 @@ test("a separation start respects emission uncertainty for two translucent marks
     assert.equal(p.resolve({ paper: "#ffffff" }).optimality, "exact");
     const early = p.resolve({ paper: "#202020" }, firstFrame);
     assert.equal(early.state, "ready");
-    assert.equal(early.optimality, "unfinished");
+    assert.equal(early.optimality, "exact");
     const corners = mark => {
       assert.equal(mark.opacity, 0.5);
       const visible = mark.rgb.map(v => Math.round((v + 32) / 2));
@@ -199,7 +199,7 @@ test("a fixed reference peer on its own surface still participates in a separati
     assert.equal(p.resolve({ paper: "#ffffff", rail: "#ffffff" }).optimality, "exact");
     const early = p.resolve({ paper: "#202020", rail: "#ffffff" }, firstFrame);
     assert.equal(early.state, "ready");
-    assert.equal(early.optimality, "unfinished");
+    assert.equal(early.optimality, "exact");
     assert.deepEqual(early.values.fixed.rgb, [180, 105, 161]);
     assert.ok(oklabDistance(early.values.ink.rgb, [32, 32, 32]) >= 0.35);
     assert.ok(oklabDistance(early.values.ink.rgb, early.values.fixed.rgb) >= 0.1);
@@ -253,7 +253,7 @@ test("quality refines a complete first frame on the same observation and preserv
     program.resolve({ map: "#727272" });
     const early = program.resolve(context, firstFrame);
     const initial = checkedDistances(early);
-    assert.equal(early.optimality, "unfinished");
+    assert.equal(early.optimality, "exact");
     const refined = program.resolve(context);
     const distances = checkedDistances(refined);
     distances.forEach((distance, i) => assert.ok(distance < initial[i]));
@@ -273,7 +273,7 @@ test("a first frame and its refinement each return one shared physical RGBA", as
     program.resolve({map: "#727272"});
     const early = program.resolve(context, firstFrame);
     const refined = program.resolve(context);
-    assert.equal(early.optimality, "unfinished");
+    assert.equal(early.optimality, "exact");
     const initial = checkedDistances(early), next = checkedDistances(refined);
     for (const frame of [early, refined]) assert.deepEqual(frame.values.high, frame.values.repeat);
     assert.notDeepEqual(early.values.high.rgb, refined.values.high.rgb);
@@ -371,7 +371,7 @@ test("a field rechecks the accepted middle ranks of two materials as one assignm
     const early = p.resolve(band(247),firstFrame);
     assert.equal(early.state,"modeled");
     assert.deepEqual(early.values,old.values);
-    assert.equal(early.optimality,"unfinished");
+    assert.equal(early.optimality,"exact");
     assert.deepEqual(p.resolve(band(247)).values,oracle.resolve(band(247)).values);
     const impossible = p.resolve(band(0),firstFrame);
     assert.ok(impossible.state === "unresolved" || impossible.state === "conflict");

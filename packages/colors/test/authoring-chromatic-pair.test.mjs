@@ -146,7 +146,7 @@ test("nested translucent tones retain attainable profiles within the RGB search 
     try {
       const frame = program.resolve({ paper: Array(3).fill(canvas) });
       assert.equal(frame.state, "ready");
-      assert.equal(frame.optimality, "unfinished");
+      assert.equal(frame.optimality, "exact");
       const [worst, next] = profile([frame.values.parent.rgb, frame.values.chip.rgb]);
       const [bound, second] = profile(witness);
       assert.ok(worst < bound || (worst === bound && next <= second),

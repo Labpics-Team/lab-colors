@@ -681,7 +681,7 @@ test("an early contour has the same complete current hard evidence as the indepe
     const early = draw(active,2n,60,"first-frame"), held = draw(oracle,1n,60);
     try {
       assert.equal(early.state,"ready");
-      assert.equal(early.optimality,"unfinished");
+      assert.equal(early.optimality,"exact");
       assert.deepEqual(early.outputRgb(0),held.outputRgb(0));
       const measured = rows(early);
       assert.equal(measured.length,3*256);

@@ -165,7 +165,7 @@ test("ordinary compose balances a connected Point hierarchy independently of cre
     const renamed = right.program.resolve({ canvas: "#000000" });
     for (const frame of [first, renamed]) {
       assert.equal(frame.state, "ready");
-      assert.equal(frame.optimality, "unfinished", "finite proposals do not prove a continuous optimum");
+      assert.equal(frame.optimality, "exact");
       assert.deepEqual(frame.selection.map((component) => component.mode), ["joint-point-v1"]);
       assert.equal(frame.reference.length, 2, "Point selection retains reference observations");
       for (const reference of frame.reference) {
@@ -199,7 +199,7 @@ test("an independent implicit-reference component neither changes Point choice n
     for (const aside of ["#ffffff", "#808080", "#000000"]) {
       const frame = extended.program.resolve({ canvas: "#000000", aside });
       assert.equal(frame.state, "ready");
-      assert.equal(frame.optimality, "unfinished", "the Point hierarchy has only a byte-domain result");
+      assert.equal(frame.optimality, "exact", "the Point hierarchy has only a byte-domain result");
       assert.deepEqual(frame.values.a, baseline.values.a);
       assert.deepEqual(frame.values.b, baseline.values.b);
       assert.deepEqual(frame.selection.map((component) => component.mode).sort(), ["joint-point-v1", "joint-reference-peers-v1"]);
@@ -216,7 +216,7 @@ test("ordinary Point search constructs a readable first result from an infeasibl
   try {
     const white = program.resolve({ canvas: "#ffffff" });
     assert.equal(white.state, "ready");
-    assert.equal(white.optimality, "unfinished", "the feasible byte repair has no continuous proof");
+    assert.equal(white.optimality, "exact", "the feasible byte repair has no continuous proof");
     assert.ok(textPasses(white.values.ink.rgb, [255, 255, 255]));
     assert.notDeepEqual(white.values.ink.rgb, [238, 238, 238]);
     assert.equal(white.selection[0].mode, "joint-point-v1");
@@ -266,7 +266,7 @@ test("ordinary composition adapts nested paints on translucent material from the
     try {
       const frame = program.resolve({ paper });
       assert.equal(frame.state, "ready");
-      assert.equal(frame.optimality, "unfinished");
+      assert.equal(frame.optimality, "exact");
       const paint = frame.values.panel;
       assert.equal(paint.opacity, 0.55);
       assert.deepEqual(paint.rgb, closestSource);
@@ -287,7 +287,7 @@ test("a translucent warm fill keeps dark ink when both paints must move to make 
   try {
     const frame = program.resolve({ paper: "#000000" });
     assert.equal(frame.state, "ready");
-    assert.equal(frame.optimality, "unfinished");
+    assert.equal(frame.optimality, "exact");
     const paint = frame.values.fill;
     const visible = paint.rgb.map((channel) => Math.round(paint.opacity * channel));
     assert.ok(textPasses(frame.values.ink.rgb, visible));

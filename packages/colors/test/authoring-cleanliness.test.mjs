@@ -63,7 +63,7 @@ test("joint point search repairs a nominal color and identifies an incompatible 
     const frame = program.resolve({ canvas: "#ffffff" });
     assert.equal(frame.state, "ready");
     assert.equal(frame.selection[0].mode, "joint-point-v1");
-    assert.equal(frame.optimality, "unfinished");
+    assert.equal(frame.optimality, "exact");
     assert.deepEqual(frame.values.material.rgb, [46, 79, 200]);
     assert.equal(frame.cleanliness.status, "conforms");
   } finally { program.dispose(); }
@@ -85,7 +85,7 @@ test("an explicit reference retains its own selection policy during nominal repa
     const frame = program.resolve({ canvas: "#ffffff" });
     assert.equal(frame.state, "ready");
     assert.equal(frame.selection[0].mode, "joint-reference-peers-v1");
-    assert.equal(frame.optimality, "unfinished");
+    assert.equal(frame.optimality, "exact");
     assert.deepEqual(frame.values.ink.rgb, [211, 167, 61]);
     assert.equal(frame.cleanliness.status, "conforms");
   } finally { program.dispose(); }

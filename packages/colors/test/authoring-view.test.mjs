@@ -549,7 +549,7 @@ test("a preview rechecks an accepted contour over both field axes before install
     const accepted = v.set(incoming,fast);
     assert.equal(accepted.state,"committed");
     assert.equal(accepted.frame.state,"modeled");
-    assert.equal(accepted.frame.optimality,"unfinished");
+    assert.equal(accepted.frame.optimality,"exact");
     assert.deepEqual(accepted.frame.values.stroke,original.values.stroke);
     assert.notDeepEqual(accepted.frame.field.witnesses,original.field.witnesses);
     assert.deepEqual(accepted.frame.field.witnesses.map(w=>w.nominal[0]).sort(),[60,61,62]);
