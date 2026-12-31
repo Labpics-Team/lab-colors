@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::program_session::{component_root as root, join_component_members as join};
-use crate::program_wire::ProgramReferenceSelectionV1;
 use std::collections::VecDeque;
 
 mod anchor_reuse;
@@ -478,9 +477,10 @@ fn constraint_subjects<Invocation>(
         CompiledProgramConstraintBodyV1::VisibleUnary { occurrence, .. } => {
             Box::new([subject(*occurrence)])
         }
-        CompiledProgramConstraintBodyV1::ComputedVisibleRelation { occurrences, .. } => {
-            occurrences.iter().map(|use_| subject(use_.occurrence)).collect()
-        }
+        CompiledProgramConstraintBodyV1::ComputedVisibleRelation { occurrences, .. } => occurrences
+            .iter()
+            .map(|use_| subject(use_.occurrence))
+            .collect(),
         _ => Box::default(),
     }
 }
@@ -766,9 +766,6 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
                 let mut independent = true;
                 visible.backdrop(index, appearance, &mut |source| {
                     independent &= selected[source].is_none();
-                    if selected[source] == Some(ordinal) {
-                        target.backdrop_level = None;
-                    }
                     if observes_backdrop {
                         marked.mark(source);
                     }
@@ -1276,7 +1273,6 @@ pub(super) struct VerifiedComponentV1 {
     pub(super) ranks: Option<Arc<[usize]>>,
     support: ComponentSupportV1,
     search: SearchEvidenceV1,
-    reports: std::ops::Range<usize>,
 }
 
 // Historical selection evidence is only a seed for the mandatory final
@@ -1296,7 +1292,6 @@ pub(super) struct ComponentReuseEntryV1 {
     support: ComponentSupportV1,
     values: Vec<Srgb8>,
     search: SearchEvidenceV1,
-    reports: Option<Arc<[ProgramReferenceSelectionV1]>>,
 }
 
 #[cfg(test)]
@@ -1382,7 +1377,6 @@ impl ComponentReuseHistoryV1 {
         values: &[Srgb8],
         ranks: Option<Arc<[usize]>>,
         search: SearchEvidenceV1,
-        reports: Option<Arc<[ProgramReferenceSelectionV1]>>,
     ) {
         let mut stored = Vec::new();
         if stored.try_reserve_exact(values.len()).is_err() {
@@ -1398,7 +1392,6 @@ impl ComponentReuseHistoryV1 {
             support,
             values: stored,
             search,
-            reports,
         });
     }
 }
@@ -1930,13 +1923,11 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
                 &local,
                 chosen_ranks.clone(),
                 selected.evidence,
-                selected.reference_selections.clone(),
             );
         }
         for (&index, value) in component.targets.iter().zip(local) {
             values[index] = value;
         }
-        let report_start = reference_selections.len();
         if let Some(reports) = selected.reference_selections {
             reference_selections
                 .try_reserve(reports.len())
@@ -1947,7 +1938,6 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             ranks: chosen_ranks,
             support,
             search: selected.evidence,
-            reports: report_start..reference_selections.len(),
         });
     }
     if let Some(completion) = stopped {
@@ -2062,7 +2052,6 @@ mod reuse_history_tests {
                 examined: 0,
                 open_regions: 0,
             },
-            reports: None,
         }
     }
 

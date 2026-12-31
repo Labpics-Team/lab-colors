@@ -80,7 +80,6 @@ impl ClosedRejectedBlueIntervalV1 {
 pub(crate) struct ExactNominalSrgb8CleanSetV2;
 
 impl ExactNominalSrgb8CleanSetV2 {
-
     pub(crate) fn classify(self, color: Srgb8) -> ExactNominalSrgb8CleanSetDecisionV1 {
         // Нейтральная ось входит в declared set отдельным exact union: таблица
         // описывает только chromatic complement и не вправе её исключить.

@@ -58,11 +58,7 @@ mod independent_fields {
         if reverse {
             order.reverse();
         }
-        declaration.assignment = Some(if authored {
-            order
-        } else {
-            Vec::from(order)
-        });
+        declaration.assignment = Some(if authored { order } else { Vec::from(order) });
         declaration.computed_budget = Some(256);
         declaration.compile().expect("valid two-input declaration")
     }
@@ -937,10 +933,7 @@ fn zero_visible_change_separates_ink_only_on_an_opaque_ground() {
             opacity: OpacityInputId::new(50),
         });
         p.occurrences[1].subject = PaintId::new(51);
-        p.assignment = Some(vec![
-            TargetId::new(30),
-            TargetId::new(10),
-        ]);
+        p.assignment = Some(vec![TargetId::new(30), TargetId::new(10)]);
         let owner = p.compile().expect("computed ground and ink");
         let CompiledTargetSelectionV1::Computed(selection) =
             &owner.owner_generation.target_selection

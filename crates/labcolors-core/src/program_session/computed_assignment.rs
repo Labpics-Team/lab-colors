@@ -48,24 +48,6 @@ impl<P: Into<Arc<[Srgb8]>>> SourceDomainV1<P> {
 }
 
 impl AssignmentDomainV1<'_> {
-    /// The same kind of domain holding one of its own members.
-    fn only(self, rgb: Srgb8) -> Self {
-        match self {
-            Self::Palette(colors) => {
-                let index = colors.partition_point(|&color| color < rgb);
-                Self::Palette(&colors[index..=index])
-            }
-            Self::Gray { .. } => Self::Gray {
-                lower: rgb.bytes()[0],
-                upper: rgb.bytes()[0],
-            },
-            Self::Cube { .. } => Self::Cube {
-                lower: rgb.bytes(),
-                upper: rgb.bytes(),
-            },
-        }
-    }
-
     fn bounds(self) -> ([u8; 3], [u8; 3]) {
         match self {
             Self::Palette(colors) => colors.iter().fold(([255; 3], [0; 3]), |(lo, hi), rgb| {
@@ -624,9 +606,6 @@ struct CompiledComputedTargetV1 {
     /// Strength in the original scene, carried to any other ground.
     transport: Option<crate::color_intent::reference_transport::ReferenceTransportV1>,
     independent_backdrop: bool,
-    // Longest path of selected paints read by this preference. A cycle has no
-    // dependency-first position, even though each appearance renders in order.
-    backdrop_level: Option<usize>,
     /// Grounds below this paint across all its uses.
     depth: usize,
     /// Lies on itself through other paints, so no order can place it last.
@@ -639,8 +618,6 @@ struct CompiledComputedTargetV1 {
     /// used only when the ordinary one holds no answer.
     known: std::sync::OnceLock<Box<[fit::Known]>>,
     known_wide: std::sync::OnceLock<Box<[fit::Known]>>,
-    // A local curve downstream of a selected paint without an explicit tone.
-    dependent_tone: bool,
     shared_paint: SharedPaintExposureV1,
     appearance: Option<CompiledOccurrenceSlotV1>,
     appearance_inputs: Box<[usize]>,
@@ -771,10 +748,6 @@ impl CompiledComputedTargetV1 {
         } else {
             visible
         }
-    }
-
-    fn exact_visible_goal(&self) -> bool {
-        !self.opaque && !self.declaration.measures_source() && self.declaration.max_delta_bits == 0
     }
 
     fn search_domain(&self) -> AssignmentDomainV1<'_> {
@@ -1085,15 +1058,6 @@ impl ComputedSelectionV1 {
         Ok(())
     }
 
-    fn objective_factor(&self, target: usize) -> Option<usize> {
-        let index = self
-            .factors
-            .len()
-            .checked_sub(self.targets.len())?
-            .checked_add(target)?;
-        (self.factors.get(index)?.kind == ComputedFactorKindV1::Objective(target)).then_some(index)
-    }
-
     pub(super) fn canonicalize_inputs(
         &mut self,
         layout: &identity::CanonicalExecutionLayoutV1,
@@ -1400,11 +1364,7 @@ fn sampled_cube(
         (0..3).all(|axis| lower[axis] <= bytes[axis] && bytes[axis] <= upper[axis])
     };
     let mut colors: Vec<Srgb8> = path.iter().copied().filter(|&rgb| fits(rgb)).collect();
-    if let Some(identity) = declaration
-        .intent
-        .as_ref()
-        .map(|intent| intent.identity)
-    {
+    if let Some(identity) = declaration.intent.as_ref().map(|intent| intent.identity) {
         if !identity.neutral() {
             for step in 0..=TINT_TONES {
                 let lightness = f64::from(step) / f64::from(TINT_TONES);
@@ -1519,7 +1479,6 @@ pub(super) fn compile_selection(
             reference_backdrop: None,
             transport: None,
             independent_backdrop: false,
-            backdrop_level: Some(0),
             depth: 0,
             cyclic: false,
             grounds: Box::new([]),
@@ -1560,7 +1519,6 @@ pub(super) fn compile_selection(
             },
             known: std::sync::OnceLock::new(),
             known_wide: std::sync::OnceLock::new(),
-            dependent_tone: false,
             shared_paint: SharedPaintExposureV1::Observed(Vec::new()),
             appearance_inputs: Box::new([]),
             appearance_materials: Box::new([]),
@@ -1674,13 +1632,6 @@ struct SearchEvidenceV1 {
     open_regions: u64,
 }
 
-impl SearchEvidenceV1 {
-    fn close_region(&mut self) -> Result<(), ()> {
-        self.open_regions = self.open_regions.checked_sub(1).ok_or(())?;
-        Ok(())
-    }
-}
-
 struct SearchResultV1 {
     evidence: SearchEvidenceV1,
     values: Option<Vec<Srgb8>>,
@@ -1733,10 +1684,8 @@ where
 
 pub(crate) struct ComputedStoppedV1 {
     pub(super) diagnostics: crate::program_diagnostics::ProgramDiagnosticsV1,
-    pub(super) identity: ComputedIdentityV1,
     pub(super) observation: RevisionBoundObservationV1,
     search: SearchEvidenceV1,
-    execution_profile: [u8; 32],
 }
 
 impl session_private::EvidenceSealed for ComputedStoppedV1 {}
@@ -2137,8 +2086,6 @@ where
             )?;
             let evidence = ComputedStoppedV1 {
                 diagnostics,
-                identity,
-                execution_profile: profile,
                 observation,
                 search: selected.evidence,
             };

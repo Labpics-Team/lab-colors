@@ -5,10 +5,6 @@ use crate::lcs_occurrence::{
     AdaptingLuminanceCdM2, AppearanceContextSchemaReleaseId, BackgroundLuminanceRatio,
     IEC_SRGB_D65_XYZ_FRAME_V1, SurroundProfileId,
 };
-use crate::observation::{
-    ObservationPayloadInput, ObservedScenarioSetInput, ScenarioId, ScenarioInput,
-    SurfaceInputBinding,
-};
 
 const LOWER: [[u8; 3]; 2] = [[90, 110, 130], [115, 125, 135]];
 const UPPER: [[u8; 3]; 2] = [[93, 113, 133], [118, 128, 138]];

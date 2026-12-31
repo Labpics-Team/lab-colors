@@ -7,9 +7,8 @@
 
 use super::*;
 use crate::colored_graph::{EdgeV1, ordering};
-#[path = "program_identity/observed_order.rs"]
-mod observed_order;
-
+#[path = "program_identity/opacity_classes.rs"]
+mod opacity_classes;
 
 const DOMAIN_V9: &[u8] = b"labcolors.program-content-identity.v9\0";
 const AUTHORED_COMPOSITION_DOMAIN_V1: &[u8] =
@@ -1849,8 +1848,7 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
-    if program.assignment.is_some()
-    {
+    if program.assignment.is_some() {
         return Err(ProgramCompileError::InternalInvariant);
     }
     if program.assignment.is_some() {
@@ -2024,11 +2022,7 @@ mod tests {
             outputs,
             Wcag22Srgb8V1,
         );
-        program.assignment = Some(if authored {
-            order
-        } else {
-            Vec::from(order)
-        });
+        program.assignment = Some(if authored { order } else { Vec::from(order) });
         program
     }
 

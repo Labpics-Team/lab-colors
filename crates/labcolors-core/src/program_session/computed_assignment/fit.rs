@@ -339,7 +339,9 @@ impl Paint {
                 } else {
                     target
                         .effective_intent()
-                        .map_or([wish[1], wish[2]], |intent| intent.identity.tint_at(seen[0]))
+                        .map_or([wish[1], wish[2]], |intent| {
+                            intent.identity.tint_at(seen[0])
+                        })
                 };
                 ((seen[0] - wish[0]).abs() + (seen[1] - a).hypot(seen[2] - b)).powi(2)
             } else {
@@ -443,7 +445,11 @@ fn strength_holds<E: ProgramConstraintEvaluatorSetV1>(
         .all(|(mine, theirs)| {
             let mine = (mine.composite(value), mine.backdrop);
             let theirs = (theirs.composite(other_value), theirs.backdrop);
-            let (strong, weak) = if rule.stronger { (mine, theirs) } else { (theirs, mine) };
+            let (strong, weak) = if rule.stronger {
+                (mine, theirs)
+            } else {
+                (theirs, mine)
+            };
             hierarchy
                 .measure_local_pair(rule.pair, strong.0, weak.0, strong.1, weak.1)
                 .satisfied()
@@ -524,9 +530,7 @@ impl<'a> Group<'a> {
                     transport,
                     favored: None,
                     reach: f64::INFINITY,
-                    family: exposed
-                        .then(|| target.shared_chromatic_family())
-                        .flatten(),
+                    family: exposed.then(|| target.shared_chromatic_family()).flatten(),
                     grounds: places(&target.grounds),
                     checks: Vec::new(),
                     slots: Vec::new(),
@@ -566,9 +570,11 @@ impl<'a> Group<'a> {
             };
 
             if let Some((reference, candidate, bounds)) = direct.filter(|&(a, b, _)| {
-                a != b && ![a, b].iter().any(|&place| targets[paints[place].local].cyclic)
+                a != b
+                    && ![a, b]
+                        .iter()
+                        .any(|&place| targets[paints[place].local].cyclic)
             }) {
-
                 let same_pixel_input = compiled.same_pixel_input;
                 rules[reference].push(PairRule {
                     other: candidate,
@@ -586,13 +592,18 @@ impl<'a> Group<'a> {
             }
             let members = places(&factor.targets);
             let subject = |ordinal: usize| {
-                factor.subjects.get(ordinal).copied().flatten().and_then(|target| {
-                    let local = component.targets.binary_search(&target).ok()?;
-                    if targets[local].cyclic {
-                        return None;
-                    }
-                    order.iter().position(|&placed| placed == local)
-                })
+                factor
+                    .subjects
+                    .get(ordinal)
+                    .copied()
+                    .flatten()
+                    .and_then(|target| {
+                        let local = component.targets.binary_search(&target).ok()?;
+                        if targets[local].cyclic {
+                            return None;
+                        }
+                        order.iter().position(|&placed| placed == local)
+                    })
             };
             let mut narrowed = false;
             match &compiled.body {
@@ -763,7 +774,8 @@ impl<'a> Group<'a> {
                 .filter(|spot| spot.opacity > 0.0 && spot.opacity < 1.0)
             {
                 mixed.extend(known.iter().filter_map(|paint| {
-                    spot.source_of(paint.rgb).filter(|&rgb| domain.contains(rgb))
+                    spot.source_of(paint.rgb)
+                        .filter(|&rgb| domain.contains(rgb))
                 }));
             }
         }
@@ -914,12 +926,16 @@ impl<'a> Group<'a> {
         if self.wide && paint.favored.is_none() {
             // A window of a few codes needs every code around it.
             let holds = |&source: &Srgb8| {
-                paint
-                    .contrasts
-                    .iter()
-                    .all(|contrast| contrast_holds(contrast.criterion, source, &views[contrast.slot]))
+                paint.contrasts.iter().all(|contrast| {
+                    contrast_holds(contrast.criterion, source, &views[contrast.slot])
+                })
             };
-            let window: Vec<Srgb8> = list.iter().copied().filter(holds).take(WINDOW + 1).collect();
+            let window: Vec<Srgb8> = list
+                .iter()
+                .copied()
+                .filter(holds)
+                .take(WINDOW + 1)
+                .collect();
             if (1..=WINDOW).contains(&window.len()) {
                 let domain = self.targets[paint.local].search_domain();
                 let near = window
@@ -1154,8 +1170,7 @@ impl<'a> Group<'a> {
                 let first_visible = first.composite(first_value);
                 let second_visible = second.composite(second_value);
                 let allowed = if radii == [0; 2] {
-                    let distance =
-                        squared_distance(lab(first_visible), lab(second_visible)).sqrt();
+                    let distance = squared_distance(lab(first_visible), lab(second_visible)).sqrt();
                     (rule.bounds.minimum()..=rule.bounds.maximum()).contains(&distance)
                 } else {
                     ProgramVisibleSeparationMeasurementV1::between(
@@ -1312,11 +1327,13 @@ impl<'a> Group<'a> {
     ) -> Result<Step, Failure<E>> {
         let count = self.paints.len();
         if state.trail.len() == count {
-            return Ok(if self.cycles_hold(&state.values, runtime, epoch, scenarios)? {
-                Step::Found
-            } else {
-                Step::Conflict(vec![true; count])
-            });
+            return Ok(
+                if self.cycles_hold(&state.values, runtime, epoch, scenarios)? {
+                    Step::Found
+                } else {
+                    Step::Conflict(vec![true; count])
+                },
+            );
         }
         let Some(place) = self.next_place(state) else {
             return Ok(Step::Conflict(vec![false; count]));
@@ -1680,7 +1697,9 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
     };
     for place in 0..group.paints.len() {
         let Some(current) = &values else { break };
-        let preferred = group.targets[group.paints[place].local].declaration.preferred;
+        let preferred = group.targets[group.paints[place].local]
+            .declaration
+            .preferred;
         let favored = match preferred {
             Some(_) => preferred,
             None => group.wish_on_moved_ground(place, current, runtime, epoch, scenarios)?,
@@ -1737,7 +1756,11 @@ pub(super) fn recheck<E: ProgramConstraintEvaluatorSetV1>(
     values: &[Srgb8],
 ) -> Result<(), Failure<E>> {
     for component in &selection.components {
-        let local: Vec<Srgb8> = component.targets.iter().map(|&target| values[target]).collect();
+        let local: Vec<Srgb8> = component
+            .targets
+            .iter()
+            .map(|&target| values[target])
+            .collect();
         let group = Group::new(selection, component, &[], epoch)?;
         for place in 0..group.paints.len() {
             let target = &group.targets[group.paints[place].local];

@@ -87,8 +87,6 @@ use crate::wcag22::Wcag22CriterionV1;
 
 pub(crate) mod composition_layout;
 pub(crate) mod computed_assignment;
-mod search_probe;
-use search_probe::{SearchCell, SearchProbe};
 mod placement;
 pub(crate) mod raster_proposals;
 mod reference;
@@ -1035,16 +1033,6 @@ pub(crate) trait ProgramConstraintEvaluatorSetV1: Sized {
         invocation: Self::Invocation,
     ) -> ProgramConstraintAssessmentResultV1<Self>;
 
-    /// A numeric hint for a proposed pigment on a frozen backdrop. The complete
-    /// proposal still needs the ordinary assessment on every participating use.
-    fn allows_source_hint(
-        &self,
-        _target: ProgramPointTargetV1,
-        _invocation: Self::Invocation,
-    ) -> Option<bool> {
-        None
-    }
-
     fn bind_backdrop_separation(_bounds: VisibleSeparationBoundsV1) -> Option<Self::Invocation> {
         None
     }
@@ -1076,19 +1064,6 @@ pub(crate) trait ProgramConstraintEvaluatorSetV1: Sized {
     fn constraint_content(&self, invocation: Self::Invocation) -> ProgramConstraintContentV1;
 }
 
-fn allows_point_hint<E: ProgramPointEvaluatorV1>(
-    evaluator: &E,
-    target: ProgramPointTargetV1,
-    invocation: ProgramPointInvocation<E>,
-) -> Option<bool> {
-    let measured =
-        <E as Evaluator<ProgramPointTargetV1>>::evaluate(evaluator, &target, &invocation).ok()?;
-    Some(matches!(
-        evaluator.classify(&invocation, &measured),
-        HardDecision::Pass(_)
-    ))
-}
-
 impl<Evaluation> ProgramConstraintEvaluatorSetV1 for Evaluation
 where
     Evaluation: ProgramPointEvaluatorV1,
@@ -1109,14 +1084,6 @@ where
 
     fn pass_binding(evidence: &Self::PassEvidence) -> ProgramVisiblePointBindingV1 {
         *evidence.binding()
-    }
-
-    fn allows_source_hint(
-        &self,
-        target: ProgramPointTargetV1,
-        invocation: Self::Invocation,
-    ) -> Option<bool> {
-        allows_point_hint(self, target, invocation)
     }
 
     fn violation_binding(evidence: &Self::ViolationEvidence) -> ProgramVisiblePointBindingV1 {
@@ -1238,15 +1205,6 @@ macro_rules! define_core_program_evaluators_v1 {
                 matches!(invocation, CoreProgramConstraintInvocationV1::Wcag22Srgb8(_)
                     | CoreProgramConstraintInvocationV1::VisibleSeparation(_)
                     | CoreProgramConstraintInvocationV1::VisibleLpc(_))
-            }
-
-            fn allows_source_hint(&self, target: ProgramPointTargetV1, invocation: Self::Invocation) -> Option<bool> {
-                match invocation {
-                    $(CoreProgramConstraintInvocationV1::$variant(invocation) => {
-                        let evaluator: $evaluator = $evaluator_value;
-                        allows_point_hint(&evaluator, target, invocation)
-                    }),+
-                }
             }
 
             fn copy_pass_evidence(evidence: &Self::PassEvidence) -> Option<Self::PassEvidence> {
@@ -1526,10 +1484,7 @@ where
         previous: Option<PriorCompilationV1<'_, Evaluation>>,
         expanded_material_rows: bool,
     ) -> Result<CompiledProgram<Evaluation>, ProgramCompileError> {
-        computed_assignment::assign_preference(
-            &mut self.targets,
-            self.assignment.as_deref(),
-        )?;
+        computed_assignment::assign_preference(&mut self.targets, self.assignment.as_deref())?;
         let epoch = prepare_program(self, expanded_material_rows, previous)?;
         Ok(CompiledProgram {
             owner_generation: Shared::new(epoch),
@@ -2558,7 +2513,6 @@ where
     projected_origins: Box<[(OccurrenceId, OccurrenceId)]>,
     // Retain authored canonical inputs for lazy private continuous preparation.
     // The established ordered path still evaluates only its byte reference.
-    reference_inputs: Option<Box<[(SurfaceInputPortId, Srgb8)]>>,
     observation_group: CompiledObservationGroupV1,
     occurrence_contexts: Box<[CompiledOccurrenceContextV1]>,
     // Полная таблица контекстов Occurrence сохраняется для presentation binding;
@@ -2621,25 +2575,6 @@ impl<E: ProgramConstraintEvaluatorSetV1> ProgramEpochV1<E> {
             bindings.set_opacity(port, alpha)?;
         }
         Ok(())
-    }
-
-    fn authored_materials(
-        &self,
-        observation: &RevisionBoundObservationV1,
-        case: crate::observation::PhysicalValuesV1<'_>,
-        inputs: &[usize],
-    ) -> bool {
-        let values = observation
-            .materials()
-            .map(AsRef::as_ref)
-            .unwrap_or_default();
-        inputs.iter().all(|&input| {
-            let port = self.material_ports[input];
-            let alpha = case.material.map_or(values[input], |material| {
-                material.opacity(port, values[input])
-            });
-            self.binding_template.opacity_bits(port) == Some(alpha.bits())
-        })
     }
 }
 
@@ -4668,7 +4603,6 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
 {
     None,
-    Search(&'buffers mut SearchProbe),
     Report {
         cells: &'buffers mut Vec<ProgramConstraintCellV1<Evaluation>>,
         relation_members: &'buffers mut Vec<ProgramRelationMemberEvidenceV1>,
@@ -4695,8 +4629,7 @@ impl<'capture> ProgramRelationEvidenceAccumulatorV1<'capture> {
     {
         let expected = NonZeroUsize::new(candidate_count).ok_or(())?;
         let relation_members = match capture {
-            ProgramConstraintEvidenceCaptureV1::None
-            | ProgramConstraintEvidenceCaptureV1::Search(_) => None,
+            ProgramConstraintEvidenceCaptureV1::None => None,
             ProgramConstraintEvidenceCaptureV1::Report {
                 relation_members, ..
             } => {
@@ -5733,11 +5666,6 @@ where
     let mut prepared_paints = None;
     let scan_count = case_indices.map_or(case_count, <[usize]>::len);
     let constraint_count = constraint_indices.map_or(epoch.constraints.len(), <[usize]>::len);
-    if let ProgramConstraintEvidenceCaptureV1::Search(probe) = &mut evidence {
-        probe
-            .begin(scan_count, constraint_count)
-            .map_err(|()| ProgramSessionEvaluationError::ResourceExhausted)?;
-    }
     for ordinal in 0..scan_count {
         let case_index = case_indices.map_or(ordinal, |cases| cases[ordinal]);
         let values = scenario_set
@@ -5976,55 +5904,41 @@ where
                         occurrence: *occurrence,
                         context: binding.context,
                     };
-                    if let ProgramConstraintEvidenceCaptureV1::Search(probe) = &mut evidence {
-                        let verdict = || {
-                            assess().map(|decision| matches!(decision, HardDecision::Violation(_)))
-                        };
-                        let violation = if Evaluation::reusable_point_verdict(*invocation) {
-                            probe.point_verdict(index, point.target(), verdict)?
-                        } else {
-                            verdict()?
-                        };
-                        (subject, None, violation)
-                    } else {
-                        let (result, is_violation) = match assess()? {
-                            HardDecision::Pass(evidence) => {
-                                debug_assert_eq!(
-                                    Evaluation::pass_binding(&evidence).physical(),
-                                    source.visible_point_binding(),
-                                );
-                                debug_assert_eq!(
-                                    Evaluation::pass_binding(&evidence).context(),
-                                    binding.context,
-                                );
-                                (
-                                    ProgramConstraintResultV1::Pass(
-                                        ProgramConstraintPassEvidenceV1::VisibleUnary(evidence),
-                                    ),
-                                    false,
-                                )
-                            }
-                            HardDecision::Violation(evidence) => {
-                                debug_assert_eq!(
-                                    Evaluation::violation_binding(&evidence).physical(),
-                                    source.visible_point_binding(),
-                                );
-                                debug_assert_eq!(
-                                    Evaluation::violation_binding(&evidence).context(),
-                                    binding.context,
-                                );
-                                (
-                                    ProgramConstraintResultV1::Violation(
-                                        ProgramConstraintViolationEvidenceV1::VisibleUnary(
-                                            evidence,
-                                        ),
-                                    ),
-                                    true,
-                                )
-                            }
-                        };
-                        (subject, Some(result), is_violation)
-                    }
+                    let (result, is_violation) = match assess()? {
+                        HardDecision::Pass(evidence) => {
+                            debug_assert_eq!(
+                                Evaluation::pass_binding(&evidence).physical(),
+                                source.visible_point_binding(),
+                            );
+                            debug_assert_eq!(
+                                Evaluation::pass_binding(&evidence).context(),
+                                binding.context,
+                            );
+                            (
+                                ProgramConstraintResultV1::Pass(
+                                    ProgramConstraintPassEvidenceV1::VisibleUnary(evidence),
+                                ),
+                                false,
+                            )
+                        }
+                        HardDecision::Violation(evidence) => {
+                            debug_assert_eq!(
+                                Evaluation::violation_binding(&evidence).physical(),
+                                source.visible_point_binding(),
+                            );
+                            debug_assert_eq!(
+                                Evaluation::violation_binding(&evidence).context(),
+                                binding.context,
+                            );
+                            (
+                                ProgramConstraintResultV1::Violation(
+                                    ProgramConstraintViolationEvidenceV1::VisibleUnary(evidence),
+                                ),
+                                true,
+                            )
+                        }
+                    };
+                    (subject, Some(result), is_violation)
                 }
                 CompiledProgramConstraintBodyV1::IntrinsicUnary {
                     target_id,
@@ -6336,12 +6250,6 @@ where
             };
             if constraint.mode.rejects_candidate() && is_violation {
                 has_hard_violation = true;
-            }
-            if let ProgramConstraintEvidenceCaptureV1::Search(probe) = &mut evidence {
-                probe.cells.push(SearchCell {
-                    case: case_index,
-                    violation: is_violation,
-                });
             }
             if let ProgramConstraintEvidenceCaptureV1::Report { cells, .. } = &mut evidence {
                 let result = result.ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
@@ -6698,7 +6606,6 @@ where
         binding_template,
         material_ports: material_ports.into_boxed_slice(),
         projected_origins: program.projected_origins.into_boxed_slice(),
-        reference_inputs: program.reference_inputs.map(Vec::into_boxed_slice),
         observation_group: CompiledObservationGroupV1 {
             id: program.observation_group.id,
             schema: observation_schema,

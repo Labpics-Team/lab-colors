@@ -106,16 +106,6 @@ pub(in crate::program_session::computed_assignment) fn unchanged_components<
         let saved = &verified.components[old_index];
         // As in same-epoch component history, replay the actual Quality search
         // and its completion status. An exhausted budget stays unfinished.
-        let reports = if saved.reports.is_empty() {
-            None
-        } else {
-            Some(Arc::from(
-                &verified
-                    .reference_selections
-                    .as_ref()
-                    .ok_or(ProgramCompileError::InternalInvariant)?[saved.reports.clone()],
-            ))
-        };
         entries.try_reserve(1).map_err(exhausted)?;
         entries.insert(
             index,
@@ -125,7 +115,6 @@ pub(in crate::program_session::computed_assignment) fn unchanged_components<
                 values: vec![verified.values[old_target]],
                 ranks: None,
                 search: saved.search,
-                reports,
             },
         );
     }

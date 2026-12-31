@@ -355,9 +355,7 @@ impl CoreProgramDraftV1 {
         let program = &mut self.program;
         let syntax = Error::Compile;
         if (placements.is_empty() && pixel_ports.is_empty())
-            || !program
-                .assignment
-                .is_some()
+            || !program.assignment.is_some()
             || !program.presentation_roots.is_empty()
             || !program.field_outputs.is_empty()
         {

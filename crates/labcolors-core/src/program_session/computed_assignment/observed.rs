@@ -1,8 +1,8 @@
 //! What the chosen paints meet in one observation: its distinct physical
 //! cases, the report about the original scene and the final check.
 use super::*;
-use crate::observation::PhysicalValuesV1;
 use crate::color_intent::reference_transport::{ReferenceTransportV1, contrast_ratio, polarity};
+use crate::observation::PhysicalValuesV1;
 use crate::program_wire::{
     ProgramReferenceCaseV1, ProgramReferencePreferenceV1, ProgramReferenceSelectionV1,
 };

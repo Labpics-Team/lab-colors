@@ -439,7 +439,10 @@ impl ColorIdentityDomainV1 {
     /// The most saturated neighbours of the hue where the hue itself is short of chroma.
     pub(crate) fn turned(&self, lightness: f64) -> impl Iterator<Item = Srgb8> + use<> {
         let own = chroma(oklab(self.source));
-        let (hue, deviation) = (self.hue, self.hue_deviation.min(DEFAULT_HUE_DEVIATION_DEGREES));
+        let (hue, deviation) = (
+            self.hue,
+            self.hue_deviation.min(DEFAULT_HUE_DEVIATION_DEGREES),
+        );
         let short = crate::scale::max_chroma(lightness, hue) < own;
         (-8..=8)
             .filter(move |&turn| short && turn != 0)
@@ -527,7 +530,6 @@ pub(crate) enum ToneIntentV1 {
 }
 
 impl ToneIntentV1 {
-
     pub(crate) fn curve(&self) -> Option<&ToneCurveV1> {
         match self {
             Self::Curve(curve) => Some(curve),

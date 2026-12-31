@@ -1,6 +1,6 @@
 use super::tests::{compile_assignment, program, rgb, target, update};
 use super::*;
-use crate::observation::{ObservationPayloadInput, Revision, ScenarioId};
+use crate::observation::{Revision, ScenarioId};
 use crate::session::SessionUpdateError;
 
 fn independent_program(

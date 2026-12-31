@@ -1,6 +1,6 @@
 use super::tests::{compile_assignment, program, update};
 use super::*;
-use crate::color_intent::{AuthoredChroma, IdentityOptionsV1};
+use crate::color_intent::IdentityOptionsV1;
 
 fn color(id: u32, occurrence: u32, gray: u8, preference: u64) -> Target {
     let anchor = Srgb8::new([gray; 3]);

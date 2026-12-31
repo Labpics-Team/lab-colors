@@ -2046,7 +2046,7 @@ mod material_emission_tests;
 mod assignment_v3_tests {
     use super::*;
     use crate::program::CompileErrorV1;
-    use crate::program_wire::{ProgramRuntimeErrorV1, ProgramScenarioV1, compile_program_wire};
+    use crate::program_wire::{ProgramRuntimeErrorV1, compile_program_wire};
 
     fn reference_declaration(ports: &[u32], inputs: &[(u32, Srgb8)]) -> Vec<u8> {
         let mut builder = ProgramWireBuilderV1::new();
