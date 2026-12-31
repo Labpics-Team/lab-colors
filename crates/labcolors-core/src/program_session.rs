@@ -5544,6 +5544,12 @@ enum ProgramCandidateScanV1<'a, Evaluation: ProgramConstraintEvaluatorSetV1> {
         indices: &'a [usize],
         physical: Option<&'a CompiledAppearanceConeV1>,
     },
+    // A single infallible condition, with no frame or report to collect.
+    Probe {
+        index: &'a usize,
+        physical: &'a CompiledAppearanceConeV1,
+        failed_case: &'a core::cell::Cell<usize>,
+    },
     // A search probe retains original case ordinals. It may reject a tuple,
     // but cannot materialize outputs or stand in for a complete-frame scan.
     Cases {
@@ -5581,10 +5587,33 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
+    let mut counterexample = None;
     let (previous, constraint_indices, physical, case_indices) = match scope {
         ProgramCandidateScanV1::Full { previous } => (previous, None, None, None),
         ProgramCandidateScanV1::Constraints { indices, physical } => {
             (None, Some(indices), physical, None)
+        }
+        ProgramCandidateScanV1::Probe {
+            index,
+            physical,
+            failed_case,
+        } => {
+            if !matches!(
+                collection.evidence,
+                ProgramConstraintEvidenceCaptureV1::None
+            ) || collection.outputs.is_some()
+                || collection.point_causal.is_some()
+                || collection.physical_case.is_some()
+            {
+                return Err(ProgramSessionEvaluationError::InternalInvariant);
+            }
+            counterexample = Some(failed_case);
+            (
+                None,
+                Some(std::slice::from_ref(index)),
+                Some(physical),
+                None,
+            )
         }
         ProgramCandidateScanV1::Cases {
             indices,
@@ -5666,7 +5695,8 @@ where
     let mut prepared_paints = None;
     let scan_count = case_indices.map_or(case_count, <[usize]>::len);
     let constraint_count = constraint_indices.map_or(epoch.constraints.len(), <[usize]>::len);
-    for ordinal in 0..scan_count {
+    let start = counterexample.map_or(0, core::cell::Cell::get);
+    for ordinal in (start..scan_count).chain(0..start) {
         let case_index = case_indices.map_or(ordinal, |cases| cases[ordinal]);
         let values = scenario_set
             .physical_values(case_index)
@@ -6249,6 +6279,10 @@ where
                 }
             };
             if constraint.mode.rejects_candidate() && is_violation {
+                if let Some(failed_case) = counterexample {
+                    failed_case.set(case_index);
+                    return Ok(true);
+                }
                 has_hard_violation = true;
             }
             if let ProgramConstraintEvidenceCaptureV1::Report { cells, .. } = &mut evidence {

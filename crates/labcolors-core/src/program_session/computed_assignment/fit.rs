@@ -19,7 +19,7 @@ use crate::color_intent::reference_transport::{ReferenceTransportV1, contrast_ra
 use crate::constraints::TonalPolarityV1;
 use crate::constraints::{ProgramVisibleSeparationMeasurementV1, VisibleSeparationBoundsV1};
 use crate::wcag22::{Wcag22ApplicableDecisionV1, Wcag22AssessmentV1, Wcag22CriterionV1};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -395,6 +395,8 @@ struct Condition {
     /// The lists were already narrowed by direct arithmetic. The complete
     /// condition is still asked once, about the paints actually placed.
     narrowed: bool,
+    /// Test a new paint where the previous paint failed before scanning the rest.
+    failed_case: Option<Cell<usize>>,
 }
 
 /// Adjacent contrasts of one hierarchy, computed from visible luminances.
@@ -727,10 +729,28 @@ impl<'a> Group<'a> {
                 for &place in &members {
                     paints[place].checks.push(index);
                 }
+                // Only pure measurements can stop on a counterexample. An
+                // evaluator error in a later case must still reach the caller.
+                let infallible = match compiled.body {
+                    CompiledProgramConstraintBodyV1::VisibleUnary { invocation, .. } => {
+                        E::reusable_point_verdict(invocation)
+                            && matches!(
+                                epoch.evaluator.constraint_content(invocation),
+                                ProgramConstraintContentV1::VisibleSeparation { .. }
+                                    | ProgramConstraintContentV1::VisibleLpc { .. }
+                            )
+                    }
+                    CompiledProgramConstraintBodyV1::VisibleRelation {
+                        invocation: CompiledCoreRelationInvocationV1::PairSeparation(_),
+                        ..
+                    } => true,
+                    _ => false,
+                };
                 conditions.push(Condition {
                     constraint,
                     places: members,
                     narrowed,
+                    failed_case: infallible.then(|| Cell::new(0)),
                 });
             }
         }
@@ -1114,6 +1134,17 @@ impl<'a> Group<'a> {
         if let Some(&held) = self.judged.borrow().get(&judge) {
             return Ok(held);
         }
+        let scope = match &condition.failed_case {
+            Some(failed_case) => ProgramCandidateScanV1::Probe {
+                index: &condition.constraint,
+                physical: &self.component.physical,
+                failed_case,
+            },
+            None => ProgramCandidateScanV1::Constraints {
+                indices: std::slice::from_ref(&condition.constraint),
+                physical: Some(&self.component.physical),
+            },
+        };
         let held = scan_program_candidate_scoped(
             runtime,
             epoch,
@@ -1121,10 +1152,7 @@ impl<'a> Group<'a> {
             0,
             ProgramEvaluationPhaseV1::Hard,
             ProgramCandidateCollectionV1::none(),
-            ProgramCandidateScanV1::Constraints {
-                indices: &[condition.constraint],
-                physical: Some(&self.component.physical),
-            },
+            scope,
         )?;
         self.judged.borrow_mut().insert(judge, held);
         Ok(held)
@@ -1196,8 +1224,19 @@ impl<'a> Group<'a> {
         apply_targets::<E>(self.targets(), runtime, &state.values)?;
         let paint = &self.paints[place];
         let (spots, views) = self.spots(paint, runtime, epoch, scenarios)?;
-        let mut list = self.candidates(paint, &spots, &views);
-        self.refine(paint, &spots, &views, &mut list);
+        // The color of a solid paint with a fixed wish is independent of its
+        // backdrop. Keep every physical case for constraints, not for ranking.
+        let wishes = if spots.len() > 1
+            && spots
+                .iter()
+                .all(|s| s.opacity == 1.0 && s.lightness.is_none() && s.directions.is_none())
+        {
+            &spots[..1]
+        } else {
+            &spots[..]
+        };
+        let mut list = self.candidates(paint, wishes, &views);
+        self.refine(paint, wishes, &views, &mut list);
         let size = list.len();
         let mut alive = vec![true; size];
         let mut killer = vec![None; size];
@@ -1234,7 +1273,16 @@ impl<'a> Group<'a> {
             .collect();
         if !unary.is_empty() {
             let local = paint.local;
-            for index in 0..size {
+            // Only stop when no later placement, cycle or budgeted check can
+            // disqualify the best surviving paint. Otherwise keep every option.
+            let alone = self.paints.len() == 1
+                && !self.targets[local].cyclic
+                && unary.len() == paint.checks.len()
+                && unary
+                    .iter()
+                    .all(|&i| self.conditions[i].failed_case.is_some());
+            for step in 0..size {
+                let index = if alone { size - 1 - step } else { step };
                 if !state.domains[place].as_ref().expect("fresh domain").alive[index] {
                     continue;
                 }
@@ -1254,8 +1302,12 @@ impl<'a> Group<'a> {
                         break;
                     }
                 }
+                let domain = state.domains[place].as_mut().expect("fresh domain");
                 if dead {
-                    state.domains[place].as_mut().expect("fresh domain").alive[index] = false;
+                    domain.alive[index] = false;
+                } else if alone {
+                    domain.alive[..index].fill(false);
+                    break;
                 }
             }
             state.values[local] = self.targets[local].declaration.anchor;

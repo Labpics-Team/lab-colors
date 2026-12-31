@@ -217,6 +217,22 @@ test("the blue image outline preserves hue and chroma with no caption or WCAG cr
   }
 });
 
+test("a new pigment can fail earlier in a fade than the previous one", async () => {
+  // Both grays disappear into the ramp, but at different phases. The only
+  // usable ink must stay the same when the author reverses the transition.
+  for (const phase of ["direct", "complement"]) for (const pair of [false, true]) {
+    const c = colors();
+    const fade = c.fixed("fade", "#a0a0a0").on(c.surface("matte"), {opacity: c.opacity("phase", 0)});
+    const line = c.role("line", "#808080", {domain: {palette: ["#404040", "#808080", "#ffffff"]}})
+      .on(fade, pair ? {} : strokePolicy);
+    if (pair) c.separate(line, fade, strokePolicy.separation);
+    const program = await c.compile({line}, {materialField: {kind: "unorm8", coordinate: "time", opacities: {phase}}});
+    try {
+      assert.deepEqual(program.resolve({matte: "#000000"}).values.line.rgb, [255, 255, 255]);
+    } finally { program.dispose(); }
+  }
+});
+
 test("a varying adaptive visible target cannot inherit the objective of a single state", () => {
   const c = colors();
   const a = c.opacity("a", 0);
