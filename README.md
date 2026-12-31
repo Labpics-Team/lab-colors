@@ -2,9 +2,12 @@
 
 Опишите, какими должны быть цвета интерфейса и как они связаны. Lab Colors подберёт сами цвета для любого фона, темы и бренда.
 
-![Одна карточка на белом, почти чёрном и грифельном фонах, с синим и жёлтым брендом. Кнопка сохраняет фирменный цвет, остальное подстраивается.](docs/media/themes.png)
-
-Все шесть карточек получены из одного объявления. Между ними меняются только фон страницы и фирменный цвет.
+<a href="docs/media/theme.mp4">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/theme-still.webp">
+    <img src="docs/media/theme.webp" alt="Одна композиция в светлой, тёмной и графитовой темах.">
+  </picture>
+</a>
 
 ```js
 import { createColors } from "@labpics/colors";
@@ -41,6 +44,13 @@ if (!next.ok) console.warn(next.frame.state, next.frame.diagnostics);
 В CSS остаются обычные переменные: `var(--card)`, `var(--title)`, `var(--button)`.
 
 ## Что здесь объявлено
+
+<a href="docs/media/relationships.mp4">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/relationships-still.webp">
+    <img src="docs/media/relationships.webp" alt="Идентичность, контраст, чистота, связи, различимость, материал и акцент сходятся в ядре. Из него выходят цвета текста, поверхностей, акцентов и графики.">
+  </picture>
+</a>
 
 - **Кнопка сохраняет фирменный цвет, пока на нём читается надпись.** `match: "pigment"` ставит в приоритет саму краску. Если её менять нельзя даже ради читаемости, задайте `maxChange: 0`. Когда условия несовместимы, `update` оставит предыдущую тему.
 - **Ссылка того же оттенка, но читается.** Она берёт тот же `brand`, а `as: "text"` требует контраста с карточкой.
