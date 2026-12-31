@@ -655,10 +655,7 @@ fn decode_body(
             if stable_relations && tag != 7 {
                 return Err(reader.declaration_error(joint_offset));
             }
-            if (managed || selectable) && !matches!(tag, 5..=7) {
-                return Err(reader.declaration_error(joint_offset));
-            }
-            if !matches!(tag, 3..=7) {
+            if !matches!(tag, 5..=7) {
                 return Err(reader.declaration_error(joint_offset));
             }
             let count = reader.read_count()?;
@@ -671,14 +668,8 @@ fn decode_body(
             for _ in 0..count {
                 order.push(crate::program_session::TargetId::new(reader.read_u32()?));
             }
-            if tag == 7 {
-                draft.set_reference_composition(order);
-            } else if matches!(tag, 5 | 6) {
-                draft.set_composition(order);
-            } else {
-                draft.set_assignment(order);
-            }
-            if matches!(tag, 4 | 6 | 7) {
+            draft.set_composition(order);
+            if matches!(tag, 6 | 7) {
                 let count = reader.read_count()?;
                 let mut inputs = Vec::new();
                 inputs.try_reserve_exact(count as usize).map_err(|_| {

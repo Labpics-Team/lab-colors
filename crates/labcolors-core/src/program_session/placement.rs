@@ -357,8 +357,7 @@ impl CoreProgramDraftV1 {
         if (placements.is_empty() && pixel_ports.is_empty())
             || !program
                 .assignment
-                .as_ref()
-                .is_some_and(|p| p.authored_composition())
+                .is_some()
             || !program.presentation_roots.is_empty()
             || !program.field_outputs.is_empty()
         {

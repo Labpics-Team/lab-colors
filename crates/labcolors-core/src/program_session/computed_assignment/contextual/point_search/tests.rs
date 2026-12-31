@@ -83,9 +83,7 @@ fn compile(
     if reverse {
         ids.reverse();
     }
-    p.assignment = Some(ComputedSelectionPolicyV1::AuthoredComposition {
-        legacy_reference_order: ids,
-    });
+    p.assignment = Some(ids);
     p.computed_budget = Some(budget);
     p.compile()
         .expect("joint fixture declares every computed target in the composition")
@@ -705,9 +703,7 @@ fn different_requirement_or_downstream_effect_prevents_source_quotient() -> Resu
             DirectedRelationV1::try_new(TargetId::new(20), vec![TargetId::new(30)])
                 .map_err(fixture_error)?,
         ));
-    related.assignment = Some(ComputedSelectionPolicyV1::AuthoredComposition {
-        legacy_reference_order: vec![TargetId::new(10), TargetId::new(20), TargetId::new(30)],
-    });
+    related.assignment = Some(vec![TargetId::new(10), TargetId::new(20), TargetId::new(30)]);
     // This production relation family requires an immutable reference. Source
     // quotienting must not bypass that earlier admission boundary either.
     assert!(matches!(

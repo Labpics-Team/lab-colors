@@ -213,9 +213,7 @@ fn compile_reference_composition(
         p.occurrences.reverse();
         p.constraints.hard.reverse();
     }
-    p.assignment = Some(ComputedSelectionPolicyV1::ReferenceComposition(
-        p.targets.iter().map(|target| target.id).collect(),
-    ));
+    p.assignment = Some(p.targets.iter().map(|target| target.id).collect());
     p.computed_budget = Some(EXECUTION_NODE_LIMIT_V1);
     p.compile().expect("reference composition compiles")
 }

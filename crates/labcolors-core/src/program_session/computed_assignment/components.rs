@@ -682,12 +682,8 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     // only searchable source, other factors read a constant, not a variable.
     // Keep its own objective (including variable backdrops and opacity choices).
     // Ordered selection retains its legacy prefix and budget accounting.
-    let joint = program
-        .assignment
-        .as_ref()
-        .is_some_and(ComputedSelectionPolicyV1::authored_composition);
     let mut constant_sources = false;
-    if joint {
+    {
         for slot in &mut selected {
             let Some(local) = *slot else { continue };
             let target = &selection.targets[local];
@@ -838,11 +834,6 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     selection.single_state_materials = single_state_materials.into_boxed_slice();
     let mut component_of =
         buffer(variables, usize::MAX).map_err(|_| ProgramCompileError::ResourceExhausted)?;
-    let initial_mode = if joint {
-        ProgramSelectionModeV1::JointPointV1
-    } else {
-        ProgramSelectionModeV1::OrderedV1
-    };
     let mut groups = Vec::new();
     groups
         .try_reserve_exact(count)
@@ -855,7 +846,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
                 targets: Vec::new(),
                 choices: Vec::new(),
                 constraints: Vec::new(),
-                mode: initial_mode,
+                mode: ProgramSelectionModeV1::JointPointV1,
             });
         }
         let component = component_of[representative];
@@ -876,38 +867,7 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
                 CompiledPreferredIntentV1::ImplicitReference
             )
         {
-            group.mode = ProgramSelectionModeV1::OrderedReferenceV1;
-        }
-    }
-    if matches!(
-        program.assignment,
-        Some(ComputedSelectionPolicyV1::ReferenceComposition(_))
-    ) {
-        for group in &mut groups {
-            if group.mode == ProgramSelectionModeV1::OrderedReferenceV1 {
-                group.mode = ProgramSelectionModeV1::JointReferencePeersV1;
-            }
-        }
-    }
-    // Admit a component only when its selector implements every declared
-    // preference. Compatibility modes retain their original RGB8 objectives.
-    for group in &groups {
-        if !matches!(
-            group.mode,
-            ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1
-        ) && group.targets.iter().any(|&index| {
-            let target = &selection.targets[index].declaration;
-            target.prefer_hue_chroma()
-                || target.clean_radius.is_some()
-                || target
-                    .intent
-                    .as_ref()
-                    .and_then(|intent| intent.tone.as_ref())
-                    .is_some_and(ToneIntentV1::requires_joint_selection)
-        }) {
-            return Err(ProgramCompileError::InvalidComputedAssignment(
-                ComputedAdmissionErrorV1::InvalidColorIntent,
-            ));
+            group.mode = ProgramSelectionModeV1::JointReferencePeersV1;
         }
     }
     let mut fixed = Vec::new();
@@ -936,26 +896,38 @@ pub(in crate::program_session) fn partition_components<E: ProgramConstraintEvalu
     })
 }
 
-/// Longest chain of grounds below every paint.
+/// Longest chain of grounds below every paint. Paints which lie on each other
+/// have no order; between them neither counts as a ground.
 fn compile_depths(targets: &mut [CompiledComputedTargetV1], supports: &[(usize, usize)]) {
-    let mut depths = vec![0; targets.len()];
-    let mut settled = false;
-    // Without a cycle no chain is longer than the number of paints.
-    for _ in 0..=targets.len() {
-        settled = true;
-        for &(ground, content) in supports {
-            if depths[content] <= depths[ground] {
-                depths[content] = depths[ground] + 1;
-                settled = false;
+    let reached = |from: usize| {
+        let mut seen = vec![false; targets.len()];
+        let mut stack = vec![from];
+        while let Some(at) = stack.pop() {
+            for &(ground, content) in supports {
+                if ground == at && !seen[content] {
+                    seen[content] = true;
+                    stack.push(content);
+                }
             }
         }
-        if settled {
-            break;
+        seen
+    };
+    let above: Vec<Vec<bool>> = (0..targets.len()).map(reached).collect();
+    let mut depths = vec![0; targets.len()];
+    let ordered: Vec<(usize, usize)> = supports
+        .iter()
+        .copied()
+        .filter(|&(ground, content)| !above[content][ground])
+        .collect();
+    for _ in 0..targets.len() {
+        for &(ground, content) in &ordered {
+            depths[content] = depths[content].max(depths[ground] + 1);
         }
     }
     for (index, (target, depth)) in targets.iter_mut().zip(depths).enumerate() {
-        target.depth = settled.then_some(depth);
-        let mut grounds: Vec<usize> = supports
+        target.depth = depth;
+        target.cyclic = above[index][index];
+        let mut grounds: Vec<usize> = ordered
             .iter()
             .filter(|&&(_, content)| content == index)
             .map(|&(ground, _)| ground)
@@ -2173,7 +2145,7 @@ fn search_colors<E: ProgramConstraintEvaluatorSetV1>(
             },
         });
     }
-    if fit::applies(selection, component) {
+    if true {
         return fit::select(
             selection,
             component,

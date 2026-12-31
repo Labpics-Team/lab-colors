@@ -1850,10 +1850,7 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
-    if program
-        .assignment
-        .as_ref()
-        .is_some_and(ComputedSelectionPolicyV1::authored_composition)
+    if program.assignment.is_some()
     {
         return Err(ProgramCompileError::InternalInvariant);
     }
@@ -1872,10 +1869,7 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
-    let authored_composition = program
-        .assignment
-        .as_ref()
-        .is_some_and(ComputedSelectionPolicyV1::authored_composition);
+    let authored_composition = program.assignment.is_some();
     if !authored_composition && !joint_opacities {
         return Ok(CompiledProgramIdentityV1 {
             content: compile_owner_identity(program)?,
@@ -2032,11 +2026,9 @@ mod tests {
             Wcag22Srgb8V1,
         );
         program.assignment = Some(if authored {
-            ComputedSelectionPolicyV1::AuthoredComposition {
-                legacy_reference_order: order,
-            }
+            order
         } else {
-            ComputedSelectionPolicyV1::Ordered(order)
+            Vec::from(order)
         });
         program
     }
@@ -2049,7 +2041,6 @@ mod tests {
             .assignment
             .as_ref()
             .expect("authored program declares a selection policy")
-            .legacy_order()
             .iter()
             .enumerate()
             .map(|(rank, &target)| ComputedTargetIdentityPreferenceV1 {
@@ -2192,9 +2183,7 @@ mod tests {
                 .push(Source::new(source, ColorSignal::from_srgb8(rgb)));
             target.intent = TargetIntentV1::FixedSource(source);
         }
-        program.assignment = Some(ComputedSelectionPolicyV1::AuthoredComposition {
-            legacy_reference_order: vec![],
-        });
+        program.assignment = Some(vec![]);
         let authored = compile_owner_identity_and_layout(&program, &[], false)
             .expect("fixture has a complete preference binding");
         let layout = authored
@@ -2202,7 +2191,7 @@ mod tests {
             .expect("authored composition supplies a physical execution layout");
         assert!(layout.targets.is_empty());
         assert_eq!(layout.inputs.len(), 2);
-        program.assignment = Some(ComputedSelectionPolicyV1::Ordered(vec![]));
+        program.assignment = Some(vec![]);
         assert_ne!(
             authored.content,
             compile_owner_identity(&program).expect("fixture has a canonical program identity")

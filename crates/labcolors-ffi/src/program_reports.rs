@@ -511,9 +511,7 @@ pub struct ProgramAssessmentReport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ProgramSelectionMode {
-    OrderedV1,
     JointPointV1,
-    OrderedReferenceV1,
     JointReferencePeersV1,
 }
 
@@ -881,13 +879,9 @@ pub(crate) fn selection_components(
     let mut projected = storage(components.len(), operation)?;
     for component in components {
         let mode = match component.mode() {
-            core::ProgramSelectionModeV1::OrderedV1 => ProgramSelectionMode::OrderedV1,
             core::ProgramSelectionModeV1::JointPointV1 => ProgramSelectionMode::JointPointV1,
             core::ProgramSelectionModeV1::JointReferencePeersV1 => {
                 ProgramSelectionMode::JointReferencePeersV1
-            }
-            core::ProgramSelectionModeV1::OrderedReferenceV1 => {
-                ProgramSelectionMode::OrderedReferenceV1
             }
         };
         projected.push(ProgramSelectionComponent {

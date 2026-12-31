@@ -38,9 +38,7 @@ fn a_feasible_authored_point_stays_unfinished_when_its_budget_expires_without_a_
     let tone = ToneCurveV1::new(2, vec![[0.0, 0.9], [1.0, 0.9]])
         .map_err(|error| format!("tone: {error:?}"))?;
     let mut declared = unconstrained(color([128; 3], 2.0, Some(tone))?);
-    declared.assignment = Some(ComputedSelectionPolicyV1::AuthoredComposition {
-        legacy_reference_order: vec![TargetId::new(10)],
-    });
+    declared.assignment = Some(vec![TargetId::new(10)]);
     declared.computed_budget = Some(1);
     let compiled = declared
         .compile()

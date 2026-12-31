@@ -633,8 +633,10 @@ struct CompiledComputedTargetV1 {
     // Longest path of selected paints read by this preference. A cycle has no
     // dependency-first position, even though each appearance renders in order.
     backdrop_level: Option<usize>,
-    /// Grounds below this paint across all its uses. None inside a cycle.
-    depth: Option<usize>,
+    /// Grounds below this paint across all its uses.
+    depth: usize,
+    /// Lies on itself through other paints, so no order can place it last.
+    cyclic: bool,
     /// Other chosen paints it lies on, in any of its uses.
     grounds: Box<[usize]>,
     /// Everything this paint may become. One path serves every use of a pigment.
@@ -1113,20 +1115,14 @@ impl ComputedSelectionV1 {
             .try_reserve_exact(self.targets.len())
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
         for component in &partition.groups {
-            for (rank, &index) in component.targets.iter().enumerate() {
+            for &index in &component.targets {
                 let target = &self.targets[index];
                 let preference = match component.mode {
-                    ProgramSelectionModeV1::OrderedV1 => {
-                        identity::CanonicalPreferenceV1::Ordered(target.declaration.preference)
-                    }
                     ProgramSelectionModeV1::JointPointV1 => {
                         identity::CanonicalPreferenceV1::JointPoint
                     }
                     ProgramSelectionModeV1::JointReferencePeersV1 => {
                         identity::CanonicalPreferenceV1::JointReferencePeers
-                    }
-                    ProgramSelectionModeV1::OrderedReferenceV1 => {
-                        identity::CanonicalPreferenceV1::LegacyReferenceOrdered(rank as u64)
                     }
                 };
                 result.push(identity::ComputedTargetIdentityPreferenceV1 {
@@ -1770,7 +1766,8 @@ pub(super) fn compile_selection(
             reference_backdrop: None,
             independent_backdrop: false,
             backdrop_level: Some(0),
-            depth: Some(0),
+            depth: 0,
+            cyclic: false,
             grounds: Box::new([]),
             paints: match &declaration.domain {
                 SourceDomainV1::Palette(colors) => Arc::clone(colors),

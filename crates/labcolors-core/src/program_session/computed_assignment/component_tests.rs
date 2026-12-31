@@ -59,11 +59,9 @@ mod independent_fields {
             order.reverse();
         }
         declaration.assignment = Some(if authored {
-            ComputedSelectionPolicyV1::AuthoredComposition {
-                legacy_reference_order: order,
-            }
+            order
         } else {
-            ComputedSelectionPolicyV1::Ordered(order)
+            Vec::from(order)
         });
         declaration.computed_budget = Some(256);
         declaration.compile().expect("valid two-input declaration")
@@ -967,10 +965,10 @@ fn zero_visible_change_separates_ink_only_on_an_opaque_ground() {
             opacity: OpacityInputId::new(50),
         });
         p.occurrences[1].subject = PaintId::new(51);
-        p.assignment = Some(ComputedSelectionPolicyV1::ReferenceComposition(vec![
+        p.assignment = Some(vec![
             TargetId::new(30),
             TargetId::new(10),
-        ]));
+        ]);
         let owner = p.compile().expect("computed ground and ink");
         let CompiledTargetSelectionV1::Computed(selection) =
             &owner.owner_generation.target_selection
@@ -1074,9 +1072,7 @@ fn composed_objectives_follow_their_own_paints_across_a_fixed_binding() {
         declaration
             .outputs
             .push(OutputBinding::new(OutputSlotId::new(27), paint));
-        declaration.assignment = Some(ComputedSelectionPolicyV1::AuthoredComposition {
-            legacy_reference_order: order.map(TargetId::new).to_vec(),
-        });
+        declaration.assignment = Some(order.map(TargetId::new).to_vec());
         let compiled = declaration
             .compile()
             .expect("valid mixed fixed and computed declarations");

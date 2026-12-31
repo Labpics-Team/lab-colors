@@ -1379,33 +1379,6 @@ impl ObservationGroup {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ComputedSelectionPolicyV1 {
-    Ordered(Vec<TargetId>),
-    ReferenceComposition(Vec<TargetId>),
-    AuthoredComposition {
-        legacy_reference_order: Vec<TargetId>,
-    },
-}
-
-impl ComputedSelectionPolicyV1 {
-    pub(crate) fn legacy_order(&self) -> &[TargetId] {
-        match self {
-            Self::Ordered(order) | Self::ReferenceComposition(order) => order,
-            Self::AuthoredComposition {
-                legacy_reference_order,
-            } => legacy_reference_order,
-        }
-    }
-
-    pub(crate) fn authored_composition(&self) -> bool {
-        matches!(
-            self,
-            Self::AuthoredComposition { .. } | Self::ReferenceComposition(_)
-        )
-    }
-}
-
 /// Immutable generic point Program.
 pub struct Program<Evaluation>
 where
@@ -1416,7 +1389,7 @@ where
     targets: Vec<Target>,
     families: Vec<FamilyDeclarationV2>,
     joint_selection: Option<MaterialisedSelectionV1>,
-    assignment: Option<ComputedSelectionPolicyV1>,
+    assignment: Option<Vec<TargetId>>,
     reference_inputs: Option<Vec<(SurfaceInputPortId, Srgb8)>>,
     // Original physical paints for reference-derived requirements, independent of edited anchors.
     relation_reference_paints: Option<Vec<(TargetId, Srgb8)>>,
@@ -1555,9 +1528,7 @@ where
     ) -> Result<CompiledProgram<Evaluation>, ProgramCompileError> {
         computed_assignment::assign_preference(
             &mut self.targets,
-            self.assignment
-                .as_ref()
-                .map(ComputedSelectionPolicyV1::legacy_order),
+            self.assignment.as_deref(),
         )?;
         let epoch = prepare_program(self, expanded_material_rows, previous)?;
         Ok(CompiledProgram {
@@ -1628,18 +1599,9 @@ impl CoreProgramDraftV1 {
         self.program.relation_reference_paints = Some(paints);
     }
 
-    pub(crate) fn set_assignment(&mut self, order: Vec<TargetId>) {
-        self.program.assignment = Some(ComputedSelectionPolicyV1::Ordered(order));
-    }
-
-    pub(crate) fn set_reference_composition(&mut self, targets: Vec<TargetId>) {
-        self.program.assignment = Some(ComputedSelectionPolicyV1::ReferenceComposition(targets));
-    }
-
-    pub(crate) fn set_composition(&mut self, legacy_reference_order: Vec<TargetId>) {
-        self.program.assignment = Some(ComputedSelectionPolicyV1::AuthoredComposition {
-            legacy_reference_order,
-        });
+    /// Every adjustable target belongs to one composition.
+    pub(crate) fn set_composition(&mut self, targets: Vec<TargetId>) {
+        self.program.assignment = Some(targets);
     }
 
     pub(crate) fn push_family(&mut self, family: FamilyDeclarationV2) {
@@ -6592,9 +6554,7 @@ where
         &mut program.targets,
         program.joint_selection.as_ref(),
         program
-            .assignment
-            .as_ref()
-            .map(ComputedSelectionPolicyV1::legacy_order),
+            .assignment.as_deref(),
         computed_budget,
     )?;
     if let CompiledTargetSelectionV1::Computed(selection) = &mut target_selection {
@@ -6692,10 +6652,7 @@ where
     })?;
     let preferences = match (&target_selection, &partition) {
         (CompiledTargetSelectionV1::Computed(selection), Some(partition))
-            if program
-                .assignment
-                .as_ref()
-                .is_some_and(ComputedSelectionPolicyV1::authored_composition) =>
+            if program.assignment.is_some() =>
         {
             selection.identity_preferences(partition)?
         }

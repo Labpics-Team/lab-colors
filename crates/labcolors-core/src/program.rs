@@ -2072,16 +2072,8 @@ impl DraftV1 {
         self.inner.set_relation_reference_paints(paints);
     }
 
-    pub(crate) fn set_assignment(&mut self, order: Vec<TargetId>) {
-        self.inner.set_assignment(order);
-    }
-
-    pub(crate) fn set_reference_composition(&mut self, targets: Vec<TargetId>) {
-        self.inner.set_reference_composition(targets);
-    }
-
-    pub(crate) fn set_composition(&mut self, legacy_reference_order: Vec<TargetId>) {
-        self.inner.set_composition(legacy_reference_order);
+    pub(crate) fn set_composition(&mut self, targets: Vec<TargetId>) {
+        self.inner.set_composition(targets);
     }
 
     /// Связывает клиентский output slot с выбранным encoded Paint.

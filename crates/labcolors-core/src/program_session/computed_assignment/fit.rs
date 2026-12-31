@@ -145,16 +145,6 @@ struct Judge {
     used: usize,
 }
 
-pub(super) fn applies(selection: &ComputedSelectionV1, component: &ComputedComponentV1) -> bool {
-    matches!(
-        component.mode,
-        ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1
-    ) && component.targets.iter().all(|&index| {
-        let target = &selection.targets[index];
-        target.depth.is_some() && target.declaration.clean_radius.is_none()
-    })
-}
-
 /// One place of a paint under one observed background.
 #[derive(Clone, Copy)]
 struct Spot {
@@ -254,7 +244,8 @@ impl Paint {
             })
     }
 
-    /// Hue and chroma lost by a paint which must keep them, then contrast lost,
+    /// Whether a cleaner color was in reach and is not used, then hue and
+    /// chroma lost by a paint which must keep them, then contrast lost,
     /// then family left, then distance from the wish, then drift from the
     /// source. None breaks its own limits.
     fn loss(
@@ -262,7 +253,7 @@ impl Paint {
         target: &CompiledComputedTargetV1,
         paint: &Known,
         spots: &[Spot],
-    ) -> Option<[f64; 5]> {
+    ) -> Option<[f64; 6]> {
         let source = paint.rgb;
         let outside = self
             .family
@@ -277,7 +268,19 @@ impl Paint {
         // So does a paint whose author asked to keep its hue and chroma.
         let tinted = target.character_source() != target.declaration.anchor
             || target.declaration.prefer_hue_chroma();
-        let mut worst = [paint.character, 0.0, f64::from(outside), 0.0, drift];
+        let reach = target
+            .declaration
+            .clean_radius
+            .map(|bits| f64::from_bits(bits.get()));
+        let soiled = reach.is_some_and(|reach| drift > reach * reach);
+        let mut worst = [
+            f64::from(soiled),
+            paint.character,
+            0.0,
+            f64::from(outside),
+            0.0,
+            drift,
+        ];
         for spot in spots {
             let opaque = spot.opacity == 1.0;
             let visible = spot.composite(source);
@@ -323,15 +326,23 @@ impl Paint {
             } else {
                 squared_distance(seen, wish)
             };
-            worst[1] = worst[1].max(weaker);
-            worst[3] = worst[3].max(distance);
+            if reach.is_some()
+                && matches!(
+                    crate::clean_set::ExactNominalSrgb8CleanSetV2.classify(visible),
+                    crate::clean_set::ExactNominalSrgb8CleanSetDecisionV1::Rejected(_)
+                )
+            {
+                worst[0] = 1.0;
+            }
+            worst[2] = worst[2].max(weaker);
+            worst[4] = worst[4].max(distance);
         }
         Some(worst)
     }
 }
 
 /// Distance from the wish, with lost contrast and lost chroma counted in.
-fn miss([character, weaker, _, wish, _]: [f64; 5]) -> f64 {
+fn miss([_, character, weaker, _, wish, _]: [f64; 6]) -> f64 {
     character.sqrt() + weaker * SAME_STRENGTH + wish.sqrt()
 }
 
@@ -548,7 +559,9 @@ impl<'a> Group<'a> {
                 _ => None,
             };
 
-            if let Some((reference, candidate, bounds)) = direct.filter(|(a, b, _)| a != b) {
+            if let Some((reference, candidate, bounds)) = direct.filter(|&(a, b, _)| {
+                a != b && ![a, b].iter().any(|&place| targets[paints[place].local].cyclic)
+            }) {
 
                 let same_pixel_input = compiled.same_pixel_input;
                 rules[reference].push(PairRule {
@@ -569,6 +582,9 @@ impl<'a> Group<'a> {
             let subject = |ordinal: usize| {
                 factor.subjects.get(ordinal).copied().flatten().and_then(|target| {
                     let local = component.targets.binary_search(&target).ok()?;
+                    if targets[local].cyclic {
+                        return None;
+                    }
                     order.iter().position(|&placed| placed == local)
                 })
             };
@@ -747,7 +763,7 @@ impl<'a> Group<'a> {
         }
         mixed.sort_unstable();
         mixed.dedup();
-        let mut ranked: Vec<([f64; 5], Srgb8)> = known
+        let mut ranked: Vec<([f64; 6], Srgb8)> = known
             .iter()
             .filter_map(|known| Some((paint.loss(target, known, spots)?, known.rgb)))
             .chain(mixed.into_iter().filter_map(|rgb| {
@@ -1261,6 +1277,24 @@ impl<'a> Group<'a> {
         best.map(|(_, _, place)| place)
     }
 
+    /// A paint which lies on itself was chosen before its ground was final.
+    fn cycles_hold<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        values: &[Srgb8],
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<bool, Failure<E>> {
+        for place in 0..self.paints.len() {
+            if self.targets[self.paints[place].local].cyclic
+                && self.missed(place, values, runtime, epoch, scenarios)? == f64::INFINITY
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn solve<E: ProgramConstraintEvaluatorSetV1>(
         &self,
         state: &mut Search,
@@ -1272,7 +1306,11 @@ impl<'a> Group<'a> {
     ) -> Result<Step, Failure<E>> {
         let count = self.paints.len();
         if state.trail.len() == count {
-            return Ok(Step::Found);
+            return Ok(if self.cycles_hold(&state.values, runtime, epoch, scenarios)? {
+                Step::Found
+            } else {
+                Step::Conflict(vec![true; count])
+            });
         }
         let Some(place) = self.next_place(state) else {
             return Ok(Step::Conflict(vec![false; count]));
