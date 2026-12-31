@@ -539,15 +539,14 @@ fn each_fixed_failure_matches_the_corresponding_scalar_composition() -> Result<(
     let field = field_session
         .prepare_byte_material_field(1, matte(&background), FIELD, Goal::Quality)?
         .commit();
-    let failures = check_scalar_failures(&field, |byte| {
+    let full = check_scalar_failures(&field, |byte| {
         [
             (7, f64::from(255 - byte) / 255.0),
             (13, f64::from(byte) / 255.0),
         ]
     })?;
-    // Bytes 45..=184. From 185 on, every colour within the emission
-    // allowance keeps the declared distance from the stroke.
-    assert_eq!(failures, 140);
+    // Exhaustive emission check in authoring-material-field.test.mjs.
+    assert_eq!(full, (56..=184).collect::<Vec<_>>());
     let bounded = compile_program_wire(&endpoint_document(
         FIXED,
         &[(7, 0.95, 0.15), (13, 0.05, 0.75)],
@@ -574,14 +573,15 @@ fn each_fixed_failure_matches_the_corresponding_scalar_composition() -> Result<(
             ),
         ]
     })?;
-    assert!((1..256).contains(&failures) && failures != 154);
+    assert!((1..256).contains(&failures.len()));
+    assert_ne!(failures, full);
     Ok(())
 }
 
 fn check_scalar_failures(
     field: &labcolors_core::program_wire::ProgramSnapshotV1,
     opacities: impl Fn(u8) -> [(u32, f64); 2],
-) -> Result<usize, Error> {
+) -> Result<Vec<u8>, Error> {
     let mut scalar_session = compile_program_wire(FIXED)?.instantiate(2)?;
     let background = [18; 3];
     assert_eq!(field.state(), State::Unsatisfied);
@@ -609,7 +609,7 @@ fn check_scalar_failures(
             "byte {byte}"
         );
     }
-    Ok(failed.iter().filter(|flag| **flag).count())
+    Ok((0..=u8::MAX).filter(|&k| failed[usize::from(k)]).collect())
 }
 
 #[test]

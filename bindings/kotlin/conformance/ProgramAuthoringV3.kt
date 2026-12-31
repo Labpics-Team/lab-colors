@@ -591,18 +591,18 @@ private fun verifyAuthoredMaterialField(expected: Map<String, List<Int>>) {
                 listOf(ProgramGradientStop(0.0, color(16, 16, 16)), ProgramGradientStop(1.0, color(20, 20, 20))), "position")
             val fields = mapOf("matte" to spatial)
             program.resolve(gradients = fields).use { modeled ->
-                check(modeled.state() == "modeled" && modeled.paint(outline)?.rgb == pigment("purpleOnDark"))
+                check(modeled.state() == "modeled" && modeled.paint(outline)?.rgb == pigment("purpleOnDarkBand"))
                 check(modeled.snapshot().use { it.gradientAssessment() }?.rendering == "unknown")
             }
             val refused = program.resolveWith(gradients = fields, anchors = mapOf("outline" to color(141, 187, 206)),
                 host = object : ColorUpdateHost {
                     override fun accept(frame: ColorFrame): Boolean {
-                        check(frame.state() == "modeled" && frame.paint(outline)?.rgb == pigment("dark"))
+                        check(frame.state() == "modeled" && frame.paint(outline)?.rgb == pigment("darkBand"))
                         return false
                     }
                 })
             refused.frame.use { check(!refused.accepted) }
-            program.resolve(gradients = fields).use { check(it.paint(outline)?.rgb == pigment("purpleOnDark")) }
+            program.resolve(gradients = fields).use { check(it.paint(outline)?.rgb == pigment("purpleOnDarkBand")) }
             fun band(lo: Int) = mapOf("matte" to ColorGradient(
                 listOf(ProgramGradientStop(0.0, color(lo,lo,lo)), ProgramGradientStop(1.0, color(lo+2,lo+2,lo+2))), "x"))
             val originalAnchor = mapOf("outline" to color(141,187,206))
