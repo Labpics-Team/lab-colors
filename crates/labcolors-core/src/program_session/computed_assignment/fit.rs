@@ -147,8 +147,10 @@ impl Paint {
             // A derived paint takes its tone from one color and its tint from
             // another, so a white label turns into tinted ink, not into gray.
             // Both count alike: far from its tone a label still keeps its tint.
-            let derived = target.character_source() != target.declaration.anchor;
-            let distance = match target.effective_intent().filter(|_| derived) {
+            // So does a paint whose author asked to keep its hue and chroma.
+            let tinted = target.character_source() != target.declaration.anchor
+                || target.declaration.prefer_hue_chroma();
+            let distance = match target.effective_intent().filter(|_| tinted) {
                 Some(intent) => {
                     let [a, b] = intent.identity.tint_at(seen[0]);
                     ((seen[0] - wish[0]).abs() + (seen[1] - a).hypot(seen[2] - b)).powi(2)
@@ -775,12 +777,29 @@ impl<'a> Group<'a> {
         Ok(true)
     }
 
+    /// Grounds which shaped the list itself. A favored paint is the same on
+    /// any ground, so only a ground that rejects it takes the blame.
+    fn list_grounds(&self, place: usize, state: &Search) -> Vec<bool> {
+        let mut grounds = vec![false; self.paints.len()];
+        let paint = &self.paints[place];
+        let rejected_alone = state.domains[place].as_ref().is_some_and(|domain| {
+            domain
+                .alive
+                .iter()
+                .zip(&domain.killer)
+                .any(|(&alive, killer)| !alive && killer.is_none())
+        });
+        if paint.favored.is_none() || rejected_alone {
+            for &ground in &paint.grounds {
+                grounds[ground] = true;
+            }
+        }
+        grounds
+    }
+
     /// Paints whose placed values or grounds can explain an empty list.
     fn conflict_set(&self, place: usize, state: &Search) -> Vec<bool> {
-        let mut conflict = vec![false; self.paints.len()];
-        for &ground in &self.paints[place].grounds {
-            conflict[ground] = true;
-        }
+        let mut conflict = self.list_grounds(place, state);
         let domain = state.domains[place]
             .as_ref()
             .expect("a conflict needs an existing domain");
@@ -890,10 +909,7 @@ impl<'a> Group<'a> {
         let Some(place) = self.next_place(state) else {
             return Ok(Step::Conflict(vec![false; count]));
         };
-        let mut blame = vec![false; count];
-        for &ground in &self.paints[place].grounds {
-            blame[ground] = true;
-        }
+        let mut blame = self.list_grounds(place, state);
         state.cursor[place] = state.domains[place]
             .as_ref()
             .ok_or(ProgramSessionEvaluationError::InternalInvariant)?

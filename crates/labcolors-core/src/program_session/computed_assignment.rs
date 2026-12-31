@@ -1646,7 +1646,7 @@ fn sampled_cube(
         .as_ref()
         .map(|intent| intent.identity)
     {
-        if identity.source() != declaration.anchor {
+        if !identity.neutral() {
             for step in 0..=TINT_TONES {
                 let lightness = f64::from(step) / f64::from(TINT_TONES);
                 let rgb = identity.tinted(lightness);
