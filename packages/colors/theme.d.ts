@@ -18,7 +18,8 @@ export type PaletteColor = Pigment | Readonly<{
   /** With surface names, bounds the source paint's Oklab distance from its anchor.
    * An authored reference scene bounds the change in the visible result instead. */
   maxChange?: number;
-  domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]}>;
+  domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]; path?: never}>
+    | Readonly<{path: readonly AuthoredColor[]; palette?: never}>;
 }> | Readonly<{color: Pigment; fixed: true; input?: boolean}>;
 
 export type ColorUsage = "surface" | "text" | "large-text" | "enhanced-text" | "enhanced-large-text"

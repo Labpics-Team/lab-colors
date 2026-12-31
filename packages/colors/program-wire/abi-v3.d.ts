@@ -17,7 +17,8 @@ export interface ProgramWireColorOptionsV3 {
     | Readonly<{sample: ProgramWireRgbV1; from?: ProgramWireRgbV1; strength?: never; at?: never}>;
   /** После обязательных условий и явной tone предпочитает Oklab a/b исходной краски до наложения. */
   readonly prefer?: "hue-and-chroma" | "pigment";
-  readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly ProgramWireRgbV1[]}>;
+  readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly ProgramWireRgbV1[]; path?: never}>
+    | Readonly<{path: readonly ProgramWireRgbV1[]; palette?: never}>;
   readonly identity?: Readonly<{
     maxHueDeviation?: number;
     chroma?: readonly [number, number] | Readonly<{relative: readonly [number, number]}>;

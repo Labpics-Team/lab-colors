@@ -11,6 +11,7 @@ use crate::spaces::srgb::srgb8_from_linear;
 use crate::spaces::vc::ViewingConditions;
 
 pub(crate) mod character;
+pub(crate) mod path;
 pub(crate) mod reference_transport;
 
 /// An authored color character creates a preferred paint for a particular brand.

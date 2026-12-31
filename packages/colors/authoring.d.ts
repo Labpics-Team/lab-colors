@@ -205,7 +205,9 @@ export interface ColorIdentity {
 export interface ColorRoleOptions {
   /** После обязательных условий и собственной tone предпочитает оттенок и цветность краски. */
   readonly prefer?: "hue-and-chroma" | "pigment";
-  readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]}>;
+  /** path: краска темнеет наложением на себя и светлеет экраном. Образцы автора поправляют этот путь. */
+  readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]; path?: never}>
+    | Readonly<{path: readonly AuthoredColor[]; palette?: never}>;
   readonly identity?: ColorIdentity;
   /** Максимальное расстояние Oklab [0, 2]. Для pigment сравниваются краска и опора.
    * Для видимого применения сравниваются результат наложения и исходный вид либо опора. */

@@ -8,9 +8,9 @@ export { ProgramWireError, PROGRAM_WIRE_INVALID_DECLARATION, PROGRAM_WIRE_TOO_MA
   WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1, WCAG22_SC1411_GRAPHICAL_OBJECT_V1,
   WCAG22_SC146_TEXT_DEFAULT_V1, WCAG22_SC146_TEXT_LARGE_SCALE_V1 } from "./abi-v1.js";
 
-function checkedPalette(colors) {
+function checkedPalette(colors, minimum = 1) {
   const length = inputArrayLength(colors, "color palette");
-  if (length === 0 || length > MAX_SECTION_ENTRIES_V1) invalid("color palette requires a bounded nonempty set");
+  if (length < minimum || length > MAX_SECTION_ENTRIES_V1) invalid("color palette requires a bounded nonempty set");
   const members = indexedValues(colors, length, "color palette").map((color) => rgb24(color, "palette member"));
   if (new Set(members).size !== members.length) invalid("palette members must be distinct");
   // rgb24 is packed little-endian; the portable set is ordered by [r,g,b].
@@ -29,8 +29,11 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     const checkedId = u32Value(id, "target id");
     const checkedAnchor = rgb24(anchor, "color anchor");
     const domain = inputProperty(options, "domain", "color options");
-    const palette = domain === undefined || domain === "srgb" || domain === "neutral"
-      ? undefined : checkedPalette(inputProperty(domain, "palette", "color domain"));
+    const listed = domain !== undefined && domain !== "srgb" && domain !== "neutral";
+    // Core derives a path from the anchor, so a new brand color gets its own.
+    const samples = listed ? inputProperty(domain, "path", "color domain") : undefined;
+    const palette = !listed ? undefined : samples !== undefined ? checkedPalette(samples, 0)
+      : checkedPalette(inputProperty(domain, "palette", "color domain"));
     const rawIdentity = inputProperty(options, "identity", "color options");
     const identity = rawIdentity === undefined ? {} : rawIdentity;
     const hue = inputProperty(identity, "maxHueDeviation", "color identity");
@@ -76,7 +79,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
         payload.rgb24(rgb24(sample, "character sample"));
       }
     }
-    payload.u8(palette !== undefined ? 2 : domain === "neutral" ? 1 : 0);
+    payload.u8(samples !== undefined ? 3 : palette !== undefined ? 2 : domain === "neutral" ? 1 : 0);
     if (palette !== undefined) writePalette(payload, palette);
     const chromaMask = relativeChroma ? 8 : chroma === undefined ? 0 : 2;
     const clean = inputProperty(options, "cleanRadius", "color options");

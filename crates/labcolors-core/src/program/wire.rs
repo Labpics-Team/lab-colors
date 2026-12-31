@@ -177,6 +177,21 @@ impl<'a> WireReader<'a> {
             .map_err(|_| self.declaration_error(site))
     }
 
+    /// The program stores the rule, not its paints: an edited anchor is decoded
+    /// again and receives its own path.
+    fn read_path(&mut self, pigment: Srgb8, site: usize) -> Result<Vec<Srgb8>, ProgramWireErrorV1> {
+        let count = self.read_count()?;
+        let mut samples = Vec::new();
+        for _ in 0..count {
+            samples.push(self.read_rgb()?);
+        }
+        let mut paints = crate::color_intent::path::pigment_path(pigment, &samples)
+            .map_err(|_| self.declaration_error(site))?;
+        // A computed domain is looked up by RGB.
+        paints.sort_unstable();
+        Ok(paints)
+    }
+
     fn read_tone_coordinate(&mut self, swatch: bool) -> Result<f64, ProgramWireErrorV1> {
         if !swatch {
             return self.read_f64_bits();
@@ -447,6 +462,7 @@ fn decode_body(
                     0 => (false, None),
                     1 => (true, None),
                     2 => (false, Some(reader.read_palette(entry_offset)?)),
+                    3 => (false, Some(reader.read_path(anchor, entry_offset)?)),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
                 let mask = reader.read_u8()?;

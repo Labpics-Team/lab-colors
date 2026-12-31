@@ -177,11 +177,15 @@ function roleOptions(value = {}) {
   let domain = read(value, "domain", path) ?? "srgb";
   if (domain !== "srgb" && domain !== "neutral") {
     const at = `${path}.domain`;
-    allowedKeys(domain, ["palette"], at);
-    const palette = array(read(domain, "palette", at), at + ".palette", 1, MAX_SECTION_ENTRIES_V1)
-      .map((color, index) => authoredRgb(color, `${at}.palette[${index}]`));
-    if (new Set(palette.map((color) => color.join(","))).size !== palette.length) authoringError(at, "palette members must be distinct");
-    domain = Object.freeze({ palette: Object.freeze(palette) });
+    allowedKeys(domain, ["palette", "path"], at);
+    const samples = read(domain, "path", at);
+    if (samples !== undefined && read(domain, "palette", at) !== undefined) authoringError(at, "choose a path or a palette");
+    // Samples of a path may be empty: the pigment alone already defines one.
+    const [kind, colors, minimum] = samples === undefined ? ["palette", read(domain, "palette", at), 1] : ["path", samples, 0];
+    const members = array(colors, `${at}.${kind}`, minimum, MAX_SECTION_ENTRIES_V1)
+      .map((color, index) => authoredRgb(color, `${at}.${kind}[${index}]`));
+    if (new Set(members.map((color) => color.join(","))).size !== members.length) authoringError(at, `${kind} members must be distinct`);
+    domain = Object.freeze({ [kind]: Object.freeze(members) });
   }
   const identity = read(value, "identity", path);
   let copiedIdentity;
