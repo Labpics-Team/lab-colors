@@ -169,6 +169,9 @@ impl Spot {
 
     /// The source which shows this color here, if any does.
     fn source_of(&self, visible: Srgb8) -> Option<Srgb8> {
+        if self.opacity == 0.0 {
+            return None;
+        }
         let (over, under) = (visible.bytes(), self.backdrop.bytes());
         let mut source = [0; 3];
         for i in 0..3 {
@@ -242,6 +245,8 @@ struct Paint {
     /// Uses of this paint which some condition reads, apart from its own spots.
     slots: Vec<CompiledOccurrenceSlotV1>,
     contrasts: Vec<Contrast>,
+    /// Colors a condition demands by value, with the use which must show them.
+    demanded: Vec<(usize, Srgb8)>,
 }
 
 /// A contrast this paint must have on one of its grounds.
@@ -535,6 +540,7 @@ impl<'a> Group<'a> {
                     checks: Vec::new(),
                     slots: Vec::new(),
                     contrasts: Vec::new(),
+                    demanded: Vec::new(),
                 })
             })
             .collect::<Result<Vec<_>, Failure<E>>>()?;
@@ -610,6 +616,12 @@ impl<'a> Group<'a> {
                 CompiledProgramConstraintBodyV1::VisibleUnary {
                     slot, invocation, ..
                 } => {
+                    if let (Some(place), ProgramConstraintContentV1::ExactSrgb8 { expected, .. }) =
+                        (subject(0), epoch.evaluator.constraint_content(*invocation))
+                    {
+                        let slot = paints[place].slot(*slot);
+                        paints[place].demanded.push((slot, expected));
+                    }
                     if let (
                         Some(place),
                         ProgramConstraintContentV1::Wcag22Srgb8 { criterion, .. },
@@ -923,6 +935,15 @@ impl<'a> Group<'a> {
         let paint = &self.paints[place];
         let (spots, views) = self.spots(paint, runtime, epoch, scenarios)?;
         let mut list = self.candidates(paint, &spots);
+        let demanded: Vec<Srgb8> = paint
+            .demanded
+            .iter()
+            .flat_map(|&(slot, color)| views[slot].iter().filter_map(move |spot| spot.source_of(color)))
+            .filter(|&rgb| self.targets[paint.local].search_domain().contains(rgb))
+            .collect();
+        if !demanded.is_empty() && paint.favored.is_none() {
+            list = self.ranked(paint, &spots, demanded);
+        }
         if self.wide && paint.favored.is_none() {
             // A window of a few codes needs every code around it.
             let holds = |&source: &Srgb8| {
@@ -1769,6 +1790,7 @@ pub(super) fn recheck<E: ProgramConstraintEvaluatorSetV1>(
                 .contains(local[group.paints[place].local])
                 || group.missed(place, &local, runtime, epoch, scenarios)? == f64::INFINITY
             {
+                eprintln!("TMP recheck place={place} values={local:?} cases={}", scenarios.len());
                 return Err(ProgramSessionEvaluationError::InternalInvariant);
             }
         }

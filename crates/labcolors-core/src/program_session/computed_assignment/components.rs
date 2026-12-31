@@ -1951,6 +1951,7 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
             components,
         ));
     }
+    reference_selections.sort_unstable_by_key(|report| report.target_id());
     Ok((
         SearchResultV1 {
             reference_selections: (!reference_selections.is_empty())
