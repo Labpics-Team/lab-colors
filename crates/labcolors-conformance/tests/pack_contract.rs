@@ -28,7 +28,7 @@ const CANONICAL_FAMILY_SHA256: [(&str, &str); 4] = [
     ),
     (
         "wcag22.json",
-        "df528a67ad1e7aab2a2865d55031961ffc322402a9ab609ebf757f0dd3cd7fda",
+        "c2bfaa4964d72c7d54bc145e6a042bb2c89c0eee2de8d9d25aeb17ee17e22381",
     ),
 ];
 fn vectors_dir() -> PathBuf {

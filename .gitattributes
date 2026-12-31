@@ -55,6 +55,7 @@ crates/labcolors-ffi/LICENSES/*.txt text eol=lf
 scripts/generate_wcag22_q55.py text eol=lf
 scripts/verify_wcag22_q55.py text eol=lf
 scripts/verify_wcag22_neutral_axis.py text eol=lf
+scripts/inspect-npm-tarball.py text eol=lf
 packages/colors/bench/wasm.json text eol=lf
 
 # Published research inputs are compared byte for byte.

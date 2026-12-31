@@ -70,10 +70,10 @@ SITE_ID = "point-support-retained-reference-surplus-v1"
 SOURCE_BINDING_LAW = "point-support-rust-whole-file-semantic-cone-v2"
 SOURCE_BINDING_DOMAIN = b"labcolors.point-support.rust-whole-file-semantic-cone.v2"
 EXPECTED_Q55_PROOF_SHA256 = (
-    "c19e95949edefb63d498a7e8774864785d7d483c769831b52b9ae773fda545f6"
+    "c695b23147fd7fa15129270d38d27cf0714aaf1724f527378b8b30ba4fba1877"
 )
 EXPECTED_Q55_PAYLOAD_SHA256 = (
-    "390b96d2871a3bc406902f1ffa8d76d35646d888d07e48ebf73a2d79afa19e5e"
+    "272b1e8ecbc33b7ed6455c47e75e02a0f42f20fb218bae22567ebacca109fe7a"
 )
 
 DROP_SCALE = 10_000

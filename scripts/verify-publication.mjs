@@ -5,7 +5,7 @@ import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "n
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { pythonInvocation, verifyPackageRelease } from "./verify-package-release.mjs";
+import { npmInvocation, pythonInvocation, verifyPackageRelease } from "./verify-package-release.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -24,6 +24,38 @@ export function artifactAdmissionScript(workflow) {
     assert.ok(line === "" || line.startsWith("          "), "artifact admission indentation changed");
     return line.slice(10);
   }).join("\n");
+}
+
+export function platformAdmissionScript(source, {
+  platform = process.platform,
+  npm = npmInvocation(),
+  python = pythonInvocation(),
+} = {}) {
+  if (platform !== "win32") {
+    assert.equal(npm.commandName, "npm");
+    assert.equal(npm.argsPrefix.length, 0);
+    assert.equal(python.commandName, "python3");
+    assert.equal(python.argsPrefix.length, 0);
+    return source;
+  }
+  // The workflow runs on Ubuntu, where npm and python3 are executable names.
+  // Replaying its exact script on Windows needs the same argv-only adapters
+  // used by the release verifier instead of .cmd shims CreateProcess cannot run.
+  const npmNeedle = 'const npmVersion = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();';
+  const npmReplacement = "const npmVersion = execFileSync(" + JSON.stringify(npm.commandName) +
+    ", [..." + JSON.stringify(npm.argsPrefix) + ', "--version"], { encoding: "utf8" }).trim();';
+  assert.equal(source.split(npmNeedle).length, 2, "artifact admission must contain one npm version probe");
+  let adapted = source.replace(npmNeedle, npmReplacement);
+  const pythonNeedle = 'const output = execFileSync(\n    "python3",\n    [\n';
+  const pythonReplacement = "const output = execFileSync(" + JSON.stringify(python.commandName) +
+    ", [\n    ..." + JSON.stringify(python.argsPrefix) + ",\n";
+  assert.equal(adapted.split(pythonNeedle).length, 2, "artifact admission must contain one tarball inspector call");
+  adapted = adapted.replace(pythonNeedle, pythonReplacement);
+  const tarSplitNeedle = '.split("\\n")';
+  const tarSplitReplacement = '.split(/\\r?\\n/u)';
+  assert.equal(adapted.split(tarSplitNeedle).length, 2, "artifact admission must contain one tar listing split");
+  adapted = adapted.replace(tarSplitNeedle, tarSplitReplacement);
+  return adapted;
 }
 
 export function repackPublicationTarball(tarball, mode, env) {
@@ -96,7 +128,7 @@ export async function qualifyPublication({ manifest, tarball }) {
   const directory = await mkdtemp(join(tmpdir(), "colors-publication-"));
   try {
     const script = join(directory, "artifact-admission.cjs");
-    await writeFile(script, artifactAdmissionScript(workflow), { flag: "wx", mode: 0o600 });
+    await writeFile(script, platformAdmissionScript(artifactAdmissionScript(workflow)), { flag: "wx", mode: 0o600 });
     // Do not inherit process credentials, loader hooks, user npm configuration,
     // or a caller-selected script. PATH only selects the existing tar/Python tools.
     const env = {
