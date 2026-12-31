@@ -611,7 +611,11 @@ impl ToneCurveV1 {
     }
 
     pub(crate) fn preferred_lightness(&self, backdrop: Srgb8) -> f64 {
-        let lightness = oklab(backdrop)[0].clamp(0.0, 1.0);
+        self.at_lightness(oklab(backdrop)[0])
+    }
+
+    pub(crate) fn at_lightness(&self, lightness: f64) -> f64 {
+        let lightness = lightness.clamp(0.0, 1.0);
         let upper = self.stops.partition_point(|stop| stop[0] < lightness);
         if upper == 0 {
             return self.stops[0][1];

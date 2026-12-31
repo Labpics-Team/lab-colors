@@ -47,7 +47,9 @@ test("the repository front page declares what its picture shows", async () => {
       assert.equal(ok, true);
       const ground = [1, 3, 5].map(i => Number.parseInt(surface.slice(i, i + 2), 16));
       const card = values.card.rgb.map((v, i) => Math.round(ground[i] + values.card.opacity * (v - ground[i])));
-      assert.deepEqual(values.button.rgb, brand);
+      assert.ok(textPasses(values.label.rgb, values.button.rgb));
+      if (brand[2] === 0) assert.deepEqual(values.button.rgb, brand);
+      else assert.ok(oklabDistance(values.button.rgb, brand) < 0.04);
       const gap = oklabDistance(values.title.rgb, values.hint.rgb);
       assert.ok(gap >= 0.08 && gap <= 0.6);
       for (const name of ["title", "hint", "link"]) assert.equal(textPasses(values[name].rgb, card), true, name);

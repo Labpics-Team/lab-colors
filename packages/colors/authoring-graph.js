@@ -99,11 +99,16 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       if (isAdaptiveUse(node)) {
         const character = policy.character?.sample === undefined
           ? policy.character : {...policy.character, from: policy.character.from ?? role.anchor};
-        const { prefer } = policy;
+        const { prefer, preferred, match } = policy;
+        // A pigment path limits the paint, not the visible swatch. An explicit
+        // domain always wins; otherwise let a composite or a derived character
+        // find its own source, even when it is off the original pigment path.
+        const followsPigment = options.namedUses && !role.options.identity && !character && match !== "visible";
+        const domain = role.options.domain ?? (followsPigment || preferred ? { path: [] } : "srgb");
         builder.colorTarget(target, anchor, {
-          ...role.options,
+          ...role.options, domain,
           maxChange: policy.maxChange ?? role.options.maxChange,
-          character, prefer, cleanRadius: policy.clean?.within, preferred: policy.preferred,
+          character, prefer, cleanRadius: policy.clean?.within, preferred,
           ...(options.reference === undefined || prefer === "pigment" ? { appearance: occurrence } : { referenceAppearance: occurrence }),
           tone: typeof policy.tone === "object"
             ? {

@@ -18,6 +18,29 @@ impl CompiledAppearanceGraph {
         ContinuousAppearanceWorkspace::for_program(self.program())
     }
 
+    /// Resolve the same encoded sources for an authored scene or a new placement.
+    pub(crate) fn prepare_continuous_bindings<'program, 'bindings, 'workspace>(
+        &'program self,
+        scope: Option<&'program CompiledAppearanceConeV1>,
+        bindings: &'bindings AdmittedAppearanceBindings,
+        workspace: &'workspace mut ContinuousAppearanceWorkspace,
+    ) -> Result<PreparedContinuousAppearancePaints<'program, 'bindings, 'workspace>, BindingError>
+    {
+        let sources = bindings.paint_inputs_canonical();
+        self.prepare_continuous_surface_cases(
+            scope,
+            bindings,
+            |index| {
+                let source = sources[index].1;
+                ContinuousPointPaintValueV1::from_admitted(
+                    ContinuousSrgbV1::from_srgb8(source.source()),
+                    source.opacity(),
+                )
+            },
+            workspace,
+        )
+    }
+
     /// The admitted binding schema fixes the canonical closure indices and the
     /// graph opacity inputs. Each atomic source (RGB,alpha) is supplied without
     /// quantization; prepared paints are reused for all subsequent surface cases.
@@ -53,6 +76,19 @@ impl CompiledAppearanceGraph {
 }
 
 impl<'program> PreparedContinuousAppearancePaints<'program, '_, '_> {
+    pub(crate) fn evaluate_physical_case(
+        &mut self,
+        values: crate::observation::PhysicalValuesV1<'_>,
+    ) -> ContinuousAppearanceEvaluationView<'program, '_> {
+        self.program.apply_material_case(
+            self.scope,
+            self._bindings,
+            self.workspace,
+            values.material,
+        );
+        self.evaluate_surface_inputs_canonical(|i| ContinuousSrgbV1::from_srgb8(values[i].srgb8()))
+    }
+
     pub(crate) fn evaluate_surface_inputs_canonical(
         &mut self,
         value_at: impl Fn(usize) -> ContinuousSrgbV1,

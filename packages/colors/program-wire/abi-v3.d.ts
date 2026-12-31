@@ -25,6 +25,7 @@ export interface ProgramWireColorOptionsV3 {
     lightness?: readonly [number, number];
   }>;
   readonly maxChange?: number;
+  readonly preferred?: ProgramWireRgbV1;
   /** Prefer a nearby clean visible point within this Oklab distance. */
   readonly cleanRadius?: number;
   readonly appearance?: number;

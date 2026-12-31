@@ -273,6 +273,8 @@ export type ColorSeparation = readonly [number, number]
   | Readonly<{ jnd: readonly [number, number]; reference?: never }>;
 
 export interface ColorUsePolicy {
+  /** Краска, которую стоит попробовать на всех подложках до обычного подбора. */
+  readonly prefer?: AuthoredColor;
   /** Предел изменения краски в этом месте, ΔE OK [0, 2]. Заменяет maxChange роли. При match: "visible" или tone: "reference" ограничивает результат наложения. */
   readonly maxChange?: number;
   /** Сила видимого контраста с подложкой, |LPC| 0..108. Верхняя граница делает подпись или линию тише.
@@ -293,7 +295,8 @@ export interface ColorUsePolicy {
   readonly separation?: ColorSeparation;
 }
 
-export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character" | "match" | "clean" | "maxChange"> {
+export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character" | "match" | "clean" | "maxChange" | "prefer"> {
+  readonly prefer?: never;
   readonly maxChange?: never;
   readonly clean?: "require";
   readonly match?: never;

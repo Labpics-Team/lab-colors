@@ -46,13 +46,7 @@ test("a selector must implement the continuous reference tone of every connected
   }
   for (const withPeer of [false, true]) {
     const ids = withPeer ? [21, 22] : [21];
-    const legacy = graph(withPeer).compose(ids, { reference });
-    assert.throws(() => compileProgramWire(legacy.finish(), 1), { code: "program_compile" });
-    if (withPeer) {
-      assert.throws(() => compileProgramWire(graph(true).compose(ids, { reference }).finish(), 1),
-        { code: "program_compile" });
-    }
-    const p = compileProgramWire(graph(withPeer).composeReference(ids, reference).finish(), 1);
+    const p = compileProgramWire(graph(withPeer).compose(ids, { reference }).finish(), 1);
     try {
       // The authored visible channel is 100.29. At backdrop 27, source code
       // 225 gives 100.26. Rounding the reference to 100 would admit 223.
@@ -243,7 +237,7 @@ test("an independent reference search preserves a constant Point use across chan
       const frame = program.resolve({ canvas: "#ffffff", paper });
       assert.equal(frame.state, "ready");
       assert.deepEqual(frame.selection.map((component) => component.mode).sort(), ["joint-point-v1", "joint-reference-peers-v1"]);
-      assert.equal(frame.optimality, paper === "#ffffff" ? "exact" : "unfinished");
+      assert.equal(frame.optimality, "exact");
       assert.deepEqual(frame.values.overlay.rgb, [136, 136, 136]);
       if (paper === "#000000") assert.notDeepEqual(frame.values.ink.rgb, [34, 34, 34]);
     }

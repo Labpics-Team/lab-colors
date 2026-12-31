@@ -42,6 +42,8 @@ export type ThemeToken<Palette extends string, Surface extends string, Token ext
   | Token
   | (CommonToken<Surface | Token, Material> & Readonly<{
       color: Palette; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"]; match?: ColorUsePolicy["match"]; maxChange?: number;
+      /** Preferred palette color, if all grounds can accommodate it. */
+      prefer?: Palette;
       tone?: "reference" | Tone<Surface>;
     }>)
   | (CommonToken<Surface | Token, Material> & Readonly<{paint: Token; color?: never; tone?: never; character?: never; match?: never; maxChange?: never; clean?: "require"}>);
@@ -54,6 +56,7 @@ type Key<T extends string> = [T][T extends string ? 0 : never];
 export type ColorFamilyVariant = string
   | (CommonToken<string, string> & Readonly<{
       color?: string; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"]; match?: ColorUsePolicy["match"]; maxChange?: number;
+      prefer?: string;
       tone?: "reference" | Tone<string>;
     }>)
   | (CommonToken<string, string> & Readonly<{paint: string; color?: never; tone?: never; character?: never; match?: never; maxChange?: never; clean?: "require"}>);

@@ -192,7 +192,7 @@ impl Evaluator<ProgramPointTargetV1> for Wcag22Srgb8V1 {
     }
 }
 
-fn emission_decision(
+pub(crate) fn emission_decision(
     visible: ([u8; 3], [u8; 3]),
     backdrop: ([u8; 3], [u8; 3]),
     criterion: Wcag22CriterionV1,

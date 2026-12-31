@@ -49,7 +49,7 @@ pub(crate) use relation::{
     FamilyCategoryRelationReleaseV1, FamilyCategoryRelationViolationV1,
 };
 
-mod wcag22;
+pub(crate) mod wcag22;
 
 mod nominal_srgb8;
 pub(crate) use nominal_srgb8::NominalSrgb8VisibleV2;

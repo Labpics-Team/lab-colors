@@ -174,8 +174,8 @@ function roleOptions(value = {}) {
   allowedKeys(value, ["domain", "identity", "maxChange", "prefer"], path);
   const prefer = read(value, "prefer", path);
   if (prefer !== undefined && prefer !== "hue-and-chroma" && prefer !== "pigment") authoringError(`${path}.prefer`, "expected hue-and-chroma or pigment");
-  let domain = read(value, "domain", path) ?? "srgb";
-  if (domain !== "srgb" && domain !== "neutral") {
+  let domain = read(value, "domain", path);
+  if (domain !== undefined && domain !== "srgb" && domain !== "neutral") {
     const at = `${path}.domain`;
     allowedKeys(domain, ["palette", "path"], at);
     const samples = read(domain, "path", at);
@@ -409,7 +409,8 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
     }
     copiedTone = Object.freeze({ from, curve: Object.freeze(curve) });
   }
-  return Object.freeze({ contrast, lpc, opacity, clean, maxChange, preferred, tone: copiedTone, character: copiedCharacter, prefer,
+  if (preferred && !role.adaptive && !copiedCharacter) authoringError(path + ".prefer", "a fixed paint cannot choose another color");
+  return Object.freeze({ contrast, lpc, opacity, clean, maxChange, preferred, match, tone: copiedTone, character: copiedCharacter, prefer,
     separation: separationPolicy(separation, `${path}.separation`, hasReference) });
 }
 

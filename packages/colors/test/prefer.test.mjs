@@ -59,6 +59,52 @@ test("when one fill cannot give way, the whole button returns to its ordinary la
   } finally { ui.dispose(); }
 });
 
+test("a preferred label cannot spend more color than its grounds have", async () => {
+  const ui = await createColors({
+    surfaces: { page: "#ffffff" },
+    palette: { brand: { color: "#007aff", input: true }, ink: "#101012", white: "#ffffff" },
+    tokens: {
+      fill: { color: "brand", on: "page", as: "surface" },
+      label: { color: "ink", prefer: "white", on: "fill", as: "text" },
+      link: { color: "brand", on: "page", as: "text" },
+      wash: { color: "brand", on: "page", as: "surface", opacity: 0.2, match: "pigment" },
+    },
+  });
+  try {
+    for (const brand of ["#007aff", "#ffd000", "#34c759", "#cccccc", "#5ac8fa", "#ff3b30", "#ffd000"]) {
+      const { ok, values } = ui.resolve({ palette: { brand } });
+      assert.ok(ok, brand);
+      const { fill, label, link, wash } = values;
+      assert.ok(reads(label.rgb, fill.rgb), brand);
+      assert.ok(reads(link.rgb, [255, 255, 255]), brand);
+      assert.deepEqual(wash.rgb, rgb(brand));
+      if (["#ffd000", "#cccccc", "#5ac8fa"].includes(brand)) {
+        assert.deepEqual(fill.rgb, rgb(brand));
+        assert.notDeepEqual(link.rgb, fill.rgb);
+      } else {
+        assert.equal(hex(label.rgb), "#ffffff", brand);
+      }
+    }
+  } finally { ui.dispose(); }
+});
+
+test("an explicit allowance can opt into a deeper fill; a preference never defeats the ink limit", async () => {
+  const ui = await button({ fill: "#ffd000" }, { shift: 0.5 });
+  try { assert.equal(hex(ui.on("#ffffff").label), "#ffffff"); } finally { ui.dispose(); }
+  const locked = await createColors({
+    surfaces: { page: "#ffffff" }, palette: { ink: "#101012", white: "#ffffff", brand: "#007aff" },
+    tokens: {
+      fill: { color: "brand", on: "page", as: "surface" },
+      label: { color: "ink", on: "fill", as: "text", prefer: "white", maxChange: 0 },
+    },
+  });
+  try {
+    const { values } = locked.resolve();
+    assert.equal(hex(values.label.rgb), "#101012");
+    assert.equal(hex(values.fill.rgb), "#007aff");
+  } finally { locked.dispose(); }
+});
+
 test("an independent button does not follow the failure of its neighbour", async () => {
   const ui = await createColors({
     surfaces: ["page"],

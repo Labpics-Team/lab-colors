@@ -122,7 +122,11 @@ fn segment(from: Light, to: Light, paints: &mut Vec<Srgb8>) {
         let first = times[0].min(times[1]).min(times[2]);
         for i in 0..3 {
             if times[i] == first {
-                code[i] = if code[i] < end[i] { code[i] + 1 } else { code[i] - 1 };
+                code[i] = if code[i] < end[i] {
+                    code[i] + 1
+                } else {
+                    code[i] - 1
+                };
                 times[i] = crossing(i, code[i]);
             }
         }
@@ -178,35 +182,33 @@ fn between(dark: Srgb8, light: Srgb8, lightness: f64) -> Light {
 fn blended(pigment: Srgb8, lightness: f64) -> Light {
     let origin = oklab(pigment);
     let [own, a, b] = origin;
-    let darker = lightness < own;
     let light = srgb_linear_from_srgb8(pigment);
-    // A channel at 0 or 1 is a fixed point of both blends: keep it movable.
-    let encoded = pigment
-        .bytes()
-        .map(|v| (f64::from(v) / 255.0).clamp(1.0 / 255.0, 254.0 / 255.0));
-    let itself = reach(lightness, |t| {
-        let times = 1.0 + 63.0 * t;
-        encoded.map(|v| {
-            srgb_gamma_inv(if darker {
-                v.powf(times)
-            } else {
-                1.0 - (1.0 - v).powf(times)
-            })
-        })
-    });
-    if darker {
+    if lightness < own {
         // Keep the pigment's hue and chroma as far as sRGB allows. Dimming
         // channels alone lifts their gamma-shifted ratios toward gray, and a
         // brand blue loses its recognizable deep shade.
-        let dimmed = oklab_to_srgb_linear([lightness, a, b]).map(|v| v.clamp(0.0, 1.0));
+        // Outside the gamut the inverse cubic can turn back and introduce
+        // light in a channel the pigment never had. Dimming only removes light.
+        let wanted = oklab_to_srgb_linear([lightness, a, b]);
+        let dimmed = std::array::from_fn(|i| wanted[i].clamp(0.0, light[i]));
+        let share = EMBER_SHARE * yellowness(origin);
+        if share == 0.0 {
+            return dimmed;
+        }
         let ember = srgb_linear_from_srgb8(EMBER);
         let warm = if lightness < oklab(EMBER)[0] {
             reach(lightness, |t| mix(ember, [0.0; 3], t))
         } else {
             reach(lightness, |t| mix(ember, light, t))
         };
-        mix(dimmed, warm, EMBER_SHARE * yellowness(origin))
+        mix(dimmed, warm, share)
     } else {
+        // A channel at 0 or 1 is a fixed point of screen: keep it movable.
+        let encoded = pigment.bytes().map(|v| f64::from(v.clamp(1, 254)) / 255.0);
+        let itself = reach(lightness, |t| {
+            let times = 1.0 + 63.0 * t;
+            encoded.map(|v| srgb_gamma_inv(1.0 - (1.0 - v).powf(times)))
+        });
         // Mixing with white light alone turns blue to violet.
         let fade = (1.0 - lightness) / (1.0 - own);
         let tint = inside_srgb(
@@ -317,10 +319,13 @@ mod tests {
     fn continuous_shades_keep_a_readable_dark_blue_window() {
         let blue = Srgb8::new([0, 122, 255]);
         let path = pigment_path(blue, &[]).unwrap();
-        let readable_near_blue = path.iter().any(|&rgb| {
-            rgb == Srgb8::new([0, 0, 125]) || rgb == Srgb8::new([0, 0, 124])
-        });
-        assert!(readable_near_blue, "a continuous shade cannot skip the dark blue window");
+        let readable_near_blue = path
+            .iter()
+            .any(|&rgb| rgb == Srgb8::new([0, 0, 125]) || rgb == Srgb8::new([0, 0, 124]));
+        assert!(
+            readable_near_blue,
+            "a continuous shade cannot skip the dark blue window"
+        );
         // Every visible intermediate shade costs a code, but the path stays tiny
         // next to the RGB cube it replaces.
         assert!(path.len() <= 1024, "path swelled to {} paints", path.len());
