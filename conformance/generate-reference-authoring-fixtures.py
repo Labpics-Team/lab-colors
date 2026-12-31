@@ -24,8 +24,8 @@ def reference_program(hierarchy):
         sections[6].append(u32(paint) + bytes([1]) + u32(target))
         sections[8].append(u32(occurrence) + u32(paint) + u32(4) + struct.pack("<ddB", 0.0, 0.0, 0))
         sections[13].append(u32(output) + u32(paint))
-    sections[3].append(bytes([4, 0]) + u32(len(members)) + b"".join(u32(row[0]) for row in members)
-                       + u32(1) + u32(2) + bytes([255, 255, 255]))
+    sections[3].append(composition_payload(
+        [row[0] for row in members], [(2, [255, 255, 255])]))
     sections[4].append(u32(2))
     sections[7].append(u32(4) + bytes([1]) + u32(2))
     if hierarchy:
@@ -60,8 +60,7 @@ def mixed_pair_program():
     return encode(sections)
 
 
-def composition(targets, reference=None, materials=(), choices=(), relation_reference=None):
-    sections = [[] for _ in range(14)]
+def composition_payload(targets, reference=None, materials=(), choices=(), relation_reference=None):
     tag = 7 if relation_reference is not None else 5 if reference is None else 6
     flags = (0x10 if materials else 0) | (0x20 if choices else 0) | (0x40 if relation_reference is not None else 0)
     payload = struct.pack("<HI", tag | flags, len(targets)) + b"".join(u32(target) for target in targets)
@@ -82,7 +81,27 @@ def composition(targets, reference=None, materials=(), choices=(), relation_refe
             else:
                 payload += bytes([1]) + u32(len(alternatives))
                 payload += b"".join(struct.pack("<d", value) for value in alternatives)
-    sections[3].append(payload)
+    return payload
+
+
+def composition(targets, reference=None, materials=(), choices=(), relation_reference=None):
+    sections = [[] for _ in range(14)]
+    sections[3].append(composition_payload(
+        targets, reference, materials, choices, relation_reference))
+    return encode(sections)
+
+
+def clean_preference():
+    sections = [[] for _ in range(14)]
+    sections[1].append(
+        u32(3) + bytes([4, 0, 199, 64]) + bytes([0, 16])
+        + struct.pack("<dd", 0.01, 2.0) + bytes([1]) + u32(5) + bytes([0]))
+    sections[3].append(composition_payload([3]))
+    sections[4].append(u32(1))
+    sections[6].append(u32(4) + bytes([1]) + u32(3))
+    sections[7].append(u32(2) + bytes([1]) + u32(1))
+    sections[8].append(u32(5) + u32(4) + u32(2) + struct.pack("<ddB", 0.0, 0.0, 0))
+    sections[13].append(u32(6) + u32(4))
     return encode(sections)
 
 
@@ -99,10 +118,10 @@ def tone_program(tone, appearance=1, character=None, sample=None):
     sections[1].append(u32(21) + anchor + bytes([0, 0]) + struct.pack("<d", 2.0)
                        + bytes([appearance]) + u32(61) + tone)
     reference = appearance in (2, 4)
-    assignment = bytes([7 if reference else 5, 0]) + u32(1) + u32(21)
+    selection = bytes([7 if reference else 5, 0]) + u32(1) + u32(21)
     if reference:
-        assignment += u32(1) + u32(31) + bytes([255, 255, 255])
-    sections[3].append(assignment)
+        selection += u32(1) + u32(31) + bytes([255, 255, 255])
+    sections[3].append(selection)
     sections[4].append(u32(31))
     sections[6].append(u32(41) + bytes([1]) + u32(21))
     sections[7].append(u32(51) + bytes([1]) + u32(31))
@@ -132,14 +151,13 @@ if __name__ == "__main__":
         u32(22) + bytes([4, 17, 18, 19, 2]) + palette + bytes([0]) + struct.pack("<dBB", 2.0, 0, 0),
     ]
     fixture["pigmentSets"] = encode(pigment_sets).hex()
+    fixture["cleanPreference"] = clean_preference().hex()
     fixture["referenceSingleton"] = reference_program(False).hex()
     hierarchy = reference_program(True)
     if hierarchy != (ROOT / "crates/labcolors-core/tests/fixtures/reference-hierarchy.lcpw").read_bytes():
         raise SystemExit("reference-hierarchy.lcpw differs from independent encoder")
     fixture["referenceHierarchy"] = hierarchy.hex()
-    empty = [[] for _ in range(14)]
-    empty[3].append(bytes([4, 0]) + u32(0) + u32(0))
-    fixture["referenceEmpty"] = encode(empty).hex()
+    fixture["referenceEmpty"] = composition([], []).hex()
     targets = [0x01020304, 0xFFFFFFFF, 0]
     reference = [(0x10203040, [1, 128, 255]), (0xFFFFFFFF, [254, 129, 0])]
     fixture["compose"] = composition(targets).hex()

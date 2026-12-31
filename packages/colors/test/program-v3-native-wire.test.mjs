@@ -140,7 +140,7 @@ test("derived character preserves the native encoding with and without a tone sw
     .composeReference([21], [[31, [255, 255, 255]]])), fixture.derivedCharacterReferenceTone);
 });
 
-test("composition uses distinct tags with the unchanged assignment field grammar", () => {
+test("composition uses distinct tags with the former assignment field grammar", () => {
   const targets = [0x01020304, 0xffffffff, 0];
   const reference = [[0x10203040, [1, 128, 255]], [0xffffffff, [254, 129, 0]]];
   const materials = [0xffffffff, 3];
@@ -175,7 +175,6 @@ test("composition uses distinct tags with the unchanged assignment field grammar
     // With no preceding sections, byte 26 is the selection tag. Everything
     // else, including declaration order and an explicitly empty reference, agrees.
     assert.equal(composition[26], tag);
-    composition[26] -= 2;
     assert.deepEqual(composition, new ProgramWireBuilderV3().compose(members, options).finish());
   }
 });

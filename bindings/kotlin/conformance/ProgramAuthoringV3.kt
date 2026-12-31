@@ -166,8 +166,11 @@ private fun verifyPublishedV03AuthoringAbi() {
     check(defaultCopy.maxChange == 1.0 && defaultCopy.referenceAppearance == 5u)
 
     val builder = ProgramWireBuilderV3()
-    ProgramWireBuilderV3::class.java.getMethod("assignment", List::class.java).invoke(builder, emptyList<UInt>())
-    bytesEqual(builder.finish(), ProgramWireBuilderV3().compose(emptyList(), ProgramWireComposeOptionsV3()).finish())
+    check(ProgramWireBuilderV3::class.java.methods.none { it.name == "assignment" }) {
+        "legacy assignment must stay removed from the public builder"
+    }
+    builder.compose(emptyList(), ProgramWireComposeOptionsV3())
+    bytesEqual(builder.finish(), ProgramWireBuilderV3().compose(emptyList()).finish())
 }
 
 private fun verifyGradient(wire: ByteArray) {
@@ -1349,12 +1352,15 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
     rejects { builder.compose(emptyList(), ProgramWireComposeOptionsV3(reentrantReferenceSize)) }
     rejects { builder.compose(emptyList(), ProgramWireComposeOptionsV3(reentrantReferenceSize)) }
     builder.compose(listOf(1u))
-    val assigned = builder.finish()
-    try { builder.compose(emptyList()); error("duplicate assignment was accepted") }
-    catch (_: ProgramWireException.InvalidDeclaration) { }
-    try { builder.compose(emptyList()); error("composition replaced an admitted assignment") }
-    catch (_: ProgramWireException.InvalidDeclaration) { }
-    bytesEqual(assigned, builder.finish())
+    val composedOnce = builder.finish()
+    for (replace in listOf<() -> Unit>(
+        { builder.compose(emptyList()) },
+        { builder.composeReference(emptyList(), emptyList()) },
+    )) {
+        try { replace(); error("duplicate composition was accepted") }
+        catch (_: ProgramWireException.InvalidDeclaration) { }
+        bytesEqual(composedOnce, builder.finish())
+    }
 
     val composedRgb = rgb(255, 128, 0)
     val composedTargets = mutableListOf(1u, 0u)
@@ -1362,11 +1368,14 @@ fun verifyProgramAuthoringV3(fixtures: Map<String, String>, materialOutline: Map
     val composed = ProgramWireBuilderV3().compose(composedTargets, ProgramWireComposeOptionsV3(composedInputs))
     val composedOwned = composed.finish()
     composedRgb.fill(0); composedTargets.clear(); composedInputs.clear()
-    try { composed.compose(emptyList()); error("assignment replaced an admitted composition") }
-    catch (_: ProgramWireException.InvalidDeclaration) { }
-    try { composed.compose(emptyList()); error("duplicate composition was accepted") }
-    catch (_: ProgramWireException.InvalidDeclaration) { }
-    bytesEqual(composedOwned, composed.finish())
+    for (replace in listOf<() -> Unit>(
+        { composed.compose(emptyList()) },
+        { composed.composeReference(emptyList(), emptyList()) },
+    )) {
+        try { replace(); error("composition was replaced after admission") }
+        catch (_: ProgramWireException.InvalidDeclaration) { }
+        bytesEqual(composedOwned, composed.finish())
+    }
 
     val anchor = rgb(1, 2, 3)
     val curve = mutableListOf(0.0 to 0.2, 1.0 to 0.9)

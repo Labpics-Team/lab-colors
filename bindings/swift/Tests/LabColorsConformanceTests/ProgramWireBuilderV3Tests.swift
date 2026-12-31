@@ -385,12 +385,13 @@ final class ProgramWireBuilderV3Tests: XCTestCase {
         let composed = try builder.finish()
         targets[0] = 2; rgb[0] = 0; inputs.removeAll()
         XCTAssertThrowsError(try builder.compose([]))
-        XCTAssertThrowsError(try builder.compose([]))
+        XCTAssertThrowsError(try builder.composeReference([], reference: []))
         XCTAssertEqual(try builder.finish(), composed)
-        let assigned = try ProgramWireBuilderV3().compose([1])
-        let accepted = try assigned.finish()
-        XCTAssertThrowsError(try assigned.compose([]))
-        XCTAssertEqual(try assigned.finish(), accepted)
+        let composedOnce = try ProgramWireBuilderV3().compose([1])
+        let accepted = try composedOnce.finish()
+        XCTAssertThrowsError(try composedOnce.compose([]))
+        XCTAssertThrowsError(try composedOnce.composeReference([], reference: []))
+        XCTAssertEqual(try composedOnce.finish(), accepted)
     }
 
     func testAuthoredReferenceAndHierarchySurviveContextChangesAndRuntimeRelease() throws {
