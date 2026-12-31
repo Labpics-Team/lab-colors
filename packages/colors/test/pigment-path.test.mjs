@@ -28,15 +28,15 @@ test("readable yellow deepens towards orange, and a new brand gets its own path"
   const ui = await link([]);
   try {
     const yellow = hue([255, 208, 0]);
-    assert.ok(hue(onWhite(ui)) < yellow - 5, "yellow must not turn olive");
+    assert.ok(hue(onWhite(ui)) < yellow - 20, "yellow must not turn olive or mustard");
     const blue = onWhite(ui, { brand: "#3e87ff" });
     assert.ok(Math.abs(hue(blue) - hue([62, 135, 255])) < 12, `${blue} left the blue family`);
   } finally { ui.dispose(); }
 });
 
-test("an authored sample turns the path further than the default blend", async () => {
-  const [plain, guided] = [await link([]), await link(["#b25000"])];
+test("an author who wants mustard gets mustard", async () => {
+  const [plain, guided] = [await link([]), await link(["#8a6d00"])];
   try {
-    assert.ok(hue(onWhite(guided)) < hue(onWhite(plain)) - 5);
+    assert.ok(hue(onWhite(guided)) > hue(onWhite(plain)) + 10);
   } finally { plain.dispose(); guided.dispose(); }
 });

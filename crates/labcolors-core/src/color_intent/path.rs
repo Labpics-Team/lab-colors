@@ -9,7 +9,7 @@
 //! Everything is mixed as linear light, so a paint stays inside sRGB without
 //! cutting its chroma. Such a cut makes pure blues jump next to the pigment.
 
-use super::{ColorIntentErrorV1, oklab};
+use super::{ColorIntentErrorV1, chroma, hue, oklab};
 use crate::Srgb8;
 use crate::spaces::oklab::{oklab_to_srgb_linear, srgb_linear_to_oklab};
 use crate::spaces::srgb::{srgb_gamma_inv, srgb_linear_from_srgb8, srgb8_from_linear};
@@ -22,6 +22,28 @@ const LIGHTNESS_STEPS: u32 = 256;
 /// A full blend turns the hue too far. The share was fitted on Tailwind CSS
 /// palettes only, then checked on Radix, Open Color and IBM Carbon.
 const BLEND_SHARE: f64 = 0.15;
+
+/// Dark yellow keeps nothing of yellow: it reads as mustard, then khaki. It is
+/// led to this warm orange instead. A blend with itself cannot do that, since
+/// equal red and green channels of pure yellow never part. Chosen by eye: an
+/// author who wants mustard gives it as a sample.
+const EMBER: Srgb8 = Srgb8::new([240, 90, 0]);
+const EMBER_SHARE: f64 = 0.8;
+
+/// How much a pigment is a bright yellow: none for orange, for greens and for
+/// grays. A brand as dark as the ember is already mustard by its author's will.
+fn yellowness(pigment: [f64; 3]) -> f64 {
+    let ramp = |value: f64, from: f64, to: f64| {
+        let t = ((value - from) / (to - from)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let hue = hue(pigment).rem_euclid(360.0);
+    let ember = oklab(EMBER)[0];
+    ramp(hue, 60.0, 88.0)
+        * (1.0 - ramp(hue, 110.0, 120.0))
+        * ramp(chroma(pigment), 0.0, 0.08)
+        * ramp(pigment[0], ember, ember + 0.1)
+}
 
 /// Paints of a pigment from dark to light, including the pigment and samples.
 pub(crate) fn pigment_path(
@@ -109,7 +131,8 @@ fn between(dark: Srgb8, light: Srgb8, lightness: f64) -> Light {
 }
 
 fn blended(pigment: Srgb8, lightness: f64) -> Light {
-    let [own, a, b] = oklab(pigment);
+    let origin = oklab(pigment);
+    let [own, a, b] = origin;
     let darker = lightness < own;
     let light = srgb_linear_from_srgb8(pigment);
     // A channel at 0 or 1 is a fixed point of both blends: keep it movable.
@@ -126,23 +149,30 @@ fn blended(pigment: Srgb8, lightness: f64) -> Light {
             })
         })
     });
-    let plain = if darker {
-        reach(lightness, |t| mix(light, [0.0; 3], t))
+    if darker {
+        let dimmed = reach(lightness, |t| mix(light, [0.0; 3], t));
+        let ember = srgb_linear_from_srgb8(EMBER);
+        let warm = if lightness < oklab(EMBER)[0] {
+            reach(lightness, |t| mix(ember, [0.0; 3], t))
+        } else {
+            reach(lightness, |t| mix(ember, light, t))
+        };
+        let own_blend = mix(dimmed, itself, BLEND_SHARE);
+        mix(own_blend, warm, EMBER_SHARE * yellowness(origin))
     } else {
         // Mixing with white light alone turns blue to violet.
         let fade = (1.0 - lightness) / (1.0 - own);
-        inside_srgb(
+        let tint = inside_srgb(
             reach(lightness, |t| mix(light, [1.0; 3], t)),
             oklab_to_srgb_linear([lightness, a * fade, b * fade]),
-        )
-    };
-    mix(plain, itself, BLEND_SHARE)
+        );
+        mix(tint, itself, BLEND_SHARE)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color_intent::hue;
 
     const YELLOW: Srgb8 = Srgb8::new([255, 208, 0]);
     const BLUE: Srgb8 = Srgb8::new([0, 103, 244]);
@@ -188,8 +218,15 @@ mod tests {
 
     #[test]
     fn yellow_deepens_towards_orange_and_blue_lightens_towards_cyan() {
-        let yellow = pigment_path(YELLOW, &[]).unwrap();
-        assert!(turn(YELLOW, at(&yellow, 0.55)) < -5.0);
+        let red = Srgb8::new([255, 59, 48]);
+        for yellow in [YELLOW, Srgb8::new([255, 255, 0]), Srgb8::new([234, 179, 8])] {
+            let deep = at(&pigment_path(yellow, &[]).unwrap(), 0.55);
+            assert!(turn(yellow, deep) < -20.0, "{yellow:?} turns to mustard");
+            assert!(turn(red, deep) > 15.0, "{yellow:?} reads as an error");
+        }
+        let lime = Srgb8::new([163, 230, 53]);
+        let deep = at(&pigment_path(lime, &[]).unwrap(), 0.55);
+        assert!(turn(lime, deep).abs() < 12.0, "lime stays green");
         let blue = pigment_path(BLUE, &[]).unwrap();
         assert!(turn(BLUE, at(&blue, 0.85)) < -3.0);
     }
@@ -200,6 +237,19 @@ mod tests {
             let path = pigment_path(pigment, &[]).unwrap();
             assert!(path.contains(&pigment), "{pigment:?}");
             assert_continuous(&path);
+        }
+    }
+
+    #[test]
+    fn nearly_equal_brands_stay_nearly_equal_when_they_deepen() {
+        for green in 120_u8..=254 {
+            let deep = |green| {
+                let path = pigment_path(Srgb8::new([255, green, 0]), &[]).unwrap();
+                at(&path, 0.55)
+            };
+            let (a, b) = (deep(green), deep(green + 1));
+            let gap = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+            assert!(gap < 0.02, "{green}: {gap}");
         }
     }
 
