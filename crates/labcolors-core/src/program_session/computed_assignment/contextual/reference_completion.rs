@@ -119,6 +119,33 @@ pub(in crate::program_session::computed_assignment) struct ReferenceFactsV1 {
     visible_lab: [CertifiedScalarV1; 3],
     backdrop_lab: [CertifiedScalarV1; 3],
     contrast: CertifiedScalarV1,
+    visible_y: CertifiedScalarV1,
+    backdrop_y: CertifiedScalarV1,
+}
+
+impl ReferenceFactsV1 {
+    pub(in crate::program_session::computed_assignment) fn continuous_transport(
+        &self,
+    ) -> Result<crate::color_intent::reference_transport::ReferenceTransportV1, NumericUncertaintyV1>
+    {
+        let reference_lab = [
+            self.visible_lab[0].midpoint_f64()?,
+            self.visible_lab[1].midpoint_f64()?,
+            self.visible_lab[2].midpoint_f64()?,
+        ];
+        let visible_y = self.visible_y.midpoint_f64()?;
+        let backdrop_y = self.backdrop_y.midpoint_f64()?;
+        let contrast = self.contrast.midpoint_f64()?;
+        let polarity = crate::color_intent::reference_transport::luminance_polarity(visible_y, backdrop_y);
+        Ok(
+            crate::color_intent::reference_transport::ReferenceTransportV1::from_continuous(
+                reference_lab,
+                backdrop_y,
+                contrast,
+                polarity,
+            ),
+        )
+    }
 }
 
 /// Rebuilt for each component's local cases in the incoming observation.
@@ -354,6 +381,18 @@ impl CompiledPointAnchorsV1 {
         (self.source_labs[index], self.references[index])
     }
 
+    pub(in crate::program_session::computed_assignment) fn reference_transport(
+        &self,
+        index: usize,
+    ) -> Option<Result<crate::color_intent::reference_transport::ReferenceTransportV1, NumericUncertaintyV1>>
+    {
+        self.references
+            .get(index)
+            .copied()
+            .flatten()
+            .map(|facts| facts.continuous_transport())
+    }
+
     pub(in crate::program_session) fn new<E: ProgramConstraintEvaluatorSetV1>(
         epoch: &ProgramEpochV1<E>,
         previous: &std::collections::HashMap<usize, RetainedPointV1>,
@@ -419,6 +458,8 @@ impl CompiledPointAnchorsV1 {
                     visible_lab: transforms.evaluate(visible)?,
                     backdrop_lab: transforms.evaluate(backdrop)?,
                     contrast: transforms.contrast(visible, backdrop)?,
+                    visible_y: transforms.luminance(visible)?,
+                    backdrop_y: transforms.luminance(backdrop)?,
                 });
             }
         }

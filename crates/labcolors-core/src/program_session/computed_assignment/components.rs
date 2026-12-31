@@ -923,8 +923,16 @@ fn compile_depths(targets: &mut [CompiledComputedTargetV1], supports: &[(usize, 
             break;
         }
     }
-    for (target, depth) in targets.iter_mut().zip(depths) {
+    for (index, (target, depth)) in targets.iter_mut().zip(depths).enumerate() {
         target.depth = settled.then_some(depth);
+        let mut grounds: Vec<usize> = supports
+            .iter()
+            .filter(|&&(_, content)| content == index)
+            .map(|&(ground, _)| ground)
+            .collect();
+        grounds.sort_unstable();
+        grounds.dedup();
+        target.grounds = grounds.into();
     }
 }
 
@@ -2136,7 +2144,15 @@ fn search_colors<E: ProgramConstraintEvaluatorSetV1>(
         });
     }
     if fit::applies(selection, component) {
-        return fit::select(selection, component, runtime, epoch, scenarios, budget);
+        return fit::select(
+            selection,
+            component,
+            local_observation,
+            runtime,
+            epoch,
+            scenarios,
+            budget,
+        );
     }
     let result = if matches!(
         component.mode,

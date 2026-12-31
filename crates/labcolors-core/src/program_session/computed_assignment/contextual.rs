@@ -486,6 +486,22 @@ impl LocalCasesV1 {
 
 pub(super) use reference_search::refresh_reports;
 
+/// What the chosen paints do on the observed backgrounds, for the report.
+pub(super) fn reports_of<E: ProgramConstraintEvaluatorSetV1>(
+    selection: &ComputedSelectionV1,
+    observation: LocalObservationV1<'_, '_>,
+    runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+    epoch: &ProgramEpochV1<E>,
+    values: &[Srgb8],
+) -> Result<
+    std::sync::Arc<[crate::program_wire::ProgramReferenceSelectionV1]>,
+    ProgramSessionEvaluationError<ProgramEvaluatorError<E>>,
+> {
+    let scenarios = observation.scenarios;
+    let context = ContextV1::for_observation::<E>(selection, observation, None)?;
+    reference_search::reports_for_values(&context, runtime, epoch, scenarios, values, |_| Ok(None))
+}
+
 impl<'a> ContextV1<'a> {
     /// Предлагает один совместный старт для красок, чья авторская область
     /// относится к физическому источнику. Прозрачное применение с областью

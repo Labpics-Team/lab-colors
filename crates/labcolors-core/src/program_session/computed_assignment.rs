@@ -635,6 +635,10 @@ struct CompiledComputedTargetV1 {
     backdrop_level: Option<usize>,
     /// Grounds below this paint across all its uses. None inside a cycle.
     depth: Option<usize>,
+    /// Other chosen paints it lies on, in any of its uses.
+    grounds: Box<[usize]>,
+    /// Everything this paint may become. One path serves every use of a pigment.
+    paints: Arc<[Srgb8]>,
     // A local curve downstream of a selected paint without an explicit tone.
     dependent_tone: bool,
     shared_paint: SharedPaintExposureV1,
@@ -1200,6 +1204,11 @@ impl ComputedSelectionV1 {
                 *target = old_to_new[*target];
             }
         }
+        for target in &mut self.targets {
+            for ground in target.grounds.iter_mut() {
+                *ground = old_to_new[*ground];
+            }
+        }
         // An objective travels with its target. Each swap places one target,
         // its physical objective, and its binding at their final ordinal.
         let first = partition
@@ -1607,6 +1616,77 @@ pub(super) fn assign_preference(
     Ok(())
 }
 
+/// Small boxes are listed whole; wider ones are sampled along their paths.
+const CUBE_ENUMERATION_LIMIT: u64 = 4_096;
+const SAMPLE_TONES: i32 = 32;
+/// Closer than one gray code, or a gray would win over the tint by rounding.
+const TINT_TONES: u32 = 512;
+const SAMPLE_CHROMAS: [f64; 3] = [0.0, 0.5, 1.0];
+const SAMPLE_ANGLES: [f64; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
+
+fn cube_count(lower: [u8; 3], upper: [u8; 3]) -> u64 {
+    (0..3).fold(1_u64, |count, axis| {
+        count * (u64::from(upper[axis]) - u64::from(lower[axis]) + 1)
+    })
+}
+
+fn sampled_cube(
+    declaration: &ComputedTargetV1,
+    lower: [u8; 3],
+    upper: [u8; 3],
+    path: &[Srgb8],
+) -> Vec<Srgb8> {
+    let fits = |rgb: Srgb8| {
+        let bytes = rgb.bytes();
+        (0..3).all(|axis| lower[axis] <= bytes[axis] && bytes[axis] <= upper[axis])
+    };
+    let mut colors: Vec<Srgb8> = path.iter().copied().filter(|&rgb| fits(rgb)).collect();
+    if let Some(identity) = declaration
+        .intent
+        .as_ref()
+        .map(|intent| intent.identity)
+    {
+        if identity.source() != declaration.anchor {
+            for step in 0..=TINT_TONES {
+                let lightness = f64::from(step) / f64::from(TINT_TONES);
+                let rgb = identity.tinted(lightness);
+                if fits(rgb) {
+                    colors.push(rgb);
+                }
+            }
+        }
+        for step in -SAMPLE_TONES..=SAMPLE_TONES {
+            let tone = f64::from(step) / f64::from(SAMPLE_TONES);
+            for chroma in SAMPLE_CHROMAS {
+                for angle in SAMPLE_ANGLES {
+                    if let Some(rgb) = identity.sample_source(tone, chroma, angle) {
+                        if fits(rgb) {
+                            colors.push(rgb);
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for gray in 0..=u8::MAX {
+            colors.push(Srgb8::new([gray; 3]));
+        }
+        for r in (0..=255_u8).step_by(32).chain([255]) {
+            for g in (0..=255_u8).step_by(32).chain([255]) {
+                for b in (0..=255_u8).step_by(32).chain([255]) {
+                    let rgb = Srgb8::new([r, g, b]);
+                    if fits(rgb) {
+                        colors.push(rgb);
+                    }
+                }
+            }
+        }
+    }
+    colors.sort_unstable();
+    colors.dedup();
+    colors
+}
+
 pub(super) fn compile_selection(
     graph: &CompiledAppearanceGraph,
     targets: &[Target],
@@ -1623,6 +1703,7 @@ pub(super) fn compile_selection(
     }
     let mut compiled = Vec::new();
     let mut characters = std::collections::HashMap::new();
+    let mut paths: std::collections::HashMap<Srgb8, Arc<[Srgb8]>> = Default::default();
     compiled
         .try_reserve_exact(targets.len())
         .map_err(|_| ProgramCompileError::ResourceExhausted)?;
@@ -1676,6 +1757,42 @@ pub(super) fn compile_selection(
             independent_backdrop: false,
             backdrop_level: Some(0),
             depth: Some(0),
+            grounds: Box::new([]),
+            paints: match &declaration.domain {
+                SourceDomainV1::Palette(colors) => Arc::clone(colors),
+                SourceDomainV1::Gray { lower, upper } => {
+                    (*lower..=*upper).map(|v| Srgb8::new([v; 3])).collect()
+                }
+                SourceDomainV1::Cube { lower, upper } if lower == upper => {
+                    Arc::from([Srgb8::new(*lower)])
+                }
+                SourceDomainV1::Cube { lower, upper }
+                    if cube_count(*lower, *upper) <= CUBE_ENUMERATION_LIMIT =>
+                {
+                    let count = cube_count(*lower, *upper) as usize;
+                    let mut colors = Vec::with_capacity(count);
+                    for r in lower[0]..=upper[0] {
+                        for g in lower[1]..=upper[1] {
+                            for b in lower[2]..=upper[2] {
+                                colors.push(Srgb8::new([r, g, b]));
+                            }
+                        }
+                    }
+                    Arc::from(colors)
+                }
+                SourceDomainV1::Cube { lower, upper } => {
+                    let path = match paths.entry(declaration.anchor) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(Arc::from(
+                                crate::color_intent::path::pigment_path(declaration.anchor, &[])
+                                    .map_err(|_| ProgramCompileError::InternalInvariant)?,
+                            ))
+                        }
+                    };
+                    Arc::from(sampled_cube(declaration, *lower, *upper, path))
+                }
+            },
             dependent_tone: false,
             shared_paint: SharedPaintExposureV1::Observed(Vec::new()),
             appearance_inputs: Box::new([]),

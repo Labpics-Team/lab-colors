@@ -2,53 +2,182 @@
 //!
 //! A ground keeps its own color and its content adapts to it. Content with a
 //! preferred paint reverses that: its grounds give way first, inside their own
-//! domains, and only when they cannot does it return to its ordinary color.
+//! limits, and only when they cannot does it return to its ordinary color.
+//! A ground that has to move anyway moves to where its content keeps its color.
 //!
-//! Every paint has a finite list, nearest to its color first. Paints are placed
-//! from the ground up. A dead end returns to the latest paint which took part in
-//! it, so neighbours on one card do not multiply each other's work.
-
+//! What a paint wants depends on where it lies. A layer steps from its ground,
+//! text keeps the strength it had in the original scene, a translucent paint is
+//! judged after compositing. Its list is therefore ordered once its grounds are
+//! placed, nearest to that wish first.
+//!
+//! Paints are placed from the ground up. Every placed paint narrows the lists
+//! of the ones still to come; a dead end returns to the latest paint which took
+//! part in it, so neighbours on one card do not multiply their work.
 use super::*;
+use crate::appearance::ResolvedOccurrence;
+use crate::color_intent::reference_transport::{ReferenceTransportV1, contrast_ratio, polarity};
+use crate::constraints::{ProgramVisibleSeparationMeasurementV1, VisibleSeparationBoundsV1};
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 type Failure<E> = ProgramSessionEvaluationError<ProgramEvaluatorError<E>>;
 
+/// Contrast losses closer than this read as the same strength.
+const SAME_STRENGTH: f64 = 0.02;
+
+/// One constraint over the values it reads. The same tuple is judged again on
+/// every backtrack, so the answer is kept for the whole solve.
+#[derive(PartialEq, Eq, Hash)]
+struct Judge {
+    constraint: usize,
+    values: [Srgb8; 3],
+    used: usize,
+}
+
 pub(super) fn applies(selection: &ComputedSelectionV1, component: &ComputedComponentV1) -> bool {
-    component.mode == ProgramSelectionModeV1::JointPointV1
-        && component.choices.is_empty()
-        && component.targets.iter().all(|&index| {
-            let target = &selection.targets[index];
-            matches!(target.declaration.domain, SourceDomainV1::Palette(_))
-                && target.depth.is_some()
-                && (target.opaque || target.declaration.measures_source())
-                && target.declaration.clean_radius.is_none()
-                && !target.has_explicit_tone()
-                && !target.declaration.reference_appearance()
-        })
+    matches!(
+        component.mode,
+        ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1
+    ) && component.targets.iter().all(|&index| {
+        let target = &selection.targets[index];
+        target.depth.is_some() && target.declaration.clean_radius.is_none()
+    })
+}
+
+/// One place of a paint under one observed background.
+#[derive(Clone, Copy)]
+struct Spot {
+    backdrop: Srgb8,
+    opacity: f64,
+    /// Lightness asked by a curve or an application input.
+    lightness: Option<f64>,
+    /// Resolved occurrence of this use, for material radii of a pair check.
+    occurrence: Option<ResolvedOccurrence>,
+}
+
+impl Spot {
+    fn composite(&self, source: Srgb8) -> Srgb8 {
+        if self.opacity == 1.0 {
+            return source;
+        }
+        let (over, under) = (source.bytes(), self.backdrop.bytes());
+        Srgb8::new(std::array::from_fn(|i| {
+            crate::composition::source_over_channel_srgb8(over[i], self.opacity, under[i])
+        }))
+    }
+
+    fn composite_lab(&self, source: Srgb8) -> [f64; 3] {
+        if self.opacity == 1.0 {
+            return encoded_lab(source.bytes().map(f64::from));
+        }
+        let (over, under) = (
+            source.bytes().map(f64::from),
+            self.backdrop.bytes().map(f64::from),
+        );
+        encoded_lab(std::array::from_fn(|i| {
+            crate::composition::source_over_channel_continuous_value(
+                over[i],
+                self.opacity,
+                under[i],
+            )
+        }))
+    }
+}
+
+fn encoded_lab(encoded: [f64; 3]) -> [f64; 3] {
+    let linear = encoded.map(|v| crate::spaces::srgb::srgb_gamma_inv(v / 255.0));
+    crate::spaces::oklab::srgb_linear_to_oklab(linear)
 }
 
 struct Paint {
     /// Position inside the component.
     local: usize,
-    own: Vec<Srgb8>,
-    preferred: Option<[Srgb8; 1]>,
-    favored: bool,
+    /// Strength of the original scene. A pigment and a layer do not carry it.
+    transport: Option<ReferenceTransportV1>,
+    /// The one paint to try here instead of the ordinary list.
+    favored: Option<Srgb8>,
+    /// Chromatic character this pigment shows in more than one place.
+    family: Option<ColorIdentityDomainV1>,
+    /// Places this paint lies on.
+    grounds: Vec<usize>,
     /// Conditions which can be asked once this paint is placed.
     checks: Vec<usize>,
 }
 
 impl Paint {
-    fn candidates(&self) -> &[Srgb8] {
-        match &self.preferred {
-            Some(preferred) if self.favored => preferred,
-            _ => &self.own,
+    /// Contrast lost, then family left, then distance from the wish, then
+    /// drift from the source. None breaks its own limits.
+    fn loss(
+        &self,
+        target: &CompiledComputedTargetV1,
+        source: Srgb8,
+        spots: &[Spot],
+    ) -> Option<(f64, f64, f64, f64)> {
+        let outside = self
+            .family
+            .as_ref()
+            .is_some_and(|family| !family.contains(source));
+        let mut worst = (0.0_f64, f64::from(outside), 0.0_f64, 0.0_f64);
+        for spot in spots {
+            let visible = spot.composite(source);
+            let point = lab(target.declaration.operand(source, visible));
+            let own = target.identity_point(source, visible);
+            if !target.admits_displacement(point)
+                || target
+                    .effective_intent()
+                    .is_some_and(|intent| !intent.identity.contains(own))
+            {
+                return None;
+            }
+            let mut weaker = 0.0;
+            let mut wish = target.anchor_lab;
+            if let Some(lightness) = spot.lightness {
+                wish[0] = lightness;
+            } else if let Some(transport) = &self.transport {
+                let lost = transport.reference_log_contrast()
+                    - contrast_ratio(visible, spot.backdrop).ln();
+                weaker = (lost.max(0.0) / SAME_STRENGTH).round();
+                wish = transport.lab_for(spot.backdrop, polarity(visible, spot.backdrop));
+            }
+            let seen = if target.declaration.measures_source() {
+                encoded_lab(source.bytes().map(f64::from))
+            } else {
+                spot.composite_lab(source)
+            };
+            // A derived paint takes its tone from one color and its tint from
+            // another, so a white label turns into tinted ink, not into gray.
+            // Both count alike: far from its tone a label still keeps its tint.
+            let derived = target.character_source() != target.declaration.anchor;
+            let distance = match target.effective_intent().filter(|_| derived) {
+                Some(intent) => {
+                    let [a, b] = intent.identity.tint_at(seen[0]);
+                    ((seen[0] - wish[0]).abs() + (seen[1] - a).hypot(seen[2] - b)).powi(2)
+                }
+                None => squared_distance(seen, wish),
+            };
+            worst.0 = worst.0.max(weaker);
+            worst.2 = worst.2.max(distance);
+            // A paint the scene cannot see still moves as little as it can.
+            worst.3 = squared_distance(lab(source), target.source_anchor_lab);
         }
+        Some(worst)
     }
 }
 
 struct Condition {
     constraint: usize,
-    /// Earlier paints it reads, as places in the order.
-    grounds: Vec<usize>,
+    /// Places whose values decide this condition.
+    places: Vec<usize>,
+}
+
+/// A pair separation between two places, computed from visible Oklab colors.
+#[derive(Clone, Copy)]
+struct PairRule {
+    other: usize,
+    bounds: VisibleSeparationBoundsV1,
+    same_pixel_input: Option<usize>,
+    /// Whether this place is the reference end of the compiled condition.
+    reference_first: bool,
 }
 
 enum Outcome {
@@ -57,71 +186,784 @@ enum Outcome {
     OutOfBudget,
 }
 
+enum Step {
+    Found,
+    Conflict(Vec<bool>),
+    OutOfBudget,
+}
+
 struct Group<'a> {
+    component: &'a ComputedComponentV1,
     targets: ComputedTargetsV1<'a>,
-    physical: &'a CompiledAppearanceConeV1,
     paints: Vec<Paint>,
     conditions: Vec<Condition>,
+    rules: Vec<Vec<PairRule>>,
+    judged: RefCell<HashMap<Judge, bool>>,
+}
+
+/// Ranked candidates of one place, with the ones already ruled out by placed
+/// paints marked dead along with the paint that ruled each of them out.
+struct Domain {
+    list: Vec<Srgb8>,
+    alive: Vec<bool>,
+    killer: Vec<Option<usize>>,
+    /// Places of a condition which ruled out candidates of this list.
+    blamed: Vec<usize>,
+    spots: Vec<Spot>,
+    /// Ground values this list was computed under.
+    grounds: Vec<Srgb8>,
+    /// Rebuilds make earlier undo records for this place stale.
+    generation: u64,
+}
+
+struct Search {
+    values: Vec<Srgb8>,
+    domains: Vec<Option<Domain>>,
+    assigned: Vec<bool>,
+    trail: Vec<usize>,
+    cursor: Vec<usize>,
+    marks: Vec<usize>,
+    /// Candidate slots revived since each level's mark.
+    log: Vec<(usize, u64, usize)>,
+    next_generation: u64,
 }
 
 impl<'a> Group<'a> {
-    fn new(selection: &'a ComputedSelectionV1, component: &'a ComputedComponentV1) -> Self {
+    fn new<E: ProgramConstraintEvaluatorSetV1>(
+        selection: &'a ComputedSelectionV1,
+        component: &'a ComputedComponentV1,
+        shared_paints: &[bool],
+        epoch: &ProgramEpochV1<E>,
+    ) -> Result<Self, Failure<E>> {
         let targets = ComputedTargetsV1::new(selection, Some(component));
         let mut order: Vec<usize> = (0..targets.len()).collect();
         order.sort_by_key(|&local| targets[local].depth);
-        let mut paints: Vec<Paint> = order
-            .iter()
-            .map(|&local| {
-                let target = &targets[local];
-                let mut own: Vec<Srgb8> = match &target.declaration.domain {
-                    SourceDomainV1::Palette(colors) => colors.to_vec(),
-                    _ => Vec::new(),
-                };
-                own.retain(|&rgb| {
-                    target.admits_displacement(lab(rgb))
-                        && target
-                            .effective_intent()
-                            .is_none_or(|intent| intent.identity.contains(rgb))
-                });
-                let distance = |rgb| squared_distance(lab(rgb), target.source_anchor_lab);
-                own.sort_by(|&a, &b| distance(a).total_cmp(&distance(b)).then(a.cmp(&b)));
-                Paint {
-                    local,
-                    own,
-                    preferred: target.declaration.preferred.map(|rgb| [rgb]),
-                    favored: false,
-                    checks: Vec::new(),
-                }
-            })
-            .collect();
-        let mut conditions = Vec::new();
-        for factor in &selection.factors {
-            let Some(constraint) = factor.constraint() else {
-                continue;
-            };
-            if !component.constraints.contains(&constraint) {
-                continue;
-            }
-            let mut places: Vec<usize> = factor
-                .targets
+        let places = |members: &[usize]| -> Vec<usize> {
+            let mut places: Vec<usize> = members
                 .iter()
                 .filter_map(|target| component.targets.binary_search(target).ok())
                 .filter_map(|local| order.iter().position(|&placed| placed == local))
                 .collect();
             places.sort_unstable();
-            if let Some(last) = places.pop() {
-                paints[last].checks.push(conditions.len());
+            places.dedup();
+            places
+        };
+        let anchors = selection.point_anchors.as_deref();
+        let mut paints: Vec<Paint> = order
+            .iter()
+            .map(|&local| -> Result<Paint, Failure<E>> {
+                let target = &targets[local];
+                let carries_strength =
+                    !target.has_explicit_tone() && !target.declaration.measures_source();
+                let exposed = target.shared_paint == SharedPaintExposureV1::Always
+                    || shared_paints.get(component.targets[local]) == Some(&true);
+                let transport = if carries_strength && target.reference_backdrop.is_some() {
+                    match anchors.and_then(|anchors| {
+                        anchors.reference_transport(component.targets[local])
+                    }) {
+                        Some(Ok(transport)) => Some(transport),
+                        Some(Err(_)) => return Err(Failure::<E>::InternalInvariant),
+                        None => target.reference_backdrop.map(|ground| {
+                            ReferenceTransportV1::new(target.effective_anchor(), ground)
+                        }),
+                    }
+                } else {
+                    None
+                };
+                Ok(Paint {
+                    local,
+                    transport,
+                    favored: None,
+                    family: exposed
+                        .then(|| target.shared_chromatic_family())
+                        .flatten(),
+                    grounds: places(&target.grounds),
+                    checks: Vec::new(),
+                })
+            })
+            .collect::<Result<Vec<_>, Failure<E>>>()?;
+        let mut conditions = Vec::new();
+        let mut rules = vec![Vec::new(); paints.len()];
+        for factor in &selection.factors {
+            let Some(constraint) = factor.constraint() else {
+                continue;
+            };
+            let compiled = &epoch.constraints[constraint];
+            if !component.constraints.contains(&constraint)
+                || !ProgramEvaluationPhaseV1::Hard.includes(compiled.mode)
+            {
+                continue;
+            }
+            let direct = match &compiled.body {
+                CompiledProgramConstraintBodyV1::VisibleRelation {
+                    reference,
+                    candidates,
+                    invocation: CompiledCoreRelationInvocationV1::PairSeparation(bounds),
+                } if candidates.len() == 1 => {
+                    let slot_place = |slot| {
+                        paints
+                            .iter()
+                            .position(|paint| targets[paint.local].appearance == Some(slot))
+                    };
+                    slot_place(reference.slot)
+                        .zip(slot_place(candidates[0].slot))
+                        .map(|(reference, candidate)| (reference, candidate, *bounds))
+                }
+                _ => None,
+            };
+
+            if let Some((reference, candidate, bounds)) = direct.filter(|(a, b, _)| a != b) {
+
+                let same_pixel_input = compiled.same_pixel_input;
+                rules[reference].push(PairRule {
+                    other: candidate,
+                    bounds,
+                    same_pixel_input,
+                    reference_first: true,
+                });
+                rules[candidate].push(PairRule {
+                    other: reference,
+                    bounds,
+                    same_pixel_input,
+                    reference_first: false,
+                });
+                continue;
+            }
+            let members = places(&factor.targets);
+            if !members.is_empty() {
+                let index = conditions.len();
+                for &place in &members {
+                    paints[place].checks.push(index);
+                }
                 conditions.push(Condition {
                     constraint,
-                    grounds: places,
+                    places: members,
                 });
             }
         }
-        Self {
+        Ok(Self {
+            component,
             targets,
-            physical: &component.physical,
             paints,
             conditions,
+            rules,
+            judged: RefCell::new(HashMap::new()),
+        })
+    }
+
+    fn targets(&self) -> ComputedTargetsV1<'a> {
+        self.targets
+    }
+
+    fn spots<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        target: &CompiledComputedTargetV1,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<Vec<Spot>, Failure<E>> {
+        let broken = || ProgramSessionEvaluationError::InternalInvariant;
+        let mut paints = prepare_candidate_paints(
+            &epoch.graph,
+            Some(&self.component.physical),
+            runtime.bindings,
+            epoch.observation_group.schema.as_slice(),
+            runtime.workspace,
+        )
+        .map_err(map_program_execution_binding_error)?;
+        let mut spots = Vec::new();
+        for case in 0..scenarios.len().get() {
+            let inputs = scenarios.physical_values(case).ok_or_else(broken)?;
+            let view = paints.evaluate_physical_case(inputs);
+            let (backdrop, opacity, occurrence) = match target.appearance {
+                Some(slot) => {
+                    let sample = view.occurrence_at(slot).ok_or_else(broken)?;
+                    let certificate = sample.certificate();
+                    (
+                        Srgb8::new(certificate.backdrop_rgb()),
+                        certificate.subject_opacity().value(),
+                        Some(*sample),
+                    )
+                }
+                None => (target.declaration.anchor, 1.0, None),
+            };
+            let curve = target.effective_intent().and_then(|intent| intent.tone);
+            let lightness = match (curve, target.tone_input) {
+                (Some(curve), Some(ToneSourceV1::Input(input))) => {
+                    Some(curve.preferred_lightness(inputs[input].srgb8()))
+                }
+                (Some(curve), _) => Some(curve.preferred_lightness(backdrop)),
+                _ => None,
+            };
+            spots.push(Spot {
+                backdrop,
+                opacity,
+                lightness,
+                occurrence,
+            });
+        }
+        Ok(spots)
+    }
+
+    /// Nearest to the wish last: the search takes paints from the end.
+    fn candidates(&self, paint: &Paint, spots: &[Spot]) -> Vec<Srgb8> {
+        let target = &self.targets[paint.local];
+        let domain = target.search_domain();
+        if let Some(favored) = paint.favored.filter(|&favored| domain.contains(favored)) {
+            return vec![favored];
+        }
+        self.ranked(paint, spots)
+    }
+
+    fn ranked(&self, paint: &Paint, spots: &[Spot]) -> Vec<Srgb8> {
+        let target = &self.targets[paint.local];
+        let domain = target.search_domain();
+        let mut ranked: Vec<((f64, f64, f64, f64), Srgb8)> = target
+            .paints
+            .iter()
+            .copied()
+            .filter(|&source| domain.contains(source))
+            .filter_map(|source| Some((paint.loss(target, source, spots)?, source)))
+            .collect();
+        ranked.sort_by(|((a, m, x, p), first), ((b, n, y, q), second)| {
+            b.total_cmp(a)
+                .then(n.total_cmp(m))
+                .then(y.total_cmp(x))
+                .then(q.total_cmp(p))
+                .then(second.cmp(first))
+        });
+        ranked.into_iter().map(|(_, source)| source).collect()
+    }
+
+    /// Whether the constraint of one condition rejects the current values.
+    fn judge<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        condition: &Condition,
+        values: &[Srgb8],
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<bool, Failure<E>> {
+        // The key holds up to three places. A wider condition is simply
+        // judged each time; none is wider today.
+        if condition.places.len() > 3 {
+            return Ok(scan_program_candidate_scoped(
+                runtime,
+                epoch,
+                scenarios,
+                0,
+                ProgramEvaluationPhaseV1::Hard,
+                ProgramCandidateCollectionV1::none(),
+                ProgramCandidateScanV1::Constraints {
+                    indices: &[condition.constraint],
+                    physical: Some(&self.component.physical),
+                },
+            )?);
+        }
+        let mut used = 0;
+        let mut key = [Srgb8::new([0; 3]); 3];
+        for &place in &condition.places {
+            key[used] = values[self.paints[place].local];
+            used += 1;
+        }
+        let judge = Judge {
+            constraint: condition.constraint,
+            values: key,
+            used,
+        };
+        if let Some(&held) = self.judged.borrow().get(&judge) {
+            return Ok(held);
+        }
+        let held = scan_program_candidate_scoped(
+            runtime,
+            epoch,
+            scenarios,
+            0,
+            ProgramEvaluationPhaseV1::Hard,
+            ProgramCandidateCollectionV1::none(),
+            ProgramCandidateScanV1::Constraints {
+                indices: &[condition.constraint],
+                physical: Some(&self.component.physical),
+            },
+        )?;
+        self.judged.borrow_mut().insert(judge, held);
+        Ok(held)
+    }
+
+    /// The condition that rejects the values with this place just chosen.
+    fn failed_condition<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        place: usize,
+        state: &Search,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<Option<Vec<bool>>, Failure<E>> {
+        for &check in &self.paints[place].checks {
+            let condition = &self.conditions[check];
+            if condition.places.len() < 2
+                || condition
+                    .places
+                    .iter()
+                    .any(|&member| member != place && !state.assigned[member])
+            {
+                continue;
+            }
+            if self.judge(condition, &state.values, runtime, epoch, scenarios)? {
+                let mut conflict = vec![false; self.paints.len()];
+                for &member in &condition.places {
+                    conflict[member] = true;
+                }
+                return Ok(Some(conflict));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether all grounds of this place already have a chosen value.
+    fn ready(&self, place: usize, state: &Search) -> bool {
+        self.paints[place]
+            .grounds
+            .iter()
+            .all(|&ground| state.assigned[ground])
+    }
+
+    fn ground_values(&self, place: usize, values: &[Srgb8]) -> Vec<Srgb8> {
+        self.paints[place]
+            .grounds
+            .iter()
+            .map(|&ground| values[self.paints[ground].local])
+            .collect()
+    }
+
+    /// Rebuilds the list of a place when its grounds changed, then filters it
+    /// against every placed paint. Returns whether the list was rebuilt.
+    fn ensure_domain<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        place: usize,
+        state: &mut Search,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<bool, Failure<E>> {
+        let grounds = self.ground_values(place, &state.values);
+        if state.domains[place]
+            .as_ref()
+            .is_some_and(|domain| domain.grounds == grounds)
+        {
+            return Ok(false);
+        }
+        apply_targets::<E>(self.targets(), runtime, &state.values)?;
+        let paint = &self.paints[place];
+        let spots = self.spots(&self.targets[paint.local], runtime, epoch, scenarios)?;
+        let list = self.candidates(paint, &spots);
+        let size = list.len();
+        let generation = state.next_generation;
+        state.next_generation += 1;
+        state.domains[place] = Some(Domain {
+            list,
+            alive: vec![true; size],
+            killer: vec![None; size],
+            blamed: Vec::new(),
+            spots,
+            grounds,
+            generation,
+        });
+        // A condition which reads only this place is a property of the
+        // candidate itself; it is dropped from the list before any search.
+        let unary: Vec<usize> = paint
+            .checks
+            .iter()
+            .copied()
+            .filter(|&check| self.conditions[check].places.len() == 1)
+            .collect();
+        if !unary.is_empty() {
+            let local = paint.local;
+            for index in 0..size {
+                let candidate = state.domains[place].as_ref().expect("fresh domain").list[index];
+                state.values[local] = candidate;
+                apply_targets::<E>(self.targets(), runtime, &state.values)?;
+                let mut dead = false;
+                for &check in &unary {
+                    if self.judge(
+                        &self.conditions[check],
+                        &state.values,
+                        runtime,
+                        epoch,
+                        scenarios,
+                    )? {
+                        dead = true;
+                        break;
+                    }
+                }
+                if dead {
+                    state.domains[place].as_mut().expect("fresh domain").alive[index] = false;
+                }
+            }
+            state.values[local] = self.targets[local].declaration.anchor;
+            apply_targets::<E>(self.targets(), runtime, &state.values)?;
+        }
+        for by in state.trail.clone() {
+            let value = state.values[self.paints[by].local];
+            let by_spots = state.domains[by]
+                .as_ref()
+                .ok_or(ProgramSessionEvaluationError::InternalInvariant)?
+                .spots
+                .clone();
+            self.filter_domain(
+                place, by, value, &by_spots, state, runtime, epoch, scenarios,
+            )?;
+        }
+        Ok(true)
+    }
+
+    fn filter_domain<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        place: usize,
+        by: usize,
+        value: Srgb8,
+        by_spots: &[Spot],
+        state: &mut Search,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<bool, Failure<E>> {
+        let rules: Vec<PairRule> = self.rules[place]
+            .iter()
+            .copied()
+            .filter(|rule| rule.other == by)
+            .collect();
+        let checks: Vec<usize> = self.paints[place]
+            .checks
+            .iter()
+            .copied()
+            .filter(|&check| {
+                let condition = &self.conditions[check];
+                condition.places.len() >= 2
+                    && condition.places.contains(&place)
+                    && condition.places.contains(&by)
+                    && condition
+                        .places
+                        .iter()
+                        .all(|&member| member == place || state.assigned[member])
+            })
+            .collect();
+        if rules.is_empty() && checks.is_empty() {
+            return Ok(state.domains[place]
+                .as_ref()
+                .ok_or(ProgramSessionEvaluationError::InternalInvariant)?
+                .alive
+                .iter()
+                .any(|&alive| alive));
+        }
+        let local = self.paints[place].local;
+        let anchor = self.targets[local].declaration.anchor;
+        let Search {
+            domains,
+            values,
+            assigned: _,
+            trail: _,
+            cursor: _,
+            marks: _,
+            log,
+            next_generation: _,
+        } = state;
+        let domain = domains[place]
+            .as_mut()
+            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+        let generation = domain.generation;
+        let Domain {
+            list,
+            alive,
+            killer,
+            blamed,
+            spots,
+            ..
+        } = domain;
+        let mut killed = Vec::new();
+        for index in 0..list.len() {
+            if !alive[index] {
+                continue;
+            }
+            let candidate = list[index];
+            let mut ok = if rules.is_empty() {
+                true
+            } else {
+                self.rules_hold(&rules, candidate, spots, value, by_spots, epoch, scenarios)?
+            };
+            if ok && !checks.is_empty() {
+                values[local] = candidate;
+                if let Err(error) = apply_targets::<E>(self.targets(), runtime, values) {
+                    return Err(error);
+                }
+                for &check in &checks {
+                    let condition = &self.conditions[check];
+                    if self.judge(condition, values, runtime, epoch, scenarios)? {
+                        ok = false;
+                        for &member in &condition.places {
+                            if member != place && !blamed.contains(&member) {
+                                blamed.push(member);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            if !ok {
+                alive[index] = false;
+                killer[index] = Some(by);
+                killed.push(index);
+            }
+        }
+        if !checks.is_empty() {
+            values[local] = anchor;
+            apply_targets::<E>(self.targets(), runtime, values)?;
+        }
+        for index in killed {
+            log.push((place, generation, index));
+        }
+        let domain = domains[place].as_ref().expect("filtered domain");
+        Ok(domain.alive.iter().any(|&alive| alive))
+    }
+
+    fn rules_hold<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        rules: &[PairRule],
+        value: Srgb8,
+        spots: &[Spot],
+        other_value: Srgb8,
+        other_spots: &[Spot],
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<bool, Failure<E>> {
+        let broken = || ProgramSessionEvaluationError::InternalInvariant;
+        for case in 0..scenarios.len().get() {
+            let inputs = scenarios.physical_values(case).ok_or_else(broken)?;
+            for &rule in rules {
+                let same_pixel = rule
+                    .same_pixel_input
+                    .is_some_and(|slot| inputs[slot].srgb8() == Srgb8::new([1; 3]));
+                let (first, first_value, second, second_value) = if rule.reference_first {
+                    (spots[case], value, other_spots[case], other_value)
+                } else {
+                    (other_spots[case], other_value, spots[case], value)
+                };
+                let radii = match (first.occurrence, second.occurrence) {
+                    (Some(left), Some(right)) => epoch.relation_radii(same_pixel, &left, &right),
+                    _ => return Err(broken()),
+                };
+                let first_visible = first.composite(first_value);
+                let second_visible = second.composite(second_value);
+                let allowed = if radii == [0; 2] {
+                    let distance =
+                        squared_distance(lab(first_visible), lab(second_visible)).sqrt();
+                    (rule.bounds.minimum()..=rule.bounds.maximum()).contains(&distance)
+                } else {
+                    ProgramVisibleSeparationMeasurementV1::between(
+                        first_visible,
+                        second_visible,
+                        radii,
+                        rule.bounds,
+                    )
+                    .satisfied()
+                };
+                if !allowed {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Paints whose placed values or grounds can explain an empty list.
+    fn conflict_set(&self, place: usize, state: &Search) -> Vec<bool> {
+        let mut conflict = vec![false; self.paints.len()];
+        for &ground in &self.paints[place].grounds {
+            conflict[ground] = true;
+        }
+        let domain = state.domains[place]
+            .as_ref()
+            .expect("a conflict needs an existing domain");
+        for &killer in &domain.killer {
+            if let Some(by) = killer {
+                conflict[by] = true;
+            }
+        }
+        for &by in &domain.blamed {
+            conflict[by] = true;
+        }
+        conflict
+    }
+
+    fn undo_to(&self, mark: usize, state: &mut Search) {
+        while state.log.len() > mark {
+            let (place, generation, index) = state.log.pop().expect("marked entry");
+            if let Some(domain) = state.domains[place].as_mut() {
+                if domain.generation == generation && index < domain.alive.len() {
+                    domain.alive[index] = true;
+                    domain.killer[index] = None;
+                }
+            }
+        }
+    }
+
+    /// Builds every list whose grounds are placed and narrows the ready lists
+    /// against a newly placed paint. Returns the first empty list's conflict.
+    fn propagate<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        state: &mut Search,
+        placed: Option<usize>,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<Option<Vec<bool>>, Failure<E>> {
+        for place in 0..self.paints.len() {
+            if state.assigned[place] || !self.ready(place, state) {
+                continue;
+            }
+            let built = self.ensure_domain(place, state, runtime, epoch, scenarios)?;
+            if !built {
+                if let Some(by) = placed {
+                    let value = state.values[self.paints[by].local];
+                    let by_spots = state.domains[by]
+                        .as_ref()
+                        .ok_or(ProgramSessionEvaluationError::InternalInvariant)?
+                        .spots
+                        .clone();
+                    self.filter_domain(
+                        place, by, value, &by_spots, state, runtime, epoch, scenarios,
+                    )?;
+                }
+            }
+            let alive = state.domains[place]
+                .as_ref()
+                .ok_or(ProgramSessionEvaluationError::InternalInvariant)?
+                .alive
+                .iter()
+                .any(|&alive| alive);
+            if !alive {
+                return Ok(Some(self.conflict_set(place, state)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The ready unplaced paint with the shortest list to choose from.
+    fn next_place(&self, state: &Search) -> Option<usize> {
+        let mut best: Option<(usize, usize, usize)> = None;
+        for place in 0..self.paints.len() {
+            if state.assigned[place] || !self.ready(place, state) {
+                continue;
+            }
+            let Some(domain) = state.domains[place].as_ref() else {
+                continue;
+            };
+            let alive = domain.alive.iter().filter(|&&alive| alive).count();
+            if alive == 0 {
+                return Some(place);
+            }
+            let degree = self.rules[place]
+                .iter()
+                .filter(|rule| !state.assigned[rule.other])
+                .count();
+            let key = (alive, usize::MAX - degree, place);
+            if best.is_none_or(|current| key < current) {
+                best = Some(key);
+            }
+        }
+        best.map(|(_, _, place)| place)
+    }
+
+    fn solve<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        state: &mut Search,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+        visited: &mut u64,
+        budget: u64,
+    ) -> Result<Step, Failure<E>> {
+        let count = self.paints.len();
+        if state.trail.len() == count {
+            return Ok(Step::Found);
+        }
+        let Some(place) = self.next_place(state) else {
+            return Ok(Step::Conflict(vec![false; count]));
+        };
+        let mut blame = vec![false; count];
+        for &ground in &self.paints[place].grounds {
+            blame[ground] = true;
+        }
+        state.cursor[place] = state.domains[place]
+            .as_ref()
+            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?
+            .list
+            .len();
+        let local = self.paints[place].local;
+        loop {
+            let index = {
+                let domain = state.domains[place]
+                    .as_ref()
+                    .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
+                let mut index = state.cursor[place];
+                let mut found = None;
+                while index > 0 {
+                    index -= 1;
+                    if domain.alive[index] {
+                        found = Some(index);
+                        break;
+                    }
+                }
+                found
+            };
+            let Some(index) = index else {
+                state.values[local] = self.targets[local].declaration.anchor;
+                return Ok(Step::Conflict(blame));
+            };
+            state.cursor[place] = index;
+            if *visited >= budget {
+                return Ok(Step::OutOfBudget);
+            }
+            *visited += 1;
+            let candidate = state.domains[place].as_ref().expect("domain").list[index];
+            state.values[local] = candidate;
+            apply_targets::<E>(self.targets(), runtime, &state.values)?;
+            if let Some(conflict) =
+                self.failed_condition(place, state, runtime, epoch, scenarios)?
+            {
+                for (other, &bit) in conflict.iter().enumerate() {
+                    if other != place {
+                        blame[other] |= bit;
+                    }
+                }
+                continue;
+            }
+            state.assigned[place] = true;
+            state.trail.push(place);
+            state.marks[place] = state.log.len();
+            let step = match self.propagate(state, Some(place), runtime, epoch, scenarios)? {
+                Some(conflict) => Step::Conflict(conflict),
+                None => self.solve(state, runtime, epoch, scenarios, visited, budget)?,
+            };
+            match step {
+                Step::Found => return Ok(Step::Found),
+                Step::OutOfBudget => return Ok(Step::OutOfBudget),
+                Step::Conflict(conflict) => {
+                    self.undo_to(state.marks[place], state);
+                    state.trail.pop();
+                    state.assigned[place] = false;
+                    state.values[local] = self.targets[local].declaration.anchor;
+                    if conflict[place] {
+                        for (other, &bit) in conflict.iter().enumerate() {
+                            if other != place {
+                                blame[other] |= bit;
+                            }
+                        }
+                        continue;
+                    }
+                    return Ok(Step::Conflict(conflict));
+                }
+            }
         }
     }
 
@@ -134,85 +976,147 @@ impl<'a> Group<'a> {
         budget: u64,
     ) -> Result<Outcome, Failure<E>> {
         let count = self.paints.len();
-        let mut values: Vec<Srgb8> = self
+        let mut state = Search {
+            values: self
+                .targets
+                .iter()
+                .map(|target| target.declaration.anchor)
+                .collect(),
+            domains: (0..count).map(|_| None).collect(),
+            assigned: vec![false; count],
+            trail: Vec::new(),
+            cursor: vec![0; count],
+            marks: vec![0; count],
+            log: Vec::new(),
+            next_generation: 1,
+        };
+        if count == 0 {
+            return Ok(Outcome::Found(state.values));
+        }
+        if self
+            .propagate(&mut state, None, runtime, epoch, scenarios)?
+            .is_some()
+        {
+            return Ok(Outcome::Impossible);
+        }
+        match self.solve(&mut state, runtime, epoch, scenarios, visited, budget)? {
+            Step::Found => Ok(Outcome::Found(state.values)),
+            Step::Conflict(_) => Ok(Outcome::Impossible),
+            Step::OutOfBudget => Ok(Outcome::OutOfBudget),
+        }
+    }
+
+    /// What this paint would be on its placed grounds without any neighbours,
+    /// and how far its placed value is from that wish.
+    fn wish<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        place: usize,
+        values: &[Srgb8],
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<(Option<Srgb8>, f64), Failure<E>> {
+        apply_targets::<E>(self.targets, runtime, values)?;
+        let paint = &self.paints[place];
+        let target = &self.targets[paint.local];
+        let spots = self.spots(target, runtime, epoch, scenarios)?;
+        let missed = paint
+            .loss(target, values[paint.local], &spots)
+            .map_or(f64::INFINITY, |(weaker, _, wish, _)| {
+                weaker * SAME_STRENGTH + wish.sqrt()
+            });
+        Ok((self.ranked(paint, &spots).pop(), missed))
+    }
+
+    /// The paint this content would be on the grounds as they wished to be,
+    /// when they had to move and still did not let the content have it.
+    fn wish_on_moved_ground<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        place: usize,
+        values: &[Srgb8],
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<Option<Srgb8>, Failure<E>> {
+        let mut wished = values.to_vec();
+        for &ground in &self.paints[place].grounds {
+            if let (Some(wish), _) = self.wish(ground, values, runtime, epoch, scenarios)? {
+                wished[self.paints[ground].local] = wish;
+            }
+        }
+        if wished == values {
+            return Ok(None);
+        }
+        let (wish, _) = self.wish(place, &wished, runtime, epoch, scenarios)?;
+        Ok(wish.filter(|&wish| wish != values[self.paints[place].local]))
+    }
+
+    /// How far this paint and its grounds together are from what they want.
+    fn missed<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        place: usize,
+        values: &[Srgb8],
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<f64, Failure<E>> {
+        let mut sum = 0.0;
+        for &place in std::iter::once(&place).chain(&self.paints[place].grounds) {
+            sum += self.wish(place, values, runtime, epoch, scenarios)?.1;
+        }
+        Ok(sum)
+    }
+
+    /// The source colors of the group, when they break none of its limits.
+    fn authored<E: ProgramConstraintEvaluatorSetV1>(
+        &self,
+        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
+        epoch: &ProgramEpochV1<E>,
+        scenarios: NonEmptyScenarioSetV1<'_>,
+    ) -> Result<Option<Vec<Srgb8>>, Failure<E>> {
+        let values: Vec<Srgb8> = self
             .targets
             .iter()
             .map(|target| target.declaration.anchor)
             .collect();
-        let mut next = vec![0; count];
-        // Which earlier places took part in the failures of each place.
-        let mut blame = vec![vec![false; count]; count];
-        let mut place = 0;
-        while place < count {
-            let paint = &self.paints[place];
-            let mut placed = false;
-            while let Some(&candidate) = paint.candidates().get(next[place]) {
-                if *visited >= budget {
-                    return Ok(Outcome::OutOfBudget);
-                }
-                *visited += 1;
-                next[place] += 1;
-                values[paint.local] = candidate;
-                apply_targets::<E>(self.targets, runtime, &values)?;
-                let mut failed = None;
-                for &check in &paint.checks {
-                    if scan_program_candidate_scoped(
-                        runtime,
-                        epoch,
-                        scenarios,
-                        0,
-                        ProgramEvaluationPhaseV1::Hard,
-                        ProgramCandidateCollectionV1::none(),
-                        ProgramCandidateScanV1::Constraints {
-                            indices: &[self.conditions[check].constraint],
-                            physical: Some(self.physical),
-                        },
-                    )? {
-                        failed = Some(check);
-                        break;
-                    }
-                }
-                match failed {
-                    None => {
-                        placed = true;
-                        break;
-                    }
-                    Some(check) => {
-                        for &ground in &self.conditions[check].grounds {
-                            blame[place][ground] = true;
-                        }
-                    }
-                }
+        apply_targets::<E>(self.targets, runtime, &values)?;
+        for paint in &self.paints {
+            let target = &self.targets[paint.local];
+            let source = values[paint.local];
+            let spots = self.spots(target, runtime, epoch, scenarios)?;
+            if !target.search_domain().contains(source)
+                || paint.loss(target, source, &spots).is_none()
+            {
+                return Ok(None);
             }
-            if placed {
-                place += 1;
-                if place < count {
-                    next[place] = 0;
-                    blame[place].fill(false);
-                }
-                continue;
-            }
-            let Some(culprit) = (0..place).rev().find(|&earlier| blame[place][earlier]) else {
-                return Ok(Outcome::Impossible);
-            };
-            for earlier in 0..culprit {
-                blame[culprit][earlier] |= blame[place][earlier];
-            }
-            place = culprit;
         }
-        Ok(Outcome::Found(values))
+        let failed = scan_program_candidate_scoped(
+            runtime,
+            epoch,
+            scenarios,
+            0,
+            ProgramEvaluationPhaseV1::Hard,
+            ProgramCandidateCollectionV1::none(),
+            ProgramCandidateScanV1::Constraints {
+                indices: &self.component.constraints,
+                physical: Some(&self.component.physical),
+            },
+        )?;
+        Ok((!failed).then_some(values))
     }
 }
 
 pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
     selection: &ComputedSelectionV1,
     component: &ComputedComponentV1,
+    observation: contextual::LocalObservationV1<'_, '_>,
     runtime: &mut ProgramEvaluationRuntimeV1<'_>,
     epoch: &ProgramEpochV1<E>,
     scenarios: NonEmptyScenarioSetV1<'_>,
     budget: u64,
 ) -> Result<SearchResultV1, Failure<E>> {
-    let mut group = Group::new(selection, component);
+    let shared_paints = observation.shared_paints;
+    let mut group = Group::new(selection, component, shared_paints, epoch)?;
     let mut visited = 0;
     let first = group.place(runtime, epoch, scenarios, &mut visited, budget)?;
     let completion = match &first {
@@ -221,26 +1125,56 @@ pub(super) fn select<E: ProgramConstraintEvaluatorSetV1>(
     };
     let mut values = match first {
         Outcome::Found(values) => Some(values),
-        _ => None,
+        Outcome::Impossible => None,
+        // The authored colors may already satisfy the scene.
+        Outcome::OutOfBudget => group.authored(runtime, epoch, scenarios)?,
     };
-    if values.is_some() {
-        for place in 0..group.paints.len() {
-            if group.paints[place].preferred.is_none() {
-                continue;
+    for place in 0..group.paints.len() {
+        let Some(current) = &values else { break };
+        let preferred = group.targets[group.paints[place].local].declaration.preferred;
+        let favored = match preferred {
+            Some(_) => preferred,
+            None => group.wish_on_moved_ground(place, current, runtime, epoch, scenarios)?,
+        };
+        if favored.is_none() {
+            continue;
+        }
+        group.paints[place].favored = favored;
+        let better = match group.place(runtime, epoch, scenarios, &mut visited, budget)? {
+            Outcome::Found(better)
+                if preferred.is_some()
+                    || group.missed(place, &better, runtime, epoch, scenarios)?
+                        < group.missed(place, current, runtime, epoch, scenarios)? =>
+            {
+                Some(better)
             }
-            group.paints[place].favored = true;
-            match group.place(runtime, epoch, scenarios, &mut visited, budget)? {
-                Outcome::Found(better) => values = Some(better),
-                _ => group.paints[place].favored = false,
-            }
+            _ => None,
+        };
+        match better {
+            Some(better) => values = Some(better),
+            None => group.paints[place].favored = None,
         }
     }
+    let mut reference_selections = None;
     if let Some(values) = &values {
         apply_targets::<E>(group.targets, runtime, values)?;
+        if group
+            .targets
+            .iter()
+            .any(|target| target.declaration.reference_appearance())
+        {
+            reference_selections = Some(contextual::reports_of(
+                selection,
+                observation,
+                runtime,
+                epoch,
+                values,
+            )?);
+        }
     }
     Ok(SearchResultV1 {
         values,
-        reference_selections: None,
+        reference_selections,
         evidence: SearchEvidenceV1 {
             completion,
             numerical_order_unresolved: false,

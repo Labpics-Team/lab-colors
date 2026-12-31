@@ -172,6 +172,13 @@ impl PointTransformCache {
             .contrast(luminance_from_linear(self.linear(backdrop)?)?)
     }
 
+    pub(crate) fn luminance(
+        &mut self,
+        color: CertifiedRgbV1,
+    ) -> Result<CertifiedScalarV1, NumericUncertaintyV1> {
+        luminance_from_linear(self.linear(color)?)
+    }
+
     fn oklab(
         &mut self,
         rgb: CertifiedRgbV1,
@@ -535,6 +542,12 @@ impl CertifiedScalarV1 {
 
     pub(crate) fn lower_f64(self) -> Result<f64, NumericUncertaintyV1> {
         to_f64(self.lo, DOWN)
+    }
+
+    pub(crate) fn midpoint_f64(self) -> Result<f64, NumericUncertaintyV1> {
+        let lower = to_f64(self.lo, DOWN)?;
+        let upper = to_f64(self.hi, UP)?;
+        Ok(lower + (upper - lower) * 0.5)
     }
 
     /// Directed subtraction and directed storage keep this an upper bound

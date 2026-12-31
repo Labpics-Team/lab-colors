@@ -417,6 +417,30 @@ impl ColorIdentityDomainV1 {
         in_gamut(bounded) && srgb8_from_linear(bounded) == rgb
     }
 
+    /// The a,b this color keeps at another lightness, as far as sRGB allows.
+    /// Pure white and black therefore carry no tint.
+    pub(crate) fn tint_at(&self, lightness: f64) -> [f64; 2] {
+        if self.neutral {
+            return [0.0; 2];
+        }
+        let lab = oklab(self.source);
+        let [_, a, b] = lab;
+        if in_gamut(oklab_to_srgb_linear([lightness, a, b])) {
+            return [a, b];
+        }
+        let own = chroma(lab);
+        if own == 0.0 {
+            return [0.0; 2];
+        }
+        let scale = (crate::scale::max_chroma(lightness, hue(lab)) / own).min(1.0);
+        [a * scale, b * scale]
+    }
+
+    pub(crate) fn tinted(&self, lightness: f64) -> Srgb8 {
+        let [a, b] = self.tint_at(lightness);
+        srgb8_from_linear(oklab_to_srgb_linear([lightness, a, b]))
+    }
+
     /// Sample the representable part of the authored LCh interval on this ray.
     pub(crate) fn sample_source(&self, tone: f64, chroma: f64, angle: f64) -> Option<Srgb8> {
         let source_l = oklab(self.source)[0].clamp(self.lightness[0], self.lightness[1]);
