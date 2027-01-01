@@ -17,7 +17,7 @@ async function button(fills, { shift, prefer = "white" } = {}) {
     surfaces: ["page"],
     palette: { ...Object.fromEntries(Object.entries(fills).map(([name, color]) => [name + "Paint", path(color)])), ink: path("#101012"), white: "#ffffff" },
     tokens: {
-      ...Object.fromEntries(Object.keys(fills).map((name) => [name, { color: name + "Paint", on: "page", as: "surface", maxChange: shift }])),
+      ...Object.fromEntries(Object.keys(fills).map((name) => [name, { color: name + "Paint", on: "page", as: "surface", shift }])),
       label: { color: "ink", prefer, on: Object.keys(fills), as: "text" },
     },
   });
@@ -34,7 +34,7 @@ async function button(fills, { shift, prefer = "white" } = {}) {
 const states = { brand: "#007aff", success: "#34c759", danger: "#ff3b30" };
 
 test("a button keeps one white label while its fills can give way to it", async () => {
-  const ui = await button(states, { shift: 0.2 });
+  const ui = await button(states, { shift: 10 });
   try {
     for (const page of ["#ffffff", "#808080", "#101012"]) {
       const paints = ui.on(page);
@@ -48,7 +48,7 @@ test("a button keeps one white label while its fills can give way to it", async 
 });
 
 test("when one fill cannot give way, the whole button returns to its ordinary label and colors", async () => {
-  const ui = await button(states, { shift: 0.06 });
+  const ui = await button(states, { shift: 3 });
   try {
     const paints = ui.on("#ffffff");
     assert.notDeepEqual(paints.label, [255, 255, 255]);
@@ -89,11 +89,11 @@ test("a preferred label cannot spend more color than its grounds have", async ()
 });
 
 test("an explicit allowance can opt into a deeper fill; a preference never defeats the ink limit", async () => {
-  for (const shift of [0.5, 2]) {
+  for (const shift of [25, 100]) {
     const ui = await button({ fill: "#ffd000" }, { shift });
     try {
       const { label, fill } = ui.on("#ffffff");
-      assert.equal(hex(label), "#ffffff", `maxChange: ${shift}`);
+      assert.equal(hex(label), "#ffffff", `shift: ${shift}`);
       assert.ok(reads(label, fill));
     } finally { ui.dispose(); }
   }
@@ -101,7 +101,7 @@ test("an explicit allowance can opt into a deeper fill; a preference never defea
     surfaces: { page: "#ffffff" }, palette: { ink: "#101012", white: "#ffffff", brand: "#007aff" },
     tokens: {
       fill: { color: "brand", on: "page", as: "surface" },
-      label: { color: "ink", on: "fill", as: "text", prefer: "white", maxChange: 0 },
+      label: { color: "ink", on: "fill", as: "text", prefer: "white", shift: 0 },
     },
   });
   try {
@@ -190,8 +190,8 @@ test("a shared ink can still move a ground seen through a second application", a
       black: "#000000", ink: "#101012", white: "#ffffff",
     },
     tokens: {
-      card: { color: "paper", on: "page", as: "surface", maxChange: 2 },
-      tile: { color: "black", on: "page", as: "surface", maxChange: 0 },
+      card: { color: "paper", on: "page", as: "surface", shift: 100 },
+      tile: { color: "black", on: "page", as: "surface", shift: 0 },
       film: { paint: "tile", on: "card", opacity: "cover" },
       label: { color: "ink", on: ["tile", "film"], as: "text", prefer: "white" },
     },
@@ -215,9 +215,9 @@ test("an independent button does not follow the failure of its neighbour", async
     surfaces: ["page"],
     palette: { blue: path("#007aff"), yellow: path("#ffd000"), ink: path("#101012"), white: "#ffffff" },
     tokens: {
-      send: { color: "blue", on: "page", as: "surface", maxChange: 0.1 },
+      send: { color: "blue", on: "page", as: "surface", shift: 5 },
       sendLabel: { color: "ink", prefer: "white", on: "send", as: "text" },
-      warn: { color: "yellow", on: "page", as: "surface", maxChange: 0.1 },
+      warn: { color: "yellow", on: "page", as: "surface", shift: 5 },
       warnLabel: { color: "ink", prefer: "white", on: "warn", as: "text" },
     },
   });

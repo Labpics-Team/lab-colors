@@ -122,6 +122,12 @@ function number(value, path, min, max) {
   return value === 0 ? 0 : value;
 }
 
+// One shift step is one CSS Color 4 editing step: 0.02 Oklab.
+const SHIFT_STEPS = 50;
+function shiftValue(value, path) {
+  return number(value, path, 0, 100) / SHIFT_STEPS;
+}
+
 function array(value, path, minLength, maxLength) {
   if (!isInputArray(value)) authoringError(path, "expected an array");
   const length = read(value, "length", path);
@@ -161,7 +167,7 @@ function chromaRange(value, path) {
 
 function roleOptions(value = {}) {
   const path = "role.options";
-  allowedKeys(value, ["domain", "identity", "maxChange", "prefer"], path);
+  allowedKeys(value, ["domain", "identity", "shift", "prefer"], path);
   const prefer = read(value, "prefer", path);
   if (prefer !== undefined && prefer !== "hue-and-chroma" && prefer !== "pigment") authoringError(`${path}.prefer`, "expected hue-and-chroma or pigment");
   let domain = read(value, "domain", path);
@@ -190,8 +196,8 @@ function roleOptions(value = {}) {
       ...(lightness === undefined ? {} : { lightness: range(lightness, `${path}.identity.lightness`, 0, 1) }),
     });
   }
-  const maxChange = read(value, "maxChange", path);
-  const checkedMaxChange = maxChange === undefined ? undefined : number(maxChange, `${path}.maxChange`, 0, 2);
+  const shift = read(value, "shift", path);
+  const checkedMaxChange = shift === undefined ? undefined : shiftValue(shift, `${path}.shift`);
   return Object.freeze({ domain, identity: copiedIdentity, maxChange: checkedMaxChange, prefer });
 }
 
@@ -292,11 +298,11 @@ function layerCurve(value, path) {
 
 function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
   if (value === undefined) value = {};
-  allowedKeys(value, ["contrast", "opacity", "tone", "separation", "character", "match", "clean", "maxChange", "lpc", "prefer"], path);
-  let maxChange = read(value, "maxChange", path);
+  allowedKeys(value, ["contrast", "opacity", "tone", "separation", "character", "match", "clean", "shift", "lpc", "prefer"], path);
+  let maxChange = read(value, "shift", path);
   if (maxChange !== undefined) {
-    if (!role) authoringError(path + ".maxChange", "only the original application selects the shared paint");
-    maxChange = number(maxChange, path + ".maxChange", 0, 2);
+    if (!role) authoringError(path + ".shift", "only the original application selects the shared paint");
+    maxChange = shiftValue(maxChange, path + ".shift");
   }
   let clean = read(value, "clean", path);
   if (clean !== undefined && clean !== "require") {

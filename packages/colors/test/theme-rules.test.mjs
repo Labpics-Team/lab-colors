@@ -177,7 +177,7 @@ test("what lies on a tinted card does not pull the card off its listed level", a
 
 test("a local clean zone moves only the requested accent; an impossible edit rejects the whole frame", async () => {
   const ui = await createColors({ surfaces: ["canvas"], palette: {
-    brand: { color: [0, 199, 64], input: true, maxChange: 0.01 },
+    brand: { color: [0, 199, 64], input: true, shift: 0.5 },
   }, tokens: {
     mark: { color: "brand", on: "canvas", as: "decorative", clean: "require" },
     original: { color: "brand", on: "canvas", as: "decorative" },
@@ -239,7 +239,7 @@ test("a button keeps its brand while the label and a link from the same color ad
   const ui = await createColors({ surfaces: ["page"],
     palette: { brand: { color: "#007aff", input: true }, paper: "#ffffff" },
     tokens: {
-      button: { color: "brand", on: "page", as: "surface", maxChange: 0 },
+      button: { color: "brand", on: "page", as: "surface", shift: 0 },
       label: { color: "paper", on: "button", as: "text" },
       link: { color: "brand", on: "page", as: "text" },
     } });
@@ -259,7 +259,7 @@ test("a movable panel gives way to accents that must stay themselves", async () 
   const ui = await createColors({ surfaces: ["page"], palette: { panel: { color: "#ffffff", input: true }, ...marks },
     tokens: {
       panel: { color: "panel", on: "page", as: "surface" },
-      ...Object.fromEntries(Object.keys(marks).map(name => [name, { color: name, on: "panel", as: "graphic", maxChange: 0 }])),
+      ...Object.fromEntries(Object.keys(marks).map(name => [name, { color: name, on: "panel", as: "graphic", shift: 0 }])),
     } });
   try {
     for (const gray of ["#7c7c7c", "#5a5a5a", "#a0a0a0"]) {
@@ -274,14 +274,14 @@ test("a movable panel gives way to accents that must stay themselves", async () 
 });
 
 test("the local limit always bounds pigment unless the author asks to match the visible result", async () => {
-  for (const maxChange of [0, 0.000001, 0.02]) {
+  for (const shift of [0, 0.00005, 1]) {
     const ui = await createColors({ surfaces: { page: "#ffffff" }, palette: { ink: "#007aff" }, tokens: {
-      veil: { color: "ink", on: "page", as: "surface", opacity: 0.5, maxChange },
+      veil: { color: "ink", on: "page", as: "surface", opacity: 0.5, shift },
     } });
     try {
       const { ok, values } = ui.resolve({ surfaces: { page: "#000000" } });
-      assert.ok(ok, `maxChange ${maxChange}`);
-      assert.ok(oklabDistance(values.veil.rgb, [0, 122, 255]) <= maxChange);
+      assert.ok(ok, `shift ${shift}`);
+      assert.ok(oklabDistance(values.veil.rgb, [0, 122, 255]) <= shift / 50);
     } finally { ui.dispose(); }
   }
 });
@@ -305,7 +305,7 @@ test("two uses of one ink can differ by a declared number of steps on either the
 });
 
 test("ordered text stays reachable whether opaque ink is preferred or a fallback", async () => {
-  const title = { color: "ink", on: "page", as: "text", maxChange: 0.341 };
+  const title = { color: "ink", on: "page", as: "text", shift: 17.05 };
   const page = gray(135);
   for (const [preferred, alternative] of [[1, 0.1], [0.1, 1]]) {
     const hint = { ...title, opacity: { preferred, alternatives: [alternative] } };
@@ -317,7 +317,7 @@ test("ordered text stays reachable whether opaque ink is preferred or a fallback
       assert.equal(frame.state, "ready", `preferred opacity ${preferred}`);
       for (const paint of [values.title, values.hint]) {
         assert.equal(paint.opacity, 1);
-        assert.ok(oklabDistance(paint.rgb, [0, 122, 255]) <= title.maxChange);
+        assert.ok(oklabDistance(paint.rgb, [0, 122, 255]) <= title.shift / 50);
       }
       const weaker = contrast(values.hint.rgb, page);
       assert.ok(contrast(values.title.rgb, page) > weaker && weaker >= 4.5);
@@ -327,7 +327,7 @@ test("ordered text stays reachable whether opaque ink is preferred or a fallback
 
 test("a kept paint stays the same through any opacity and backdrop", async () => {
   const ui = await createColors({ surfaces: { page: "#ffffff" }, palette: { brand: { color: "#007aff", input: true } }, tokens: {
-    veil: { color: "brand", on: "page", as: "surface", opacity: 0.5, maxChange: 0 },
+    veil: { color: "brand", on: "page", as: "surface", opacity: 0.5, shift: 0 },
     note: { color: "brand", on: "veil", as: "text" },
   } });
   try {

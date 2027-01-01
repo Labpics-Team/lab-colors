@@ -5,10 +5,10 @@ import init, { colors } from "../index.js";
 
 await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url)) });
 
-async function point(source, { fixed = false, opacity = 1, profile = true, maxChange } = {}) {
+async function point(source, { fixed = false, opacity = 1, profile = true, shift } = {}) {
   const c = colors(profile ? { cleanliness: "nominal-srgb8-v2" } : undefined);
   const canvas = c.surface("canvas");
-  const role = fixed ? c.fixed("material", source) : c.role("material", source, { maxChange });
+  const role = fixed ? c.fixed("material", source) : c.role("material", source, { shift });
   return { role, program: await c.compile({ material: role.on(canvas, { opacity }) }) };
 }
 
@@ -26,7 +26,7 @@ test("ordinary readiness does not silently claim that Cleanliness was assessed",
 test("the declared profile searches for a nearby conforming color and retains the authored anchor", async () => {
   // Adjacent accepted/rejected points belong to the published convention's
   // existing independent boundary vectors; this is not a perceptual threshold.
-  const { role, program } = await point([0, 199, 64], { maxChange: 0.01 });
+  const { role, program } = await point([0, 199, 64], { shift: 0.5 });
   try {
     const frame = program.resolve({ canvas: "#ffffff" });
     assert.equal(frame.state, "ready");
@@ -49,7 +49,7 @@ test("the declared profile searches for a nearby conforming color and retains th
 
 test("a local preference can reach the same nearby clean boundary as a requirement", async () => {
   const c = colors(), canvas = c.surface("canvas"), anchor = [0, 199, 64];
-  const ink = c.role("ink", anchor, { maxChange: 0.01 });
+  const ink = c.role("ink", anchor, { shift: 0.5 });
   const program = await c.compile({
     original: ink.on(canvas),
     preferred: ink.on(canvas, { clean: { within: 0.01 } }),
@@ -73,7 +73,7 @@ test("a conforming authored color is retained by the same automatic search", asy
   } finally { program.dispose(); }
 });
 
-test("joint point search repairs a nominal color and identifies an incompatible maxChange", async () => {
+test("joint point search repairs a nominal color and identifies an incompatible shift", async () => {
   const { program } = await point([40, 70, 190]);
   try {
     const frame = program.resolve({ canvas: "#ffffff" });
@@ -84,7 +84,7 @@ test("joint point search repairs a nominal color and identifies an incompatible 
     assert.equal(frame.cleanliness.status, "conforms");
   } finally { program.dispose(); }
 
-  const { program: constrained } = await point("#283548", { maxChange: 0.08 });
+  const { program: constrained } = await point("#283548", { shift: 4 });
   try {
     const frame = constrained.resolve({ canvas: "#ffffff" });
     assert.equal(frame.state, "conflict");
@@ -95,7 +95,7 @@ test("joint point search repairs a nominal color and identifies an incompatible 
 test("an explicit reference retains its own selection policy during nominal repair", async () => {
   const c = colors({ cleanliness: "nominal-srgb8-v2", reference: { canvas: "#fff7ef" } });
   const canvas = c.surface("canvas");
-  const ink = c.role("ink", [200, 160, 50], { maxChange: 0.08 }).on(canvas);
+  const ink = c.role("ink", [200, 160, 50], { shift: 4 }).on(canvas);
   const program = await c.compile({ ink });
   try {
     const frame = program.resolve({ canvas: "#ffffff" });

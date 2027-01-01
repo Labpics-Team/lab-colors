@@ -8,7 +8,7 @@
 замена покажется чище.
 [Исходные оценки](https://doi.org/10.7717/peerj.2751/supp-3) · [Расчёт, таблицы и команды воспроизведения](https://github.com/Labpics-Team/lab-colors/blob/f7b66ca3ca4fed188370ffbbb3b1fc27c1986871/docs/explanation/cleanliness-local-choice.md#направление-изменения-плашки-на-сером-фоне)
 
-Для отдельной плашки вызовите `program.preferCleaner` с
+Для отдельной плашки вызовите `program.cleaner` с
 `presentation: "isolated-swatch"` и функцией отрисовки `draw`. SDK сравнит
 видимые цвета по оценкам участников опыта Šķilters и сохранит обычный кадр,
 если эти оценки не дают основания выбрать замену.

@@ -50,12 +50,12 @@ function updatedViewingContext(options, observation, previous) {
 export async function attachThemeScope({element, options, graph, tokens, scopes, reference, initial, proposal, outcome, operation, preview}) {
   let signal, observation, registration, authored;
   if (options && typeof options === "object" && !Array.isArray(options)) {
-    const {signal: abort, preferCleaner, ...css} = options;
+    const {signal: abort, cleaner, ...css} = options;
     signal = abort;
     options = css;
-    if (preferCleaner !== undefined) {
-      if (graph.materialField) authoringError("attach.preferCleaner", "one bitmap cannot represent a material transition", "color_unsupported_context");
-      observation = fieldObservation(preferCleaner);
+    if (cleaner !== undefined) {
+      if (graph.materialField) authoringError("attach.cleaner", "one bitmap cannot represent a material transition", "color_unsupported_context");
+      observation = fieldObservation(cleaner);
       registration = rasterLayout(graph, tokens);
       if (observation.reference) authored = authoredContext(reference, graph);
     }

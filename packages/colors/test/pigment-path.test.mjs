@@ -35,7 +35,7 @@ test("readable yellow deepens towards orange, and a new brand gets its own path"
 });
 
 test("a continuous path keeps narrow readable windows on its way to the stops", async () => {
-  const title = { color: "ink", on: "page", as: "text", maxChange: 0.341 };
+  const title = { color: "ink", on: "page", as: "text", shift: 17.05 };
   const page = "#878787";
   const ui = await createColors({ surfaces: ["page"], palette: { ink: "#007aff" },
     tokens: { title, hint: { ...title, opacity: { preferred: 1, alternatives: [0.1] } } },

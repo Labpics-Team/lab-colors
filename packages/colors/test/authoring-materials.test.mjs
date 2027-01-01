@@ -10,7 +10,7 @@ test("a wide material range reaches the first paint that can match the visible c
   for (const throughByte of [255, 234]) {
     const c = colors();
     const opacity = c.opacity({fromByte: 61, throughByte});
-    const film = c.role("card", visible, {maxChange: 0}).on(c.surface("paper"), {opacity});
+    const film = c.role("card", visible, {shift: 0}).on(c.surface("paper"), {opacity});
     const label = c.role("type", "#808080").on(film, {
       contrast: "wcag22-text", tone: {curve: [[0, 0.93], [1, 0.18]]},
     });
@@ -41,7 +41,7 @@ test("one selected Separator material adapts to its second backdrop and returns 
     const c = colors({reference: {page: "#ffffff", card: "#808080"}});
     const page = c.surface("page"), card = c.surface("card");
     const material = c.opacity(domain);
-    const mark = c.role("mark", "#000000", {domain: "neutral", maxChange: 0}).on(page, {opacity: material});
+    const mark = c.role("mark", "#000000", {domain: "neutral", shift: 0}).on(page, {opacity: material});
     const repeat = c.reapply(mark, card);
     const background = c.fixed("clear", "#000000").on(card, {opacity: 0});
     c.separate(repeat, background);

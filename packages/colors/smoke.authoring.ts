@@ -232,7 +232,7 @@ async function empiricallyRatedField() {
   const c = colors(), page = c.surface("page");
   const paint = c.fixed("wash", "#ffffff").on(page, {opacity: c.opacity({fromByte: 0, throughByte: 255})});
   const program = await c.compile({paint});
-  const result = program.preferCleaner({page: "#b97a57"}, {
+  const result = program.cleaner({page: "#b97a57"}, {
     presentation: "isolated-swatch",
     draw(input) {
       const opacity: number = input.paint(paint).opacity;
@@ -275,7 +275,7 @@ async function simpleColors(element: HTMLElement) {
   const allowedMaterial: keyof NonNullable<Update["materials"]> = "tint";
   const onlyObserved: Exclude<keyof NonNullable<Update["materials"]>, "tint"> extends never ? true : false = true;
   void allowedMaterial; void onlyObserved;
-  const field = ui.preferCleaner({surfaces:{canvas:"#dddddd"}}, {reference:"authored", draw(input) {
+  const field = ui.cleaner({surfaces:{canvas:"#dddddd"}}, {reference:"authored", draw(input) {
     const paint: string = input.values.badge.css;
     void paint;
     return new ImageData(2,1);
@@ -296,7 +296,7 @@ async function simpleColors(element: HTMLElement) {
   // @ts-expect-error misspelled paint
   ui.resolve({palette: {brnad: "#eeeeee"}});
   const scope = await ui.attach(element, undefined, {signal: new AbortController().signal});
-  const observedScope = await ui.attach(element, undefined, {preferCleaner:{reference:"authored", async draw(frame, signal) {
+  const observedScope = await ui.attach(element, undefined, {cleaner:{reference:"authored", async draw(frame, signal) {
     const value: string = frame.values.text.css;
     if (signal.aborted) throw signal.reason;
     void value;
@@ -343,7 +343,7 @@ async function selectedMaterialOutput(element: HTMLElement) {
   // @ts-expect-error a selected material is not a paint application
   ui.encode().placements.strength;
   const css: string = scope.current.css["--strength"];
-  ui.preferCleaner({}, {draw(input) {
+  ui.cleaner({}, {draw(input) {
     const prospective: number = input.materials.strength;
     void prospective;
     return new ImageData(1,1);

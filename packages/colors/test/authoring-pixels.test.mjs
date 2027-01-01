@@ -359,7 +359,7 @@ test("raw scene admission preserves the JS numeric domain before placement", asy
 
 test("grouped applications keep each footprint when only one member is exported", async () => {
   const c = colors(), paper = c.surface("paper"), panel = c.surface("panel");
-  const role = c.role("ink", "#000000", { maxChange: 0 });
+  const role = c.role("ink", "#000000", { shift: 0 });
   assert.throws(() => role.on([]), { code: "color_invalid_definition" });
   assert.throws(() => role.on([paper, colors().surface("paper")]), { code: "color_foreign_reference" });
   const [body, quote] = role.on([paper, panel], { contrast: "wcag22-text" });
@@ -381,7 +381,7 @@ test("grouped applications keep each footprint when only one member is exported"
 
 test("two placements of one selected paint check their own physical footprints", async () => {
   const c = colors(), paper = c.surface("paper");
-  const original = c.role("ink", "#000000", { maxChange: 0 }).on(paper, { contrast: "wcag22-text" });
+  const original = c.role("ink", "#000000", { shift: 0 }).on(paper, { contrast: "wcag22-text" });
   const repeated = c.reapply(original, paper, { opacity: 0.9, contrast: "wcag22-text" });
   const p = await c.compile({ repeated });
   try {
@@ -397,7 +397,7 @@ test("two placements of one selected paint check their own physical footprints",
 
 test("patching a second surface rechecks the paint reapplied at that position", async () => {
   const c = colors(), paper = c.surface("paper"), card = c.surface("card");
-  const title = c.role("ink", "#000000", {maxChange: 0}).on(paper, {contrast: "wcag22-text"});
+  const title = c.role("ink", "#000000", {shift: 0}).on(paper, {contrast: "wcag22-text"});
   const caption = c.reapply(title, card, {opacity: 0.9, contrast: "wcag22-text"});
   const program = await c.compile({title, caption});
   try {

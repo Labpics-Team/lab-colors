@@ -3,12 +3,10 @@
 import { authoredRgb, authoringError, ColorAuthoringError, createAuthoringGraph, jndRange, prepareAnchorRuntime } from "./authoring.js";
 import { isInputMap, pixelCoverage, pixelScene, registerPlacements, retainPixelScene } from "./authoring-pixels.js";
 
-const tokenKeys = ["color", "paint", "on", "as", "opacity", "tone", "separation", "character", "match", "clean", "maxChange", "lpc", "prefer"];
+const tokenKeys = ["color", "paint", "on", "as", "large", "strict", "opacity", "tone", "separation", "character", "match", "clean", "shift", "lpc", "prefer"];
 const usages = new Map([
-  ["decorative", undefined], ["surface", undefined], ["text", "wcag22-text"], ["large-text", "wcag22-large-text"],
+  ["decorative", undefined], ["surface", undefined], ["text", "wcag22-text"],
   ["ui", "wcag22-ui"], ["graphic", "wcag22-graphic"],
-  ["enhanced-text", "wcag22-enhanced-text"],
-  ["enhanced-large-text", "wcag22-enhanced-large-text"],
 ]);
 
 function entries(value, path, allowed) {
@@ -193,7 +191,7 @@ export async function createTheme(definition, projectLcs) {
   for (const [name, value] of palette) {
     const at = "palette." + name;
     const spec = typeof value === "string" || Array.isArray(value) || isPoint(value) ? { color: value }
-      : properties(value, at, ["color", "fixed", "input", "identity", "maxChange", "domain"]);
+      : properties(value, at, ["color", "fixed", "input", "identity", "shift", "domain"]);
     const { color: source, fixed, input, ...options } = spec;
     const color = pigment(source, at);
     if (input !== undefined && typeof input !== "boolean") authoringError(at + ".input", "expected a boolean");
@@ -268,20 +266,30 @@ export async function createTheme(definition, projectLcs) {
       // The same physical paint can have a new purpose, but by default it
       // retains the purpose (and readability requirement) of its first use.
       const usage = spec.as === undefined ? shared?.usage : spec.as;
-      const contrast = lookup(usages, usage, at + ".as");
+      for (const flag of ["large", "strict"]) {
+        if (spec[flag] !== undefined && typeof spec[flag] !== "boolean") authoringError(`${at}.${flag}`, "expected a boolean");
+      }
+      const inherited = spec.as === undefined ? shared : undefined;
+      const large = spec.large ?? inherited?.large ?? false;
+      const strict = spec.strict ?? inherited?.strict ?? false;
+      if ((large || strict) && usage !== "text") authoringError(at + ".as", 'text size and strength flags require as: "text"');
+      const contrast = usage === "text"
+        ? (strict ? (large ? "wcag22-enhanced-large-text" : "wcag22-enhanced-text")
+          : (large ? "wcag22-large-text" : "wcag22-text"))
+        : lookup(usages, usage, at + ".as");
       const material = value => typeof value === "string" ? lookup(materials, value, at + ".opacity")
         : value !== null && typeof value === "object" ? graph.opacity(value) : value;
       const opacity = Array.isArray(spec.opacity) ? Array.from(spec.opacity, material) : material(spec.opacity);
       const tone = typeof spec.tone === "object" && spec.tone !== null
         ? { ...spec.tone, ...(spec.tone.from === undefined ? {} : {from: lookup(surfaces, spec.tone.from, at + ".tone.from")}) }
         : spec.tone;
-      const { character, match, separation, clean, maxChange, lpc } = spec;
+      const { character, match, separation, clean, shift, lpc } = spec;
       const prefer = spec.prefer === undefined ? undefined : lookup(roles, spec.prefer, at + ".prefer");
       if (clean?.within !== undefined && on.length !== 1) authoringError(at + ".clean", "use require for a shared paint on multiple surfaces");
-      const policy = { contrast, opacity, tone, character, match, separation, clean, maxChange, lpc, prefer };
+      const policy = { contrast, opacity, tone, character, match, separation, clean, shift, lpc, prefer };
       try {
         const uses = shared ? graph.reapply(shared.use, on, policy) : role.on(on, policy);
-        tokens.set(name, { use: uses[0], uses, usage });
+        tokens.set(name, { use: uses[0], uses, usage, large, strict });
       } catch (error) {
         if (!(error instanceof ColorAuthoringError)) throw error;
         const path = error.path.replace(/^(role\.on|reapply)\.policy/u, at);
@@ -428,7 +436,7 @@ export async function createTheme(definition, projectLcs) {
   return Object.freeze({
     resolve, attach: (element, changes, options) => attach(element, changes, options),
     preview: (element, changes, options) => attach(element, changes, options, true),
-    preferCleaner(changes, observation) {
+    cleaner(changes, observation) {
       return operation(() => {
         const {context, anchors} = proposal(defaults, changes);
         return colorProgramSource(program).chooseCleaner(context, observation, new Map(Object.entries(anchors)), tokens);

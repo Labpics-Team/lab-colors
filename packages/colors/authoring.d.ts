@@ -209,9 +209,9 @@ export interface ColorRoleOptions {
   readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]; path?: never}>
     | Readonly<{path: readonly AuthoredColor[]; palette?: never}>;
   readonly identity?: ColorIdentity;
-  /** Максимальное расстояние Oklab [0, 2]. Для pigment сравниваются краска и опора.
+  /** Предел сдвига в видимых шагах [0, 100], один шаг = 0.02 Oklab. Для pigment сравниваются краска и опора.
    * Для видимого применения сравниваются результат наложения и исходный вид либо опора. */
-  readonly maxChange?: number;
+  readonly shift?: number;
 }
 
 export interface ColorInputSurface {
@@ -275,8 +275,8 @@ export type ColorSeparation = readonly [number, number]
 export interface ColorUsePolicy {
   /** Краска, которую стоит попробовать на всех подложках до обычного подбора. */
   readonly prefer?: AuthoredColor;
-  /** Предел изменения краски в этом месте, ΔE OK [0, 2]. Заменяет maxChange роли. При match: "visible" или tone: "reference" ограничивает результат наложения. */
-  readonly maxChange?: number;
+  /** Предел сдвига краски в этом месте, видимые шаги [0, 100]. Заменяет shift роли. При match: "visible" или tone: "reference" ограничивает результат наложения. */
+  readonly shift?: number;
   /** Сила видимого контраста с подложкой, |LPC| 0..108. Верхняя граница делает подпись или линию тише.
    * Одно и то же число описывает близкую силу тёмного на светлом и светлого на тёмном. */
   readonly lpc?: readonly [number, number];
@@ -295,9 +295,9 @@ export interface ColorUsePolicy {
   readonly separation?: ColorSeparation;
 }
 
-export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character" | "match" | "clean" | "maxChange" | "prefer"> {
+export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character" | "match" | "clean" | "shift" | "prefer"> {
   readonly prefer?: never;
-  readonly maxChange?: never;
+  readonly shift?: never;
   readonly clean?: "require";
   readonly match?: never;
   readonly tone?: never;
@@ -642,7 +642,7 @@ export type ColorFieldObservation<Name extends string = string, Token extends st
 
 export interface ColorProgram<Name extends string = string> {
   /** Preview a feasible material against a supported swatch observation or the author's registered field. */
-  preferCleaner(current: ColorContext, observation: ColorFieldObservation<Name>): ColorCleanlinessChoice<Name>;
+  cleaner(current: ColorContext, observation: ColorFieldObservation<Name>): ColorCleanlinessChoice<Name>;
   /** Подбирает краски для повторения объявленных source-over нанесений во всех позициях исходного поля. */
   matchComposition(reference: GradientColorContext, current: GradientColorContext): ColorCompositionMatch<Name>;
   /** Capture the authored reference using the application's complete opaque bitmap renderer.

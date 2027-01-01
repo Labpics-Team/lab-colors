@@ -403,7 +403,7 @@ test("opaque paint shields reference tone while its own backdrop requirement see
 test("an opaque reapplication keeps the shared adaptive pigment and the reference of its child", async () => {
   const c = colors({reference: {s: "#ffffff"}}), s = c.surface("s");
   const wash = c.fixed("wash", "#222222").on(s, {opacity: c.opacity("drive", 0)});
-  const pigment = c.role("cover", "#eeeeee", {domain: "neutral", maxChange: 0}).on(s, {tone: "reference"});
+  const pigment = c.role("cover", "#eeeeee", {domain: "neutral", shift: 0}).on(s, {tone: "reference"});
   const cover = c.reapply(pigment, wash, {separation: [0, 2]});
   const ink = c.role("ink", "#222222", {domain: "neutral"}).on(cover, {tone: "reference", contrast: "wcag22-text"});
   c.separate(pigment, ink);
