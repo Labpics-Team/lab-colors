@@ -55,7 +55,7 @@ try {
   await engine.evaluate(async () => {
     const {init, createColors} = await import("/sdk/index.js");
     await init();
-    window.run = async ({color,maxChange,alpha=1,neighbors=false,presentation="isolated-swatch",fixed=false,keepHue=false}) => {
+    window.run = async ({color,shift,alpha=1,neighbors=false,presentation="isolated-swatch",fixed=false,keepHue=false}) => {
       const canvas = parent.$canvas[0];
       // JS Paint outlines the image in View Bitmap. Extend the source six pixels
       // past every viewport edge so the observer sees the entire uniform stimulus.
@@ -66,7 +66,7 @@ try {
       const ground = parent.getComputedStyle(parent.document.documentElement).getPropertyValue("--Background").trim();
       const base = ground.match(/\d+/g).map(Number);
       const theme = await createColors({surfaces:{desktop:base},
-        palette:{ink:fixed ? {color,fixed:true} : {color,maxChange,...(keepHue ? {} : {identity:{maxHueDeviation:180,chroma:[0,1]}})}},
+        palette:{ink:fixed ? {color,fixed:true} : {color,shift,...(keepHue ? {} : {identity:{maxHueDeviation:180,chroma:[0,1]}})}},
         tokens:{fill:{color:"ink",on:"desktop",as:"decorative",opacity:alpha}}});
       const observed = [];
       const render = ({values}) => {
@@ -89,7 +89,7 @@ try {
         const ordinary = theme.resolve();
         if (!ordinary.ok) throw Error(ordinary.frame.state);
         const before = Array.from(render(ordinary).data.slice(-4,-1));
-        const result = theme.preferCleaner({}, {presentation,draw:render});
+        const result = theme.cleaner({}, {presentation,draw:render});
         if (result.state !== "ready") throw Error(result.decision);
         const screen = render(result.rendering);
         if (!result.image.data.every((v,i) => screen.data[i] === v)) throw Error("unreplayable assignment");
@@ -99,14 +99,14 @@ try {
     };
   });
   const scenarios = [
-    {name:"one",color:"#b97a57",maxChange:.30},
-    {name:"unordered",color:"#b97a57",maxChange:.36},
+    {name:"one",color:"#b97a57",shift:15},
+    {name:"unordered",color:"#b97a57",shift:18},
     {name:"fixed",color:"#b97a57",fixed:true},
-    {name:"neighbors",color:"#b97a57",maxChange:.30,neighbors:true,presentation:"scene"},
-    {name:"nonuniform",color:"#b97a57",maxChange:.30,neighbors:true},
-    {name:"translucent-success",color:"#c97954",maxChange:.45,alpha:.92},
-    {name:"translucent",color:"#cd7952",maxChange:.4,alpha:.9},
-    {name:"default-identity",color:"#b97a57",maxChange:.30,keepHue:true}
+    {name:"neighbors",color:"#b97a57",shift:15,neighbors:true,presentation:"scene"},
+    {name:"nonuniform",color:"#b97a57",shift:15,neighbors:true},
+    {name:"translucent-success",color:"#c97954",shift:22.5,alpha:.92},
+    {name:"translucent",color:"#cd7952",shift:20,alpha:.9},
+    {name:"default-identity",color:"#b97a57",shift:15,keepHue:true}
   ];
   const results = [];
   for (const {name,...options} of scenarios) {

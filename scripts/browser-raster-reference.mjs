@@ -21,10 +21,10 @@ export async function verifyRasterRestoration(api, nonce) {
       ctx.fillRect(0,0,3,1);
       return ctx.getImageData(0,0,3,1);
     };
-    const ordinary = swatchProgram.preferCleaner(field, {draw});
+    const ordinary = swatchProgram.cleaner(field, {draw});
     if (ordinary.decision !== "outside-model" || ordinary.model !== null || ordinary.frame.values.film.opacity !== 0)
       throw Error("scene presentation was assessed as an isolated swatch");
-    const choice = swatchProgram.preferCleaner(field, {presentation:"isolated-swatch", draw});
+    const choice = swatchProgram.cleaner(field, {presentation:"isolated-swatch", draw});
     if (choice.decision !== "improved" || choice.frame.scope !== "observed-pixel-areas" ||
         choice.frame.values.film.opacity !== 1 || !choice.image.data.every(v => v === 255))
       throw Error("the selected swatch did not preserve its registered placement or physical frame");
@@ -66,11 +66,11 @@ export async function verifyRasterRestoration(api, nonce) {
       seen.clear();
     };
     for (const [args, decision] of [[changes, "improved"], [reduced, "outside-model"]]) {
-      const choice = product.preferCleaner(args, option);
+      const choice = product.cleaner(args, option);
       check(choice.decision, choice.rendering.materials, decision);
       if (choice.frame.materials.strength !== choice.rendering.materials.strength) throw Error("selected render frame mismatch");
     }
-    const scope = await product.attach(host, changes, {preferCleaner: option, nonce});
+    const scope = await product.attach(host, changes, {cleaner: option, nonce});
     const first = await scope.settled;
     check(first.observation.decision, first.materials, "improved");
     await scope.update(reduced);
@@ -89,19 +89,19 @@ export async function verifyRasterRestoration(api, nonce) {
       ctx.fillRect(0,0,3,1);
       return ctx.getImageData(0,0,3,1);
     };
-    const picked = pigmentProgram.preferCleaner(field, {presentation:"isolated-swatch", draw});
+    const picked = pigmentProgram.cleaner(field, {presentation:"isolated-swatch", draw});
     if (picked.decision !== "improved" || picked.frame.scope !== "observed-pixel-areas" ||
         picked.rendering.paint(ink).opacity !== 1 || !picked.image.data.every(v => v === 255))
       throw Error("an exact source pigment must keep its coverage, material and complete rendered image");
-    const replay = pigmentProgram.preferCleaner(field, {reference:"authored", draw});
+    const replay = pigmentProgram.cleaner(field, {reference:"authored", draw});
     if (replay.decision !== "at-reference" || replay.rendering.paint(ink).rgb.join() !== "185,122,87")
       throw Error("a swatch choice must not replace the author's reference pigment");
   } finally { pigmentProgram.dispose(); }
   // Two distinct occurrences share one pigment. Both visible pins may lead to
   // the same complete physical assignment and the same independently drawn field.
-  for (const [maxChange, decision] of [[0.30, "improved"], [0.36, "ambiguous-composition"]]) {
+  for (const [shift, decision] of [[15, "improved"], [18, "ambiguous-composition"]]) {
     const system = api.colors(), first = system.surface("canvas"), second = system.surface("preview");
-    const ink = system.role("ink", "#b97a57", {identity:{maxHueDeviation:180, chroma:[0,1]}, maxChange}).on(first);
+    const ink = system.role("ink", "#b97a57", {identity:{maxHueDeviation:180, chroma:[0,1]}, shift}).on(first);
     const preview = system.reapply(ink, second);
     const program = await system.compile({ink, previewInk: preview});
     try {
@@ -113,11 +113,11 @@ export async function verifyRasterRestoration(api, nonce) {
         }
         return ctx.getImageData(0, 0, 2, 1);
       };
-      const selected = program.preferCleaner({canvas:"#008080", preview:"#008080"},
+      const selected = program.cleaner({canvas:"#008080", preview:"#008080"},
         {presentation:"isolated-swatch", draw});
-      const expected = maxChange === 0.30 ? [0,163,232,255] : [185,122,87,255];
+      const expected = shift === 15 ? [0,163,232,255] : [185,122,87,255];
       if (selected.decision !== decision || !selected.image.data.every((value,i) => value === expected[i % 4]))
-        throw Error("shared pigment selection " + JSON.stringify([maxChange, selected.decision, [...selected.image.data]]));
+        throw Error("shared pigment selection " + JSON.stringify([shift, selected.decision, [...selected.image.data]]));
     } finally { program.dispose(); }
   }
   // Both ordinary paints have already moved from their authored anchor to pass
@@ -128,7 +128,7 @@ export async function verifyRasterRestoration(api, nonce) {
   const captionProgram = await captionSystem.compile({caption});
   try {
     const ctx = new OffscreenCanvas(2, 1).getContext("2d", {alpha:false, willReadFrequently:true});
-    const selected = captionProgram.preferCleaner({paper:"#d7dfe6"}, {reference:"authored", draw: input => {
+    const selected = captionProgram.cleaner({paper:"#d7dfe6"}, {reference:"authored", draw: input => {
       ctx.fillStyle = "rgb(" + input.context.paper.join(" ") + ")";
       ctx.fillRect(0, 0, 2, 1);
       ctx.fillStyle = input.paint(caption).css;
@@ -482,7 +482,7 @@ export async function verifyRasterRestoration(api, nonce) {
   await verifyPhysicalOpacity(api);
   const colors = api.colors({ reference: { base: "#a0a0a0" } });
   const base = colors.surface("base");
-  const layer = colors.role("film", "#505050", { domain: "neutral", maxChange: 0.25 });
+  const layer = colors.role("film", "#505050", { domain: "neutral", shift: 12.5 });
   const program = await colors.compile({ film: layer.on(base, { opacity: 0.5 }) });
   const canvas = document.createElement("canvas");
   canvas.width = 64;
@@ -551,7 +551,7 @@ export async function verifyRasterRestoration(api, nonce) {
 
     const chosen = api.colors({reference: {base: "#a0a0a0"}});
     const substrate = chosen.surface("base");
-    const selected = chosen.role("layer", "#505050", {domain: "neutral", maxChange: 0.25}).on(substrate,
+    const selected = chosen.role("layer", "#505050", {domain: "neutral", shift: 12.5}).on(substrate,
       {opacity: chosen.opacity({preferred: 0.5, alternatives: [1]})});
     // Only the repeat is exported. The adaptation evidence belongs to the original use.
     selectedProgram = await chosen.compile({film: chosen.reapply(selected, substrate)});
@@ -576,7 +576,7 @@ export async function verifyRasterRestoration(api, nonce) {
 
     const layers = api.colors({ reference: { base: "#a0a0a0", outside: "#000000" } });
     const outside = layers.surface("outside");
-    const film = layers.role("film", "#505050", { domain: "neutral", maxChange: 0.25 });
+    const film = layers.role("film", "#505050", { domain: "neutral", shift: 12.5 });
     const panel = layers.role("panel", "#000000", { domain: "neutral" });
     layered = await layers.compile({ film: film.on(layers.surface("base"), { opacity: 0.5 }),
       panel: panel.on(outside, { opacity: 0.5 }) });
@@ -593,7 +593,7 @@ export async function verifyRasterRestoration(api, nonce) {
     const placedSystem = api.colors({ reference: { base: "#a0a0a0" } });
     const placedBase = placedSystem.surface("base");
     const materialName = "__proto__";
-    const placedFilm = placedSystem.role("film", "#505050", { domain: "neutral", maxChange: 0.25 })
+    const placedFilm = placedSystem.role("film", "#505050", { domain: "neutral", shift: 12.5 })
       .on(placedBase, { opacity: placedSystem.opacity(materialName, 0.5) });
     const dot = placedSystem.fixed("dot", "#fafafa").on(placedBase);
     placedProgram = await placedSystem.compile({ film: placedFilm, dot });
