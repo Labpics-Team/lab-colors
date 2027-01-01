@@ -156,6 +156,18 @@ impl Product<'_> {
     }
 }
 
+// Give earlier materials priority without letting one unresolved RGB search
+// consume every visit or every physical starting proposal. Unspent work rolls
+// forward. A single ordered list has a known last choice; use the rest there.
+pub(super) fn allowance(ports: &[OpacityInput], ranks: &[usize], remaining: u64) -> u64 {
+    match ports {
+        [] => remaining,
+        [port] if ranks == [last_rank(port)] => remaining,
+        _ if remaining > 1 => remaining / 2,
+        _ => remaining,
+    }
+}
+
 pub(super) fn search_product<Error>(
     ports: &[OpacityInput],
     ends: &[usize],

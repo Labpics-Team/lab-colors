@@ -166,6 +166,7 @@ fn assert_evidence_snapshot(view: EvidenceViewV1<'_>) {
                         let _ = evidence.rejected_blue_interval();
                         Some(evidence.binding())
                     }
+                    AssessmentV1::VisibleLpc(evidence) => Some(evidence.binding()),
                     AssessmentV1::VisibleSeparation(evidence) => {
                         let _ = evidence.measurement();
                         Some(evidence.binding())

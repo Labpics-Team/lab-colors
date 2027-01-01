@@ -35,7 +35,7 @@ function point(source, opacity, hard) {
     .source(1, source).fixedTarget(2, 1).surfaceInputPort(3)
     .opacityInput(4, opacity).solidPaint(5, 2).opacityPaint(6, 5, 4)
     .inputSurface(7, 3).pointOccurrence(8, 6, 7)
-    .nominalSrgb8Visible(hard, 9, 8).output(10, 6).assignment([]);
+    .nominalSrgb8Visible(hard, 9, 8).output(10, 6).compose([]);
 }
 
 function resolve(builder, backdrop, check) {
@@ -53,7 +53,7 @@ test("ordered assignment finishes the discrete search for a conforming chromatic
   const builder = new ProgramWireBuilderV3()
     .colorTarget(1, [40, 70, 190], { appearance: 5 }).surfaceInputPort(2)
     .solidPaint(3, 1).inputSurface(4, 2).pointOccurrence(5, 3, 4)
-    .nominalSrgb8Visible(true, 6, 5).output(7, 3).assignment([1]);
+    .nominalSrgb8Visible(true, 6, 5).output(7, 3).compose([1]);
   resolve(builder, [255, 255, 255], (snapshot) => {
     assert.equal(snapshot.state, "ready");
     assert.equal(snapshot.optimality, "exact");

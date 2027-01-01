@@ -5,7 +5,7 @@ import { ProgramWireBuilderV3 } from "../../../../packages/colors/program-wire/a
 const wire = new ProgramWireBuilderV3()
   .computedTarget(10, { kind: "gray", lower: 120, upper: 180 }, [150, 150, 150], 1)
   .computedTarget(20, { kind: "gray", lower: 0, upper: 255 }, [160, 160, 160], 1)
-  .assignment([10, 20])
+  .compose([10, 20])
   .surfaceInputPort(2)
   .solidPaint(3, 10).solidPaint(13, 20)
   .inputSurface(4, 2).occurrenceSurface(14, 5)

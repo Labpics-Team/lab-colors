@@ -9,7 +9,7 @@ await init({ module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", im
 const wire = new ProgramWireBuilderV3()
   .computedTarget(2, { kind: "gray", lower: 0, upper: 255 }, [150, 150, 150], 1)
   .computedTarget(12, { kind: "gray", lower: 0, upper: 255 }, [160, 160, 160], 1)
-  .assignment([2, 12]).surfaceInputPort(1).inputSurface(3, 1)
+  .compose([2, 12]).surfaceInputPort(1).inputSurface(3, 1)
   .solidPaint(4, 2).sourceOverOccurrence(5, 4, 3, 64, 0.2, 1)
   .occurrenceSurface(13, 5).solidPaint(14, 12)
   .sourceOverOccurrence(15, 14, 13, 64, 0.2, 1)

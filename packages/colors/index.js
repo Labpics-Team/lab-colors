@@ -1,5 +1,15 @@
 export { colors, ColorAuthoringError, pixelGrid } from "./authoring.js";
-export { createColors, colorFamily } from "./theme.js";
+export { colorFamily } from "./theme.js";
+import { captureTheme, createTheme } from "./theme.js";
+
+/** A theme accepts edited LCS points directly. The portable graph stores their display projection. */
+export async function createColors(definition) {
+  // Loading WASM takes time. The theme is what the author passed, not what the
+  // object became while waiting.
+  const declared = captureTheme(definition);
+  await init();
+  return createTheme(declared, point => projectCoordinates(lcsInput(point, "createColors")));
+}
 import { authoredRgb } from "./authoring.js";
 import { borrowForAcceptance, checkSnapshotFree, programIngressError, withRuntimeOperation } from "./program-transaction.js";
 
@@ -639,7 +649,10 @@ export async function lcsToXyz(point) {
 export async function lcsProjectSrgb(point) {
   const coordinates = lcsInput(point, "lcsProjectSrgb");
   await init();
-  // An ordinary RGB tuple, not a typed array or a new kind of palette value.
+  return projectCoordinates(coordinates);
+}
+
+function projectCoordinates(coordinates) {
   return Object.freeze(Array.from(lcsProjectSrgbValue(coordinates)));
 }
 

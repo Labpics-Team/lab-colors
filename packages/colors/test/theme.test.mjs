@@ -22,7 +22,7 @@ test("named surface inputs use only the current scene, like an unreferenced Core
   try {
     assert.deepEqual(ui.encode().bytes, c.encode({label}).bytes);
     assert.deepEqual(ui.resolve().frame.diagnostics, [{kind:"unknown-input", input:"paper"}]);
-    assert.throws(() => ui.preferCleaner({surfaces:{paper:"#333333"}},
+    assert.throws(() => ui.cleaner({surfaces:{paper:"#333333"}},
       {reference:"authored", draw:() => { throw new Error("unexpected renderer"); }}), /requires an authored reference/);
     for (const background of ["#646464","#ffffff","#303030","#646464"]) {
       const actual = ui.resolve({surfaces:{paper:background}});
@@ -40,8 +40,8 @@ test("actual-surface orders and numeric separation need only their visible uses"
     assert.equal(ordered.resolve({surfaces:{paper:"#ffffff",aside:"#ffffff"}}).ok, true);
     assert.equal(ordered.resolve({surfaces:{paper:"#000000",aside:"#ffffff"}}).frame.state, "conflict");
   } finally { ordered.dispose(); }
-  for (const relation of ["distinct","hierarchy"]) {
-    await assert.rejects(createColors({...definition, [relation]:[["strong","weak"]]}), /authored reference/);
+  for (const [relation, message] of [["distinct", /jnd range or reference surface colors/], ["hierarchy", /authored reference/]]) {
+    await assert.rejects(createColors({...definition, [relation]:[["strong","weak"]]}), message);
   }
   for (const policy of [{tone:"reference"}, {separation:{reference:[0.5,1]}}]) {
     await assert.rejects(createColors({...definition, palette:{...definition.palette, dark:"#000000"}, tokens:{...definition.tokens,
@@ -117,7 +117,7 @@ test("enhanced text uses the declared size and the composited paint", async () =
   const passes = async (usage, opacity) => {
     const ui = await createColors({
       surfaces: {paper: "#ffffff"}, palette: {ink: {color: "#000000", fixed: true}},
-      tokens: {caption: {color: "ink", on: "paper", as: usage, opacity}},
+      tokens: {caption: {color: "ink", on: "paper", opacity, ...usage}},
     });
     try {
       return ui.resolve().ok;
@@ -129,13 +129,17 @@ test("enhanced text uses the declared size and the composited paint", async () =
   const large = "sc-1.4.6-text-large-scale";
   assert.equal(evaluateWcag22("#767676", "#ffffff", large).decision, "pass");
   assert.equal(evaluateWcag22("#797979", "#ffffff", large).decision, "fail");
-  for (const usage of ["text", "enhanced-large-text"]) {
+  for (const usage of [{as: "text"}, {as: "text", large: true, strict: true}]) {
     assert.equal(await passes(usage, 137 / 255), false);
     assert.equal(await passes(usage, 139 / 255), false);
     assert.equal(await passes(usage, 140 / 255), true);
   }
-  assert.equal(await passes("enhanced-text", 140 / 255), false);
-  assert.equal(await passes("enhanced-text", 169 / 255), true);
+  assert.equal(await passes({as: "text", strict: true}, 140 / 255), false);
+  assert.equal(await passes({as: "text", strict: true}, 169 / 255), true);
+  await assert.rejects(createColors({surfaces: {paper: "#ffffff"}, palette: {ink: {color: "#000000", fixed: true}},
+    tokens: {caption: {color: "ink", on: "paper", as: "large-text"}}}), {path: "tokens.caption.as"});
+  await assert.rejects(createColors({surfaces: {paper: "#ffffff"}, palette: {ink: {color: "#000000", fixed: true}},
+    tokens: {caption: {color: "ink", on: "paper", as: "surface", large: true}}}), {path: "tokens.caption.as"});
 });
 
 test("one named declaration checks complete gradients and observed surface pixels", async () => {
@@ -267,7 +271,7 @@ test("a component can take a complete theme patch with declared inputs it never 
 test("an adaptive pigment keeps its identity before the material is applied to the actual surface", async () => {
   const ui = await createColors({
     surfaces: ["paper"],
-    palette: { ink: {color: "#808080", input: true, maxChange: 0} },
+    palette: { ink: {color: "#808080", input: true, shift: 0} },
     materials: {strength: 1},
     tokens: {
       film: {color: "ink", on: "paper", as: "surface", opacity: [0.5, "strength"]},
@@ -313,7 +317,7 @@ test("a translucent use can match a visible swatch or the pigment before mixing"
   const application = {color: "brand", on: "paper", as: "surface", opacity};
   const declaration = {
     surfaces: ["paper"],
-    palette: {brand: {color: swatch, input: true, maxChange: 0}},
+    palette: {brand: {color: swatch, input: true, shift: 0}},
     tokens: {film: {...application, match: "visible"}, pigment: {...application, match: "pigment"}},
   };
   const ui = await createColors(declaration);
@@ -327,7 +331,7 @@ test("a translucent use can match a visible swatch or the pigment before mixing"
   } finally { ui.dispose(); }
 
   const reference = await createColors({...declaration, surfaces: {paper},
-    palette: {brand: {color: brand, maxChange: 0}}, tokens: {film: {...application, match: "visible"}}});
+    palette: {brand: {color: brand, shift: 0}}, tokens: {film: {...application, match: "visible"}}});
   try {
     const approved = composite({rgb: brand, opacity}, paper);
     for (const ground of [paper, [245, 217, 187]]) {
@@ -451,6 +455,33 @@ test("a family declares all uses once, preserving purpose and stable source inte
   await assert.rejects(createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#101010"},tokens:{},families:[family,family]}),{code:"color_invalid_definition"});
   assert.throws(()=>colorFamily(members,{"label":variants["badge-fill-*"]}),{code:"color_invalid_definition"});
   await assert.rejects(createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#101010"},tokens:{label:{color:"ink",on:"canvas"}}}),{code:"color_invalid_definition"});
+});
+
+test("the short theme vocabulary rejects removed names", async () => {
+  const base = {surfaces: {page: "#ffffff"}, palette: {ink: "#000000"}};
+  await assert.rejects(createColors({...base,
+    tokens: {label: {color: "ink", on: "page", as: "text", maxChange: 0}}}), {path: "tokens.label.maxChange"});
+  await assert.rejects(createColors({...base,
+    palette: {ink: {color: "#000000", maxChange: 0}},
+    tokens: {label: {color: "ink", on: "page", as: "text"}}}), {path: "palette.ink.maxChange"});
+  const ui = await createColors({...base, tokens: {label: {color: "ink", on: "page", as: "text"}}});
+  try {
+    assert.equal("preferCleaner" in ui, false);
+    assert.equal(typeof ui.cleaner, "function");
+  } finally { ui.dispose(); }
+});
+
+test("a declaration error points to the bad reference or value, not a missing declaration", async () => {
+  const label = {color: "ink", on: "page", as: "text"};
+  const declare = token => createColors({surfaces: ["page"], palette: {ink: "#000000"}, tokens: {label: token}});
+  await assert.rejects(declare({...label, on: "pgae"}), {path: "tokens.label.on", message: /pgae/});
+  await assert.rejects(declare({...label, opacity: 10}), {path: "tokens.label.opacity", message: /0.*1/});
+  const ui = await declare(label);
+  try {
+    for (const surfaces of [null, new Map(), []]) {
+      assert.throws(() => ui.resolve({surfaces}), {code: "color_invalid_context", path: "update.surfaces"});
+    }
+  } finally { ui.dispose(); }
 });
 
 test("portable reference relations retain original paints across anchor updates", async () => {

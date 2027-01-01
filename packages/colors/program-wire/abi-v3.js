@@ -8,9 +8,9 @@ export { ProgramWireError, PROGRAM_WIRE_INVALID_DECLARATION, PROGRAM_WIRE_TOO_MA
   WCAG22_SC1411_UI_COMPONENT_OR_STATE_V1, WCAG22_SC1411_GRAPHICAL_OBJECT_V1,
   WCAG22_SC146_TEXT_DEFAULT_V1, WCAG22_SC146_TEXT_LARGE_SCALE_V1 } from "./abi-v1.js";
 
-function checkedPalette(colors) {
+function checkedPalette(colors, minimum = 1) {
   const length = inputArrayLength(colors, "color palette");
-  if (length === 0 || length > MAX_SECTION_ENTRIES_V1) invalid("color palette requires a bounded nonempty set");
+  if (length < minimum || length > MAX_SECTION_ENTRIES_V1) invalid("color palette requires a bounded nonempty set");
   const members = indexedValues(colors, length, "color palette").map((color) => rgb24(color, "palette member"));
   if (new Set(members).size !== members.length) invalid("palette members must be distinct");
   // rgb24 is packed little-endian; the portable set is ordered by [r,g,b].
@@ -29,8 +29,11 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     const checkedId = u32Value(id, "target id");
     const checkedAnchor = rgb24(anchor, "color anchor");
     const domain = inputProperty(options, "domain", "color options");
-    const palette = domain === undefined || domain === "srgb" || domain === "neutral"
-      ? undefined : checkedPalette(inputProperty(domain, "palette", "color domain"));
+    const listed = domain !== undefined && domain !== "srgb" && domain !== "neutral";
+    // Core derives a path from the anchor, so a new brand color gets its own.
+    const samples = listed ? inputProperty(domain, "path", "color domain") : undefined;
+    const palette = !listed ? undefined : samples !== undefined ? checkedPalette(samples, 0)
+      : checkedPalette(inputProperty(domain, "palette", "color domain"));
     const rawIdentity = inputProperty(options, "identity", "color options");
     const identity = rawIdentity === undefined ? {} : rawIdentity;
     const hue = inputProperty(identity, "maxHueDeviation", "color identity");
@@ -76,16 +79,30 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
         payload.rgb24(rgb24(sample, "character sample"));
       }
     }
-    payload.u8(palette !== undefined ? 2 : domain === "neutral" ? 1 : 0);
+    payload.u8(samples !== undefined ? 3 : palette !== undefined ? 2 : domain === "neutral" ? 1 : 0);
     if (palette !== undefined) writePalette(payload, palette);
     const chromaMask = relativeChroma ? 8 : chroma === undefined ? 0 : 2;
-    payload.u8((hue === undefined ? 0 : 1) | chromaMask | (lightness === undefined ? 0 : 4));
+    const clean = inputProperty(options, "cleanRadius", "color options");
+    if (clean !== undefined && (clean === 0 || visible === undefined)) invalid("clean preference requires a positive radius and an appearance occurrence");
+    const preferred = inputProperty(options, "preferred", "color options");
+    const preferredTarget = inputProperty(options, "preferredTarget", "color options");
+    if (preferred !== undefined && preferredTarget !== undefined) {
+      invalid("a preferred paint cannot be both a color and a target");
+    }
+    if ((preferred !== undefined || preferredTarget !== undefined) && !listed) {
+      invalid("a preferred paint needs a path or a palette to return to");
+    }
+    payload.u8((hue === undefined ? 0 : 1) | chromaMask | (lightness === undefined ? 0 : 4) | (clean === undefined ? 0 : 16)
+      | (preferred === undefined ? 0 : 32) | (rawDelta === 2 ? 64 : 0) | (preferredTarget === undefined ? 0 : 128));
     if (hue !== undefined) payload.f64Bits(bounded(hue, 180, "identity maxHueDeviation"));
     for (const [name, range] of [["chroma", chromaBounds], ["lightness", lightness]]) {
       if (range === undefined) continue;
       const values = checkedPair(range, "identity " + name);
       for (const value of values) payload.f64Bits(value);
     }
+    if (clean !== undefined) payload.f64Bits(bounded(clean, 2, "clean radius"));
+    if (preferred !== undefined) payload.rgb24(rgb24(preferred, "preferred paint"));
+    else if (preferredTarget !== undefined) payload.u32(u32Value(preferredTarget, "preferred target"));
     payload.f64Bits(delta);
     const appearanceTag = referenceAppearance !== undefined ? 2 : appearance === undefined ? 0 : 1;
     payload.u8(prefer === "pigment" ? 5 : appearanceTag + (prefer === undefined ? 0 : 2));
@@ -144,6 +161,14 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
   visibleSeparationHard(id, occurrence, minimum, maximum) {
     const [lower, upper] = separationBounds(minimum, maximum);
     return this.#visibleSeparation(id, occurrence, 11, lower, upper);
+  }
+
+  /** Inclusive range of |LPC| between the visible paint and its actual backdrop. */
+  visibleLpcHard(id, occurrence, minimum, maximum) {
+    const lower = bounded(minimum, 108, "LPC minimum");
+    const upper = bounded(maximum, 108, "LPC maximum");
+    if (lower > upper) invalid("LPC minimum must not exceed maximum");
+    return this.#visibleSeparation(id, occurrence, 19, lower, upper);
   }
 
   /** Factors widening the distance range in the authored composition. */
@@ -267,11 +292,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
     return this;
   }
 
-  assignment(targetsInPreferenceOrder, options = {}) {
-    return selection(this, targetsInPreferenceOrder, options, 3, "assignment");
-  }
-
-  /** Core composes whole physical components; declaration order only preserves legacy reference behavior. */
+  /** Every adjustable target appears once; their order carries no meaning. */
   compose(targets, options = {}) {
     return selection(this, targets, options, 5, "compose");
   }
@@ -319,7 +340,7 @@ function selection(builder, declaredTargets, options, tag, operation) {
     });
     if (new Set(relationReference.map(([id]) => id)).size !== count) invalid("duplicate reference target");
   }
-  const ports = tag >= 5 ? inputProperty(options, "opacities", operation + " options") : undefined;
+  const ports = inputProperty(options, "opacities", operation + " options");
   let materials = [];
   if (ports !== undefined) {
     const length = inputArrayLength(ports, operation + " opacities");
@@ -327,7 +348,7 @@ function selection(builder, declaredTargets, options, tag, operation) {
     materials = indexedValues(ports, length, operation + " opacities").map(id => u32Value(id, "material port")).sort((a,b) => a-b);
     if (materials.some((id, i) => i > 0 && id === materials[i - 1])) invalid("duplicate material port");
   }
-  const selected = tag >= 5 ? inputProperty(options, "selectedOpacities", operation + " options") : undefined;
+  const selected = inputProperty(options, "selectedOpacities", operation + " options");
   const choices = selectedOpacityRecords(selected, materials);
   const payload = new ByteSink();
   payload.u8((reference === undefined ? tag : tag + 1) | (materials.length ? 0x10 : 0) | (choices.length ? 0x20 : 0) | (relationReference === undefined ? 0 : 0x40));

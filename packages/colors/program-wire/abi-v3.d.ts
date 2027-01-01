@@ -17,23 +17,24 @@ export interface ProgramWireColorOptionsV3 {
     | Readonly<{sample: ProgramWireRgbV1; from?: ProgramWireRgbV1; strength?: never; at?: never}>;
   /** После обязательных условий и явной tone предпочитает Oklab a/b исходной краски до наложения. */
   readonly prefer?: "hue-and-chroma" | "pigment";
-  readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly ProgramWireRgbV1[]}>;
+  readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly ProgramWireRgbV1[]; path?: never}>
+    | Readonly<{path: readonly ProgramWireRgbV1[]; palette?: never}>;
   readonly identity?: Readonly<{
     maxHueDeviation?: number;
     chroma?: readonly [number, number] | Readonly<{relative: readonly [number, number]}>;
     lightness?: readonly [number, number];
   }>;
   readonly maxChange?: number;
+  readonly preferred?: ProgramWireRgbV1;
+  /** Фиксированная цель, чей anchor задаёт желаемую краску; цель должна быть объявлена раньше. */
+  readonly preferredTarget?: number;
+  /** Prefer a nearby clean visible point within this Oklab distance. */
+  readonly cleanRadius?: number;
   readonly appearance?: number;
   /** Anchor и identity относятся к source; visible-опору и maxChange Core выводит из reference occurrence. */
   readonly referenceAppearance?: number;
   /** Кривая без from читает подложку occurrence. "reference" берёт видимую опору из referenceAppearance. */
   readonly tone?: "reference" | Readonly<{from?: number; curve: readonly (readonly [number | ProgramWireRgbV1, number | ProgramWireRgbV1])[]}>;
-}
-
-export interface ProgramWireAssignmentOptionsV3 {
-  /** Единственное неизменяемое авторское окружение: [SurfaceInputPortId, RGB]. */
-  readonly reference?: readonly (readonly [number, ProgramWireRgbV1])[];
 }
 
 /** Предпочтительное значение задано в opacityInput соответствующего порта. */
@@ -55,6 +56,8 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
   pointOccurrence(id: number, paint: number, surface: number): this;
   /** Включённые границы 0..2 расстояния Oklab: final visible против actual backdrop. Порог задаёт клиент. */
   visibleSeparationHard(id: number, occurrence: number, minimum: number, maximum: number): this;
+  /** Включённый диапазон |LPC| 0..108 между видимой краской и её фактической подложкой. */
+  visibleLpcHard(id: number, occurrence: number, minimum: number, maximum: number): this;
   /** Множители нижней и верхней границ различия с фактической подложкой в исходном окружении. */
   referenceBackdropSeparationHard(id: number, occurrence: number, minimumFactor: number, maximumFactor: number): this;
   /** Включённый диапазон 0..2 расстояния Oklab между двумя разными конечными видимыми применениями. */
@@ -69,10 +72,7 @@ export class ProgramWireBuilderV3 extends ProgramWireBuilderV1 {
   preserveTonalHierarchy(id: number, occurrences: readonly number[]): this;
   /** Опора может лежать вне domain; конечный неотрицательный допуск имеет конечный квадрат. */
   computedTarget(id: number, domain: ProgramWireDomainV3, anchor: ProgramWireRgbV1, maxDelta: number): this;
-  /** Лексикографический приоритет: каждый computed target ровно один раз; граф проверяет Core. */
-  assignment(targetsInPreferenceOrder: readonly number[], options?: ProgramWireAssignmentOptionsV3): this;
-  /** Каждый computed target ровно один раз. Core выбирает целые физические компоненты;
-   * порядок деклараций сохраняется только для совместимости implicit-reference компонентов. */
+  /** Every adjustable target appears once; their order carries no meaning. */
   compose(targets: readonly number[], options?: ProgramWireComposeOptionsV3): this;
   /** Core совместно подбирает связанные применения с учётом физических подложек, включая адаптивные. */
   composeReference(targets: readonly number[], reference: NonNullable<ProgramWireComposeOptionsV3["reference"]>, opacities?: readonly number[], selectedOpacities?: ProgramWireComposeOptionsV3["selectedOpacities"], relationReference?: readonly (readonly [target: number, rgb: readonly [number, number, number]])[]): this;

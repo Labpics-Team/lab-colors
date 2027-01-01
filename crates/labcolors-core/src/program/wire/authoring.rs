@@ -27,6 +27,7 @@ enum ApplicationTone<'a> {
 
 struct ApplicationAppearance<'a> {
     palette: Option<&'a [Srgb8]>,
+    clean_radius: Option<f64>,
     occurrence: u32,
     kind: ColorAppearanceV1,
     tone: ApplicationTone<'a>,
@@ -212,6 +213,20 @@ impl AuthoredColorGraph {
                     return Err(Error::Compile);
                 }
             }
+            for (&node, &radius) in &options.clean_radii {
+                let Some(AuthoredColorNode::Use { role, .. }) = self.nodes.get(node) else {
+                    return Err(Error::Compile);
+                };
+                if !(radius > 0.0 && radius <= 2.0)
+                    || options.shared_paints.contains_key(&node)
+                    || self
+                        .roles
+                        .get(*role)
+                        .is_none_or(|role| role.fixed && !options.characters.contains_key(&node))
+                {
+                    return Err(Error::Compile);
+                }
+            }
             for (node, target) in &options.application_matches {
                 let Some(AuthoredColorNode::Use { role, .. }) = self.nodes.get(*node) else {
                     return Err(Error::Compile);
@@ -360,6 +375,9 @@ impl AuthoredColorGraph {
                                     .copied()
                                     .unwrap_or_default(),
                                 ApplicationAppearance {
+                                    clean_radius: options
+                                        .and_then(|o| o.clean_radii.get(&node))
+                                        .copied(),
                                     palette: options
                                         .and_then(|o| o.role_palettes.get(role))
                                         .map(|palette| palette.as_slice()),
@@ -711,7 +729,9 @@ impl ProgramWireBuilderV1 {
             out.push(u8::from(role.neutral));
         }
         let identity = limits.identity;
-        out.push(identity.mask());
+        let clean = u8::from(appearance.clean_radius.is_some()) * 16;
+        let full_change = u8::from(limits.max_change == Some(AuthoredRoleLimits::MAX_CHANGE)) * 64;
+        out.push(identity.mask() | clean | full_change);
         if let Some(hue) = identity.hue_deviation {
             push_f64_bits(out, hue);
         }
@@ -721,6 +741,9 @@ impl ProgramWireBuilderV1 {
         {
             push_f64_bits(out, low);
             push_f64_bits(out, high);
+        }
+        if let Some(radius) = appearance.clean_radius {
+            push_f64_bits(out, radius);
         }
         push_f64_bits(
             out,

@@ -50,12 +50,8 @@ fn public_wire_preserves_reference_hierarchy_and_owned_measurements() {
     for (index, reference) in report.reference_selections().iter().enumerate() {
         assert_eq!(reference.target_id(), [10, 20][index]);
         assert_eq!(reference.occurrence_id(), [5, 15][index]);
-        let capacity = reference
-            .capacity()
-            .expect("reference-strength selection should include capacity bounds");
-        assert!(capacity.complete());
-        assert_eq!(capacity.ratio_lower(), 1.0);
-        assert_eq!(capacity.ratio_upper(), 1.0);
+        // Composition reports the actual pair, not bounds from the retired search.
+        assert!(reference.capacity().is_none());
         assert_eq!(reference.cases().len(), 1);
         let case = reference.cases()[0];
         assert_eq!(

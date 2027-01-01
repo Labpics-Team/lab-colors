@@ -29,6 +29,62 @@ test("one contrast order admits both text polarities and locates each end of a r
   } finally { ui.dispose(); }
 });
 
+test("relations compare applications on the same ground, independent of on order and aliases", async () => {
+  for (const [as, color, b, expected] of [["decorative", "#ffffff", "#222222", "conflict"], ["text", "#222222", "#aaaaaa", "ready"]]) {
+    for (const on of [["a", "alias"], ["alias", "a"]]) {
+      const ui = await createColors({
+        surfaces: ["a", "b"],
+        palette: {ink: {color: "#000000", fixed: true}, note: {color, fixed: true}, paper: {color: b, fixed: true}},
+        tokens: {
+          card: {color: "paper", on: "b", as: "surface"}, alias: "card",
+          title: {color: "ink", on: ["a", "card"], as}, hint: {color: "note", on, as},
+        },
+        contrastOrder: [["title", "hint"]],
+      });
+      try { assert.equal(ui.resolve({surfaces: {a: "#ffffff", b}}).frame.state, expected, String(on)); }
+      finally { ui.dispose(); }
+    }
+  }
+});
+
+test("ordered paints on a derived card adapt together across themes and brands", async () => {
+  const ui = await createColors({
+    surfaces: ["canvas"],
+    palette: {paper: "#ffffff", ink: "#242424", accent: {color: "#0067f4", input: true}, red: "#ff3b30", green: "#34c759"},
+    tokens: {
+      card: {color: "paper", on: "canvas", as: "surface", separation: {jnd: [1, 3]}},
+      title: {color: "ink", on: "card", as: "text"},
+      description: {color: "ink", on: "card", as: "text", lpc: [60, 75]},
+      fill: {color: "accent", on: "card", as: "ui"},
+      pressed: {color: "accent", on: "card", as: "ui"},
+      label: {color: "ink", on: ["fill", "pressed"], as: "text"},
+      link: {color: "accent", on: "card", as: "text"},
+      error: {color: "red", on: "card", as: "text"},
+      success: {color: "green", on: "card", as: "text"},
+    },
+    contrastOrder: [["title", "description"], ["pressed", "fill"]],
+  });
+  const wire = ui.encode();
+  try {
+    for (const canvas of [[247, 248, 250], [16, 16, 18]]) {
+      for (const accent of [[0, 103, 244], [255, 222, 0]]) {
+        const ids = wire.anchors.accent;
+        const runtime = compileProgramWire(wire.bytes, 1);
+        let first, edited;
+        try {
+          edited = runtime.withAnchors(Uint32Array.from(ids), Uint8Array.from(ids.flatMap(() => accent)));
+          first = (edited ?? runtime).updateObserved(1n, Uint32Array.of(1), Uint8Array.from(canvas), 1, undefined, "first-frame");
+          assert.equal(first.state, "ready", `${canvas} / ${accent}`);
+        } finally { first?.free(); edited?.free(); runtime.free(); }
+        const result = ui.resolve({surfaces: {canvas}, palette: {accent}});
+        assert.equal(result.frame.state, "ready", `${canvas} / ${accent}`);
+        assert.notEqual(result.css["--pressed"], result.css["--fill"]);
+        assert.notEqual(result.css["--title"], result.css["--description"]);
+      }
+    }
+  } finally { ui.dispose(); }
+});
+
 test("families keep ordinal ties explicit and an adjacent reversal still fails", async () => {
   const patterns = ["*-title", "*-body", "*-hint"];
   const rules = Object.fromEntries(patterns.map((name, i) => [name, {on: ["top", "middle", "bottom"][i], as: "decorative"}]));

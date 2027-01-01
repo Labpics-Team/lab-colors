@@ -3,7 +3,7 @@ import { ProgramWireBuilderV3 } from "../../../../packages/colors/program-wire/a
 
 const wire = new ProgramWireBuilderV3()
   .computedTarget(10, { kind: "gray", lower: 0, upper: 255 }, [128, 128, 128], 2)
-  .assignment([10])
+  .compose([10])
   .surfaceInputPort(2)
   .solidPaint(3, 10)
   .opacityInput(8, 0.5)

@@ -42,10 +42,10 @@
     "core_package_spdx": "MIT AND CC-BY-4.0 AND CC-BY-SA-4.0",
     "legal_files": [
       {
-        "bytes": 5697,
+        "bytes": 5369,
         "path": "crates/labcolors-core/NOTICE.md",
         "role": "attribution_notice",
-        "sha256": "7f6481f64274bfb1f65834407ad2a79d20a850c106bb25c3a515f43b6fbe0968"
+        "sha256": "3848f099106b98e3eac15e2846ed9045613219e55440ee6a260bc070c12df84f"
       },
       {
         "bytes": 18657,

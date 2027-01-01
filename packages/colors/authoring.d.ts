@@ -203,13 +203,15 @@ export interface ColorIdentity {
 }
 
 export interface ColorRoleOptions {
-  /** После обязательных условий и явной tone предпочитает оттенок и chroma исходной краски. */
+  /** После обязательных условий и собственной tone предпочитает оттенок и цветность краски. */
   readonly prefer?: "hue-and-chroma" | "pigment";
-  readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]}>;
+  /** path: непрерывный путь от тёмного к светлому; краска темнеет наложением на себя и светлеет экраном, образцы автора задают остановки. Достижимы все оттенки между остановками. */
+  readonly domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]; path?: never}>
+    | Readonly<{path: readonly AuthoredColor[]; palette?: never}>;
   readonly identity?: ColorIdentity;
-  /** Максимальное расстояние Oklab [0, 2]. Для pigment сравниваются краска и опора.
+  /** Предел сдвига в видимых шагах [0, 100], один шаг = 0.02 Oklab. Для pigment сравниваются краска и опора.
    * Для видимого применения сравниваются результат наложения и исходный вид либо опора. */
-  readonly maxChange?: number;
+  readonly shift?: number;
 }
 
 export interface ColorInputSurface {
@@ -219,12 +221,19 @@ export interface ColorInputSurface {
 
 export type ColorSurface = ColorInputSurface | ColorUse;
 
-export interface ColorTonePolicy {
+export type ColorTonePolicy = Readonly<{
   /** Внешний вход кривой. По умолчанию кривая читает видимую подложку этого применения. */
-  readonly from?: ColorInputSurface;
+  from?: ColorInputSurface;
+}> & (Readonly<{
+  /** Ряды уровней от нижнего к верхнему, как в палитре. Каждый образец служит подложкой следующему.
+   * Ряд может чередовать тона или вести в одну сторону. После последнего уровня его шаг повторяется. */
+  layers: readonly (readonly [AuthoredColor, AuthoredColor, ...AuthoredColor[]])[];
+  curve?: never;
+}> | Readonly<{
   /** Пары [светлота входа, предпочтительная светлота]. Число задаёт Oklab L, образец sRGB8 передаёт его L. Абсциссы возрастают от чёрного до белого. */
-  readonly curve: readonly (readonly [number | AuthoredColor, number | AuthoredColor])[];
-}
+  curve: readonly (readonly [number | AuthoredColor, number | AuthoredColor])[];
+  layers?: never;
+}>);
 
 /** Core пробует исходную долю первой, затем разрешённые доли в указанном порядке. */
 export type ColorOpacityDomain =
@@ -258,11 +267,21 @@ export interface ColorCharacterSample {
   readonly at?: never;
 }
 
-/** Диапазон Oklab ΔE или множители его границ для исходного видимого нанесения.
- * Проверяется относительно фактической подложки; не читаемость и не JND. */
-export type ColorSeparation = readonly [number, number] | Readonly<{ reference: readonly [number, number] }>;
+/** Видимый шаг от подложки: ΔE OK, шаги CSS Color 4 (0.02 ΔE OK) или доля исходного отличия. */
+export type ColorSeparation = readonly [number, number]
+  | Readonly<{ reference: readonly [number, number]; jnd?: never }>
+  | Readonly<{ jnd: readonly [number, number]; reference?: never }>;
 
 export interface ColorUsePolicy {
+  /** Краска, которую стоит попробовать на всех подложках до обычного подбора. */
+  readonly prefer?: AuthoredColor;
+  /** Предел сдвига краски в этом месте, видимые шаги [0, 100]. Заменяет shift роли. При match: "visible" или tone: "reference" ограничивает результат наложения. */
+  readonly shift?: number;
+  /** Сила видимого контраста с подложкой, |LPC| 0..108. Верхняя граница делает подпись или линию тише.
+   * Одно и то же число описывает близкую силу тёмного на светлом и светлого на тёмном. */
+  readonly lpc?: readonly [number, number];
+  /** Prefer a clean composite within a paint change of ΔE OK, or require zone membership. */
+  readonly clean?: "require" | Readonly<{within: number}>;
   /** visible подбирает цвет после наложения; в утверждённой сцене целью служит вид исходного нанесения. */
   readonly match?: "visible" | "pigment";
   readonly character?: ColorCharacter | ColorCharacterSample;
@@ -276,7 +295,10 @@ export interface ColorUsePolicy {
   readonly separation?: ColorSeparation;
 }
 
-export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character" | "match"> {
+export interface ColorMaterialPolicy extends Omit<ColorUsePolicy, "tone" | "character" | "match" | "clean" | "shift" | "prefer"> {
+  readonly prefer?: never;
+  readonly shift?: never;
+  readonly clean?: "require";
   readonly match?: never;
   readonly tone?: never;
   readonly character?: never;
@@ -414,7 +436,7 @@ export type ColorDiagnostic =
       role: string;
       use: ColorUse;
       outputs: readonly string[];
-      requirement: "contrast" | "identity" | "max-change" | "output-domain" | "separation" | "cleanliness";
+      requirement: "contrast" | "lpc" | "identity" | "max-change" | "output-domain" | "separation" | "cleanliness";
       /** Проверенный нарушивший кандидат; это не минимальное конфликтное множество. */
       evidence: "candidate-witness";
       caseIndex?: number;
@@ -620,7 +642,7 @@ export type ColorFieldObservation<Name extends string = string, Token extends st
 
 export interface ColorProgram<Name extends string = string> {
   /** Preview a feasible material against a supported swatch observation or the author's registered field. */
-  preferCleaner(current: ColorContext, observation: ColorFieldObservation<Name>): ColorCleanlinessChoice<Name>;
+  cleaner(current: ColorContext, observation: ColorFieldObservation<Name>): ColorCleanlinessChoice<Name>;
   /** Подбирает краски для повторения объявленных source-over нанесений во всех позициях исходного поля. */
   matchComposition(reference: GradientColorContext, current: GradientColorContext): ColorCompositionMatch<Name>;
   /** Capture the authored reference using the application's complete opaque bitmap renderer.
@@ -677,6 +699,7 @@ export interface ColorSystem {
   fixed(id: string, source: AuthoredColor): ColorFixedRole;
   /** Та же выбранная RGB-краска на другой подложке. Явная opacity заменяет исходную. */
   reapply<Role extends ColorRole>(application: ColorUse<Role>, surface: ColorSurface, policy?: ColorMaterialPolicy): ColorUse<Role>;
+  reapply<Role extends ColorRole, const S extends readonly ColorSurface[]>(application: ColorUse<Role>, surfaces: S, policy?: ColorMaterialPolicy): {readonly [K in keyof S]: ColorUse<Role>};
   /** Обе границы расстояния Oklab между конечными цветами включены. Каждое применение имеет свою подложку. */
   separate(left: ColorUse, right: ColorUse, range: readonly [number, number]): void;
   /** От тёмного видимого применения к светлому. По умолчанию соседние ступени должны иметь разную светлоту. */

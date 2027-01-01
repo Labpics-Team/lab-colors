@@ -66,6 +66,24 @@ export function lowerColorSystem(entries, options, rasterProposal) {
   }
 
   const nodes = new Map(), sources = new Map(), constraints = new Map(), targets = new Map(), occurrences = new Map();
+  const roleTargets = new Map(), preferredAnchors = new Map();
+  const registerTarget = (roleId, target) => {
+    let list = roleTargets.get(roleId);
+    if (list === undefined) roleTargets.set(roleId, list = []);
+    list.push(target);
+  };
+  for (const node of declaredNodes) {
+    if (node.kind !== "use" || node.policy?.preferredRole === undefined) continue;
+    const preference = node.policy.preferredRole;
+    if (preferredAnchors.has(preference.id)) continue;
+    // A preferred palette paint keeps its own editable anchor, so withAnchors
+    // can change the wish without rebuilding the declaration.
+    const target = id(), source = id();
+    builder.source(source, options.anchors?.get(preference.id) ?? preference.anchor);
+    builder.fixedTarget(target, source);
+    preferredAnchors.set(preference.id, target);
+    registerTarget(preference.id, target);
+  }
   const adaptive = [], materials = new Map(), opacityPortIndices = new Map();
   let opacityPortCount = 0;
   const relationReference = options.stableReference && (
@@ -93,16 +111,25 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     if (node.source === undefined) {
       const anchor = options.anchors?.get(role.id) ?? role.anchor;
       const target = id();
+      registerTarget(role.id, target);
       relationReference?.push([target, role.anchor]);
       basePaint = id();
       occurrence = id();
       if (isAdaptiveUse(node)) {
         const character = policy.character?.sample === undefined
           ? policy.character : {...policy.character, from: policy.character.from ?? role.anchor};
-        const { prefer } = policy;
+        const { prefer, preferred, preferredRole, match } = policy;
+        const preferredTarget = preferredRole === undefined ? undefined : preferredAnchors.get(preferredRole.id);
+        // A pigment path limits the paint, not the visible swatch. An explicit
+        // domain always wins; otherwise let a composite or a derived character
+        // find its own source, even when it is off the original pigment path.
+        const followsPigment = options.namedUses && !role.options.identity && !character && match !== "visible";
+        const domain = role.options.domain ?? (followsPigment || preferred !== undefined || preferredTarget !== undefined ? { path: [] } : "srgb");
         builder.colorTarget(target, anchor, {
-          ...role.options,
-          character, prefer,
+          ...role.options, domain,
+          maxChange: policy.maxChange ?? role.options.maxChange,
+          character, prefer, cleanRadius: policy.clean?.within,
+          ...(preferredTarget === undefined ? { preferred } : { preferredTarget }),
           ...(options.reference === undefined || prefer === "pigment" ? { appearance: occurrence } : { referenceAppearance: occurrence }),
           tone: typeof policy.tone === "object"
             ? {
@@ -167,6 +194,11 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       builder.wcag22VisibleUnary(true, constraint, occurrence, criteria[policy.contrast]);
       constraints.set(constraint, { node, requirement: "contrast", materialByte: node.materialByte });
     }
+    if (policy.lpc !== undefined) {
+      const constraint = id();
+      builder.visibleLpcHard(constraint, occurrence, ...policy.lpc);
+      constraints.set(constraint, { node, requirement: "lpc", materialByte: node.materialByte });
+    }
     if (policy.separation !== undefined) {
       const constraint = id();
       const reference = policy.separation.reference;
@@ -174,7 +206,8 @@ export function lowerColorSystem(entries, options, rasterProposal) {
       else builder.referenceBackdropSeparationHard(constraint, occurrence, ...reference);
       constraints.set(constraint, { node, requirement: "separation", materialByte: node.materialByte });
     }
-    if (options.cleanliness !== undefined && (node.materialByte === undefined || node.materialByte === 0 || node.visibleMaterialByte !== undefined)) {
+    if ((policy.clean === "require" || options.cleanliness !== undefined) &&
+        (node.materialByte === undefined || node.materialByte === 0 || node.visibleMaterialByte !== undefined)) {
       // Each declared use is an observable point on its actual backdrop. The
       // appearance may equal its backdrop; conformance does not require a
       // causal change to that pixel or terminal materialization authority.
@@ -252,8 +285,14 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     namesByUse.set(node.handle, names);
     outputNames.set(node, names);
   }
-  for (const { name, node } of outputs) outputNames.get(node).push(name);
+  for (const { name, node } of outputs) {
+    outputNames.get(node).push(name);
+    if (node.companions && options.namedUses) {
+      for (const companion of node.companions) namesByUse.get(companion.handle).push(name);
+    }
+  }
   for (const names of namesByUse.values()) Object.freeze(names);
+  for (const list of roleTargets.values()) Object.freeze(list);
   const wire = builder.finish();
   return {
     wire: compact ? encodeMaterialField(wire, observed, field.directions) : wire, materialField: options.materialField,
@@ -266,6 +305,7 @@ export function lowerColorSystem(entries, options, rasterProposal) {
     materialPhaseUses: field?.direct,
     constraints,
     targets,
+    roleTargets,
     occurrences,
     outputNames,
     occurrenceByUse: new Map([...occurrences].map(([id, node]) => [node.handle, id])),

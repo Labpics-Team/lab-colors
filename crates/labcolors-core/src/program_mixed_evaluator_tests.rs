@@ -326,6 +326,7 @@ fn assert_public_binding_matches_core(
     assert_eq!(core_program_occurrence.occurrence(), expected_occurrence);
     let public_binding = match public {
         AssessmentV1::NominalSrgb8Visible(evidence) => evidence.binding(),
+        AssessmentV1::VisibleLpc(evidence) => evidence.binding(),
         AssessmentV1::VisibleSeparation(evidence) => evidence.binding(),
         AssessmentV1::ExactSrgb8(evidence) => evidence.binding(),
         AssessmentV1::Wcag22Srgb8(evidence) => evidence.binding(),
@@ -670,6 +671,7 @@ fn consume_public_assessment(assessment: AssessmentV1<'_>, probe: &mut EvidenceP
             }
             Some(evidence.binding())
         }
+        AssessmentV1::VisibleLpc(evidence) => Some(evidence.binding()),
         AssessmentV1::VisibleSeparation(evidence) => {
             let measurement = evidence.measurement();
             probe.mix_srgb8(measurement.visible());

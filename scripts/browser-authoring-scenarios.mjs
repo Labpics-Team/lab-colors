@@ -189,7 +189,8 @@ async function verifyManagedFirstFrame(api, host) {
     if (view.refine() !== null) return false;
     view.set({ map: "#505050", alpha: 0.4 }, options);
     const early = view.set(inputs, options);
-    if (early.state !== "committed" || early.frame.values.ink.rgb.join() !== "128,0,38") return false;
+    if (early.state !== "committed" || early.frame.optimality !== "exact" ||
+        early.frame.values.ink.css !== expected.values.ink.css || view.refine() !== null) return false;
     const sheet = document.querySelector(`style[data-lab-colors="${element.getAttribute("data-lab-colors-scope")}"]`);
     const before = sheet.textContent;
     inputs.map.fill(0);
@@ -207,23 +208,23 @@ async function verifyManagedFirstFrame(api, host) {
         || unavailable.proposed.state !== "unresolved" || unavailable.proposed.reason !== "ambiguous-preference"
         || "values" in unavailable.proposed
         || view.current !== early.frame || sheet.textContent !== before) return false;
+    const next = { map: "#606060", alpha: 0.6 };
     element.style.setProperty("--ink", "red");
     let refused;
-    try { view.refine(); } catch (error) { refused = error.code; }
+    try { view.set(next, options); } catch (error) { refused = error.code; }
     element.style.removeProperty("--ink");
-    if (refused !== "color_host_changed" || view.current !== early.frame || sheet.textContent !== before) return false;
-    const refined = view.refine();
-    if (refined?.state !== "committed" || refined.frame.values.ink.css !== expected.values.ink.css
-        || refined.frame.context.map.join() !== "112,112,112" || refined.frame.opacities.alpha !== 0.7
+    if (refused !== "color_host_changed" || view.current !== early.frame || sheet.textContent !== before
+        || view.current.context.map.join() !== "112,112,112" || view.current.opacities.alpha !== 0.7
         || getComputedStyle(element).getPropertyValue("--ink").trim() !== expected.values.ink.css
         || view.refine() !== null) return false;
-    const swapped = view.replace(program, { map: "#606060", alpha: 0.6 }, options);
-    if (swapped.state !== "committed") return false;
+    const swapped = view.replace(program, next, options);
+    if (swapped.state !== "committed" || swapped.frame.values.ink.css !== program.resolve(next).values.ink.css) return false;
     replacement = swapped.view;
     const disposedError = (old) => {
       try { old.refine(); return false; } catch (error) { return error.code === "color_disposed"; }
     };
-    if (!disposedError(view) || replacement.refine()?.frame?.context.map.join() !== "96,96,96") return false;
+    if (!disposedError(view) || replacement.current.context.map.join() !== "96,96,96"
+        || replacement.refine() !== null) return false;
     replacement.dispose();
     return disposedError(replacement);
   } finally {
@@ -246,7 +247,7 @@ async function verifySimpleTheme(api, host) {
         missing.cause.diagnostics[0]?.input !== "canvas" ||
         actualHost.hasAttribute("data-lab-colors-scope")) return false;
     const noReference = await actual.attach(actualHost, {surfaces:{canvas:"#333333"}},
-      {preferCleaner:{reference:"authored", draw:() => { throw new Error("unexpected renderer"); }}})
+      {cleaner:{reference:"authored", draw:() => { throw new Error("unexpected renderer"); }}})
       .then(() => null, error => error);
     if (!noReference?.message.includes("requires an authored reference")) return false;
     for (const start of ["#ffffff","#303030"]) {
@@ -295,6 +296,7 @@ async function verifySimpleTheme(api, host) {
     let failed;
     try { await ui.attach(c, {surfaces:{canvas:"#000000"}}); } catch (error) { failed = error; }
     if (failed?.code !== "color_unavailable" || failed.cause?.state !== "conflict" ||
+        !failed.message.includes("conflict") || failed.message.includes("for ink") ||
         c.hasAttribute("data-lab-colors-scope")) return false;
     const rejected = await first.update({surfaces:{canvas:"#000000"},palette:{accent:"#8855dd"}});
     const diagnostic = rejected.frame.diagnostics.find(d => d.kind === "requirement" && d.outputs.includes("ink"));
@@ -376,7 +378,7 @@ async function verifyThemeRefinement(api, host) {
     const scope = await ui.attach(element, dark);
     const early = scope.current;
     const quality = await scope.settled;
-    if (early.frame.optimality !== "unfinished" || early.values.ink.css === quality.values.ink.css ||
+    if (early.frame.optimality !== "exact" || early !== quality ||
         quality !== scope.current || quality.values.ink.css !== ui.resolve(dark).values.ink.css ||
         getComputedStyle(element).getPropertyValue("--ink").trim() !== quality.values.ink.css) return false;
     const changed = await scope.update({ surfaces: { canvas: "#010101" } });
@@ -408,7 +410,7 @@ async function verifyObservedTheme(api, host) {
   const brown = "#b97a57", blue = "rgb(0, 163, 232)", black = "rgb(0, 0, 0)";
   const ui = await api.createColors({
     surfaces:{desk:"#008080"},
-    palette:{ink:{color:brown,input:true,maxChange:0.30,identity:{maxHueDeviation:180,chroma:[0,1]}}},
+    palette:{ink:{color:brown,input:true,shift: 15,identity:{maxHueDeviation:180,chroma:[0,1]}}},
     tokens:{fill:{color:"ink",on:"desk",as:"decorative"}},
   });
   let held = Promise.withResolvers(), started = Promise.withResolvers(), scope, draws = 0, neighbor = false, drawError;
@@ -430,7 +432,7 @@ async function verifyObservedTheme(api, host) {
   }
   try {
     const first = held;
-    scope = await ui.attach(element, {}, {preferCleaner:{presentation:"isolated-swatch",draw}});
+    scope = await ui.attach(element, {}, {cleaner:{presentation:"isolated-swatch",draw}});
     if (getComputedStyle(element).backgroundColor !== "rgb(185, 122, 87)") return false;
     await started.promise;
     first.resolve();
@@ -510,10 +512,10 @@ async function verifyObservedTheme(api, host) {
       return ctx.getImageData(0,0,2,2);
     };
     const observation = {reference:"authored",draw:renderCaption};
-    const compare = caption.preferCleaner(changes, observation);
+    const compare = caption.cleaner(changes, observation);
     if (compare.decision !== "toward-reference" || compare.frame.state !== "modeled" ||
         compare.frame.values.caption.rgb.join() !== "96,96,96") return false;
-    const preview = await caption.preview(previewRoot, changes, {preferCleaner:observation});
+    const preview = await caption.preview(previewRoot, changes, {cleaner:observation});
     const accepted = await preview.settled;
     if (accepted.frame.state !== "modeled" || accepted.frame.coverage.rendering !== "unknown" ||
         accepted.observation?.decision !== compare.decision ||
@@ -523,7 +525,7 @@ async function verifyObservedTheme(api, host) {
     const unavailable = await preview.settled;
     const ordinary = caption.resolve(changes).frame;
     return unavailable.observation?.decision === "reference-unavailable" &&
-      caption.preferCleaner(changes, observation).decision === "reference-unavailable" &&
+      caption.cleaner(changes, observation).decision === "reference-unavailable" &&
       unavailable.values.caption.css === ordinary.values.caption.css;
   } finally { caption.dispose(); previewRoot.remove(); }
 }
@@ -534,16 +536,16 @@ async function verifyJointAuthoredRestoration(api, host) {
   const identity = {maxHueDeviation: 180, chroma: [0, 1]};
   const declaration = {
     surfaces: reference,
-    palette: {film: {color: "#505050", domain: "neutral", maxChange: 0.25},
-      stamp: {color: "#3e5377", maxChange: 0.30, identity}},
+    palette: {film: {color: "#505050", domain: "neutral", shift: 12.5},
+      stamp: {color: "#3e5377", shift: 15, identity}},
     materials: {coat: 0.5},
     tokens: {film: {color: "film", on: "base", as: "surface", opacity: "coat"},
       stamp: {color: "stamp", on: "base", as: "surface", opacity: "coat"}},
   };
   const ui = await api.createColors(declaration);
   const c = api.colors({reference}), base = c.surface("base"), opacity = c.opacity("coat", 0.5);
-  const film = c.role("film", "#505050", {domain: "neutral", maxChange: 0.25, prefer: "hue-and-chroma"}).on(base, {opacity});
-  const stamp = c.role("stamp", "#3e5377", {maxChange: 0.30, prefer: "hue-and-chroma", identity}).on(base, {opacity});
+  const film = c.role("film", "#505050", {domain: "neutral", shift: 12.5, prefer: "hue-and-chroma"}).on(base, {opacity});
+  const stamp = c.role("stamp", "#3e5377", {shift: 15, prefer: "hue-and-chroma", identity}).on(base, {opacity});
   const element = host.appendChild(document.createElement("section"));
   const canvas = document.createElement("canvas");
   canvas.width = 64; canvas.height = 40;
@@ -573,7 +575,7 @@ async function verifyJointAuthoredRestoration(api, host) {
     const restored = capture.resolve(current, same);
     if (restored.fieldRelation !== "not-dirtier" || !equal(restored.image)) return false;
     let drawFailure;
-    scope = await ui.attach(element, {}, {preferCleaner: {...observation, draw(input) {
+    scope = await ui.attach(element, {}, {cleaner: {...observation, draw(input) {
       if (drawFailure) throw drawFailure;
       return draw(input);
     }}});
@@ -600,7 +602,7 @@ async function verifyJointAuthoredRestoration(api, host) {
     }
 
     await scope.update({surfaces}, same);
-    for (const result of [ui.preferCleaner({surfaces}, observation), await scope.settled]) {
+    for (const result of [ui.cleaner({surfaces}, observation), await scope.settled]) {
       const verdict = result.observation ?? result, {film, stamp} = result.frame.values;
       if (verdict.decision !== "restored" || verdict.fieldRelation !== "not-dirtier" ||
           film.opacity !== 0.5 || stamp.opacity !== film.opacity || !equal(draw(result.frame))) return false;
@@ -610,10 +612,10 @@ async function verifyJointAuthoredRestoration(api, host) {
       [name, {css: installed.getPropertyValue("--" + name).trim()}]));
     if (Object.values(values).some(paint => !paint.css) ||
         !equal(draw({context: scope.current.frame.context, values}))) return false;
-    if (ui.preferCleaner({surfaces}, {reference:"authored", draw}).fieldRelation !== "unavailable") return false;
+    if (ui.cleaner({surfaces}, {reference:"authored", draw}).fieldRelation !== "unavailable") return false;
     changedNeighbor = true;
     await scope.update();
-    for (const result of [ui.preferCleaner({surfaces}, observation), await scope.settled]) {
+    for (const result of [ui.cleaner({surfaces}, observation), await scope.settled]) {
       const verdict = result.observation ?? result;
       if (verdict.fieldRelation !== "incomparable" || verdict.decision === "restored" ||
           draw(result.frame).data[0] !== 229) return false;
@@ -623,8 +625,8 @@ async function verifyJointAuthoredRestoration(api, host) {
     changedNeighbor = false;
     protectedSystem = await api.createColors({...declaration,
       palette: {...declaration.palette, stamp: {color: "#3e5377", fixed: true}}});
-    protectedScope = await protectedSystem.attach(element, {surfaces}, {preferCleaner: observation});
-    for (const result of [protectedSystem.preferCleaner({surfaces}, observation), await protectedScope.settled]) {
+    protectedScope = await protectedSystem.attach(element, {surfaces}, {cleaner: observation});
+    for (const result of [protectedSystem.cleaner({surfaces}, observation), await protectedScope.settled]) {
       const verdict = result.observation ?? result;
       if (verdict.fieldRelation !== "incomparable" || verdict.decision === "restored" ||
           result.frame.values.stamp.rgb.join() !== "62,83,119") return false;
@@ -694,11 +696,11 @@ async function verifyRegisteredCoating(api, host) {
     return painted = ctx.getImageData(0,0,3,1);
   };
   try {
-    const result = ui.preferCleaner(initial, {draw});
+    const result = ui.cleaner(initial, {draw});
     if (result.state !== "ready" || result.image.data[4] !== 127 || result.image.data[8] !== 255 || !reads)
       throw new Error("Static readback lost the registered coating");
     reads = 0;
-    const scope = await ui.attach(element, initial, {preferCleaner:{draw}});
+    const scope = await ui.attach(element, initial, {cleaner:{draw}});
     const accepted = await scope.settled;
     if (!reads || painted.data[4] !== 127 || Object.hasOwn(accepted.css,"--glass") ||
         accepted.frame.pixelOpacities.scrim !== cover) throw new Error("Worker registration lost a hidden layer");

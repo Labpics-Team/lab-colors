@@ -2,7 +2,8 @@
 
 use super::*;
 #[cfg(test)]
-use crate::appearance::{ContinuousPointPaintValueV1, ContinuousSrgbV1};
+use crate::appearance::ContinuousPointPaintValueV1;
+use crate::appearance::ContinuousSrgbV1;
 use crate::constraints::ProgramVisibleSeparationMeasurementV1;
 
 /// Multipliers of the two bounds of the authored separation. The corridor
@@ -273,8 +274,7 @@ impl ReferenceCompositionV1 {
 /// Authored appearance before RGB8 realization. Current and reference use the
 /// same continuous interpreter, including every nested SurfaceFrom edge.
 /// Ordered byte selection continues to call `compile` alone.
-#[cfg(test)]
-fn compile_continuous<E: ProgramConstraintEvaluatorSetV1>(
+pub(super) fn compile_continuous<E: ProgramConstraintEvaluatorSetV1>(
     program: &mut Program<E>,
     graph: &CompiledAppearanceGraph,
     bindings: &AdmittedAppearanceBindings,
@@ -283,23 +283,11 @@ fn compile_continuous<E: ProgramConstraintEvaluatorSetV1>(
     else {
         return Ok(None);
     };
-    let sources = bindings.paint_inputs_canonical();
     let mut workspace = graph
         .new_continuous_workspace()
         .map_err(map_binding_compile_error)?;
     let mut paints = graph
-        .prepare_continuous_surface_cases(
-            None,
-            bindings,
-            |index| {
-                let source = sources[index].1;
-                ContinuousPointPaintValueV1::from_admitted(
-                    ContinuousSrgbV1::from_srgb8(source.source()),
-                    source.opacity(),
-                )
-            },
-            &mut workspace,
-        )
+        .prepare_continuous_bindings(None, bindings, &mut workspace)
         .map_err(map_binding_compile_error)?;
     let evaluation = paints
         .evaluate_surface_inputs_canonical(|index| ContinuousSrgbV1::from_srgb8(inputs[index].1));

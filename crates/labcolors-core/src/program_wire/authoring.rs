@@ -293,6 +293,8 @@ pub struct AuthoredColorOptions {
     pub stable_relations: bool,
     /// Рецепты производного характера по индексам исходных применений (не повторных нанесений).
     pub characters: HashMap<usize, AuthoredColorCharacter>,
+    /// Optional Oklab radius for preferring a clean paint, keyed by application.
+    pub clean_radii: HashMap<usize, f64>,
     /// Original applications that explicitly choose visible color or physical pigment.
     pub application_matches: HashMap<usize, ColorMatch>,
     /// Явные границы выбора по индексам адаптивных ролей.

@@ -138,7 +138,7 @@ def derive(root, read, output, release_sha):
     capsule = output / "source"
     release = verified_source(read, capsule, release_sha)
     for name in (RATINGS / "primary/original-sato-data.zip", RATINGS / "STIMULUS-JOIN.json"):
-        check((root / SOURCE / name).read_bytes() == (capsule / name).read_bytes(), str(name))
+        check((root / "data/sato" / name.name).read_bytes() == (capsule / name).read_bytes(), str(name))
     for left, right in (
         ("audits/bridge/input/bridge.json", "geometry/input/bridge.json"),
         ("audits/join/input/STIMULUS-JOIN.json", "geometry/input/join.json"),

@@ -7,6 +7,7 @@ import {compileColorProgram} from "../pkg/labcolors.js";
 await init({module_or_path: readFileSync(new URL("../pkg/labcolors_bg.wasm", import.meta.url))});
 const field = {kind: "unorm8", coordinate: "load", opacities: {outgoing: "complement", incoming: "direct"}};
 const matte = "#121212";
+const {materialOutline: outline} = JSON.parse(readFileSync(new URL("../../../conformance/program-runtime-v1.json", import.meta.url)));
 const inkPolicy = {contrast: "wcag22-text"};
 const strokePolicy = {separation: [0.09, 2]};
 
@@ -57,7 +58,7 @@ test("one pigment for each of the caption and stroke across all complementary UN
     const frame = program.resolve({matte});
     assert.equal(frame.state, "ready");
     assert.deepEqual(frame.values.ink.rgb, [74, 74, 74]);
-    assert.deepEqual(frame.values.stroke.rgb, [121, 166, 185]);
+    assert.deepEqual(frame.values.stroke.rgb, outline.dark);
     assert.deepEqual(frame.materialField, {...field, stateCount: 256});
     assert.equal(frame.opacities, undefined);
     assert.deepEqual(frame.context, {matte: [18, 18, 18]});
@@ -88,14 +89,21 @@ test("a fixed stroke fails at an actual physical byte and the ordinary point pro
     assert.deepEqual(violation.outputs, ["stroke"]);
     const {byte, coordinate} = violation.materialWitness;
     assert.equal(coordinate, "load");
-    assert.ok(byte >= 45 && byte <= 198);
     assert.ok(encoded.materialConstraintBytes.some(([,k]) => k === byte));
     const failures = [];
     for (let k = 0; k <= 255; k++) {
       if (point.resolve({matte, outgoing: (255-k)/255, incoming: k/255}).state === "conflict") failures.push(k);
     }
-    assert.deepEqual(failures, Array.from({length:154}, (_,i)=>i+45));
     assert.ok(failures.includes(byte));
+    // Compare every reported phase to the nearest actual RGB in the raster
+    // allowance. An enclosing Oklab box alone can reject a readable outline.
+    const ink = oklab([141, 187, 206]);
+    const expected = [];
+    for (let k = 0; k <= 255; k++) {
+      if (nearest(ink, imageAt(k), emissionRadius(k)) < 0.09) expected.push(k);
+    }
+    assert.deepEqual(failures, expected);
+    assert.deepEqual(frame.diagnostics.map(d => d.materialWitness.byte), expected);
   } finally {
     point.dispose();
     program.dispose();
@@ -109,6 +117,7 @@ test("an anchor update keeps the compact material coordinate and rolls back a re
   const program = await c.compile({stroke}, options);
   const fresh = await freshCard.c.compile({stroke: freshCard.stroke}, options);
   const runtime = compileColorProgram(c.encode({stroke}, {...options, encoding: "compact"}).bytes, 1);
+  const point = await c.compile({stroke});
   try {
     assert.throws(() => runtime.withAnchors(Uint32Array.of(16), new Uint8Array()),
       e => isProgramError(e) && e.operation === "withAnchors" && e.code === "program_update");
@@ -122,11 +131,12 @@ test("an anchor update keeps the compact material coordinate and rolls back a re
     assert.equal(rejected.state, "conflict");
     const witness = rejected.diagnostics.find(d => d.requirement === "separation").materialWitness;
     assert.equal(witness.coordinate, "load");
-    assert.ok(witness.byte >= 45 && witness.byte <= 198);
+    assert.equal(point.resolve({matte, outgoing: (255-witness.byte)/255, incoming: witness.byte/255}).state, "conflict");
     assert.deepEqual(program.resolve({matte}).values.stroke.rgb, [8, 32, 56]);
   } finally {
     program.dispose();
     fresh.dispose();
+    point.dispose();
     runtime.free();
   }
 });
@@ -151,6 +161,21 @@ function oklab(rgb) {
 function distance(left, right) {
   return Math.hypot(...left.map((a,i) => a-right[i]));
 }
+// Each translucent layer adds up to three codes and attenuates what it inherits.
+function emissionRadius(k) {
+  if (k === 0 || k === 255) return 0;
+  return Math.floor((1 - k/255) * 3 + 3);
+}
+function nearest(ink, image, radius) {
+  let result = Infinity;
+  const near = channel => {
+    const low = Math.max(0, channel - radius), high = Math.min(255, channel + radius);
+    return Array.from({length: high - low + 1}, (_, i) => low + i);
+  };
+  const [reds, greens, blues] = image.map(near);
+  for (const r of reds) for (const g of greens) for (const b of blues) result = Math.min(result, distance(ink, oklab([r, g, b])));
+  return result;
+}
 
 test("the blue image outline preserves hue and chroma with no caption or WCAG criterion", async () => {
   const {c, stroke} = card();
@@ -160,14 +185,22 @@ test("the blue image outline preserves hue and chroma with no caption or WCAG cr
     const frame = program.resolve({matte});
     assert.deepEqual(Object.keys(frame.values), ["stroke"]);
     const pigment = frame.values.stroke.rgb;
-    assert.deepEqual(pigment, [121,166,185]);
+    assert.deepEqual(pigment, outline.dark);
     const original = oklab([141,187,206]), chosen = oklab(pigment);
-    const differenceInHue = Math.abs(Math.atan2(original[2],original[1])-Math.atan2(chosen[2],chosen[1])) * 180/Math.PI;
-    assert.ok(differenceInHue < 0.70);
-    assert.ok(Math.abs(Math.hypot(...original.slice(1))-Math.hypot(...chosen.slice(1))) < 0.00002);
-    const distances = Array.from({length:256}, (_,k) => distance(chosen,oklab(imageAt(k))));
+    // Preserve the anchor's a/b at the selected lightness, up to RGB8 quantization.
+    const [, a, b] = original, [L] = chosen;
+    const l = (L + 0.3963377774*a + 0.2158037573*b)**3;
+    const m = (L - 0.1055613458*a - 0.0638541728*b)**3;
+    const s = (L - 0.0894841775*a - 1.291485548*b)**3;
+    const linear = [4.0767416621*l - 3.3077115913*m + 0.2309699292*s,
+      -1.2684380046*l + 2.6097574011*m - 0.3413193965*s,
+      -0.0041960863*l - 0.7034186147*m + 1.707614701*s];
+    assert.ok(linear.every(v => v >= 0 && v <= 1));
+    assert.deepEqual(linear.map(v => Math.round(255*(v <= 0.0031308 ? 12.92*v : 1.055*v**(1/2.4)-0.055))), pigment);
     const prior = Array.from({length:256}, (_,k) => distance(original,oklab(imageAt(k))));
-    assert.ok(Math.abs(Math.min(...distances)-0.117337045) < 1e-8);
+    for (let k = 0; k <= 255; k++) {
+      assert.ok(nearest(chosen, imageAt(k), emissionRadius(k)) >= strokePolicy.separation[0], `emitted ${k}`);
+    }
     assert.equal(prior.filter(value => value < 0.09).length, 109);
     assert.ok(prior[0] > 0.09 && prior[255] > 0.09);
     const fixed = colors();
@@ -181,6 +214,22 @@ test("the blue image outline preserves hue and chroma with no caption or WCAG cr
   } finally {
     point.dispose();
     program.dispose();
+  }
+});
+
+test("a new pigment can fail earlier in a fade than the previous one", async () => {
+  // Both grays disappear into the ramp, but at different phases. The only
+  // usable ink must stay the same when the author reverses the transition.
+  for (const phase of ["direct", "complement"]) for (const pair of [false, true]) {
+    const c = colors();
+    const fade = c.fixed("fade", "#a0a0a0").on(c.surface("matte"), {opacity: c.opacity("phase", 0)});
+    const line = c.role("line", "#808080", {domain: {palette: ["#404040", "#808080", "#ffffff"]}})
+      .on(fade, pair ? {} : strokePolicy);
+    if (pair) c.separate(line, fade, strokePolicy.separation);
+    const program = await c.compile({line}, {materialField: {kind: "unorm8", coordinate: "time", opacities: {phase}}});
+    try {
+      assert.deepEqual(program.resolve({matte: "#000000"}).values.line.rgb, [255, 255, 255]);
+    } finally { program.dispose(); }
   }
 });
 
@@ -224,7 +273,7 @@ test("runtime rows fit a graph whose portable occurrences exceed the V3 section 
     try {
       assert.equal(snapshot.state, "ready");
       assert.equal(snapshot.outputCount(), 17);
-      for (let index = 0; index < 17; index++) assert.deepEqual([...snapshot.outputRgb(index)], [121, 166, 185]);
+      for (let index = 0; index < 17; index++) assert.deepEqual([...snapshot.outputRgb(index)], outline.dark);
     } finally { snapshot.free(); }
   } finally { runtime.free(); }
   const program = await c.compile(entries, options);
@@ -233,7 +282,7 @@ test("runtime rows fit a graph whose portable occurrences exceed the V3 section 
     const frame = program.resolve({matte});
     assert.equal(frame.state, "ready");
     assert.equal(Object.keys(frame.values).length, 17);
-    assert.deepEqual(frame.values.mark16.rgb, [121, 166, 185]);
+    assert.deepEqual(frame.values.mark16.rgb, outline.dark);
   } finally { program.dispose(); }
 });
 
@@ -354,7 +403,7 @@ test("opaque paint shields reference tone while its own backdrop requirement see
 test("an opaque reapplication keeps the shared adaptive pigment and the reference of its child", async () => {
   const c = colors({reference: {s: "#ffffff"}}), s = c.surface("s");
   const wash = c.fixed("wash", "#222222").on(s, {opacity: c.opacity("drive", 0)});
-  const pigment = c.role("cover", "#eeeeee", {domain: "neutral", maxChange: 0}).on(s, {tone: "reference"});
+  const pigment = c.role("cover", "#eeeeee", {domain: "neutral", shift: 0}).on(s, {tone: "reference"});
   const cover = c.reapply(pigment, wash, {separation: [0, 2]});
   const ink = c.role("ink", "#222222", {domain: "neutral"}).on(cover, {tone: "reference", contrast: "wcag22-text"});
   c.separate(pigment, ink);
@@ -634,31 +683,38 @@ test("an independent opacity choice preserves the spatial report budget after an
 });
 
 test("an early contour has the same complete current hard evidence as the independently pinned pigment", () => {
-  const adaptive = card(), pinned = card(true, "#79a6b9");
+  const adaptive = card();
   const options = {materialField:field,encoding:"compact"};
   const open = ({c,stroke}) => compileProgramWire(c.encode({stroke},options).bytes,1);
-  const active = open(adaptive), oracle = open(pinned), fresh = open(adaptive);
+  const active = open(adaptive), fresh = open(adaptive);
   const gray = n => Uint8Array.of(n,n,n);
   const draw = (runtime, rev, lo, priority) => runtime.updateDeclaredField(
     rev,gray(lo),0,gray(lo),gray(lo+2),undefined,priority);
   const rows = f => f.assessmentReport().cells.map(({caseIndex,assessment}) => [caseIndex,assessment]);
   try {
     const first = draw(active,1n,18);
-    try { assert.deepEqual([...first.outputRgb(0)],[121,166,185]); } finally {first.free();}
-    const early = draw(active,2n,60,"first-frame"), held = draw(oracle,1n,60);
+    try { assert.deepEqual([...first.outputRgb(0)],outline.dark); } finally {first.free();}
+    const early = draw(active,2n,60,"first-frame");
+    let earlyRgb;
     try {
       assert.equal(early.state,"ready");
-      assert.equal(early.optimality,"unfinished");
-      assert.deepEqual(early.outputRgb(0),held.outputRgb(0));
-      const measured = rows(early);
-      assert.equal(measured.length,3*256);
-      assert.deepEqual(measured,rows(held));
-      assert.deepEqual(early.fieldAssessment(),held.fieldAssessment());
-    } finally {early.free();held.free();}
+      assert.equal(early.optimality,"exact");
+      earlyRgb = [...early.outputRgb(0)];
+      const pinned = open(card(true,"#" + Buffer.from(earlyRgb).toString("hex")));
+      const held = draw(pinned,1n,60);
+      try {
+        assert.deepEqual(earlyRgb,[...held.outputRgb(0)]);
+        const measured = rows(early);
+        assert.equal(measured.length,3*256);
+        assert.deepEqual(measured,rows(held));
+        assert.deepEqual(early.fieldAssessment(),held.fieldAssessment());
+      } finally {held.free();pinned.free();}
+    } finally {early.free();}
     const refined = draw(active,3n,60), independent = draw(fresh,1n,60);
     try {
+      assert.deepEqual(earlyRgb,[...independent.outputRgb(0)]);
       assert.deepEqual(refined.copyOutputTable(),independent.copyOutputTable());
       assert.deepEqual(rows(refined),rows(independent));
     } finally {refined.free();independent.free();}
-  } finally {active.free();oracle.free();fresh.free();}
+  } finally {active.free();fresh.free();}
 });

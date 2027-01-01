@@ -86,11 +86,6 @@ const _: () = {
 
 mod rounded_root;
 
-/// Identity of the operational encoded-color projection shared by all
-/// assignment execution profiles. Authored content keeps its own identity.
-pub(crate) const SRGB8_OKLAB_PROJECTION_IDENTITY: &[u8] =
-    b"labcolors.srgb8-oklab-projection.v1.exact-rounded-lms-roots\0";
-
 fn srgb8_lms_root_uncached(rgb: crate::Srgb8) -> [f64; 3] {
     // The independently replayable nominal proof binds the exact sRGB
     // implementation. Admit its actual decoder once before any cache entry
@@ -222,8 +217,13 @@ pub(crate) fn srgb8_boxes_distance_bounds(
             std::array::from_fn::<_, 3, _>(|axis| hi[axis].min(gamut_hi[axis])),
         )
     };
-    let (left_lo, left_hi) = bounded(left);
-    let (right_lo, right_hi) = bounded(right);
+    oklab_boxes_distance_bounds(bounded(left), bounded(right))
+}
+
+pub(crate) fn oklab_boxes_distance_bounds(
+    (left_lo, left_hi): ([f64; 3], [f64; 3]),
+    (right_lo, right_hi): ([f64; 3], [f64; 3]),
+) -> [f64; 2] {
     let lower = std::array::from_fn::<_, 3, _>(|i| {
         (left_lo[i] - right_hi[i])
             .max(right_lo[i] - left_hi[i])

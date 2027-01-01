@@ -11,6 +11,7 @@ use crate::spaces::srgb::srgb8_from_linear;
 use crate::spaces::vc::ViewingConditions;
 
 pub(crate) mod character;
+pub(crate) mod path;
 pub(crate) mod reference_transport;
 
 /// An authored color character creates a preferred paint for a particular brand.
@@ -182,13 +183,19 @@ pub struct IdentityOptionsV1 {
 }
 
 impl IdentityOptionsV1 {
+    const HUE: u8 = 1;
+    const LIGHTNESS: u8 = 4;
+
     pub(crate) fn mask(self) -> u8 {
         let chroma = match self.chroma {
             None => 0,
             Some(AuthoredChroma::Absolute(_)) => 2,
             Some(AuthoredChroma::Relative(_)) => 8,
         };
-        u8::from(self.hue_deviation.is_some()) | chroma | (u8::from(self.lightness.is_some()) << 2)
+        let declared = |present, bound| if present { bound } else { 0 };
+        chroma
+            | declared(self.hue_deviation.is_some(), Self::HUE)
+            | declared(self.lightness.is_some(), Self::LIGHTNESS)
     }
 }
 
@@ -217,7 +224,9 @@ pub(crate) struct ColorIdentityDomainV1 {
     source: Srgb8,
     neutral: bool,
     force_neutral: bool,
-    options: IdentityOptionsV1,
+    /// Which bounds the author declared. Each bound itself is stored once below.
+    authored: u8,
+    authored_chroma: Option<AuthoredChroma>,
     hue: f64,
     hue_deviation: f64,
     chroma: [f64; 2],
@@ -227,6 +236,12 @@ pub(crate) struct ColorIdentityDomainV1 {
 
 // Все float-поля проходят admission и канонизацию; NaN непредставим.
 impl Eq for ColorIdentityDomainV1 {}
+
+impl std::hash::Hash for ColorIdentityDomainV1 {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.identity_bytes().hash(state);
+    }
+}
 
 fn checked_range(value: [f64; 2], maximum: f64) -> Result<[f64; 2], ColorIntentErrorV1> {
     if !value.iter().all(|v| v.is_finite()) {
@@ -323,22 +338,15 @@ impl ColorIdentityDomainV1 {
             return Err(ColorIntentErrorV1::NeutralChroma);
         }
         let lightness = checked_range(options.lightness.unwrap_or([0.0, 1.0]), 1.0)?;
-        let options = IdentityOptionsV1 {
-            hue_deviation: options
-                .hue_deviation
-                .map(|v| if v == 0.0 { 0.0 } else { v }),
-            chroma: authored_chroma,
-            lightness: options
-                .lightness
-                .map(|v| v.map(|x| if x == 0.0 { 0.0 } else { x })),
-        };
         Ok(Self {
             source,
             neutral,
             force_neutral,
-            options,
+            authored: options.mask(),
+            authored_chroma,
             hue: if neutral { 0.0 } else { hue(lab) },
-            hue_deviation,
+            // A signed zero must not create a second identity.
+            hue_deviation: hue_deviation.abs(),
             chroma,
             lightness,
             neutral_extent: if neutral {
@@ -353,7 +361,7 @@ impl ColorIdentityDomainV1 {
     /// that forbids readable neutral recourse at the edge of the gamut.
     /// Explicit authored chroma bounds still apply.
     pub(crate) fn derived(mut self) -> Self {
-        if self.options.chroma.is_none() {
+        if self.authored_chroma.is_none() {
             self.chroma[0] = 0.0;
         }
         self
@@ -374,13 +382,20 @@ impl ColorIdentityDomainV1 {
     /// A reused pigment may change lightness to meet local conditions. Its
     /// preferred chromatic family keeps the authored hue and chroma policy.
     pub(crate) fn chromatic_family(mut self) -> Self {
-        self.options.lightness = None;
+        self.authored &= !IdentityOptionsV1::LIGHTNESS;
         self.lightness = [0.0, 1.0];
         self.neutral_extent = self.neutral.then_some([0, 255]);
         self
     }
 
     pub(crate) fn contains(&self, rgb: Srgb8) -> bool {
+        if self.neutral && !rgb.is_achromatic() {
+            return false;
+        }
+        self.contains_lab(rgb, oklab(rgb))
+    }
+
+    pub(crate) fn contains_lab(&self, rgb: Srgb8, lab: [f64; 3]) -> bool {
         // Номинальный hue серого от round-off матриц не становится характером.
         if rgb.is_achromatic() {
             return self.chroma[0] == 0.0
@@ -392,7 +407,6 @@ impl ColorIdentityDomainV1 {
         if self.neutral {
             return false;
         }
-        let lab = oklab(rgb);
         if !contains_lightness(self.lightness, lab[0]) {
             return false;
         }
@@ -403,7 +417,7 @@ impl ColorIdentityDomainV1 {
         if c <= self.chroma[1] {
             return true;
         }
-        if self.options.chroma.is_some() {
+        if self.authored_chroma.is_some() {
             return false;
         }
         // A weak authored tint must not become a stronger tint to pay for a
@@ -415,8 +429,55 @@ impl ColorIdentityDomainV1 {
         in_gamut(bounded) && srgb8_from_linear(bounded) == rgb
     }
 
-    /// Sample the representable part of the authored LCh interval on this ray.
-    pub(crate) fn sample_source(&self, tone: f64, chroma: f64, angle: f64) -> Option<Srgb8> {
+    /// The a,b this color keeps at another lightness, as far as sRGB allows.
+    /// Pure white and black therefore carry no tint.
+    pub(crate) fn tint_at(&self, lightness: f64) -> [f64; 2] {
+        if self.neutral {
+            return [0.0; 2];
+        }
+        let lab = oklab(self.source);
+        let [_, a, b] = lab;
+        if in_gamut(oklab_to_srgb_linear([lightness, a, b])) {
+            return [a, b];
+        }
+        let own = chroma(lab);
+        if own == 0.0 {
+            return [0.0; 2];
+        }
+        let scale = (crate::scale::max_chroma(lightness, self.hue) / own).min(1.0);
+        [a * scale, b * scale]
+    }
+
+    /// The most saturated neighbours of the hue where the hue itself is short of chroma.
+    pub(crate) fn turned(&self, lightness: f64) -> impl Iterator<Item = Srgb8> + use<> {
+        let own = chroma(oklab(self.source));
+        let (hue, deviation) = (
+            self.hue,
+            self.hue_deviation.min(DEFAULT_HUE_DEVIATION_DEGREES),
+        );
+        let short = crate::scale::max_chroma(lightness, hue) < own;
+        (-8..=8)
+            .filter(move |&turn| short && turn != 0)
+            .map(move |turn| {
+                let hue = hue + deviation * f64::from(turn) / 8.0;
+                let c = crate::scale::max_chroma(lightness, hue).min(own);
+                let (sin, cos) = hue.to_radians().sin_cos();
+                srgb8_from_linear(oklab_to_srgb_linear([lightness, c * cos, c * sin]))
+            })
+    }
+
+    pub(crate) fn tinted(&self, lightness: f64) -> Srgb8 {
+        let [a, b] = self.tint_at(lightness);
+        srgb8_from_linear(oklab_to_srgb_linear([lightness, a, b]))
+    }
+
+    /// The whole ray shares one gamut boundary, whatever the sampling density.
+    pub(crate) fn sample_ray<const N: usize>(
+        &self,
+        tone: f64,
+        angle: f64,
+        fractions: [f64; N],
+    ) -> impl Iterator<Item = Srgb8> + use<N> {
         let source_l = oklab(self.source)[0].clamp(self.lightness[0], self.lightness[1]);
         let end = if tone < 0.0 {
             self.lightness[0]
@@ -432,61 +493,14 @@ impl ColorIdentityDomainV1 {
         } else {
             high.min(crate::scale::max_chroma(l, hue))
         };
-        if high < low {
-            return None;
-        }
-        let c = low + (high - low) * chroma;
-        let linear = oklab_to_srgb_linear([l, c * cos, c * sin]);
-        in_gamut(linear).then(|| srgb8_from_linear(linear))
-    }
-
-    /// Начальная краска для явно заданной области, которая исключает саму опору.
-    /// После квантования граница может оказаться снаружи; тогда пробуем внутреннюю
-    /// точку. Полный поиск и проверка конечной композиции сохраняются.
-    pub(crate) fn source_in_authored_range(&self) -> Option<Srgb8> {
-        if self.options.chroma.is_none() && self.options.lightness.is_none()
-            || self.contains(self.source)
-        {
-            return None;
-        }
-        let lab = oklab(self.source);
-        let source_chroma = chroma(lab);
-        let coordinate = |value: f64, [low, high]: [f64; 2], interior: bool| {
-            if interior && !(low..=high).contains(&value) {
-                (low + high) * 0.5
-            } else {
-                value.clamp(low, high)
+        fractions.into_iter().filter_map(move |fraction| {
+            if high < low {
+                return None;
             }
-        };
-        for interior in [false, true] {
-            let l = coordinate(lab[0], self.lightness, interior);
-            let scale = if self.neutral || source_chroma == 0.0 {
-                0.0
-            } else {
-                coordinate(source_chroma, self.chroma, interior) / source_chroma
-            };
-            let source = source_tone(self.source, l, scale);
-            if self.contains(source) {
-                return Some(source);
-            }
-        }
-        None
-    }
-
-    /// Консервативный ранний отказ; точный predicate остаётся у point-проверки.
-    pub(crate) fn may_intersect_rgb_box(&self, lower: [u8; 3], upper: [u8; 3]) -> bool {
-        if lower == upper {
-            return self.contains(Srgb8::new(lower));
-        }
-        if self.neutral {
-            let Some([first, last]) = self.neutral_extent else {
-                return false;
-            };
-            let low = lower[0].max(lower[1]).max(lower[2]).max(first);
-            let high = upper[0].min(upper[1]).min(upper[2]).min(last);
-            return low <= high;
-        }
-        true
+            let c = low + (high - low) * fraction;
+            let linear = oklab_to_srgb_linear([l, c * cos, c * sin]);
+            in_gamut(linear).then(|| srgb8_from_linear(linear))
+        })
     }
 
     /// Только авторские данные и версия политики; derived floats не задают ID.
@@ -495,14 +509,23 @@ impl ColorIdentityDomainV1 {
         bytes[0] = IDENTITY_POLICY_VERSION;
         bytes[1] = u8::from(self.neutral);
         bytes[2..5].copy_from_slice(&self.source.bytes());
-        bytes[5] = self.options.mask();
-        let chroma = self.options.chroma.map_or([0.0; 2], AuthoredChroma::bounds);
+        bytes[5] = self.authored;
+        let declared = |bound, value| {
+            if self.authored & bound == 0 {
+                0.0
+            } else {
+                value
+            }
+        };
+        let chroma = self
+            .authored_chroma
+            .map_or([0.0; 2], AuthoredChroma::bounds);
         let values = [
-            self.options.hue_deviation.unwrap_or(0.0),
+            declared(IdentityOptionsV1::HUE, self.hue_deviation),
             chroma[0],
             chroma[1],
-            self.options.lightness.unwrap_or([0.0; 2])[0],
-            self.options.lightness.unwrap_or([0.0; 2])[1],
+            declared(IdentityOptionsV1::LIGHTNESS, self.lightness[0]),
+            declared(IdentityOptionsV1::LIGHTNESS, self.lightness[1]),
         ];
         for (slot, value) in bytes[6..].chunks_exact_mut(8).zip(values) {
             slot.copy_from_slice(&value.to_bits().to_le_bytes());
@@ -526,15 +549,6 @@ pub(crate) enum ToneIntentV1 {
 }
 
 impl ToneIntentV1 {
-    /// Ordered legacy selection scores emitted RGB8. A reference appearance
-    /// or a curve on a moving backdrop needs the continuous composition.
-    pub(crate) fn requires_joint_selection(&self) -> bool {
-        match self {
-            Self::Reference => true,
-            Self::Curve(curve) => matches!(curve.source(), ToneSourceV1::Backdrop),
-        }
-    }
-
     pub(crate) fn curve(&self) -> Option<&ToneCurveV1> {
         match self {
             Self::Curve(curve) => Some(curve),
@@ -616,7 +630,11 @@ impl ToneCurveV1 {
     }
 
     pub(crate) fn preferred_lightness(&self, backdrop: Srgb8) -> f64 {
-        let lightness = oklab(backdrop)[0].clamp(0.0, 1.0);
+        self.at_lightness(oklab(backdrop)[0])
+    }
+
+    pub(crate) fn at_lightness(&self, lightness: f64) -> f64 {
+        let lightness = lightness.clamp(0.0, 1.0);
         let upper = self.stops.partition_point(|stop| stop[0] < lightness);
         if upper == 0 {
             return self.stops[0][1];
@@ -630,62 +648,10 @@ impl ToneCurveV1 {
         // Convex interpolation prevents overshoot even for opposite-sign slope.
         (1.0 - t) * y0 + t * y1
     }
-
-    pub(crate) fn preferred_color(&self, source: Srgb8, backdrop: Srgb8) -> Srgb8 {
-        color_at_lightness(source, self.preferred_lightness(backdrop))
-    }
 }
 
 fn in_gamut(rgb: [f64; 3]) -> bool {
     rgb.iter().all(|v| (0.0..=1.0).contains(v))
-}
-
-/// Численная опора поиска: переносит hue/chroma источника на заданную светлоту.
-/// Gamut compression уменьшает chroma по одному лучу, не вращая hue.
-///
-/// Эта опора не сужает пространство решения и не является прошедшим result.
-/// Solver проверяет полученные bytes теми же constraints, что любой RGB-кандидат.
-pub(crate) fn color_at_lightness(source: Srgb8, lightness: f64) -> Srgb8 {
-    source_tone(source, lightness, 1.0)
-}
-
-pub(crate) fn source_tone(source: Srgb8, lightness: f64, chroma_scale: f64) -> Srgb8 {
-    debug_assert!(lightness.is_finite() && (0.0..=1.0).contains(&lightness));
-    debug_assert!(chroma_scale.is_finite() && chroma_scale >= 0.0);
-    if lightness == 0.0 {
-        return Srgb8::new([0; 3]);
-    }
-    if lightness == 1.0 {
-        return Srgb8::new([255; 3]);
-    }
-    if source.is_achromatic() || chroma_scale == 0.0 {
-        return srgb8_from_linear([lightness * lightness * lightness; 3]);
-    }
-    let [_, a, b] = oklab(source);
-    let project = |scale| oklab_to_srgb_linear([lightness, a * scale, b * scale]);
-    let uncompressed = project(chroma_scale);
-    if in_gamut(uncompressed) {
-        return srgb8_from_linear(uncompressed);
-    }
-    let mut lower = 0.0;
-    let mut upper = chroma_scale;
-    let mut rgb = project(lower);
-    // 64 bisections exceed the 53-bit significand on this bounded interval.
-    // Stopping when adjacent endpoints share a midpoint avoids useless work.
-    for _ in 0..64 {
-        let middle = (lower + upper) * 0.5;
-        if middle == lower || middle == upper {
-            break;
-        }
-        let candidate = project(middle);
-        if in_gamut(candidate) {
-            lower = middle;
-            rgb = candidate;
-        } else {
-            upper = middle;
-        }
-    }
-    srgb8_from_linear(rgb)
 }
 
 #[cfg(test)]
@@ -828,33 +794,6 @@ mod tests {
     }
 
     #[test]
-    fn pigment_family_retains_authored_hue_and_chroma_across_lightness() -> Result<(), String> {
-        let tint = Srgb8::new([239, 230, 216]);
-        let admitted = Srgb8::new([222, 215, 202]);
-        let expanded = Srgb8::new([222, 216, 189]);
-        for (source, member, nonmember) in [
-            (tint, admitted, expanded),
-            (Srgb8::new([128; 3]), Srgb8::new([117; 3]), admitted),
-        ] {
-            let visible = ColorIdentityDomainV1::new(
-                source,
-                false,
-                IdentityOptionsV1 {
-                    lightness: Some([0.0, 0.1]),
-                    ..Default::default()
-                },
-            )
-            .map_err(|error| format!("authored identity: {error:?}"))?;
-            assert!(!visible.contains(member));
-            let family = visible.chromatic_family();
-            assert!(family.contains(member));
-            assert!(!family.contains(nonmember));
-            assert!(family.may_intersect_rgb_box(member.bytes(), member.bytes()));
-        }
-        Ok(())
-    }
-
-    #[test]
     fn non_expansion_keeps_representable_dark_tints_without_a_numeric_slack() -> Result<(), String>
     {
         let source = Srgb8::new([250, 250, 251]);
@@ -945,56 +884,6 @@ mod tests {
     }
 
     #[test]
-    fn neutral_is_an_exact_gray_locus_not_a_noisy_angle() -> Result<(), String> {
-        let neutral =
-            ColorIdentityDomainV1::new(Srgb8::new([128; 3]), false, IdentityOptionsV1::default())
-                .map_err(|error| format!("neutral identity: {error:?}"))?;
-        for channel in 0..=255 {
-            assert!(neutral.contains(Srgb8::new([channel; 3])));
-        }
-        assert!(!neutral.contains(Srgb8::new([128, 128, 129])));
-        assert!(!neutral.may_intersect_rgb_box([0, 100, 200], [20, 120, 220]));
-        assert!(neutral.may_intersect_rgb_box([100, 90, 80], [120, 130, 140]));
-        Ok(())
-    }
-
-    #[test]
-    fn neutral_region_admission_uses_exact_gray_codes() -> Result<(), String> {
-        for gray in 0..=255_u8 {
-            let point = Srgb8::new([gray; 3]);
-            let lightness = oklab(point)[0];
-            let domain = ColorIdentityDomainV1::new(
-                Srgb8::new([128; 3]),
-                false,
-                IdentityOptionsV1 {
-                    lightness: Some([lightness; 2]),
-                    ..Default::default()
-                },
-            )
-            .map_err(|error| format!("neutral identity: {error:?}"))?;
-            assert!(domain.contains(point));
-            for other in 0..=255_u8 {
-                let expected = oklab(Srgb8::new([other; 3]))[0] == lightness;
-                assert_eq!(domain.contains(Srgb8::new([other; 3])), expected);
-                if expected {
-                    assert!(domain.may_intersect_rgb_box([other, 0, 0], [255, other, 255]));
-                }
-            }
-        }
-        let empty = ColorIdentityDomainV1::new(
-            Srgb8::new([128; 3]),
-            false,
-            IdentityOptionsV1 {
-                lightness: Some([0.0001, 0.0002]),
-                ..Default::default()
-            },
-        )
-        .map_err(|error| format!("neutral identity: {error:?}"))?;
-        assert!(!empty.may_intersect_rgb_box([0; 3], [255; 3]));
-        Ok(())
-    }
-
-    #[test]
     fn hue_wrap_has_the_short_distance() {
         assert_eq!(hue_distance(-179.0, 179.0), 2.0);
         assert_eq!(hue_distance(179.0, -179.0), 2.0);
@@ -1070,28 +959,6 @@ mod tests {
     }
 
     #[test]
-    fn client_curve_allows_different_surface_orders() -> Result<(), String> {
-        let first = ToneCurveV1::new(7, vec![[0.0, 0.12], [1.0, 0.96]])
-            .map_err(|error| format!("first curve: {error:?}"))?;
-        let second = ToneCurveV1::new(7, vec![[0.0, 0.20], [1.0, 1.0]])
-            .map_err(|error| format!("second curve: {error:?}"))?;
-        let dark = Srgb8::new([0; 3]);
-        let light = Srgb8::new([255; 3]);
-        let neutral = Srgb8::new([128; 3]);
-        assert!(
-            first.preferred_color(neutral, dark).bytes()[0]
-                < second.preferred_color(neutral, dark).bytes()[0]
-        );
-        assert!(
-            first.preferred_color(neutral, light).bytes()[0]
-                < second.preferred_color(neutral, light).bytes()[0]
-        );
-        assert_eq!(first.source(), ToneSourceV1::Input(7));
-        assert_eq!(first.stops().len(), 2);
-        Ok(())
-    }
-
-    #[test]
     fn curve_rejects_holes_duplicate_knots_and_nonfinite_values() {
         for stops in [
             vec![],
@@ -1110,41 +977,5 @@ mod tests {
             ToneCurveV1::new(0, vec![[0.0, 0.3], [1.0, f64::NAN]]),
             Err(ColorIntentErrorV1::NonFinite)
         );
-    }
-
-    #[test]
-    fn tonal_seeds_are_opaque_bytes_and_keep_a_useful_blue_path() -> Result<(), String> {
-        let source = Srgb8::new([0, 103, 244]);
-        let default_identity = ColorIdentityDomainV1::new(source, false, Default::default())
-            .map_err(|error| format!("default blue identity: {error:?}"))?;
-        assert!(!default_identity.contains(Srgb8::new([16, 111, 253])));
-        assert!(default_identity.contains(Srgb8::new([16, 111, 252])));
-        // A tonal hint is not an admitted result. Its encoded chroma can
-        // exceed the source after quantization; the selector checks the
-        // declared domain and can choose an adjacent, admissible RGB instead.
-        let identity = ColorIdentityDomainV1::new(
-            source,
-            false,
-            IdentityOptionsV1 {
-                chroma: Some(AuthoredChroma::Absolute([0.0, 1.0])),
-                ..Default::default()
-            },
-        )
-        .map_err(|error| format!("blue identity: {error:?}"))?;
-        let mut previous = 0.0;
-        for step in 1..255 {
-            let candidate = color_at_lightness(source, f64::from(step) / 255.0);
-            let l = oklab(candidate)[0];
-            // Quantization can merge adjacent lightness steps but cannot cause
-            // an appreciable reversal on this fixed-hue path.
-            assert!(l + 0.004 >= previous);
-            previous = l;
-            if (64..=230).contains(&step) {
-                assert!(identity.contains(candidate), "step {step}: {candidate:?}");
-            }
-        }
-        assert_eq!(color_at_lightness(source, 0.0), Srgb8::new([0; 3]));
-        assert_eq!(color_at_lightness(source, 1.0), Srgb8::new([255; 3]));
-        Ok(())
     }
 }

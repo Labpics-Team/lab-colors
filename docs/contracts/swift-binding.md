@@ -21,9 +21,10 @@ Oklab от опоры. [Характер роли и материал](../explan
 
 `ProgramWireBuilderV3` добавляет `colorTarget` с характером цвета и кривой
 предпочтительной светлоты, `computedTarget` с явной областью поиска,
-`pointOccurrence`, `visibleSeparationHard` и `assignment` с порядком
-предпочтений. Неуказанные настройки идентичности сохраняют дефолты Core.
-Пустой `assignment` допустим для графа из фиксированных цветов.
+`pointOccurrence`, `visibleSeparationHard`, а также `compose` и
+`composeReference` для единого подбора. Неуказанные настройки идентичности
+сохраняют дефолты Core. Пустой `compose` допустим для графа из фиксированных
+цветов; одна композиция объявляется один раз и не заменяется повторно.
 В `compose` и `composeReference` аргумент `opacities:` принимает идентификаторы
 управляемых `opacityInput`. Передавайте значения при обновлении словарём `[UInt32: Double]` по этим идентификаторам.
 
@@ -40,10 +41,11 @@ Oklab от опоры. [Характер роли и материал](../explan
 `ProgramWireColorOptionsV3(referenceAppearance: occurrenceId)` объявляет
 исходный вид применения. Его нельзя совмещать с `appearance`.
 
-`assignment(_:options:)` принимает `ProgramWireAssignmentOptionsV3(reference:)`:
-массив `ProgramWireReferenceInputV3(port:rgb:)` задаёт опорные входные поверхности
-без повторяющихся port. `nil` оставляет reference неуказанным, `[]` явно задаёт
-reference без входных поверхностей.
+`compose(_:options:)` принимает `ProgramWireComposeOptionsV3(reference:)`, а
+`composeReference(_:reference:)` — массив `ProgramWireReferenceInputV3(port:rgb:)`
+напрямую. Они задают опорные входные поверхности без повторяющихся port.
+`nil` оставляет reference неуказанным, `[]` явно задаёт reference без входных
+поверхностей.
 
 У отдельного нанесения можно выбрать цель. Например,
 `try ink.matching(.visible).on(surface: paper, opacity: 0.5)` подбирает краску

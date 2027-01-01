@@ -6,8 +6,6 @@
 подбираются вместе. При смене контекста приложение передаёт новые входы,
 а Lab Colors пересчитывает связанный граф.
 
-[Открыть живой пример](https://raw.githack.com/Labpics-Team/lab-colors/radix-demo/index.html) и выбрать свой фирменный цвет, фон карточки и прозрачность статусов.
-
 [![npm](https://img.shields.io/npm/v/%40labpics%2Fcolors)](https://www.npmjs.com/package/@labpics/colors)
 [![CI](https://github.com/Labpics-Team/lab-colors/actions/workflows/ci.yml/badge.svg)](https://github.com/Labpics-Team/lab-colors/actions/workflows/ci.yml)
 [![Код: MIT](https://img.shields.io/badge/code-MIT-blue)](https://github.com/Labpics-Team/lab-colors/blob/main/LICENSE)
@@ -41,7 +39,7 @@ export const ui = await createColors({
   surfaces: ["canvas"],
   palette: { accent: { color: "#0067f4", input: true }, ink: "#242424" },
   tokens: {
-    fill: { color: "accent", on: "canvas", as: "ui" },
+    fill: { color: "accent", on: "canvas", as: "surface" },
     label: { color: "ink", on: "fill", as: "text" },
     link: { color: "accent", on: "canvas", as: "text" },
     text: { color: "ink", on: "canvas", as: "text" },
@@ -120,16 +118,15 @@ export const ui = await createColors({
 
 Назначение `as` задаёт минимальный контраст видимых цветов после наложения:
 
-- [Текст](https://www.w3.org/TR/WCAG22/#contrast-minimum): `text` — 4,5:1, `large-text` — 3:1.
-- [Усиленный контраст](https://www.w3.org/TR/WCAG22/#contrast-enhanced): `enhanced-text` — 7:1, `enhanced-large-text` — 4,5:1.
+- [Текст](https://www.w3.org/TR/WCAG22/#contrast-minimum): `as: "text"` — 4,5:1. Добавьте `large: true` для крупного текста (3:1) или `strict: true` для усиленного контраста (7:1, с `large: true` — 4,5:1).
 - [Элементы управления и графика](https://www.w3.org/TR/WCAG22/#non-text-contrast): `ui` и `graphic` — 3:1.
-- `surface` и `decorative` сами по себе не требуют контраста.
+- `surface` и `decorative` сами по себе не требуют контраста. Кнопку с читаемой надписью можно сделать `surface`: её границу задаёт не контраст заливки с фоном, а сама надпись.
 
 Список `surfaces: ["canvas"]` задаёт вход. Передайте фактический фон при
 `resolve` или первом `attach`. Если есть утверждённая исходная композиция,
 передайте её в `createColors` как `surfaces: { canvas: "#e6ddd0" }`. Тогда цвета этого окружения
 служат опорой при адаптации и начальным фоном по умолчанию. Такая композиция
-нужна для `distinct`, `hierarchy`, `tone: "reference"` и `separation: { reference: … }`.
+нужна для `distinct` без заданного расстояния, `hierarchy`, `tone: "reference"` и `separation: { reference: … }`.
 Порядок светлоты и контраста сравнивает применения в текущем окружении.
 
 У полупрозрачной заливки можно указать, какой цвет требуется сохранить.
@@ -203,7 +200,43 @@ const statuses = await createColors({
 
 `color` подбирает краску для этого места. `paint` берёт уже выбранную краску для повторного нанесения. В примере `tint-*` наносит ту же заливку с прозрачностью 0,12. Если прозрачностью управляет пользователь, объявите её один раз в `materials` и передайте новое значение через `view.update({ materials })`.
 
-`distinct` сохраняет различия между статусами из утверждённой композиции. Когда достаточно, чтобы заголовок оставался контрастнее описания на их фактических фонах, используйте `contrastOrder: [["title", "description"]]`. [Пример на компонентах Radix](https://github.com/Labpics-Team/lab-colors/blob/main/docs/how-to/radix-themes.md).
+У заголовка и подписи может быть **одна опора**. Порядок контраста задаёт, кто сильнее, но допускает разницу в один шаг RGB. Чтобы цвета заметно отличались, задайте ещё и расстояние:
+
+```js
+const text = { color: "ink", on: ["page", "card"], as: "text" };
+const copy = await createColors({
+  surfaces: ["page", "card"], palette: { ink: "#111111" },
+  tokens: { title: text, hint: text },
+  contrastOrder: [["title", "hint"]],
+  distinct: [{ members: ["title", "hint"], jnd: [4, 30] }],
+});
+```
+
+Обе связи проверяются на каждой подложке после наложения. Порядок имён в `on` не меняет пары. Если уже есть утверждённая сцена, короткая запись `distinct: [["error", "warning"]]` сохраняет исходное расстояние как минимум. [Пример на компонентах Radix](https://github.com/Labpics-Team/lab-colors/blob/main/docs/how-to/radix-themes.md).
+
+### Свойства вместо готовых цветов
+
+Каждое свойство задают там, где цвет применяют.
+
+| Что нужно | Как объявить |
+| --- | --- |
+| Сохранить фирменный цвет заливки | `shift: 0` у заливки |
+| Предпочесть белую надпись, если она читается | `color: "ink", prefer: "white"` у надписи; оба имени из палитры |
+| Попасть в заданный цвет после наложения | `match: "visible"` у полупрозрачного слоя |
+| Чередовать светлые слои и осветлять тёмные | `tone: { layers: [["#ffffff", "#f7f8fa", "#ffffff"], ["#101012", "#1c1c1e", "#242426"]] }` |
+| Задать подписи и нижнюю, и верхнюю границу контраста | `lpc: [60, 75]` |
+| Едва отделить линию от фона | `separation: { jnd: [1, 3] }` |
+| Одна надпись для покоя и нажатия | `on: ["fill", "pressed"]` |
+| Предпочесть чистый цвет рядом с исходным | `clean: { within: 0.03 }` |
+| Выбирать только из утверждённых образцов | `domain: { palette: ["#ffffff", "#101012"] }` у цвета палитры |
+
+`shift` у заливки задаёт, насколько она может измениться ради надписи. Значение задаётся в видимых шагах: один шаг равен 0,02 Oklab. Например, `shift: 0` закрепляет цвет, `shift: 5` разрешает сдвиг до 0,1 в Oklab, а `shift: 100` открывает весь заданный путь. Если предел не задан, заливка может сдвинуться ради надписи не дальше, чем до серого той же светлоты. Если хотя бы одно состояние кнопки не подходит, для всех состояний подбирается одна читаемая надпись из обычной краски.
+
+`layers` переносит **светлоту**, сохраняя характер краски. Каждый образец служит подложкой следующему. После последнего уровня его шаг повторяется. Для точных цветов ограничьте `domain.palette` утверждёнными образцами.
+
+`lpc` измеряет силу контраста от 0 до 108 по кривой SAPC и дополняет требование WCAG из `as`. Один шаг `jnd` равен 0,02 ΔE OK, как в [CSS Color 4](https://www.w3.org/TR/css-color-4/#GMA-Binary-local-MINDE).
+
+Цвет палитры можно задать и точкой LCS: `lcsFromSrgb` переводит в неё sRGB, а изменённые `jp`, `u`, `v` принимаются и в объявлении, и в `update`.
 
 ## Node.js
 
@@ -219,11 +252,11 @@ for (const canvas of [light, dark]) {
 ui.dispose();
 ```
 
-Для другого бренда передайте `palette: { accent: "#8055cc" }` вместе с фактическим фоном. Поле `result.ok` сообщает, найден ли пригодный кадр, `frame.diagnostics` объясняет отказ. [Состояния расчёта](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#результат-и-диагностика).
+Для другого бренда передайте `palette: { accent: "#8055cc" }` вместе с фактическим фоном. Если `result.ok` ложно, начните с `result.frame.state`: `unknown` — не хватает входа, `conflict` — условия несовместимы, `unresolved` с `reason: "search-limit"` — ядро не успело найти решение. В `frame.diagnostics` записи `candidate-witness` относятся к одному пробному варианту: не меняйте все перечисленные роли сразу. [Состояния расчёта](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#результат-и-диагностика).
 
 ## Cleanliness
 
-Для отдельно показанной плашки ядро может выбрать материал по опубликованным оценкам участников. Если нужно сохранить утверждённый рисунок, передайте его через рендерер в `preferCleaner`. При полном совпадении пикселей и подтверждённых одинаковых условиях просмотра (`sameViewingContext: true`) сравнение даёт `not-dirtier`. Для новых разных многоцветных полей порядок может остаться неизвестным. [Как передать рисунок и получить выбор](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#выбор-краски-и-материала-по-оценкам-чистоты).
+Для отдельно показанной плашки ядро может выбрать материал по опубликованным оценкам участников. Если нужно сохранить утверждённый рисунок, передайте его через рендерер в `cleaner`. При полном совпадении пикселей и подтверждённых одинаковых условиях просмотра (`sameViewingContext: true`) сравнение даёт `not-dirtier`. Для новых разных многоцветных полей порядок может остаться неизвестным. [Как передать рисунок и получить выбор](https://github.com/Labpics-Team/lab-colors/blob/main/docs/reference/javascript-program.md#выбор-краски-и-материала-по-оценкам-чистоты).
 
 ## Свой рендерер и native
 

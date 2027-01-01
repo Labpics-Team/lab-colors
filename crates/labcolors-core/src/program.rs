@@ -1903,6 +1903,21 @@ impl DraftV1 {
         self
     }
 
+    /// Keeps the perceived contrast with the actual backdrop inside a range.
+    pub(crate) fn push_visible_lpc_hard(
+        &mut self,
+        id: ConstraintIdV1,
+        occurrence: OccurrenceIdV1,
+        bounds: crate::constraints::VisibleLpcBoundsV1,
+    ) {
+        self.inner
+            .push_hard_constraint(ConstraintInvocation::visible_unary_hard(
+                id.into_core(),
+                occurrence.into_core(),
+                CoreProgramConstraintInvocationV1::VisibleLpc(bounds),
+            ));
+    }
+
     pub(crate) fn push_reference_backdrop_separation_hard(
         &mut self,
         id: ConstraintIdV1,
@@ -2057,16 +2072,8 @@ impl DraftV1 {
         self.inner.set_relation_reference_paints(paints);
     }
 
-    pub(crate) fn set_assignment(&mut self, order: Vec<TargetId>) {
-        self.inner.set_assignment(order);
-    }
-
-    pub(crate) fn set_reference_composition(&mut self, targets: Vec<TargetId>) {
-        self.inner.set_reference_composition(targets);
-    }
-
-    pub(crate) fn set_composition(&mut self, legacy_reference_order: Vec<TargetId>) {
-        self.inner.set_composition(legacy_reference_order);
+    pub(crate) fn set_composition(&mut self, targets: Vec<TargetId>) {
+        self.inner.set_composition(targets);
     }
 
     /// Связывает клиентский output slot с выбранным encoded Paint.
@@ -3515,6 +3522,20 @@ fn project_assessment<'a>(
             rejected_blue_interval: Some(evidence.measurement().classification().endpoints()),
         }),
         ProgramConstraintResultV1::Pass(ProgramConstraintPassEvidenceV1::VisibleUnary(
+            CoreProgramPassEvidenceV1::VisibleLpc(evidence),
+        )) => AssessmentV1::VisibleLpc(VisibleLpcEvidenceV1 {
+            verdict: VerdictV1::Pass,
+            binding: evidence.binding(),
+        }),
+        ProgramConstraintResultV1::Violation(
+            ProgramConstraintViolationEvidenceV1::VisibleUnary(
+                CoreProgramViolationEvidenceV1::VisibleLpc(evidence),
+            ),
+        ) => AssessmentV1::VisibleLpc(VisibleLpcEvidenceV1 {
+            verdict: VerdictV1::Violation,
+            binding: evidence.binding(),
+        }),
+        ProgramConstraintResultV1::Pass(ProgramConstraintPassEvidenceV1::VisibleUnary(
             CoreProgramPassEvidenceV1::VisibleSeparation(evidence),
         )) => AssessmentV1::VisibleSeparation(VisibleSeparationEvidenceV1 {
             verdict: VerdictV1::Pass,
@@ -3600,6 +3621,8 @@ pub(crate) enum AssessmentV1<'a> {
     NominalSrgb8Visible(NominalSrgb8VisibleEvidenceV1<'a>),
     /// Прямое расстояние Oklab по двум окончательным encoded цветам.
     VisibleSeparation(VisibleSeparationEvidenceV1<'a>),
+    /// Contrast range against the actual backdrop.
+    VisibleLpc(VisibleLpcEvidenceV1<'a>),
     /// Evidence точного сравнения encoded sRGB8.
     ExactSrgb8(ExactSrgb8EvidenceV1<'a>),
     /// Evidence применимого критерия WCAG 2.2.
@@ -3617,6 +3640,7 @@ impl AssessmentV1<'_> {
         match self {
             Self::NominalSrgb8Visible(value) => value.verdict(),
             Self::VisibleSeparation(value) => value.verdict(),
+            Self::VisibleLpc(value) => value.verdict(),
             Self::ExactSrgb8(value) => value.verdict(),
             Self::Wcag22Srgb8(value) => value.verdict(),
             Self::IntrinsicUnary(value) => value.verdict(),
@@ -4332,6 +4356,25 @@ impl<'a> NominalSrgb8VisibleEvidenceV1<'a> {
 
     pub(crate) const fn rejected_blue_interval(self) -> Option<[u8; 2]> {
         self.rejected_blue_interval
+    }
+
+    pub(crate) const fn binding(self) -> PointBindingV1<'a> {
+        PointBindingV1 {
+            inner: self.binding,
+        }
+    }
+}
+
+/// Stored verdict of a contrast range and the occurrence it was measured on.
+#[derive(Clone, Copy)]
+pub(crate) struct VisibleLpcEvidenceV1<'a> {
+    verdict: VerdictV1,
+    binding: &'a ProgramVisiblePointBindingV1,
+}
+
+impl<'a> VisibleLpcEvidenceV1<'a> {
+    pub(crate) const fn verdict(self) -> VerdictV1 {
+        self.verdict
     }
 
     pub(crate) const fn binding(self) -> PointBindingV1<'a> {
@@ -5422,6 +5465,7 @@ fn map_evaluator_error(
     match error {
         CoreProgramEvaluatorErrorV1::NominalSrgb8Visible(source) => match source {},
         CoreProgramEvaluatorErrorV1::VisibleSeparation(source) => match source {},
+        CoreProgramEvaluatorErrorV1::VisibleLpc(source) => match source {},
         CoreProgramEvaluatorErrorV1::ExactSrgb8(source) => match source {},
         CoreProgramEvaluatorErrorV1::Wcag22Srgb8(source) => {
             let profile_id = wcag22_profile_v1().profile_id;

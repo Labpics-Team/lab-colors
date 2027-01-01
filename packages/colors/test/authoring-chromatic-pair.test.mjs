@@ -16,7 +16,7 @@ test("a muted role remains feasible when its anchor is more colorful than the au
     const c = colors(options);
     const ink = c.role("ink", anchor, {
       identity: { maxHueDeviation: 16, chroma: [0.04, 0.07], lightness: [0.48, 0.62] },
-      maxChange: 0.25, prefer: "hue-and-chroma",
+      shift: 12.5, prefer: "hue-and-chroma",
     });
     const program = await c.compile({ a: ink.on(c.surface("sheet")), b: ink.on(c.surface("card")) });
     try {
@@ -39,7 +39,7 @@ for (const [mode, options] of [
   ["joint-point-v1", {}], ["joint-reference-peers-v1", { reference: context }],
 ]) {
   test(`${mode} separates two uses of one blue source when both must move`, async () => {
-    const c = colors(options), primary = c.role("primary", "#4364ca", { maxChange: 0.1 });
+    const c = colors(options), primary = c.role("primary", "#4364ca", { shift: 5 });
     const sheet = primary.on(c.surface("sheet")), card = primary.on(c.surface("card"));
     c.separate(sheet, card, [0.16, 0.2]);
     const program = await c.compile({ onSheet: sheet, onCard: card });
@@ -61,8 +61,8 @@ for (const [mode, options] of [
 
 test("a wide pair range fits within unequal source movement limits", async () => {
   const c = colors(), sheet = c.surface("sheet"), card = c.surface("card");
-  const a = c.role("restricted", "#4364ca", { maxChange: 0.04 }).on(sheet);
-  const b = c.role("flexible", "#4364ca", { maxChange: 0.14 }).on(card);
+  const a = c.role("restricted", "#4364ca", { shift: 2 }).on(sheet);
+  const b = c.role("flexible", "#4364ca", { shift: 7 }).on(card);
   c.separate(a, b, [0.16, 2]);
   const program = await c.compile({ a, b });
   try {
@@ -146,7 +146,7 @@ test("nested translucent tones retain attainable profiles within the RGB search 
     try {
       const frame = program.resolve({ paper: Array(3).fill(canvas) });
       assert.equal(frame.state, "ready");
-      assert.equal(frame.optimality, "unfinished");
+      assert.equal(frame.optimality, "exact");
       const [worst, next] = profile([frame.values.parent.rgb, frame.values.chip.rgb]);
       const [bound, second] = profile(witness);
       assert.ok(worst < bound || (worst === bound && next <= second),

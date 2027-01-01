@@ -13,7 +13,7 @@ function runtime(nominalProfile) {
     .opacityInput(4, 0.5).solidPaint(5, 2).opacityPaint(6, 5, 4)
     .inputSurface(7, 3).pointOccurrence(8, 6, 7)
     .presentationRoot(9, 8).presentationTarget(9, 8)
-    .output(12, 6).assignment([]);
+    .output(12, 6).compose([]);
   if (nominalProfile) b.declaredSrgb8CleanSet(false, 11, 9, 8);
   return compileProgramWire(b.finish(), 1);
 }
@@ -38,7 +38,7 @@ test("fixed V1 preserves its result while explicit V3 provides a current assessm
         .opacityInput(4, 0.5).solidPaint(5, 2).opacityPaint(6, 5, 4)
         .inputSurface(7, 3).sourceOverOccurrence(8, 6, 7, 64, 0.2, 1)
         .nominalSrgb8Visible(true, 11, 8).output(12, 6);
-      if (Builder === ProgramWireBuilderV3) builder.assignment([]);
+      if (Builder === ProgramWireBuilderV3) builder.compose([]);
       const owner = compileProgramWire(builder.finish(), 1); owners.push(owner);
       const snapshot = observe(owner, 1n, [[0, 0, 0]]); snapshots.push(snapshot);
       assert.equal(snapshot.state, "ready");

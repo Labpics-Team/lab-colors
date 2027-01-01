@@ -55,7 +55,32 @@ data class ProgramWireColorOptionsV3(
     val character: ProgramWireColorCharacterV3? = null,
     /** An unordered exact sRGB source domain. */
     val palette: List<ByteArray>? = null,
+    val cleanRadius: Double? = null,
 ) {
+    @Deprecated("Binary compatibility before clean preferences", level = DeprecationLevel.HIDDEN)
+    constructor(
+        domain: ProgramWireColorDomainV3 = ProgramWireColorDomainV3.SRGB,
+        identity: ProgramWireColorIdentityV3? = null,
+        maxChange: Double? = null,
+        appearance: UInt? = null,
+        tone: ProgramWireToneV3? = null,
+        referenceAppearance: UInt? = null,
+        character: ProgramWireColorCharacterV3? = null,
+        palette: List<ByteArray>? = null,
+    ) : this(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette, null)
+
+    @Deprecated("Binary compatibility before clean preferences", level = DeprecationLevel.HIDDEN)
+    fun copy(
+        domain: ProgramWireColorDomainV3 = this.domain,
+        identity: ProgramWireColorIdentityV3? = this.identity,
+        maxChange: Double? = this.maxChange,
+        appearance: UInt? = this.appearance,
+        tone: ProgramWireToneV3? = this.tone,
+        referenceAppearance: UInt? = this.referenceAppearance,
+        character: ProgramWireColorCharacterV3? = this.character,
+        palette: List<ByteArray>? = this.palette,
+    ) = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette, cleanRadius)
+
     @Deprecated("Binary compatibility before exact palettes", level = DeprecationLevel.HIDDEN)
     constructor(
         domain: ProgramWireColorDomainV3 = ProgramWireColorDomainV3.SRGB,
@@ -76,7 +101,7 @@ data class ProgramWireColorOptionsV3(
         tone: ProgramWireToneV3? = this.tone,
         referenceAppearance: UInt? = this.referenceAppearance,
         character: ProgramWireColorCharacterV3? = this.character,
-    ) = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette)
+    ) = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette, cleanRadius)
 
     // Скомпилированные потребители вызывают эти JVM-сигнатуры вместе с default-mask bridges.
     @Deprecated("Binary compatibility before derived character", level = DeprecationLevel.HIDDEN)
@@ -97,7 +122,7 @@ data class ProgramWireColorOptionsV3(
         appearance: UInt? = this.appearance,
         tone: ProgramWireToneV3? = this.tone,
         referenceAppearance: UInt? = this.referenceAppearance,
-    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette)
+    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette, cleanRadius)
     @Deprecated("Binary compatibility with v0.3", level = DeprecationLevel.HIDDEN)
     constructor(
         domain: ProgramWireColorDomainV3 = ProgramWireColorDomainV3.SRGB,
@@ -114,16 +139,11 @@ data class ProgramWireColorOptionsV3(
         maxChange: Double? = this.maxChange,
         appearance: UInt? = this.appearance,
         tone: ProgramWireToneV3? = this.tone,
-    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette)
+    ): ProgramWireColorOptionsV3 = ProgramWireColorOptionsV3(domain, identity, maxChange, appearance, tone, referenceAppearance, character, palette, cleanRadius)
 }
 
 data class ProgramWireReferenceInputV3(val port: UInt, val rgb: ByteArray)
 data class ProgramWireReferencePaintV3(val target: UInt, val rgb: ByteArray)
-
-data class ProgramWireAssignmentOptionsV3(
-    /** null omits the reference; an empty list explicitly declares a reference without input ports. */
-    val reference: List<ProgramWireReferenceInputV3>? = null,
-)
 
 /** Предпочтительная доля задана соответствующим opacityInput. */
 sealed class ProgramWireOpacityAlternativesV3 {
@@ -393,10 +413,18 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             writePalette(out, options.palette)
         }
         val chromaFlag = if (relative != null) 8 else if (chroma != null) 2 else 0
-        out.u8((if (hue != null) 1 else 0) or chromaFlag or (if (lightness != null) 4 else 0))
+        val cleanFlag = if (options.cleanRadius != null) 16 else 0
+        val fullChange = if (options.maxChange == 2.0) 64 else 0
+        out.u8((if (hue != null) 1 else 0) or chromaFlag or (if (lightness != null) 4 else 0) or cleanFlag or fullChange)
         if (hue != null) out.f64(bounded(hue, 180.0, "identity maxHueDeviation"))
         (chroma ?: relative)?.let { writeRange(out, it, "identity chroma") }
         if (lightness != null) writeRange(out, lightness, "identity lightness")
+        options.cleanRadius?.let { radius ->
+            if (radius <= 0 || (options.appearance == null && options.referenceAppearance == null)) {
+                throw ProgramWireException.InvalidDeclaration("clean preference requires a positive radius and an appearance occurrence")
+            }
+            out.f64(bounded(radius, 2.0, "clean radius"))
+        }
         // Omitted identity fields remain absent; Core owns the color defaults.
         out.f64(bounded(options.maxChange ?: 2.0, 2.0, "color maxChange"))
         val appearance = options.appearance
@@ -466,6 +494,13 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
     }
     internal fun visibleSeparationV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) =
         backdropSeparationV3(id, occurrence, 11) { writeSeparationBounds(it, minimum, maximum) }
+    internal fun visibleLpcV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) =
+        backdropSeparationV3(id, occurrence, 19) {
+            val lower = bounded(minimum, 108.0, "LPC minimum")
+            val upper = bounded(maximum, 108.0, "LPC maximum")
+            if (lower > upper) throw ProgramWireException.InvalidDeclaration("LPC bounds must be increasing")
+            it.f64(lower); it.f64(upper)
+        }
     internal fun referenceBackdropSeparationV3(id: UInt, occurrence: UInt, minimum: Double, maximum: Double) =
         backdropSeparationV3(id, occurrence, 17) {
             val lower = bounded(minimum, 1.0, "reference separation minimum factor")
@@ -531,9 +566,6 @@ open class ProgramWireBuilderV1 internal constructor(private val wireVersion: In
             if (!seen.add(occurrence)) throw ProgramWireException.InvalidDeclaration("hierarchy occurrences must be distinct")
             out.u32(occurrence)
         }
-    }
-    internal fun assignmentV3(targets: List<UInt>, options: ProgramWireAssignmentOptionsV3) {
-        selectionV3(targets, options.reference, 3, "assignment")
     }
     internal fun selectionV3(targets: List<UInt>, reference: List<ProgramWireReferenceInputV3>?,
                              tag: Int, operation: String, opacities: List<UInt> = emptyList(),
@@ -706,6 +738,11 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
         visibleSeparationV3(id, occurrence, minimum, maximum)
         return this
     }
+    /** Диапазон |LPC| 0..108 между видимой краской и её фактической подложкой. */
+    fun visibleLpcHard(id: UInt, occurrence: UInt, minimum: Double, maximum: Double): ProgramWireBuilderV3 {
+        visibleLpcV3(id, occurrence, minimum, maximum)
+        return this
+    }
     /** Множители различия с подложкой в исходной композиции: 0 ≤ minimumFactor ≤ 1 ≤ maximumFactor. */
     fun referenceBackdropSeparationHard(id: UInt, occurrence: UInt, minimumFactor: Double, maximumFactor: Double): ProgramWireBuilderV3 {
         referenceBackdropSeparationV3(id, occurrence, minimumFactor, maximumFactor)
@@ -735,14 +772,6 @@ class ProgramWireBuilderV3 : ProgramWireBuilderV1(3) {
         preserveTonalHierarchyV3(id, occurrences)
         return this
     }
-    fun assignment(targetsInPreferenceOrder: List<UInt>): ProgramWireBuilderV3 =
-        assignment(targetsInPreferenceOrder, ProgramWireAssignmentOptionsV3())
-
-    fun assignment(targetsInPreferenceOrder: List<UInt>, options: ProgramWireAssignmentOptionsV3): ProgramWireBuilderV3 {
-        assignmentV3(targetsInPreferenceOrder, options)
-        return this
-    }
-
     /** Every computed target appears once. Core composes whole physical components;
      * declaration order only preserves compatibility for implicit-reference components. */
     fun compose(targets: List<UInt>, options: ProgramWireComposeOptionsV3 = ProgramWireComposeOptionsV3()): ProgramWireBuilderV3 =

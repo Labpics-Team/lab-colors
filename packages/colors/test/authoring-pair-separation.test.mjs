@@ -32,7 +32,7 @@ test("the authored visible pair sets the minimum across different backdrops and 
 });
 
 test("two applications of one role move together within their respective identity bounds", async () => {
-  const c = colors(), role = c.role("шкала", "#808080", { maxChange: 0.1 });
+  const c = colors(), role = c.role("шкала", "#808080", { shift: 5 });
   const low = role.on(c.surface("sheet")), high = role.on(c.surface("card"));
   c.separate(low, high, [0.16, 0.2]);
   const program = await c.compile({ low, high });

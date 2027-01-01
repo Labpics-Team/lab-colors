@@ -21,7 +21,7 @@ export async function prepare({size, kind}) {
         run() {
             let draws = 0;
             const start = performance.now();
-            const selected = program.preferCleaner({paper: backdrop}, {
+            const selected = program.cleaner({paper: backdrop}, {
                 presentation: scene ? "scene" : "isolated-swatch",
                 draw(input) {
                     const paint = input.paint(coat);

@@ -4,25 +4,39 @@ import type {
   UnresolvedColorFrame, ModeledColorFrame, ColorAffineSrgb8Field, ColorLinearSrgb8Field, ColorPixelSurface, ColorPixelArea, ColorPixelCoverage,
 } from "./authoring.js";
 
-export type PaletteColor = AuthoredColor | Readonly<{
-  color: AuthoredColor;
+import type { LcsPoint } from "./index.js";
+
+type Pigment = AuthoredColor | LcsPoint;
+type NamedInput<Policy, Surface extends string> = Policy extends unknown ? Omit<Policy, "from"> & {readonly from?: Surface} : never;
+type Tone<Surface extends string> = NamedInput<ColorTonePolicy, Surface>;
+export type PaletteColor = Pigment | Readonly<{
+  color: Pigment;
   fixed?: false;
   /** Explicitly allows replacing the source anchor at runtime. */
   input?: boolean;
   identity?: ColorIdentity;
-  /** With surface names, bounds the source paint's Oklab distance from its anchor.
-   * An authored reference scene bounds the change in the visible result instead. */
-  maxChange?: number;
-  domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]}>;
-}> | Readonly<{color: AuthoredColor; fixed: true; input?: boolean}>;
+  /** Предел сдвига в видимых шагах [0, 100], один шаг = 0.02 Oklab.
+   * С поверхностями-именами ограничивает краску относительно опоры; с исходной сценой — видимый результат. */
+  shift?: number;
+  domain?: "srgb" | "neutral" | Readonly<{palette: readonly AuthoredColor[]; path?: never}>
+    | Readonly<{path: readonly AuthoredColor[]; palette?: never}>;
+}> | Readonly<{color: Pigment; fixed: true; input?: boolean}>;
 
-export type ColorUsage = "surface" | "text" | "large-text" | "enhanced-text" | "enhanced-large-text"
-  | "ui" | "graphic" | "decorative";
+export type ColorUsage = "surface" | "text" | "ui" | "graphic" | "decorative";
 
 type CommonToken<Surface extends string, Material extends string> = Readonly<{
-  on: Surface;
+  /** One paint across all grounds. Each nested token follows every occurrence. */
+  on: Surface | readonly [Surface, ...Surface[]];
+  /** Visible contrast range with every ground, |LPC| 0..108. */
+  lpc?: ColorUsePolicy["lpc"];
+  /** A repeated application may constrain the composite on its own ground. */
+  clean?: ColorUsePolicy["clean"];
   /** Text and interactive/graphical uses acquire their respective WCAG requirements. */
   as?: ColorUsage;
+  /** Крупный текст: снижает требование WCAG к контрасту. Допустимо с `as: "text"`. */
+  large?: boolean;
+  /** Усиленный контраст WCAG для текста. Допустимо с `as: "text"`. */
+  strict?: boolean;
   opacity?: number | Material | ColorOpacityDomain | readonly (number | Material | ColorOpacityDomain)[];
   separation?: ColorSeparation;
 }>;
@@ -30,10 +44,12 @@ type CommonToken<Surface extends string, Material extends string> = Readonly<{
 export type ThemeToken<Palette extends string, Surface extends string, Token extends string, Material extends string> =
   | Token
   | (CommonToken<Surface | Token, Material> & Readonly<{
-      color: Palette; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"]; match?: ColorUsePolicy["match"];
-      tone?: "reference" | (Omit<ColorTonePolicy,"from"> & {readonly from?: Surface});
+      color: Palette; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"]; match?: ColorUsePolicy["match"]; shift?: number;
+      /** Preferred palette color, if all grounds can accommodate it. */
+      prefer?: Palette;
+      tone?: "reference" | Tone<Surface>;
     }>)
-  | (CommonToken<Surface | Token, Material> & Readonly<{paint: Token; color?: never; tone?: never; character?: never; match?: never}>);
+  | (CommonToken<Surface | Token, Material> & Readonly<{paint: Token; color?: never; tone?: never; character?: never; match?: never; shift?: never; clean?: "require"}>);
 
 // Keep reference names inferred from the map keys, not from typos inside tokens.
 // This conditional tuple works on the supported TypeScript 5.2 consumer floor.
@@ -42,16 +58,17 @@ type Key<T extends string> = [T][T extends string ? 0 : never];
 /** One reusable token recipe. Patterns have one * for the member name. */
 export type ColorFamilyVariant = string
   | (CommonToken<string, string> & Readonly<{
-      color?: string; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"]; match?: ColorUsePolicy["match"];
-      tone?: "reference" | (Omit<ColorTonePolicy,"from"> & {readonly from?: string});
+      color?: string; paint?: never; as: ColorUsage; character?: ColorUsePolicy["character"]; match?: ColorUsePolicy["match"]; shift?: number;
+      prefer?: string;
+      tone?: "reference" | Tone<string>;
     }>)
-  | (CommonToken<string, string> & Readonly<{paint: string; color?: never; tone?: never; character?: never; match?: never}>);
+  | (CommonToken<string, string> & Readonly<{paint: string; color?: never; tone?: never; character?: never; match?: never; shift?: never; clean?: "require"}>);
 
 type FamilyName<Pattern extends string, Member extends string> =
   Pattern extends `${infer Prefix}*${infer Suffix}` ? `${Prefix}${Member}${Suffix}` : never;
 
 type PaletteMap = Readonly<Record<string, PaletteColor>>;
-type InputFlag<Color> = Color extends { readonly color: AuthoredColor } ? Color[Extract<"input", keyof Color>] : never;
+type InputFlag<Color> = Color extends { readonly color: Pigment } ? Color[Extract<"input", keyof Color>] : never;
 type PaletteInputs<P extends PaletteMap> = { [K in keyof P]: true extends InputFlag<P[K]> ? K : never }[keyof P] & string;
 type MaterialMap = Readonly<Record<string, number | ColorOpacityDomain>>;
 type ObservedMaterials<M extends MaterialMap> = { [K in keyof M]: M[K] extends number ? K : never }[keyof M] & string;
@@ -101,8 +118,11 @@ export interface ColorThemeDefinition<Surface extends string, Palette extends Pa
   readonly families?: Families;
   /** Paint names expose colors; selected material names expose unitless opacity. Defaults to all paint tokens. */
   readonly outputs?: readonly (Output & (Key<Token> | FamilyToken<Families> | SelectedMaterials<Materials>))[];
-  /** Retain the reference visible separation of every distinct pair in each group. */
-  readonly distinct?: readonly (readonly (Key<Token> | FamilyToken<Families>)[])[];
+  /** Preserve reference distances or specify the visible distance of every pair in CSS Color 4 steps. */
+  readonly distinct?: readonly (readonly (Key<Token> | FamilyToken<Families>)[] | Readonly<{
+    members: readonly (Key<Token> | FamilyToken<Families>)[];
+    jnd: readonly [number, number];
+  }>)[];
   /** Preserve reference contrast hierarchy, stronger to weaker, on a common surface. */
   readonly hierarchy?: readonly (readonly (Key<Token> | FamilyToken<Families>)[])[];
   /** Visible lightness order, darker to lighter. */
@@ -114,7 +134,7 @@ export interface ColorThemeDefinition<Surface extends string, Palette extends Pa
 type ThemeSurface = AuthoredColor | ColorAffineSrgb8Field | ColorLinearSrgb8Field;
 export interface ColorThemeChanges<Surface extends string, Palette extends string, Material extends string, Value = ThemeSurface> {
   readonly surfaces?: Readonly<Partial<Record<Surface, Value>>>;
-  readonly palette?: [Palette] extends [never] ? never : Readonly<Partial<Record<Palette, AuthoredColor>>>;
+  readonly palette?: [Palette] extends [never] ? never : Readonly<Partial<Record<Palette, Pigment>>>;
   readonly materials?: [Material] extends [never] ? never : Readonly<Partial<Record<Material, number | ColorPixelCoverage>>>;
 }
 
@@ -122,7 +142,7 @@ type DisplayableState = "ready" | "modeled";
 type FieldChoice = Pick<Extract<ColorCleanlinessChoice, {state:"ready"}>, "model" | "decision" | "fieldRelation" | "ordinaryRgb" | "selectedRgb">;
 type ThemeAttachOptions<Token extends string, Placement extends string, Strength extends string> = ColorAttachOptions & {
   readonly signal?: AbortSignal;
-  readonly preferCleaner?: ColorFieldPreference & {
+  readonly cleaner?: ColorFieldPreference & {
     readonly draw: (input: ColorFieldRenderInput<Token, Placement, Strength>, signal: AbortSignal) => ImageData | Promise<ImageData>;
   };
 };
@@ -168,7 +188,7 @@ export interface ColorTheme<Surface extends string, Palette extends string, Toke
   /** Every calculation starts from the original definition. No hidden palette edits. */
   resolve(...args: InitialArgs<Surface, ObservedChanges<Surface, Palette, Material, Placement>, NeedsSurfaces>): ColorThemeResult<Surface, Token, "ready", Strength>;
   /** Preview feasible materials in this palette and context. Never changes an attached scope. */
-  preferCleaner(changes: InitialContext<Surface, ObservedChanges<Surface, Palette, Material, Placement>, NeedsSurfaces>, observation: ColorFieldObservation<Token, Placement, Strength>): ColorCleanlinessChoice<Token, Placement, Strength>;
+  cleaner(changes: InitialContext<Surface, ObservedChanges<Surface, Palette, Material, Placement>, NeedsSurfaces>, observation: ColorFieldObservation<Token, Placement, Strength>): ColorCleanlinessChoice<Token, Placement, Strength>;
   /** Abort the pending attachment with signal. The returned scope has its own dispose(). */
   attach(element: HTMLElement, ...args: [...InitialArgs<Surface, ObservedChanges<Surface, Palette, Material, Placement>, NeedsSurfaces>, options?: ThemeAttachOptions<Token, Placement, Strength>]):
     Promise<ColorThemeScope<Surface, Palette, Token, Material, "ready", Placement, Strength>>;

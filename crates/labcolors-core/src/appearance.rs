@@ -29,7 +29,6 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-mod certified;
 mod continuous;
 mod execution_cone;
 mod numeric_kernel;
@@ -675,8 +674,6 @@ impl AppearanceGraphSpec {
                 surfaces: compiled_surfaces.len(),
                 occurrences: compiled_occurrences.len(),
             },
-            &compiled_surfaces,
-            &compiled_occurrences,
         )
         .map_err(|_| CompileError::ResourceExhausted)?;
         let mut graph = CompiledAppearanceGraph {
@@ -1015,21 +1012,6 @@ struct CompiledAppearanceProgram<'a> {
 }
 
 impl<'a> CompiledAppearanceProgram<'a> {
-    fn backdrop_indices(self, slot: CompiledOccurrenceSlotV1) -> impl Iterator<Item = usize> + 'a {
-        let start = self
-            .occurrences
-            .get(slot.index)
-            .filter(|occurrence| occurrence.id == slot.id)
-            .map(|_| slot.index);
-        std::iter::successors(start, move |&index| {
-            match self.surfaces[self.occurrences[index].against] {
-                CompiledSurfaceSpec::Input { .. } => None,
-                CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => Some(occurrence),
-            }
-        })
-        .skip(1)
-    }
-
     /// Создаёт view только из IR, уже доказанно эквивалентного результату
     /// `AppearanceGraphSpec::compile`. Static adapter обязан защищать это
     /// равенство characterization-тестом.
@@ -1345,11 +1327,6 @@ impl AdmittedAppearanceBindings {
         }
         *destination = value;
         Ok(())
-    }
-
-    /// Canonical position of a prebound target in this admitted binding set.
-    pub(crate) fn paint_input_index(&self, slot: CompiledPaintInputSlotV1) -> Option<usize> {
-        self.paint_input_at(slot).map(|_| slot.index)
     }
 
     /// Читает одно заранее связанное значение Target без поиска и аллокации.
@@ -1919,9 +1896,6 @@ pub(crate) struct AppearanceWorkspace<K: AppearanceNumericKernel = ByteAppearanc
 pub(crate) type ContinuousAppearanceWorkspace =
     AppearanceWorkspace<numeric_kernel::ContinuousAppearanceKernel>;
 
-pub(crate) type CertifiedAppearanceWorkspace =
-    AppearanceWorkspace<numeric_kernel::CertifiedAppearanceKernel>;
-
 impl<K: AppearanceNumericKernel> AppearanceWorkspace<K> {
     fn for_program(program: CompiledAppearanceProgram<'_>) -> Result<Self, BindingError> {
         let shape = AppearanceWorkspaceShape::of(program);
@@ -2051,79 +2025,7 @@ pub(crate) struct AppearanceEvaluationView<'program, 'workspace> {
     scope: Option<&'program CompiledAppearanceConeV1>,
 }
 
-/// A single paint application with the already evaluated backdrop held fixed.
-/// Its projections carry numeric values only; they cannot certify a program frame.
-#[derive(Clone, Copy)]
-pub(crate) struct PaintOnBackdrop<'graph> {
-    spec: &'graph CompiledOccurrenceSpec,
-    opacity: crate::composition::AdmittedOpacityV1,
-    backdrop: Srgb8,
-    parent: Option<ResolvedOccurrence>,
-}
-
-impl PaintOnBackdrop<'_> {
-    pub(crate) fn project(
-        self,
-        source: Srgb8,
-    ) -> (
-        ModeledSrgb8PointOccurrence,
-        crate::emission::PointEmissionV1,
-    ) {
-        let value = ByteAppearanceKernel::compose(
-            self.spec,
-            EncodedPointPaintV1::from_value(
-                self.spec.subject_id,
-                EncodedPointPaintValueV1::from_admitted(source, self.opacity),
-            ),
-            self.backdrop,
-            self.parent,
-        );
-        (value.modeled_srgb8_point(), value.emission())
-    }
-}
-
-impl<'graph> AppearanceEvaluationView<'graph, '_> {
-    pub(crate) fn paint_on_backdrop(
-        &self,
-        slot: CompiledOccurrenceSlotV1,
-    ) -> Option<PaintOnBackdrop<'graph>> {
-        let point = self.occurrence_at(slot)?.certificate();
-        let spec = &self.program.occurrences[slot.index];
-        let parent = match self.program.surfaces[spec.against] {
-            CompiledSurfaceSpec::Input { .. } => None,
-            CompiledSurfaceSpec::FromOccurrence { occurrence, .. } => {
-                Some(self.workspace.occurrences[occurrence]?)
-            }
-        };
-        Some(PaintOnBackdrop {
-            spec,
-            opacity: point.subject_opacity(),
-            backdrop: Srgb8::new(point.backdrop_rgb()),
-            parent,
-        })
-    }
-}
-
 impl AppearanceEvaluationView<'_, '_> {
-    /// Actual coats underneath this occurrence, ending at the first opaque
-    /// application. The caller can charge for transparent coats it skips.
-    pub(crate) fn backdrop_paints(
-        &self,
-        slot: CompiledOccurrenceSlotV1,
-    ) -> impl Iterator<Item = (PaintInputId, crate::composition::AdmittedOpacityV1)> + '_ {
-        let mut opaque = false;
-        self.program.backdrop_indices(slot).map_while(move |index| {
-            if opaque {
-                return None;
-            }
-            let spec = &self.program.occurrences[index];
-            let sample = self.occurrence_at(CompiledOccurrenceSlotV1 { id: spec.id, index })?;
-            let alpha = sample.certificate().subject_opacity();
-            opaque = alpha.value() == 1.0;
-            Some((spec.source_input, alpha))
-        })
-    }
-
     pub(crate) fn paint(&self, id: PaintId) -> Option<&EncodedPointPaintV1> {
         let index = self
             .program
@@ -2435,17 +2337,6 @@ impl CompiledAppearanceGraph {
         Some(self.occurrences[occurrence].source_input)
     }
 
-    /// Pigments in the physical backdrop chain, from the nearest application
-    /// to its surface input. Compilation has already excluded render cycles.
-    pub(crate) fn backdrop_sources(
-        &self,
-        slot: CompiledOccurrenceSlotV1,
-    ) -> impl Iterator<Item = PaintInputId> + '_ {
-        self.program()
-            .backdrop_indices(slot)
-            .map(|index| self.occurrences[index].source_input)
-    }
-
     /// Создаёт полномочие только для `Occurrence`, который не потребляется
     /// другим `Occurrence` этого точечного графа: промежуточный слой нельзя
     /// принять за финальный моделируемый результат.
@@ -2576,10 +2467,6 @@ impl CompiledAppearanceGraph {
     ) -> Result<AppearanceEvaluationView<'_, 'workspace>, BindingError> {
         self.program()
             .evaluate_admitted_into(&self.instance, bindings, workspace)
-    }
-
-    pub(crate) fn supports_rgb_box_endpoints(&self) -> bool {
-        self.rgb_box_endpoints
     }
 
     fn calculate_rgb_box_endpoint_support(&self) -> bool {

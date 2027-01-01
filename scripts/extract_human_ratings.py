@@ -16,10 +16,10 @@ from statistics import StatisticsError, correlation, median
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-CAPSULE = ROOT / "proof/clean-set-srgb8/v2"
-ARCHIVE = CAPSULE / "primary/colors-sato-input-identity-20261002/primary/original-sato-data.zip"
+SATO = ROOT / "data/sato"
+ARCHIVE = SATO / "original-sato-data.zip"
 SOURCE_SHA256 = "22cdecae96e9fd2b1af1f09a4c4358cbacefb12cee82d7fa5374fcfe2ed8edad"
-JOIN = CAPSULE / "primary/colors-sato-input-identity-20261002/STIMULUS-JOIN.json"
+JOIN = SATO / "STIMULUS-JOIN.json"
 JOIN_SHA256 = "0521836a259d03195cd6d9bc1b4e31e53c96e0f097c2c6fb1e923eb8f60e43df"
 COHORTS = {"NTF": 10, "NTM": 13, "CVD": 13}
 SCALES = {

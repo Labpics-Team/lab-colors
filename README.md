@@ -1,99 +1,80 @@
 # Lab Colors
 
-Библиотека адаптивных цветов для интерфейсов и дизайн-систем.
-
-Задайте исходные цвета, поверхности и связи между ними. При изменении
-окружения Lab Colors пересчитывает цвета с учётом характера исходной
-композиции и заданных ограничений. Не нужно составлять отдельную палитру
-для каждой темы.
-
-[Открыть живой пример](https://raw.githack.com/Labpics-Team/lab-colors/radix-demo/index.html) и выбрать свой фирменный цвет, фон карточки и прозрачность статусов.
+Опишите, какими должны быть цвета интерфейса и как они связаны. Lab Colors подберёт сами цвета для любого фона, темы и бренда.
 
 <a href="docs/media/theme.mp4">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/theme-still.webp">
-    <img src="docs/media/theme.webp" alt="Одна композиция в светлой, тёмной и графитовой темах. Основной текст сохраняет акцент.">
+    <img src="docs/media/theme.webp" alt="Одна композиция в светлой, тёмной и графитовой темах.">
   </picture>
 </a>
-
-## Как это работает
-
-Кнопка и ссылка могут использовать один фирменный синий, но получать
-разные оттенки. Ссылка должна читаться на странице, а надпись на кнопке — на её
-заливке. Lab Colors учитывает эти связи при подборе цветов.
-
-![Кнопка «Опубликовать» и ссылка «Предпросмотр» на кремовом и грифельном фонах.](docs/media/accent-contexts.png)
-
-Между этими снимками изменился только входной цвет фона. На грифельном
-фоне кнопка и ссылка стали светлее, а надпись на кнопке — тёмной.
-Исходные цвета остались прежними.
-
-### Связи в дизайн-системе
-
-Исходный цвет задаёт характер роли. Каждое её применение связано с
-конкретной поверхностью, а вычисленная заливка сама может стать фоном для
-другого цвета. Один и тот же принцип работает для вложенных поверхностей
-и полупрозрачных материалов.
-
-Дизайн-система определяет, какие свойства нужно сохранить: контраст текста,
-тональные отношения, различимость акцентов и характер материалов. Связанные
-цвета рассчитываются вместе, а обязательные условия проверяются для всего
-результата. Имена ролей и структуру поверхностей задаёт приложение.
-
-<a href="docs/media/relationships.mp4">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/relationships-still.webp">
-    <img src="docs/media/relationships.webp" alt="Примеры связей через Core. Контраст влияет на текст, материал — на поверхности, различимость — на акценты и графику.">
-  </picture>
-</a>
-
-## Попробовать в браузере
-
-```sh
-npm install @labpics/colors
-```
-
-[Попробуйте переключить фон в примере с HTML и CSS](packages/colors/README.md#первый-запуск-в-браузере).
-В приложении со сборщиком подключите тему к своему элементу `.app`:
 
 ```js
 import { createColors } from "@labpics/colors";
 
 const ui = await createColors({
-  surfaces: ["canvas"],
-  palette: { accent: { color: "#0067f4", input: true }, ink: "#ffffff" },
-  tokens: {
-    action: { color: "accent", on: "canvas", as: "ui" },
-    actionLabel: { color: "ink", on: "action", as: "text" },
-    link: { color: "accent", on: "canvas", as: "text" },
+  surfaces: { page: "#ffffff" },
+  palette: {
+    paper: "#ffffff",
+    ink: "#101012",
+    brand: { color: "#007aff", input: true },
+    white: "#ffffff",
   },
+  tokens: {
+    card: { color: "paper", on: "page", as: "surface", opacity: 0.6, tone: { layers: [
+      ["#ffffff", "#f7f8fa", "#ffffff"],
+      ["#101012", "#1c1c1e", "#242426"],
+    ] } },
+    title: { color: "ink", on: "card", as: "text" },
+    hint: { color: "ink", on: "card", as: "text", lpc: [60, 75] },
+    line: { color: "ink", on: "card", as: "decorative", separation: { jnd: [3, 6] } },
+    button: { color: "brand", on: "card", as: "surface" },
+    label: { color: "ink", prefer: "white", on: "button", as: "text" },
+    link: { color: "brand", on: "card", as: "text" },
+  },
+  contrastOrder: [["title", "hint"]],
+  distinct: [{ members: ["title", "hint"], jnd: [4, 30] }],
 });
 
-const view = await ui.attach(document.querySelector(".app"), { surfaces: { canvas: "#f5f3ed" } });
-await view.update({ surfaces: { canvas: "#44515f" } });
+const view = await ui.attach(document.querySelector(".app"));
+const next = await view.update({ surfaces: { page: "#101012" }, palette: { brand: "#ffd000" } });
+if (!next.ok) console.warn(next.frame.state, next.frame.diagnostics);
 ```
 
-Задайте `.app` фон `var(--canvas)`, кнопке — фон `var(--action)` и цвет
-надписи `var(--actionLabel)`, ссылке — цвет `var(--link)`.
-Ядро на Rust поставляется в пакете как WASM.
-При обновлении через `view.update` фон и связанные цвета применяются вместе.
-Пока браузер ждёт пригодный кадр, интерфейс показывает предыдущий.
+В CSS остаются обычные переменные: `var(--card)`, `var(--title)`, `var(--button)`.
 
-## Качество цвета
+## Что здесь объявлено
 
-Для отдельно показанной плашки `preferCleaner` сравнивает допустимые краски
-по опубликованным оценкам людей. Для утверждённой композиции можно подобрать
-материал, который воспроизведёт её пиксели при смене фона.
-[Как выбрать краску или восстановить рисунок](docs/explanation/color-quality.md).
+<a href="docs/media/relationships.mp4">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/relationships-still.webp">
+    <img src="docs/media/relationships.webp" alt="Идентичность, контраст, чистота, связи, различимость, материал и акцент сходятся в ядре. Из него выходят цвета текста, поверхностей, акцентов и графики.">
+  </picture>
+</a>
 
-## Документация
+- **Белая надпись, если позволяет заливка.** `prefer: "white"` ссылается на цвет в палитре. Синий немного темнеет, чтобы надпись читалась. На жёлтом остаётся тёмная надпись: ради белой пришлось бы сильно изменить сам жёлтый. Если заливка должна точно совпадать с брендом, задайте ей `shift: 0`.
+- **Ссылка того же оттенка, но читается.** Она берёт тот же `brand`, а `as: "text"` требует контраста с карточкой.
+- **Слои ведут себя по-разному в светлой и тёмной теме.** В `layers` перечислены образцы снизу вверх. На светлом они чередуются, на тёмном становятся светлее. Для фона, которого нет в списке, шаг берётся между соседними образцами.
+- **Подпись тише заголовка.** `contrastOrder` задаёт порядок, `distinct` — насколько должны отличаться два цвета с одной опорой. `lpc` ограничивает силу контраста подписи.
+- **Линия едва отделена от карточки.** `separation` задаёт расстояние в шагах CSS Color 4.
 
-- [JavaScript и WASM](packages/colors/README.md) · [Rust](crates/labcolors-core/README.md) · [Swift](bindings/swift/DISTRIBUTION.md) · [Android](bindings/kotlin/README.md) · [Первый экран на desktop JVM](bindings/kotlin/desktop/README.md#первый-экран) · [CLI](crates/labcolors-evaluate-cli/README.md)
-- [Как задать характер, материал и иерархию](docs/explanation/color-system.md) · [Как переносится исходная композиция](docs/explanation/reference-appearance.md)
-- [Архитектура](docs/whitepaper.md) · [Воспроизводимые замеры производительности](docs/how-to/benchmark-program.md)
-- [Сборка и проверка библиотеки](docs/how-to/develop.md) · [Все руководства](docs/README.md)
+Одно правило можно применить ко всем статусам или категориям через `colorFamily`. Различие между ними сохраняет `distinct`, порядок — `hierarchy` и `lightness`.
+
+## Начать
+
+```sh
+npm install @labpics/colors
+```
+
+[Первая тема в браузере](packages/colors/README.md#первый-запуск-в-браузере) займёт два файла. Для [Swift](bindings/swift/DISTRIBUTION.md), [Android](bindings/kotlin/README.md), [Desktop JVM](bindings/kotlin/desktop/README.md#первый-экран) и [Rust](crates/labcolors-core/README.md) работает то же ядро.
+
+- [Как задать характер, материал и иерархию](docs/explanation/color-system.md)
+- [Как сделать цвет чище](docs/explanation/color-quality.md)
+- [Перенести тему Radix](docs/how-to/radix-themes.md)
+- [Все руководства](docs/README.md)
+
+Агенту, который собирает дизайн-систему, пригодятся [навыки проекта](.agents/skills/design-system/SKILL.md). Чтобы изменить саму библиотеку, начните со [сборки и проверки](docs/how-to/develop.md).
 
 ## Лицензии
 
-Код распространяется по [MIT](LICENSE). Для встроенных данных действуют
-CC-BY-4.0 и CC-BY-SA-4.0. [Источники и условия использования](crates/labcolors-core/NOTICE.md).
+Код распространяется по [MIT](LICENSE). Для встроенных данных действуют CC-BY-4.0 и CC-BY-SA-4.0. [Источники и условия использования](crates/labcolors-core/NOTICE.md).

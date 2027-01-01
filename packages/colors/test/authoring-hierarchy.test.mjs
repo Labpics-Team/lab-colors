@@ -36,6 +36,51 @@ test("one backdrop curve alternates light layers and raises successive dark laye
   } finally { program.dispose(); }
 });
 
+test("a local tone fits the chosen surface; only a hard requirement forces the surface away", async () => {
+  const yellow = [255, 208, 0], black = [0, 0, 0], white = [255, 255, 255], dark = [100, 92, 63];
+  for (const options of [{}, { reference: { canvas: white } }]) {
+    for (const prefer of [undefined, "hue-and-chroma"]) {
+      for (const inks of [[dark, white], [white]]) {
+        const c = colors(options), canvas = c.surface("canvas");
+        const fill = c.role("fill", yellow, { domain: { palette: [black, yellow] }, prefer }).on(canvas);
+        const ink = c.role("ink", yellow, { domain: { palette: inks }, prefer: prefer ?? "pigment" }).on(fill, {
+          character: { strength: 0.32, at: white }, contrast: "wcag22-text",
+          tone: { curve: [[0, 1], [0.7, 1], [1, 0.52]] },
+        });
+        const program = await c.compile({ ink, fill });
+        try {
+          const result = program.resolve({ canvas: white });
+          assert.equal(result.state, "ready");
+          assert.deepEqual(result.values.fill.rgb, inks.includes(dark) ? yellow : black);
+          assert.deepEqual(result.values.ink.rgb, inks[0]);
+        } finally { program.dispose(); }
+      }
+    }
+  }
+});
+
+test("a label that fits either fill cannot displace a neighboring independent tone", async () => {
+  const white = "#ffffff", black = "#000000", curve = [[0, 1], [1, 0]];
+  for (const options of [{}, { reference: { canvas: white } }]) {
+    for (const palette of [[white, black], [black, white]]) {
+      const c = colors(options), canvas = c.surface("canvas");
+      const paint = name => c.role(name, black, { domain: { palette } });
+      const fill = paint("fill").on(canvas);
+      const neighbor = paint("neighbor").on(canvas, { tone: { from: canvas, curve } });
+      c.separate(fill, neighbor, [0.5, 2]);
+      const label = paint("label").on(fill, { tone: { curve }, contrast: "wcag22-text" });
+      const program = await c.compile({ fill, neighbor, label });
+      try {
+        const { state, values } = program.resolve({ canvas: white });
+        assert.equal(state, "ready");
+        assert.deepEqual(values.neighbor.rgb, [0, 0, 0]);
+        assert.deepEqual(values.fill.rgb, [255, 255, 255]);
+        assert.deepEqual(values.label.rgb, [0, 0, 0]);
+      } finally { program.dispose(); }
+    }
+  }
+});
+
 test("backdrop tone follows the composed parent while explicit tone follows its input", async () => {
   const c = colors({ reference: { canvas: "#ffffff" } }), canvas = c.surface("canvas");
   const material = c.fixed("veil", "#ffffff").on(canvas, { opacity: 0.5 });
@@ -82,7 +127,7 @@ test("swatches contribute only their Oklab lightness and projected inputs must i
     assert.throws(() => layer.on(canvas, {tone}), {code:"color_invalid_definition", path:"role.on.policy.tone.curve"});
     await assert.rejects(createColors({surfaces:{canvas:"#ffffff"},palette:{ink:"#444444"},
       tokens:{link:{color:"ink",on:"canvas",as:"text",tone}}}), {
-      code:"color_invalid_definition", path:"tokens.link", message:/first input must be 0 or black; the last must be 1 or white/u,
+      code:"color_invalid_definition", path:"tokens.link.tone.curve", message:/first input must be 0 or black; the last must be 1 or white/u,
     });
   }
 });

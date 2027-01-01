@@ -79,7 +79,7 @@ BOUND_ID = "wcag22-srgb8-outward-q55-v1"
 PROOF_ID = "wcag22-srgb8-full-domain-q55-v1"
 KERNEL_ID = "wcag22-srgb8-evaluation-kernel-v1"
 EXPECTED_KERNEL_SHA256 = (
-    "d82eaa1a6ec3a258e9138c71afda972e1c85a5767c474e3538cb0a4cc6002f8d"
+    "31f67a01bb22839ed7f58e2bce0e90ff26a5986bef6ab5e94cbd0f7d97905628"
 )
 TERMINAL_EVIDENCE_ID = "wcag22-srgb8-terminal-evidence-v1"
 EXPECTED_TERMINAL_EVIDENCE_SHA256 = (
@@ -91,7 +91,7 @@ EXPECTED_PARSER_SHA256 = (
 )
 FACADE_ID = "wcag22-srgb8-public-facade-v1"
 EXPECTED_NORMALIZED_FACADE_SHA256 = (
-    "9b6d3eb97b8eb3bcd1289397ff15df05a56ed8644a3512adcb79091a71feb81c"
+    "84c2979eda790b61b9a5e219dfecada1e07f6a48ef3f710a2a594451d8035f02"
 )
 DECLARED_OPERATION_LAW = (
     "final-srgb8-outward-q55-two-orientation-integer-threshold-v1"
@@ -861,7 +861,6 @@ def verify_production_kernel() -> str:
         "Wcag22CriterionV1::Sc143TextDefault | Wcag22CriterionV1::Sc146TextLargeScale => { ThresholdV1::FourAndHalf }",
         "Wcag22CriterionV1::Sc146TextDefault => ThresholdV1::Seven",
         "Wcag22CriterionV1::Sc143TextLargeScale | Wcag22CriterionV1::Sc1411UiComponentOrState | Wcag22CriterionV1::Sc1411GraphicalObject => ThresholdV1::Three",
-        "pub(super) fn twice_minimum_contrast(criterion: Wcag22CriterionV1) -> u8 { match threshold(criterion) { ThresholdV1::Three => 6, ThresholdV1::FourAndHalf => 9, ThresholdV1::Seven => 14, } }",
         "static PACKED_CONTRIBUTION_BOUNDS: [[u64; 256]; 3] = {",
         "let mut packed = [[0_u64; 256]; 3]; let mut channel = 0; while channel < 3 { let mut code = 0; while code < 256 {",
         "let [lower, upper] = super::q55_data::WEIGHTED_CONTRIBUTION_BOUNDS[channel][code];",
@@ -983,8 +982,6 @@ def verify_public_facade() -> str:
     compact = re.sub(r"\s+", " ", source)
     export = "pub use kernel::{evaluate_wcag22_hex, evaluate_wcag22_srgb8};"
     assert compact.count(export) == 1, "public facade no longer re-exports the kernel exactly"
-    projection = "pub(crate) fn twice_minimum_contrast(criterion: Wcag22CriterionV1) -> u8 { kernel::twice_minimum_contrast(criterion) }"
-    assert compact.count(projection) == 1, "facade contrast threshold projection drifted"
     for forbidden in ("fn evaluate_wcag22_hex", "fn evaluate_wcag22_srgb8"):
         assert forbidden not in source, f"public facade shadows kernel with {forbidden}"
 

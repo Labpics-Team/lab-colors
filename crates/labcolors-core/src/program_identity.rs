@@ -7,10 +7,8 @@
 
 use super::*;
 use crate::colored_graph::{EdgeV1, ordering};
-
-#[path = "program_identity/observed_order.rs"]
-mod observed_order;
-pub(crate) use observed_order::{ObservedComponentOrder, PeerSearchGraph};
+#[path = "program_identity/opacity_classes.rs"]
+mod opacity_classes;
 
 const DOMAIN_V9: &[u8] = b"labcolors.program-content-identity.v9\0";
 const AUTHORED_COMPOSITION_DOMAIN_V1: &[u8] =
@@ -95,6 +93,7 @@ mod release_tag {
     pub(super) const VISIBLE_LIGHTNESS_ORDER_FAMILY_V1: u8 = 14;
     pub(super) const VISIBLE_CONTRAST_ORDER_FAMILY_V1: u8 = 16;
     pub(super) const REFERENCE_BACKDROP_SEPARATION_FAMILY_V1: u8 = 15;
+    pub(super) const VISIBLE_LPC_FAMILY_V1: u8 = 17;
     pub(super) const NOMINAL_SRGB8_VISIBLE_FAMILY_V1: u8 = 11;
     pub(super) const VISIBLE_SEPARATION_IDENTITY_V1: u8 = 1;
     pub(super) const VISIBLE_SEPARATION_RELEASE_V1: u8 = 1;
@@ -144,7 +143,6 @@ impl ProgramContentIdentityV9 {
 pub(crate) enum CanonicalPreferenceV1 {
     Ordered(u64),
     JointPoint,
-    LegacyReferenceOrdered(u64),
     JointReferencePeers,
 }
 
@@ -748,6 +746,11 @@ fn constraint_color(
         ProgramConstraintContentV1::VisibleContrastOrder { allow_ties } => {
             color.push_u8(release_tag::VISIBLE_CONTRAST_ORDER_FAMILY_V1)?;
             color.push_u8(u8::from(allow_ties))?;
+        }
+        ProgramConstraintContentV1::VisibleLpc { bounds } => {
+            color.push_u8(release_tag::VISIBLE_LPC_FAMILY_V1)?;
+            color.push_u64(bounds.minimum().to_bits())?;
+            color.push_u64(bounds.maximum().to_bits())?;
         }
         ProgramConstraintContentV1::ReferencePairSeparation => {
             color.push_u8(release_tag::REFERENCE_PAIR_SEPARATION_FAMILY_V1)?;
@@ -1844,11 +1847,7 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
-    if program
-        .assignment
-        .as_ref()
-        .is_some_and(ComputedSelectionPolicyV1::authored_composition)
-    {
+    if program.assignment.is_some() {
         return Err(ProgramCompileError::InternalInvariant);
     }
     if program.assignment.is_some() {
@@ -1866,10 +1865,7 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
-    let authored_composition = program
-        .assignment
-        .as_ref()
-        .is_some_and(ComputedSelectionPolicyV1::authored_composition);
+    let authored_composition = program.assignment.is_some();
     if !authored_composition && !joint_opacities {
         return Ok(CompiledProgramIdentityV1 {
             content: compile_owner_identity(program)?,
@@ -1941,7 +1937,6 @@ mod tests {
         target_ids: [u32; 2],
         input_ids: [u32; 2],
         reverse: bool,
-        authored: bool,
     ) -> Program<Wcag22Srgb8V1> {
         use crate::color_intent::{ColorIdentityDomainV1, IdentityOptionsV1};
         use crate::lcs_occurrence::{
@@ -2025,34 +2020,21 @@ mod tests {
             outputs,
             Wcag22Srgb8V1,
         );
-        program.assignment = Some(if authored {
-            ComputedSelectionPolicyV1::AuthoredComposition {
-                legacy_reference_order: order,
-            }
-        } else {
-            ComputedSelectionPolicyV1::Ordered(order)
-        });
+        program.assignment = Some(order);
         program
     }
 
     fn layout_preferences(
         program: &Program<Wcag22Srgb8V1>,
-        legacy: bool,
     ) -> Vec<ComputedTargetIdentityPreferenceV1> {
         let mut result: Vec<_> = program
             .assignment
             .as_ref()
             .expect("authored program declares a selection policy")
-            .legacy_order()
             .iter()
-            .enumerate()
-            .map(|(rank, &target)| ComputedTargetIdentityPreferenceV1 {
+            .map(|&target| ComputedTargetIdentityPreferenceV1 {
                 target,
-                preference: if legacy {
-                    CanonicalPreferenceV1::LegacyReferenceOrdered(rank as u64)
-                } else {
-                    CanonicalPreferenceV1::JointPoint
-                },
+                preference: CanonicalPreferenceV1::JointPoint,
             })
             .collect();
         result.sort_unstable_by_key(|entry| entry.target);
@@ -2061,11 +2043,11 @@ mod tests {
 
     #[test]
     fn authored_layout_ignores_chronology_and_binds_typed_renamed_targets_and_ports() {
-        let baseline = layout_program([10, 20], [70, 80], false, true);
-        let reversed = layout_program([10, 20], [70, 80], true, true);
-        let renamed = layout_program([91, 7], [99, 3], true, true);
+        let baseline = layout_program([10, 20], [70, 80], false);
+        let reversed = layout_program([10, 20], [70, 80], true);
+        let renamed = layout_program([91, 7], [99, 3], true);
         let compile = |program: &Program<Wcag22Srgb8V1>| {
-            compile_owner_identity_and_layout(program, &layout_preferences(program, false), false)
+            compile_owner_identity_and_layout(program, &layout_preferences(program), false)
                 .expect("fixture has a complete preference binding")
         };
         let baseline = compile(&baseline);
@@ -2117,41 +2099,9 @@ mod tests {
     }
 
     #[test]
-    fn ordered_and_legacy_reference_identities_keep_their_declared_preference() {
-        let ordered = layout_program([10, 20], [70, 80], false, false);
-        let reordered = layout_program([10, 20], [70, 80], true, false);
-        let compiled = compile_owner_identity_and_layout(&ordered, &[], false)
-            .expect("fixture has a complete preference binding");
-        assert!(compiled.execution.is_none());
-        assert_eq!(
-            compiled.content,
-            compile_owner_identity(&ordered).expect("fixture has a canonical program identity")
-        );
-        assert_ne!(
-            compiled.content,
-            compile_owner_identity(&reordered).expect("fixture has a canonical program identity")
-        );
-        let legacy = layout_program([10, 20], [70, 80], false, true);
-        let reordered_legacy = layout_program([10, 20], [70, 80], true, true);
-        let identity = |program: &Program<Wcag22Srgb8V1>| {
-            compile_owner_identity_and_layout(program, &layout_preferences(program, true), false)
-                .expect("fixture has a complete preference binding")
-                .content
-        };
-        assert_ne!(identity(&legacy), identity(&reordered_legacy));
-        assert_ne!(compiled.content, identity(&legacy));
-        assert_ne!(
-            identity(&legacy),
-            compile_owner_identity_and_layout(&legacy, &layout_preferences(&legacy, false), false)
-                .expect("fixture has a complete preference binding")
-                .content,
-        );
-    }
-
-    #[test]
     fn authored_identity_requires_a_complete_unique_typed_preference_binding() {
-        let program = layout_program([10, 20], [70, 80], false, true);
-        let valid = layout_preferences(&program, false);
+        let program = layout_program([10, 20], [70, 80], false);
+        let valid = layout_preferences(&program);
         let mut duplicate = valid.clone();
         duplicate[1].target = duplicate[0].target;
         let mut absent = valid.clone();
@@ -2173,34 +2123,6 @@ mod tests {
                 Some(ProgramCompileError::InternalInvariant),
             );
         }
-    }
-
-    #[test]
-    fn fixed_only_authored_composition_retains_its_policy_and_input_layout() {
-        let mut program = layout_program([10, 20], [70, 80], false, true);
-        for (index, target) in program.targets.iter_mut().enumerate() {
-            let source = SourceId::new(600 + index as u32);
-            let rgb = Srgb8::new([64 + 128 * index as u8; 3]);
-            program
-                .sources
-                .push(Source::new(source, ColorSignal::from_srgb8(rgb)));
-            target.intent = TargetIntentV1::FixedSource(source);
-        }
-        program.assignment = Some(ComputedSelectionPolicyV1::AuthoredComposition {
-            legacy_reference_order: vec![],
-        });
-        let authored = compile_owner_identity_and_layout(&program, &[], false)
-            .expect("fixture has a complete preference binding");
-        let layout = authored
-            .execution
-            .expect("authored composition supplies a physical execution layout");
-        assert!(layout.targets.is_empty());
-        assert_eq!(layout.inputs.len(), 2);
-        program.assignment = Some(ComputedSelectionPolicyV1::Ordered(vec![]));
-        assert_ne!(
-            authored.content,
-            compile_owner_identity(&program).expect("fixture has a canonical program identity")
-        );
     }
 
     #[test]

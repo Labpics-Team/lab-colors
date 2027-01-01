@@ -1,13 +1,12 @@
 // The ordinary design-system entry point. This is declaration lowering and
 // ownership, not a second color engine. All selection uses the existing graph.
-import { authoredRgb, authoringError, ColorAuthoringError, createAuthoringGraph, prepareAnchorRuntime } from "./authoring.js";
-import { pixelCoverage, pixelScene, registerPlacements, retainPixelScene } from "./authoring-pixels.js";
+import { authoredRgb, authoringError, ColorAuthoringError, createAuthoringGraph, jndRange, prepareAnchorRuntime } from "./authoring.js";
+import { isInputMap, pixelCoverage, pixelScene, registerPlacements, retainPixelScene } from "./authoring-pixels.js";
 
+const tokenKeys = ["color", "paint", "on", "as", "large", "strict", "opacity", "tone", "separation", "character", "match", "clean", "shift", "lpc", "prefer"];
 const usages = new Map([
-  ["decorative", undefined], ["surface", undefined], ["text", "wcag22-text"], ["large-text", "wcag22-large-text"],
+  ["decorative", undefined], ["surface", undefined], ["text", "wcag22-text"],
   ["ui", "wcag22-ui"], ["graphic", "wcag22-graphic"],
-  ["enhanced-text", "wcag22-enhanced-text"],
-  ["enhanced-large-text", "wcag22-enhanced-large-text"],
 ]);
 
 function entries(value, path, allowed) {
@@ -41,19 +40,32 @@ function lookup(map, key, path) {
   return map.get(key);
 }
 
-function groups(value, path, tokens, visit, allowTies = false) {
+function groups(value, path, tokens, visit, option) {
   if (value === undefined) return;
   if (!Array.isArray(value)) authoringError(path, "expected groups of token names");
   for (const [i, group] of value.entries()) {
     const at = path + "[" + i + "]";
-    const options = allowTies && !Array.isArray(group) ? properties(group, at, ["members", "ties"]) : undefined;
+    const options = option && !Array.isArray(group) ? properties(group, at, ["members", option]) : undefined;
     const members = options ? options.members : group;
     const ties = options?.ties;
     if (ties !== undefined && ties !== "allow" && ties !== "forbid") authoringError(at + ".ties", "expected allow or forbid");
     if (!Array.isArray(members) || members.length < 2) authoringError(at, "expected at least two tokens");
-    const nodes = members.map(name => lookup(tokens, name, at).use);
-    if (new Set(nodes).size !== nodes.length) authoringError(at, "members must be distinct applications");
-    visit(nodes, ties);
+    const sets = members.map(name => lookup(tokens, name, at).uses);
+    if (new Set(sets).size !== sets.length) authoringError(at, "members must be distinct applications");
+    // A singleton is compared to every placement. Shared paints meet on the
+    // same actual ground, even through aliases, never by array position.
+    const shared = sets.find(uses => uses.length > 1);
+    const aligned = sets.map(uses => {
+      if (uses.length === 1 || uses === shared) return uses;
+      const byGround = new Map(uses.map(use => [use.against, use]));
+      if (uses.length !== shared.length || shared.some(use => !byGround.has(use.against))) {
+        authoringError(at, "use the same grounds for shared paints or name each application separately");
+      }
+      return shared.map(use => byGround.get(use.against));
+    });
+    for (let index = 0; index < (shared?.length ?? 1); index++) {
+      visit(aligned.map(uses => uses[index] ?? uses[0]), options, at);
+    }
   }
 }
 
@@ -90,12 +102,12 @@ export function colorFamily(members, variants, options = {}) {
     if (!Array.isArray(declarations)) authoringError("family." + kind, "expected groups of token patterns");
     const result = [];
     groups(declarations, "family." + kind,
-      new Map([...rules.keys()].map(pattern => [pattern, {use: pattern}])), (patterns, ties) => {
+      new Map([...rules.keys()].map(pattern => [pattern, {uses: [pattern]}])), (patterns, options) => {
         for (const member of palette.keys()) {
           const members = Object.freeze(patterns.map(pattern => pattern.replace("*", member)));
-          result.push(ties === undefined ? members : Object.freeze({members, ties}));
+          result.push(options ? Object.freeze({...options, members}) : members);
         }
-      }, kind === "contrastOrder");
+      }, kind === "contrastOrder" ? "ties" : undefined);
     return Object.freeze(result);
   };
   const expand = (value, member, path) => {
@@ -111,8 +123,9 @@ export function colorFamily(members, variants, options = {}) {
         insert(tokens, name, expand(rule, member, path), "family.tokens");
         continue;
       }
-      const spec = properties(rule, path, ["color", "paint", "on", "as", "opacity", "tone", "separation", "character", "match"]);
-      const on = expand(spec.on, member, path + ".on");
+      const spec = properties(rule, path, tokenKeys);
+      const ground = name => expand(name, member, path + ".on");
+      const on = Array.isArray(spec.on) ? Object.freeze(Array.from(spec.on, ground)) : ground(spec.on);
       const shared = Object.hasOwn(spec, "paint");
       if (shared && Object.hasOwn(spec, "color")) authoringError(path, "choose color or shared paint");
       const source = shared ? {paint: expand(spec.paint, member, path + ".paint")} : {color: spec.color ?? member};
@@ -129,8 +142,23 @@ export function colorFamily(members, variants, options = {}) {
   });
 }
 
+/** Declarations are plain data, so one copy detaches them from the caller. */
+export function captureTheme(definition) {
+  try { return structuredClone(definition); }
+  catch (cause) {
+    throw new ColorAuthoringError("color_invalid_definition", "createColors", "expected plain data", {cause});
+  }
+}
+
 /** Compile one declaration of palette anchors, applications and their environment. */
-export async function createColors(definition) {
+export async function createTheme(definition, projectLcs) {
+  const isPoint = value => value !== null && typeof value === "object" && Object.hasOwn(value, "jp");
+  function pigment(value, path) {
+    if (!isPoint(value)) return authoredRgb(value, path);
+    const point = properties(value, path, ["jp", "u", "v", "viewing"]);
+    try { return projectLcs(point); }
+    catch (cause) { throw new ColorAuthoringError("color_invalid_definition", path, "invalid LCS point", {cause}); }
+  }
   const d = properties(definition, "createColors", ["surfaces", "palette", "tokens", "families", "materials", "distinct", "hierarchy", "lightness", "contrastOrder", "outputs"]);
   const reference = Array.isArray(d.surfaces) ? undefined : Object.fromEntries(entries(d.surfaces, "surfaces")
     .map(([name, value]) => [name, authoredRgb(value, "surfaces." + name)]));
@@ -162,9 +190,10 @@ export async function createColors(definition) {
   const roles = new Map(), paletteInputs = new Set();
   for (const [name, value] of palette) {
     const at = "palette." + name;
-    const spec = typeof value === "string" || Array.isArray(value) ? { color: value }
-      : properties(value, at, ["color", "fixed", "input", "identity", "maxChange", "domain"]);
-    const { color, fixed, input, ...options } = spec;
+    const spec = typeof value === "string" || Array.isArray(value) || isPoint(value) ? { color: value }
+      : properties(value, at, ["color", "fixed", "input", "identity", "shift", "domain"]);
+    const { color: source, fixed, input, ...options } = spec;
+    const color = pigment(source, at);
     if (input !== undefined && typeof input !== "boolean") authoringError(at + ".input", "expected a boolean");
     if (input) paletteInputs.add(name);
     if (fixed !== undefined && typeof fixed !== "boolean") authoringError(at + ".fixed", "expected a boolean");
@@ -186,10 +215,15 @@ export async function createColors(definition) {
     const at = "tokens." + name;
     if (surfaces.has(name) || materials.has(name)) authoringError(at, "name already identifies an input");
     if (typeof value === "string") return [name, {alias: value}];
-    const spec = properties(value, at, ["color", "paint", "on", "as", "opacity", "tone", "separation", "character", "match"]);
-    if (typeof spec.on !== "string" || (Object.hasOwn(spec, "color") === Object.hasOwn(spec, "paint"))) {
+    const spec = properties(value, at, tokenKeys);
+    if (Object.hasOwn(spec, "color") === Object.hasOwn(spec, "paint")) {
       authoringError(at, "declare one color or shared paint and its surface");
     }
+    const grounds = Array.isArray(spec.on) ? Array.from(spec.on) : [spec.on];
+    if (!grounds.length || grounds.some(name => typeof name !== "string") || new Set(grounds).size !== grounds.length) {
+      authoringError(at + ".on", "expected distinct surface names");
+    }
+    spec.on = grounds;
     if (Object.hasOwn(spec, "paint") && Object.hasOwn(spec, "tone")) authoringError(at + ".tone", "the original application chooses the shared paint's tone");
     if (Object.hasOwn(spec, "paint") && Object.hasOwn(spec, "character")) authoringError(at + ".character", "the original application chooses the shared paint's character");
     if (Object.hasOwn(spec, "color") && !Object.hasOwn(spec, "as")) authoringError(at + ".as", "declare the purpose of this application");
@@ -209,9 +243,15 @@ export async function createColors(definition) {
         if (active.has(name)) authoringError(at, "cyclic token dependency");
         active.add(name);
         stack.push([name, true]);
-        const deps = Object.hasOwn(spec, "alias") ? [spec.alias]
-          : [...(surfaces.has(spec.on) ? [] : [spec.on]), ...(Object.hasOwn(spec, "paint") ? [spec.paint] : [])];
-        for (const dep of new Set(deps)) if (!tokens.has(dep)) stack.push([dep, false]);
+        const depend = (dep, path) => {
+          lookup(declarations, dep, path);
+          if (!tokens.has(dep)) stack.push([dep, false]);
+        };
+        if (Object.hasOwn(spec, "alias")) depend(spec.alias, at);
+        else {
+          for (const ground of spec.on) if (!surfaces.has(ground)) depend(ground, at + ".on");
+          if (Object.hasOwn(spec, "paint")) depend(spec.paint, at + ".paint");
+        }
         continue;
       }
       active.delete(name);
@@ -221,42 +261,60 @@ export async function createColors(definition) {
       }
       const shared = Object.hasOwn(spec, "paint") ? lookup(tokens, spec.paint, at + ".paint") : undefined;
       const role = shared?.use.role ?? lookup(roles, spec.color, at + ".color");
-      const on = surfaces.get(spec.on) ?? lookup(tokens, spec.on, at + ".on").use;
+      const on = spec.on.flatMap(name => surfaces.has(name) ? [surfaces.get(name)] : lookup(tokens, name, at + ".on").uses);
+      if (new Set(on).size !== on.length) authoringError(at + ".on", "a surface and its alias are the same ground");
       // The same physical paint can have a new purpose, but by default it
       // retains the purpose (and readability requirement) of its first use.
       const usage = spec.as === undefined ? shared?.usage : spec.as;
-      const contrast = lookup(usages, usage, at + ".as");
+      for (const flag of ["large", "strict"]) {
+        if (spec[flag] !== undefined && typeof spec[flag] !== "boolean") authoringError(`${at}.${flag}`, "expected a boolean");
+      }
+      const inherited = spec.as === undefined ? shared : undefined;
+      const large = spec.large ?? inherited?.large ?? false;
+      const strict = spec.strict ?? inherited?.strict ?? false;
+      if ((large || strict) && usage !== "text") authoringError(at + ".as", 'text size and strength flags require as: "text"');
+      const contrast = usage === "text"
+        ? (strict ? (large ? "wcag22-enhanced-large-text" : "wcag22-enhanced-text")
+          : (large ? "wcag22-large-text" : "wcag22-text"))
+        : lookup(usages, usage, at + ".as");
       const material = value => typeof value === "string" ? lookup(materials, value, at + ".opacity")
         : value !== null && typeof value === "object" ? graph.opacity(value) : value;
       const opacity = Array.isArray(spec.opacity) ? Array.from(spec.opacity, material) : material(spec.opacity);
       const tone = typeof spec.tone === "object" && spec.tone !== null
         ? { ...spec.tone, ...(spec.tone.from === undefined ? {} : {from: lookup(surfaces, spec.tone.from, at + ".tone.from")}) }
         : spec.tone;
-      const policy = { ...(contrast === undefined ? {} : {contrast}),
-        ...(opacity === undefined ? {} : {opacity}), ...(tone === undefined ? {} : {tone}),
-        ...(spec.character === undefined ? {} : {character: spec.character}),
-        ...(spec.match === undefined ? {} : {match: spec.match}),
-        ...(spec.separation === undefined ? {} : {separation: spec.separation}) };
+      const { character, match, separation, clean, shift, lpc } = spec;
+      const prefer = spec.prefer === undefined ? undefined : lookup(roles, spec.prefer, at + ".prefer");
+      if (clean?.within !== undefined && on.length !== 1) authoringError(at + ".clean", "use require for a shared paint on multiple surfaces");
+      const policy = { contrast, opacity, tone, character, match, separation, clean, shift, lpc, prefer };
       try {
-        tokens.set(name, { use: shared ? graph.reapply(shared.use, on, policy) : role.on(on, policy), usage });
+        const uses = shared ? graph.reapply(shared.use, on, policy) : role.on(on, policy);
+        tokens.set(name, { use: uses[0], uses, usage, large, strict });
       } catch (error) {
         if (!(error instanceof ColorAuthoringError)) throw error;
-        throw new ColorAuthoringError(error.code, at, error.message, {cause: error});
+        const path = error.path.replace(/^(role\.on|reapply)\.policy/u, at);
+        throw new ColorAuthoringError(error.code, path, error.message.slice(error.path.length + 2), {cause: error});
       }
     }
   }
-  const ids = new Map([...new Set([...tokens.values()].map(v => v.use))].map((use, i) => [use, i]));
+  const ids = new Map([...new Set([...tokens.values()].flatMap(token => token.uses))].map((use, i) => [use, i]));
   const pairs = new Set();
-  groups(relations.get("distinct"), "distinct", tokens, members => {
-    for (let i=0; i<members.length; i++) for (let j=i+1; j<members.length; j++) {
-      const key = [ids.get(members[i]), ids.get(members[j])].sort((a,b) => a-b).join(":");
-      if (!pairs.has(key)) { pairs.add(key); graph.separate(members[i], members[j]); }
+  groups(relations.get("distinct"), "distinct", tokens, (members, options, at) => {
+    const bounds = options ? jndRange(options.jnd, at + ".jnd") : undefined;
+    if (!bounds && !reference) authoringError(at, "provide a jnd range or reference surface colors");
+    for (let i = 0; i < members.length; i++) for (let j = i + 1; j < members.length; j++) {
+      const left = members[i], right = members[j];
+      const key = [ids.get(left), ids.get(right)].sort((a, b) => a - b).join(":") + ":" + bounds;
+      if (pairs.has(key)) continue;
+      pairs.add(key);
+      if (bounds) graph.separate(left, right, bounds);
+      else graph.separate(left, right);
     }
-  });
+  }, "jnd");
   groups(relations.get("hierarchy"), "hierarchy", tokens, members => graph.preserveTonalHierarchy(members));
   groups(relations.get("lightness"), "lightness", tokens, members => graph.orderByLightness(members));
   groups(relations.get("contrastOrder"), "contrastOrder", tokens,
-    (members, ties) => graph.orderByContrast(members, {ties}), true);
+    (members, options) => graph.orderByContrast(members, {ties: options?.ties}), "ties");
   const exposed = d.outputs === undefined ? [...declarations.keys()] : d.outputs;
   if (!Array.isArray(exposed) || !exposed.length || new Set(exposed).size !== exposed.length) {
     authoringError("outputs", "expected distinct paint or selected material names");
@@ -274,7 +332,7 @@ export async function createColors(definition) {
 
   const defaults = Object.freeze(Object.fromEntries(program.inputs.map(name =>
     [name, surfaces.has(name) ? reference?.[name] : materialDefaults[name]])));
-  const activeRoles = new Set([...colorProgramSource(program).graph.targets.values()].map(({role}) => role.id));
+  const activeRoles = new Set(colorProgramSource(program).graph.roleTargets.keys());
   const scopes = new Set();
   let disposed = false, operations = 0;
   function ensureLive() {
@@ -282,7 +340,11 @@ export async function createColors(definition) {
   }
 
   function proposal(previous, changes = {}, previousAnchors = Object.create(null)) {
+    if (!isInputMap(changes)) authoringError("update", "expected named changes", "color_invalid_context");
     const patch = properties(changes, "update", ["surfaces", "palette", "materials", "placements"]);
+    for (const [name, value] of Object.entries(patch)) {
+      if (value !== undefined && !isInputMap(value)) authoringError("update." + name, "expected named inputs", "color_invalid_context");
+    }
     let context = previous;
     function setInput(name, value) {
       if (!Object.hasOwn(defaults, name) || sameInput(previous[name], value)) return;
@@ -304,7 +366,7 @@ export async function createColors(definition) {
     let anchors = previousAnchors;
     for (const [name, value] of entries(patch.palette ?? {}, "update.palette")) {
       if (!paletteInputs.has(name)) authoringError("update.palette." + name, "not a declared palette input", "color_invalid_context");
-      const rgb = authoredRgb(value, "update.palette." + name);
+      const rgb = pigment(value, "update.palette." + name);
       if (!activeRoles.has(name)) continue;
       const original = roles.get(name).anchor;
       if (sameInput(rgb, previousAnchors[name] ?? original)) continue;
@@ -314,9 +376,9 @@ export async function createColors(definition) {
     }
     let scene = pixelScene(previous);
     if (patch.placements !== undefined) {
-      const placements = entries(patch.placements, "update.placements").map(([name, area]) => {
+      const placements = entries(patch.placements, "update.placements").flatMap(([name, area]) => {
         if (!tokens.has(name)) authoringError("update.placements." + name, "unknown token", "color_invalid_context");
-        return [tokens.get(name).use, area];
+        return tokens.get(name).uses.map(use => [use, area]);
       });
       const proposed = placements.length ? registerPlacements(placements) : undefined;
       if (proposed !== scene) {
@@ -374,7 +436,7 @@ export async function createColors(definition) {
   return Object.freeze({
     resolve, attach: (element, changes, options) => attach(element, changes, options),
     preview: (element, changes, options) => attach(element, changes, options, true),
-    preferCleaner(changes, observation) {
+    cleaner(changes, observation) {
       return operation(() => {
         const {context, anchors} = proposal(defaults, changes);
         return colorProgramSource(program).chooseCleaner(context, observation, new Map(Object.entries(anchors)), tokens);

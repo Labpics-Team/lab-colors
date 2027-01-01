@@ -280,7 +280,7 @@ class NativeRunTest(unittest.TestCase):
                     resolve.assert_called_once_with(self.repository, self.sha, "56")
                     mkdir.assert_called_once()
 
-    def test_published_notes_name_the_verified_run_with_the_form_left_blank(self):
+    def test_published_notes_install_the_published_version(self):
         env = dict(self.env, NATIVE_RUN_ID="", NATIVE_SOURCE_SHA=self.sha,
                    NATIVE_SOURCE_RUN_ID="41", NATIVE_SOURCE_RUN_ATTEMPT="1", GH_TOKEN="test")
         platforms = json.loads((Path(__file__).resolve().parents[1]
@@ -309,9 +309,11 @@ class NativeRunTest(unittest.TestCase):
                     mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
                 publisher.publish(root, output)
             notes = (output / "release-notes.md").read_text()
-            self.assertIn(f"/{self.repository}/actions/runs/41)", notes)
+            self.assertIn(f"{self.repository}/maven-colors-native-v1.2.3-{self.sha[:12]}/", notes)
+            self.assertIn(f"pics.lab:colors-android:1.2.3-{self.sha}", notes)
             self.assertEqual((output / "maven/README.md").read_text(), notes)
             self.assertTrue(any(call.args[:3] == ("gh", "release", "create")
+                                and call.args[call.args.index("--title") + 1] == "Lab Colors"
                                 and str(output / "release-notes.md") in call.args
                                 for call in command.call_args_list))
 

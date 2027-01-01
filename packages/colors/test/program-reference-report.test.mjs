@@ -60,7 +60,7 @@ test("numeric occurrence IDs cannot change repair of a colored reference hierarc
         builder.output(800 + i, (i < 4 ? 300 : 200) + i);
       }
       builder.preserveTonalHierarchy(900, [occurrence(4), occurrence(5)]);
-      builder.assignment(priority.map((i) => 100 + i), { reference: [[1, [246, 244, 240]]] });
+      builder.compose(priority.map((i) => 100 + i), { reference: [[1, [246, 244, 240]]] });
       const runtime = compileProgramWire(builder.finish(), 1), frames = [];
       try {
         for (const [i, background] of [[246, 244, 240], [63, 36, 63], [246, 244, 240]].entries()) {

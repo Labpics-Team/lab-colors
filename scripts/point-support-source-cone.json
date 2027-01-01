@@ -287,7 +287,7 @@
     },
     {
       "after": "\"proof_payload_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"",
-      "before": "\"proof_payload_sha256\":\"390b96d2871a3bc406902f1ffa8d76d35646d888d07e48ebf73a2d79afa19e5e\"",
+      "before": "\"proof_payload_sha256\":\"272b1e8ecbc33b7ed6455c47e75e02a0f42f20fb218bae22567ebacca109fe7a\"",
       "path": "crates/labcolors-core/contracts/wcag22-srgb8-q55-proof-v1.json"
     }
   ],

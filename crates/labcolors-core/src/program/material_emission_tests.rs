@@ -50,6 +50,59 @@ fn deep_material_does_not_invent_distance_outside_the_srgb_gamut() -> Result<(),
 }
 
 #[test]
+fn translucent_edge_on_translucent_card_respects_both_emission_radii() -> Result<(), String> {
+    // An edge of visible gray 172 ± 4 on a card of 200 ± 3, then of 190 ± 3.
+    // Across all 9³ × 7³ RGB pairs the actual extrema are about 3.31176 and
+    // 5.52623 JND, then 1.74338 and 3.96682 JND.
+    for (canvas, edge, minimum, maximum, accepted) in [
+        (145, 144, 3.0, 6.0, true),
+        (145, 144, 3.4, 6.0, false),
+        (145, 144, 3.0, 5.5, false),
+        (125, 154, 1.0, 4.0, true),
+        (125, 154, 1.0, 3.96, false),
+        (125, 154, 1.75, 4.0, false),
+    ] {
+        let mut builder = ProgramWireBuilderV1::new();
+        builder
+            .source(1, Srgb8::new([255; 3]))
+            .fixed_target(2, 1)
+            .solid_paint(3, 2)
+            .opacity_input(4, 0.5)
+            .opacity_paint(5, 3, 4)
+            .surface_input_port(6)
+            .input_surface(7, 6)
+            .source_over_occurrence(8, 5, 7, 0.0, 0.0, 0)
+            .occurrence_surface(9, 8)
+            .source(10, Srgb8::new([edge; 3]))
+            .fixed_target(11, 10)
+            .solid_paint(12, 11)
+            .opacity_paint(13, 12, 4)
+            .source_over_occurrence(14, 13, 9, 0.0, 0.0, 0)
+            .visible_separation(true, 15, 14, minimum * 0.02, maximum * 0.02)
+            .output(16, 13);
+        let bytes = builder
+            .finish_assignment(&[])
+            .map_err(|e| format!("wire: {e:?}"))?;
+        let owner = compile_program_wire(&bytes).map_err(|e| format!("compile: {e:?}"))?;
+        let mut session = owner
+            .instantiate(1)
+            .map_err(|e| format!("session: {e:?}"))?;
+        let snapshot = session
+            .update_observed(
+                1,
+                &[ProgramScenarioV1::new(1, vec![Srgb8::new([canvas; 3])])],
+            )
+            .map_err(|e| format!("update: {e:?}"))?;
+        assert_eq!(
+            snapshot.state() == ProgramSnapshotStateV1::Ready,
+            accepted,
+            "canvas {canvas}: {minimum}..{maximum}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn transparent_use_has_exact_zero_separation_from_an_uncertain_material() -> Result<(), String> {
     let mut builder = ProgramWireBuilderV1::new();
     builder

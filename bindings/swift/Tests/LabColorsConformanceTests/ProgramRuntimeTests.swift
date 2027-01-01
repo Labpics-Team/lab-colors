@@ -27,6 +27,7 @@ struct RuntimeFixture: Decodable {
     let encodingOnly: String
     let history: [RuntimeStep]
     let outputTable: OutputTableFixture
+    let materialOutline: [String: [UInt8]]
 }
 func fixture() throws -> RuntimeFixture {
     let url = try XCTUnwrap(Bundle.module.url(forResource: "program-runtime-v1", withExtension: "json", subdirectory: "Fixtures"))

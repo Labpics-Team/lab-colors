@@ -1,7 +1,7 @@
 {
   "packVersion": "14.0.0",
-  "coreVersion": "0.45.0",
-  "packDigest": "8251edea",
+  "coreVersion": "0.46.0",
+  "packDigest": "93ad0f97",
   "counts": {
     "contrasts": 40,
     "alpha": 7,

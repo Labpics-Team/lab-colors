@@ -261,6 +261,15 @@ pub enum ProgramConstraintAssessment {
         minimum: f64,
         maximum: f64,
     },
+    /// Contrast is positive for a dark paint on a light ground. Bounds are magnitudes.
+    VisibleLpc {
+        verdict: ProgramAssessmentVerdict,
+        contrast: f64,
+        contrast_lower: f64,
+        contrast_upper: f64,
+        minimum: f64,
+        maximum: f64,
+    },
     ExactSrgb8 {
         verdict: ProgramAssessmentVerdict,
     },
@@ -404,6 +413,21 @@ impl From<core::ProgramConstraintAssessmentV1> for ProgramConstraintAssessment {
                 minimum: measurement.minimum(),
                 maximum: measurement.maximum(),
             },
+            C::VisibleLpc {
+                verdict,
+                measurement,
+            } => {
+                let [contrast_lower, contrast_upper] = measurement.contrast_bounds();
+                let [minimum, maximum] = measurement.declared();
+                Self::VisibleLpc {
+                    verdict: verdict.into(),
+                    contrast: measurement.contrast(),
+                    contrast_lower,
+                    contrast_upper,
+                    minimum,
+                    maximum,
+                }
+            }
             C::ExactSrgb8 { verdict } => Self::ExactSrgb8 {
                 verdict: verdict.into(),
             },
@@ -487,9 +511,7 @@ pub struct ProgramAssessmentReport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ProgramSelectionMode {
-    OrderedV1,
     JointPointV1,
-    OrderedReferenceV1,
     JointReferencePeersV1,
 }
 
@@ -857,13 +879,9 @@ pub(crate) fn selection_components(
     let mut projected = storage(components.len(), operation)?;
     for component in components {
         let mode = match component.mode() {
-            core::ProgramSelectionModeV1::OrderedV1 => ProgramSelectionMode::OrderedV1,
             core::ProgramSelectionModeV1::JointPointV1 => ProgramSelectionMode::JointPointV1,
             core::ProgramSelectionModeV1::JointReferencePeersV1 => {
                 ProgramSelectionMode::JointReferencePeersV1
-            }
-            core::ProgramSelectionModeV1::OrderedReferenceV1 => {
-                ProgramSelectionMode::OrderedReferenceV1
             }
         };
         projected.push(ProgramSelectionComponent {

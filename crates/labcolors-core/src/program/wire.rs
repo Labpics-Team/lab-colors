@@ -177,6 +177,18 @@ impl<'a> WireReader<'a> {
             .map_err(|_| self.declaration_error(site))
     }
 
+    /// The program stores the rule, not its paints: an edited anchor is decoded
+    /// again and receives its own path.
+    fn read_path(&mut self, pigment: Srgb8, site: usize) -> Result<Vec<Srgb8>, ProgramWireErrorV1> {
+        let count = self.read_count()?;
+        let mut samples = Vec::new();
+        for _ in 0..count {
+            samples.push(self.read_rgb()?);
+        }
+        crate::color_intent::path::pigment_path(pigment, &samples)
+            .map_err(|_| self.declaration_error(site))
+    }
+
     fn read_tone_coordinate(&mut self, swatch: bool) -> Result<f64, ProgramWireErrorV1> {
         if !swatch {
             return self.read_f64_bits();
@@ -336,14 +348,17 @@ fn decode_body(
 
     // Sources: id u32 + rgb.
     reader.enter(WireSectionV1::Sources);
+    let mut source_colors = std::collections::BTreeMap::new();
     for _ in 0..reader.read_count()? {
         let id = reader.read_u32()?;
         if let Some(layout) = anchors.as_deref_mut() {
             layout.sources.insert(id, reader.offset);
         }
         let rgb = reader.read_rgb()?;
+        source_colors.insert(id, rgb);
         draft.push_source(SourceIdV1::new(id), rgb);
     }
+    let mut fixed_target_anchors = std::collections::BTreeMap::new();
 
     // A derived target edits its original pigment at the same byte offset
     // as a normal anchor. Stable relation references use the same derivation.
@@ -361,6 +376,9 @@ fn decode_body(
                     if let Some(&offset) = layout.sources.get(&source) {
                         layout.targets.insert(id, offset);
                     }
+                }
+                if let Some(&rgb) = source_colors.get(&source) {
+                    fixed_target_anchors.insert(id, rgb);
                 }
                 draft.push_fixed_target(TargetIdV1::new(id), SourceIdV1::new(source));
             }
@@ -443,14 +461,16 @@ fn decode_body(
                     derived_characters.insert(id, recipe);
                 }
                 let anchor = character.map_or(pigment, DerivedCharacterV1::anchor);
-                let (neutral, palette) = match reader.read_u8()? {
+                use crate::program_session::computed_assignment::SourceDomainV1::{Palette, Path};
+                let (neutral, mut domain) = match reader.read_u8()? {
                     0 => (false, None),
                     1 => (true, None),
-                    2 => (false, Some(reader.read_palette(entry_offset)?)),
+                    2 => (false, Some(Palette(reader.read_palette(entry_offset)?))),
+                    3 => (false, Some(Path(reader.read_path(anchor, entry_offset)?))),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
                 let mask = reader.read_u8()?;
-                if mask & !15 != 0 || mask & 10 == 10 {
+                if mask & 160 == 160 || mask & 10 == 10 {
                     return Err(reader.declaration_error(entry_offset));
                 }
                 let hue_deviation = if mask & 1 != 0 {
@@ -481,7 +501,7 @@ fn decode_body(
                         chroma,
                         lightness,
                     },
-                    palette.is_some(),
+                    domain.is_some(),
                 )
                 .map_err(|_| reader.declaration_error(entry_offset))?;
                 let identity = if character.is_some_and(|recipe| !recipe.sampled()) {
@@ -489,11 +509,50 @@ fn decode_body(
                 } else {
                     identity
                 };
-                let max_delta = reader.read_f64_bits()?;
-                if !(0.0..=crate::program_wire::AuthoredRoleLimits::MAX_CHANGE).contains(&max_delta)
-                {
+                let clean_radius = if mask & 16 != 0 {
+                    let radius = reader.read_f64_bits()?;
+                    if !(radius > 0.0 && radius <= 2.0) {
+                        return Err(reader.declaration_error(entry_offset));
+                    }
+                    Some(radius)
+                } else {
+                    None
+                };
+                // Bit 128 names a fixed target whose source holds the preferred
+                // paint, so withAnchors can update the wish on recompilation.
+                let preferred = if mask & (32 | 128) != 0 {
+                    let rgb = if mask & 128 != 0 {
+                        let target = reader.read_u32()?;
+                        *fixed_target_anchors
+                            .get(&target)
+                            .ok_or_else(|| reader.declaration_error(entry_offset))?
+                    } else {
+                        reader.read_rgb()?
+                    };
+                    match &mut domain {
+                        // A preference can offer an alternative to a generated
+                        // scale, but cannot expand a closed set of inks.
+                        Some(Palette(paints)) => paints.binary_search(&rgb).is_ok().then_some(rgb),
+                        Some(Path(paints)) => {
+                            if let Err(place) = paints.binary_search(&rgb) {
+                                paints.insert(place, rgb);
+                            }
+                            Some(rgb)
+                        }
+                        _ => return Err(reader.declaration_error(entry_offset)),
+                    }
+                } else {
+                    None
+                };
+                // The old encoding uses the largest distance for omission.
+                // Only an explicit request for that same distance needs a bit.
+                let limit = reader.read_f64_bits()?;
+                let max = crate::program_wire::AuthoredRoleLimits::MAX_CHANGE;
+                let full_change = mask & 64 != 0;
+                if !(0.0..=max).contains(&limit) || full_change && limit != max {
                     return Err(reader.declaration_error(entry_offset));
                 }
+                let max_delta = (limit < max || full_change).then_some(limit);
                 use crate::program_session::computed_assignment::ColorAppearanceV1;
                 let kind = match reader.read_u8()? {
                     0 => None,
@@ -504,7 +563,7 @@ fn decode_body(
                     5 => Some(ColorAppearanceV1::PhysicalHueChroma),
                     _ => return Err(reader.declaration_error(entry_offset)),
                 };
-                if character.is_some() && kind.is_none() {
+                if (character.is_some() || clean_radius.is_some()) && kind.is_none() {
                     return Err(reader.declaration_error(entry_offset));
                 }
                 let appearance = kind
@@ -577,8 +636,10 @@ fn decode_body(
                             tone,
                         },
                     )
-                    .with_palette_domain(palette)
+                    .with_domain(domain)
                     .with_appearance(kind)
+                    .with_clean_radius(clean_radius)
+                    .with_preferred(preferred)
                     .with_derived_character(character),
                 );
             }
@@ -616,10 +677,7 @@ fn decode_body(
             if stable_relations && tag != 7 {
                 return Err(reader.declaration_error(joint_offset));
             }
-            if (managed || selectable) && !matches!(tag, 5..=7) {
-                return Err(reader.declaration_error(joint_offset));
-            }
-            if !matches!(tag, 3..=7) {
+            if !matches!(tag, 5..=7) {
                 return Err(reader.declaration_error(joint_offset));
             }
             let count = reader.read_count()?;
@@ -632,14 +690,8 @@ fn decode_body(
             for _ in 0..count {
                 order.push(crate::program_session::TargetId::new(reader.read_u32()?));
             }
-            if tag == 7 {
-                draft.set_reference_composition(order);
-            } else if matches!(tag, 5 | 6) {
-                draft.set_composition(order);
-            } else {
-                draft.set_assignment(order);
-            }
-            if matches!(tag, 4 | 6 | 7) {
+            draft.set_composition(order);
+            if matches!(tag, 6 | 7) {
                 let count = reader.read_count()?;
                 let mut inputs = Vec::new();
                 inputs.try_reserve_exact(count as usize).map_err(|_| {
@@ -908,6 +960,7 @@ const KIND_REFERENCE_PAIR_SEPARATION: u8 = 15;
 const KIND_VISIBLE_LIGHTNESS_ORDER: u8 = 16;
 const KIND_REFERENCE_BACKDROP_SEPARATION: u8 = 17;
 const KIND_VISIBLE_CONTRAST_ORDER: u8 = 18;
+const KIND_VISIBLE_LPC: u8 = 19;
 
 fn decode_constraint(
     reader: &mut WireReader<'_>,
@@ -1014,6 +1067,14 @@ fn decode_constraint(
             } else {
                 draft.push_visible_separation_report_only(id, occurrence, bounds);
             }
+        }
+        KIND_VISIBLE_LPC if hard && version == PROGRAM_WIRE_VERSION_V3 => {
+            let occurrence = OccurrenceIdV1::new(reader.read_u32()?);
+            let minimum = reader.read_f64_bits()?;
+            let maximum = reader.read_f64_bits()?;
+            let bounds = crate::constraints::VisibleLpcBoundsV1::new(minimum, maximum)
+                .ok_or_else(|| reader.declaration_error(entry_offset))?;
+            draft.push_visible_lpc_hard(id, occurrence, bounds);
         }
         KIND_EXACT_VISIBLE_UNARY => {
             let occurrence = OccurrenceIdV1::new(reader.read_u32()?);
@@ -1716,7 +1777,7 @@ impl ProgramWireBuilderV1 {
         let offset = 10 + 12 + self.sources.len() + self.targets.len() + self.families.len();
         let mut bytes = self.finish()?;
         let mut selection = Vec::new();
-        selection.extend_from_slice(&3_u16.to_le_bytes());
+        selection.extend_from_slice(&5_u16.to_le_bytes());
         push_u32(
             &mut selection,
             u32::try_from(targets.len()).map_err(|_| ProgramWireEncodeErrorV1::TooManyEntries)?,
@@ -2007,7 +2068,7 @@ mod material_emission_tests;
 mod assignment_v3_tests {
     use super::*;
     use crate::program::CompileErrorV1;
-    use crate::program_wire::{ProgramRuntimeErrorV1, ProgramScenarioV1, compile_program_wire};
+    use crate::program_wire::{ProgramRuntimeErrorV1, compile_program_wire};
 
     fn reference_declaration(ports: &[u32], inputs: &[(u32, Srgb8)]) -> Vec<u8> {
         let mut builder = ProgramWireBuilderV1::new();
@@ -2026,7 +2087,7 @@ mod assignment_v3_tests {
         let mut bytes = builder
             .finish_assignment(&[10])
             .expect("reference wire fixture encodes");
-        bytes[selection_offset + 4..selection_offset + 6].copy_from_slice(&4_u16.to_le_bytes());
+        bytes[selection_offset + 4..selection_offset + 6].copy_from_slice(&6_u16.to_le_bytes());
         let mut reference = Vec::new();
         push_u32(&mut reference, inputs.len() as u32);
         for &(port, value) in inputs {
@@ -2162,52 +2223,6 @@ mod assignment_v3_tests {
             )
             .is_ok()
         );
-    }
-
-    #[test]
-    fn v3_joint_assignment_uses_the_authored_preference_list() {
-        let declaration = |order: &[u32]| {
-            let mut builder = ProgramWireBuilderV1::new();
-            builder
-                .computed_gray_target(21, 0, 4, Srgb8::new([0; 3]), 1.0)
-                .computed_gray_target(22, 0, 4, Srgb8::new([0; 3]), 1.0)
-                .surface_input_port(31)
-                .opacity_input(32, 0.5)
-                .solid_paint(41, 21)
-                .solid_paint(42, 22)
-                .opacity_paint(43, 42, 32)
-                .input_surface(51, 31)
-                .source_over_occurrence(61, 41, 51, 64.0, 0.2, 1)
-                .occurrence_surface(52, 61)
-                .source_over_occurrence(62, 43, 52, 64.0, 0.2, 1)
-                .exact_visible_unary(true, 81, 62, Srgb8::new([2; 3]))
-                .output(91, 41)
-                .output(92, 43);
-            builder
-                .finish_assignment(order)
-                .expect("wire декларации кодируется")
-        };
-        let mut identities = Vec::new();
-        for (order, expected) in [([21, 22], [0, 3]), ([22, 21], [3, 0])] {
-            let compiled = compile_program_wire(&declaration(&order))
-                .expect("допустимый Program компилируется");
-            identities.push(compiled.content_identity());
-            let mut session = compiled
-                .instantiate(1)
-                .expect("Session создаётся с допустимым stream");
-            let snapshot = session
-                .update_observed(1, &[ProgramScenarioV1::new(1, vec![Srgb8::new([0; 3])])])
-                .expect("наблюдение принимается");
-            for (slot, gray) in [(91, expected[0]), (92, expected[1])] {
-                let output = snapshot
-                    .outputs()
-                    .iter()
-                    .find(|output| output.slot() == slot)
-                    .expect("объявленный output присутствует");
-                assert_eq!(output.source(), Srgb8::new([gray; 3]));
-            }
-        }
-        assert_ne!(identities[0], identities[1]);
     }
 
     #[test]

@@ -32,31 +32,39 @@ test("compose snapshots input values and rejects malformed declarations transact
   assert.deepEqual(builder.finish(), accepted);
 });
 
-test("assignment and compose cannot overwrite either admitted selection", () => {
-  for (const first of ["assignment", "compose"]) {
-    for (const second of ["assignment", "compose"]) {
-      const builder = new ProgramWireBuilderV3()[first]([1]);
+test("a declared composition cannot be overwritten by another form", () => {
+  for (const second of [
+    (builder) => builder.compose([2], { reference: [] }),
+    (builder) => builder.composeReference([2], []),
+  ]) {
+    for (const first of [
+      (builder) => builder.compose([1]),
+      (builder) => builder.compose([1], { reference: [] }),
+      (builder) => builder.composeReference([1], []),
+    ]) {
+      const builder = first(new ProgramWireBuilderV3());
       const accepted = builder.finish();
-      assert.throws(() => builder[second]([2], { reference: [] }), ProgramWireError);
+      assert.throws(() => second(builder), ProgramWireError);
       assert.deepEqual(builder.finish(), accepted);
     }
   }
 });
 
-test("reentrant compose and assignment inputs retain only the first admitted selection", () => {
-  for (const outer of ["assignment", "compose"]) {
-    for (const inner of ["assignment", "compose"]) {
-      const builder = new ProgramWireBuilderV3();
-      let accepted;
-      assert.throws(() => builder[outer]([1], {
-        get reference() {
-          builder[inner]([2], { reference: [[4, [0, 0, 0]]] });
-          accepted = builder.finish();
-          return [[4, [255, 255, 255]]];
-        },
-      }), ProgramWireError);
-      assert.deepEqual(builder.finish(), accepted);
-    }
+test("reentrant composition inputs retain only the first admitted selection", () => {
+  for (const inner of [
+    (builder) => builder.compose([2], { reference: [[4, [0, 0, 0]]] }),
+    (builder) => builder.composeReference([2], [[4, [0, 0, 0]]]),
+  ]) {
+    const builder = new ProgramWireBuilderV3();
+    let accepted;
+    assert.throws(() => builder.compose([1], {
+      get reference() {
+        inner(builder);
+        accepted = builder.finish();
+        return [[4, [255, 255, 255]]];
+      },
+    }), ProgramWireError);
+    assert.deepEqual(builder.finish(), accepted);
   }
 });
 
@@ -86,7 +94,6 @@ test("compose rejects malformed list lengths before reading entries", () => {
 test("ordinary lowering always composes the complete declaration order", (t) => {
   const compose = t.mock.method(ProgramWireBuilderV3.prototype, "compose");
   const composeReference = t.mock.method(ProgramWireBuilderV3.prototype, "composeReference");
-  t.mock.method(ProgramWireBuilderV3.prototype, "assignment", () => assert.fail("ordinary lowering must compose"));
   const input = { kind: "input", id: "canvas", ordinal: 0 };
   const makeUse = (ordinal, adaptive, against) => ({
     kind: "use", ordinal, against, policy: { opacity: 1 },

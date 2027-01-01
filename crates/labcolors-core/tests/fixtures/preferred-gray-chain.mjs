@@ -19,7 +19,7 @@ const wire = new ProgramWireBuilderV3()
   .solidPaint(32, 30).pointOccurrence(31, 32, 23)
   .wcag22VisibleUnary(true, 41, 21, WCAG22_SC143_TEXT_DEFAULT_V1)
   .wcag22VisibleUnary(true, 42, 31, WCAG22_SC143_TEXT_DEFAULT_V1)
-  .assignment([10, 20, 30])
+  .compose([10, 20, 30])
   .output(100, 12).output(101, 22).output(102, 32)
   .finish();
 

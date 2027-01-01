@@ -325,20 +325,23 @@ public struct ProgramWireCharacterSampleV3 {
 public struct ProgramWireColorOptionsV3 {
     public let domain: ProgramWireColorDomainV3
     public let identity: ProgramWireColorIdentityV3?
-    public let maxChange: Double
+    public let maxChange: Double?
     public let appearance: UInt32?
     public let tone: ProgramWireToneV3?
     public let referenceAppearance: UInt32?
     public let character: ProgramWireColorCharacterV3?
+    public let cleanRadius: Double?
     public init(domain: ProgramWireColorDomainV3 = .srgb, identity: ProgramWireColorIdentityV3? = nil,
-                maxChange: Double = 2, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
+                maxChange: Double? = nil, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
                 referenceAppearance: UInt32? = nil) {
         self.init(domain: domain, identity: identity, maxChange: maxChange, appearance: appearance,
                   tone: tone, referenceAppearance: referenceAppearance, character: nil)
     }
     public init(domain: ProgramWireColorDomainV3 = .srgb, identity: ProgramWireColorIdentityV3? = nil,
-                maxChange: Double = 2, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
-                referenceAppearance: UInt32? = nil, character: ProgramWireColorCharacterV3?) {
+                maxChange: Double? = nil, appearance: UInt32? = nil, tone: ProgramWireToneV3? = nil,
+                referenceAppearance: UInt32? = nil, character: ProgramWireColorCharacterV3? = nil,
+                cleanRadius: Double? = nil) {
+        self.cleanRadius = cleanRadius
         self.domain = domain; self.identity = identity; self.maxChange = maxChange
         self.appearance = appearance; self.tone = tone; self.referenceAppearance = referenceAppearance
         self.character = character
@@ -355,12 +358,6 @@ public struct ProgramWireReferenceInputV3 {
     public let port: UInt32
     public let rgb: [UInt8]
     public init(port: UInt32, rgb: [UInt8]) { self.port = port; self.rgb = rgb }
-}
-
-public struct ProgramWireAssignmentOptionsV3 {
-    /// nil omits the reference; an empty array explicitly declares a reference without input ports.
-    public let reference: [ProgramWireReferenceInputV3]?
-    public init(reference: [ProgramWireReferenceInputV3]? = nil) { self.reference = reference }
 }
 
 /// Предпочтительная доля задана соответствующим opacityInput.
@@ -478,13 +475,19 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             let chromaFlag: UInt8 = identity?.chromaRelative != nil ? 8 : (identity?.chroma != nil ? 2 : 0)
             let flags: UInt8 = (identity?.maxHueDeviation == nil ? 0 : 1)
                 | chromaFlag | (identity?.lightness == nil ? 0 : 4)
-            b.u8(flags)
+            b.u8(flags | (options.cleanRadius == nil ? 0 : 16) | (options.maxChange == 2 ? 64 : 0))
             if let hue = identity?.maxHueDeviation { b.f64(try bounded(hue, maximum: 180)) }
             if let chroma = identity?.chroma ?? identity?.chromaRelative {
                 for value in try pair(chroma) { b.f64(value) }
             }
             if let lightness = identity?.lightness { for value in try pair(lightness) { b.f64(value) } }
-            b.f64(try bounded(options.maxChange, maximum: 2))
+            if let radius = options.cleanRadius {
+                guard radius > 0, options.appearance != nil || options.referenceAppearance != nil else {
+                    throw ProgramWireError.invalidDeclaration("clean preference requires a positive radius and an appearance occurrence")
+                }
+                b.f64(try bounded(radius, maximum: 2))
+            }
+            b.f64(try bounded(options.maxChange ?? 2, maximum: 2))
             guard options.appearance == nil || options.referenceAppearance == nil else {
                 throw ProgramWireError.invalidDeclaration("appearance and referenceAppearance are mutually exclusive")
             }
@@ -583,6 +586,13 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
         return try appendBackdropSeparation(id, occurrence, 11, lower, upper)
     }
 
+    /// Диапазон |LPC| 0...108 между видимой краской и её фактической подложкой.
+    @discardableResult public func visibleLpcHard(_ id: UInt32, occurrence: UInt32, minimum: Double, maximum: Double) throws -> Self {
+        let lower = try bounded(minimum, maximum: 108), upper = try bounded(maximum, maximum: 108)
+        guard lower <= upper else { throw ProgramWireError.invalidDeclaration("LPC bounds must be increasing") }
+        return try appendBackdropSeparation(id, occurrence, 19, lower, upper)
+    }
+
     /// Множители различия с подложкой в исходной композиции: 0 ≤ minimumFactor ≤ 1 ≤ maximumFactor.
     @discardableResult public func referenceBackdropSeparationHard(_ id: UInt32, occurrence: UInt32, minimumFactor: Double, maximumFactor: Double) throws -> Self {
         let lower = try bounded(minimumFactor, maximum: 1)
@@ -676,11 +686,6 @@ public final class ProgramWireBuilderV3: ProgramWireBuilderV1 {
             for occurrence in occurrences { b.u32(occurrence) }
         }
         return self
-    }
-
-    @discardableResult public func assignment(_ targetsInPreferenceOrder: [UInt32],
-        options: ProgramWireAssignmentOptionsV3 = ProgramWireAssignmentOptionsV3()) throws -> Self {
-        try selectionV3(targetsInPreferenceOrder, reference: options.reference, tag: 3)
     }
 
     /// Every computed target appears once. Core composes whole physical components;

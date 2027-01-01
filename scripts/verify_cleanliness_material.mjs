@@ -62,7 +62,7 @@ try {
           }
           return ctx.getImageData(0,0,canvas.width,canvas.height);
         };
-        const result = p.preferCleaner({base}, {presentation, draw});
+        const result = p.cleaner({base}, {presentation, draw});
         const elapsedMs = performance.now()-start;
         if (result.state !== "ready") throw Error(result.decision);
         const sample = [...result.image.data.slice(0,4)];
@@ -92,8 +92,8 @@ try {
         return ctx.getImageData(0,0,canvas.width,canvas.height);
       }};
       try {
-        const edited = theme.preferCleaner({palette:{brand:white}}, observation);
-        const initial = theme.preferCleaner({}, observation);
+        const edited = theme.cleaner({palette:{brand:white}}, observation);
+        const initial = theme.cleaner({}, observation);
         return {decision:edited.decision, selected:edited.selectedRgb, ordinary:edited.ordinaryRgb,
           next:initial.decision, original:theme.resolve().values.field.rgb};
       } finally { theme.dispose(); }
@@ -131,7 +131,7 @@ try {
         const reference = draw(theme.resolve().frame), ordinary = draw(theme.resolve(changes).frame);
         const trials = [];
         const start = performance.now();
-        const result = theme.preferCleaner(changes, {reference:"authored", draw(input) {
+        const result = theme.cleaner(changes, {reference:"authored", draw(input) {
           const image = draw(input);
           trials.push({opacity:input.values.warmBar.opacity, image});
           return image;
@@ -155,15 +155,15 @@ try {
           return JSON.stringify([...bins].sort());
         };
         const low = trials.find(t=>t.opacity===0.25).image, high = trials.find(t=>t.opacity===0.75).image;
-        const spill = theme.preferCleaner(changes, {reference:"authored",draw:input=>draw(input,true)});
+        const spill = theme.cleaner(changes, {reference:"authored",draw:input=>draw(input,true)});
         const reused = new ImageData(37,29);
-        const replay = theme.preferCleaner(changes, {reference:"authored",draw(input) {
+        const replay = theme.cleaner(changes, {reference:"authored",draw(input) {
           reused.data.set(draw(input).data);
           return reused;
         }});
         assertPixels(replay.image.data,result.image.data);
-        const at = theme.preferCleaner({}, {reference:"authored",draw});
-        const scene = theme.preferCleaner(changes, {draw});
+        const at = theme.cleaner({}, {reference:"authored",draw});
+        const scene = theme.cleaner(changes, {draw});
         return {decision:result.decision, model:result.model, opacity:result.frame.values.warmBar.opacity,
           matchedHistograms:histogram(low)===histogram(high), changedChannels:[changed(low),changed(high)],
           cost:[distance(low),distance(high)], error:[residual(ordinary),residual(low),residual(high)],
@@ -181,7 +181,7 @@ try {
           text:{color:"label",on:"plate",as:usage}, key:{color:"key",on:"plate",as:"decorative"}}});
       try {
         const drawn = [];
-        const result = theme.preferCleaner({surfaces:{paper:"#ffffff"}},{reference:"authored",draw({context,values}){
+        const result = theme.cleaner({surfaces:{paper:"#ffffff"}},{reference:"authored",draw({context,values}){
           drawn.push(values.plate.opacity);
           ctx.fillStyle=rgb(context.paper); ctx.fillRect(0,0,37,29);
           ctx.fillStyle=values.plate.css; ctx.fillRect(0,0,37,29);
@@ -212,7 +212,7 @@ try {
           return ctx.getImageData(0,0,canvas.width,canvas.height);
       };
       let result;
-      try { result = p.preferCleaner({base:brown},{presentation:swatch,draw}); }
+      try { result = p.cleaner({base:brown},{presentation:swatch,draw}); }
       finally {p.dispose()}
       const replay = draw(result.rendering);
       assertPixels(replay.data, result.image.data);

@@ -2,7 +2,6 @@
 //! Области сокращаются до полного выбора; физика остаётся у Program.
 
 use super::*;
-use crate::appearance::SourceOverCertificateV1;
 use crate::color_intent::character::HueChromaReferenceV1;
 use crate::color_intent::{ColorIdentityDomainV1, ToneCurveV1, ToneIntentV1, ToneSourceV1};
 use crate::composition::AdmittedOpacityV1;
@@ -15,9 +14,18 @@ pub(crate) struct ComputedIdentityV1(pub(super) [u8; 32]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SourceDomainV1<P> {
-    Cube { lower: [u8; 3], upper: [u8; 3] },
-    Gray { lower: u8, upper: u8 },
+    Cube {
+        lower: [u8; 3],
+        upper: [u8; 3],
+    },
+    Gray {
+        lower: u8,
+        upper: u8,
+    },
+    /// An unordered set the author wants tried in full, including at readback.
     Palette(P),
+    /// Displayable samples of a scale, not independent raster proposals.
+    Path(P),
 }
 
 pub(crate) type AssignmentDomainV1<'a> = SourceDomainV1<&'a [Srgb8]>;
@@ -34,6 +42,7 @@ impl<P: AsRef<[Srgb8]>> SourceDomainV1<P> {
                 upper: *upper,
             },
             Self::Palette(colors) => AssignmentDomainV1::Palette(colors.as_ref()),
+            Self::Path(colors) => AssignmentDomainV1::Path(colors.as_ref()),
         }
     }
 }
@@ -44,6 +53,7 @@ impl<P: Into<Arc<[Srgb8]>>> SourceDomainV1<P> {
             Self::Cube { lower, upper } => SourceDomainV1::Cube { lower, upper },
             Self::Gray { lower, upper } => SourceDomainV1::Gray { lower, upper },
             Self::Palette(colors) => SourceDomainV1::Palette(colors.into()),
+            Self::Path(colors) => SourceDomainV1::Path(colors.into()),
         }
     }
 }
@@ -51,6 +61,8 @@ impl<P: Into<Arc<[Srgb8]>>> SourceDomainV1<P> {
 impl AssignmentDomainV1<'_> {
     fn bounds(self) -> ([u8; 3], [u8; 3]) {
         match self {
+            // Every pigment path includes black and white, unlike a closed palette.
+            Self::Path(_) => ([0; 3], [255; 3]),
             Self::Palette(colors) => colors.iter().fold(([255; 3], [0; 3]), |(lo, hi), rgb| {
                 let value = rgb.bytes();
                 (
@@ -63,83 +75,9 @@ impl AssignmentDomainV1<'_> {
         }
     }
 
-    fn lower_score(self, anchor: [f64; 3]) -> f64 {
-        let (lower, upper) = self.bounds();
-        let (lower, upper) = crate::spaces::oklab::srgb8_box_oklab_bounds(lower, upper);
-        let nearest = std::array::from_fn(|i| {
-            if anchor[i] < lower[i] {
-                lower[i]
-            } else if anchor[i] > upper[i] {
-                upper[i]
-            } else {
-                anchor[i]
-            }
-        });
-        squared_distance(nearest, anchor)
-    }
-
-    fn split(self) -> (Self, Self) {
-        match self {
-            Self::Palette(colors) => {
-                let (left, right) = colors.split_at(colors.len().div_ceil(2));
-                (Self::Palette(left), Self::Palette(right))
-            }
-            Self::Gray { lower, upper } => {
-                let middle = lower + (upper - lower) / 2;
-                (
-                    Self::Gray {
-                        lower,
-                        upper: middle,
-                    },
-                    Self::Gray {
-                        lower: middle + 1,
-                        upper,
-                    },
-                )
-            }
-            Self::Cube { lower, upper } => {
-                let mut axis = 0;
-                for i in 1..3 {
-                    if upper[i] - lower[i] > upper[axis] - lower[axis] {
-                        axis = i;
-                    }
-                }
-                let middle = lower[axis] + (upper[axis] - lower[axis]) / 2;
-                let mut left_upper = upper;
-                let mut right_lower = lower;
-                left_upper[axis] = middle;
-                right_lower[axis] = middle + 1;
-                (
-                    Self::Cube {
-                        lower,
-                        upper: left_upper,
-                    },
-                    Self::Cube {
-                        lower: right_lower,
-                        upper,
-                    },
-                )
-            }
-        }
-    }
-
-    // Целочисленное деление пополам требует не более ceil(log2 длины) шагов на ось.
-    fn split_depth(self) -> usize {
-        let axis_depth = |lower, upper| {
-            (u16::from(upper) - u16::from(lower) + 1)
-                .next_power_of_two()
-                .trailing_zeros() as usize
-        };
-        match self {
-            Self::Palette(colors) => colors.len().next_power_of_two().trailing_zeros() as usize,
-            Self::Cube { lower, upper } => (0..3).map(|i| axis_depth(lower[i], upper[i])).sum(),
-            Self::Gray { lower, upper } => axis_depth(lower, upper),
-        }
-    }
-
     fn cardinality(self) -> Option<u64> {
         match self {
-            Self::Palette(colors) => Some(colors.len() as u64),
+            Self::Palette(colors) | Self::Path(colors) => Some(colors.len() as u64),
             Self::Cube { lower, upper } => (0..3).try_fold(1_u64, |count, i| {
                 count.checked_mul(u64::from(upper[i].checked_sub(lower[i])?) + 1)
             }),
@@ -147,26 +85,10 @@ impl AssignmentDomainV1<'_> {
         }
     }
 
-    fn value(self, ordinal: u64) -> Srgb8 {
-        match self {
-            Self::Palette(colors) => colors[ordinal as usize],
-            Self::Gray { lower, .. } => Srgb8::new([lower + ordinal as u8; 3]),
-            Self::Cube { lower, upper } => {
-                let blue = u64::from(upper[2]) - u64::from(lower[2]) + 1;
-                let green = u64::from(upper[1]) - u64::from(lower[1]) + 1;
-                Srgb8::new([
-                    lower[0] + (ordinal / (blue * green)) as u8,
-                    lower[1] + ((ordinal / blue) % green) as u8,
-                    lower[2] + (ordinal % blue) as u8,
-                ])
-            }
-        }
-    }
-
     fn contains(self, rgb: Srgb8) -> bool {
         let [r, g, b] = rgb.bytes();
         match self {
-            Self::Palette(colors) => colors.binary_search(&rgb).is_ok(),
+            Self::Palette(colors) | Self::Path(colors) => colors.binary_search(&rgb).is_ok(),
             Self::Gray { lower, upper } => r == g && g == b && lower <= r && r <= upper,
             Self::Cube { lower, upper } => rgb
                 .bytes()
@@ -177,7 +99,7 @@ impl AssignmentDomainV1<'_> {
     }
 
     fn gray_intersection(self) -> Option<Self> {
-        if let Self::Palette(_) = self {
+        if let Self::Palette(_) | Self::Path(_) = self {
             // Preserve its members. The identity condition will check each physical source.
             return Some(self);
         }
@@ -193,6 +115,7 @@ impl AssignmentDomainV1<'_> {
                 0, lower[0], lower[1], lower[2], upper[0], upper[1], upper[2],
             ],
             Self::Palette(_) => [2, 0, 0, 0, 0, 0, 0],
+            Self::Path(_) => [3, 0, 0, 0, 0, 0, 0],
             Self::Gray { lower, upper } => [1, lower, lower, lower, upper, upper, upper],
         }
     }
@@ -228,11 +151,15 @@ impl ColorAppearanceV1 {
 pub(crate) struct ComputedTargetV1 {
     domain: SourceDomainV1<Arc<[Srgb8]>>,
     anchor: Srgb8,
-    max_delta_bits: u64,
+    /// Omission leaves a ground's default response to preferences in force.
+    max_delta_bits: Option<u64>,
     preference: u64,
     intent: Option<ColorUseIntentV1>,
     appearance: Option<ColorAppearanceV1>,
     derived_character: Option<crate::color_intent::DerivedCharacterV1>,
+    clean_radius: Option<std::num::NonZeroU64>,
+    /// Tried before the ordinary color, while the grounds can give way to it.
+    preferred: Option<Srgb8>,
 }
 
 /// Геометрия авторского характера без знания имён ролей. Explicit appearance
@@ -260,18 +187,11 @@ pub(crate) enum ComputedAdmissionErrorV1 {
 // Предел одной связанной задачи синхронного профиля; не клиентская политика.
 pub(crate) const EXECUTION_NODE_LIMIT_V1: u64 = 65_536;
 
+/// Changes whenever the same scene may be given different colors.
 pub(super) fn execution_profile_identity(budget: u64) -> [u8; 32] {
-    const DOMAIN: &[u8] =
-        b"labcolors.assignment-execution.v5.nominal-visible-boxes.independent-components.anytime.direct-oklab-f64.lex-rgb.region-dfs.leaf64.region-plus-point-budget.full-recheck\0";
-    execution_identity_with_budget(DOMAIN, budget)
-}
-
-fn execution_identity_with_budget(domain: &[u8], budget: u64) -> [u8; 32] {
     let mut hash = crate::sha256::Hasher::new();
-    hash.update(domain);
+    hash.update(b"labcolors.fit.v1\0");
     hash.update(&budget.to_le_bytes());
-    hash.update(contrast_bounds::IDENTITY);
-    hash.update(crate::spaces::oklab::SRGB8_OKLAB_PROJECTION_IDENTITY);
     *hash.finalize().as_bytes()
 }
 
@@ -301,27 +221,36 @@ impl ComputedTargetV1 {
             intent,
             appearance: self.appearance,
             derived_character: self.derived_character,
+            clean_radius: self.clean_radius,
+            preferred: self.preferred,
         })
     }
 
     pub(crate) fn declared<P: Into<Arc<[Srgb8]>>>(
         domain: SourceDomainV1<P>,
         anchor: Srgb8,
-        max_delta: f64,
+        max_delta: impl Into<Option<f64>>,
     ) -> Self {
         Self {
             domain: domain.into_owned(),
             anchor,
-            max_delta_bits: if max_delta == 0.0 {
-                0
-            } else {
-                max_delta.to_bits()
-            },
+            max_delta_bits: max_delta
+                .into()
+                .map(|d| if d == 0.0 { 0 } else { d.to_bits() }),
             preference: u64::MAX,
             intent: None,
             appearance: None,
             derived_character: None,
+            clean_radius: None,
+            preferred: None,
         }
+    }
+
+    fn max_delta(&self) -> f64 {
+        self.max_delta_bits.map_or(
+            crate::program_wire::AuthoredRoleLimits::MAX_CHANGE,
+            f64::from_bits,
+        )
     }
 
     fn source_domain(&self) -> AssignmentDomainV1<'_> {
@@ -341,7 +270,11 @@ impl ComputedTargetV1 {
         self.identity_bytes_for(identity::CanonicalPreferenceV1::Ordered(self.preference))
     }
 
-    pub(crate) fn color(anchor: Srgb8, max_delta: f64, intent: ColorUseIntentV1) -> Self {
+    pub(crate) fn color(
+        anchor: Srgb8,
+        max_delta: impl Into<Option<f64>>,
+        intent: ColorUseIntentV1,
+    ) -> Self {
         let domain = if intent.appearance.is_none() && intent.identity.neutral() {
             AssignmentDomainV1::Gray {
                 lower: 0,
@@ -358,15 +291,25 @@ impl ComputedTargetV1 {
         value
     }
 
-    pub(crate) fn with_palette_domain(mut self, colors: Option<Vec<Srgb8>>) -> Self {
-        if let Some(colors) = colors {
-            self.domain = SourceDomainV1::Palette(colors.into());
+    pub(crate) fn with_domain(mut self, domain: Option<SourceDomainV1<Vec<Srgb8>>>) -> Self {
+        if let Some(domain) = domain {
+            self.domain = domain.into_owned();
         }
         self
     }
 
     pub(crate) fn with_appearance(mut self, appearance: Option<ColorAppearanceV1>) -> Self {
         self.appearance = appearance;
+        self
+    }
+
+    pub(crate) fn with_clean_radius(mut self, radius: Option<f64>) -> Self {
+        self.clean_radius = radius.and_then(|v| std::num::NonZeroU64::new(v.to_bits()));
+        self
+    }
+
+    pub(crate) fn with_preferred(mut self, preferred: Option<Srgb8>) -> Self {
+        self.preferred = preferred;
         self
     }
 
@@ -436,10 +379,11 @@ impl ComputedTargetV1 {
             .ok_or(ProgramCompileError::InternalInvariant)?;
         let curve = intent.tone.as_ref().and_then(ToneIntentV1::curve);
         let stops = curve.map_or(0, |tone| tone.stops().len());
-        let size = (27 + self.palette_identity_len())
-            .checked_add(46 + 1 + 4)
-            .and_then(|n| stops.checked_mul(16).and_then(|s| n.checked_add(s)))
-            .ok_or(ProgramCompileError::ResourceExhausted)?;
+        let size =
+            (27 + self.palette_identity_len() + usize::from(self.clean_radius.is_some()) * 8)
+                .checked_add(46 + 1 + 4)
+                .and_then(|n| stops.checked_mul(16).and_then(|s| n.checked_add(s)))
+                .ok_or(ProgramCompileError::ResourceExhausted)?;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(size)
@@ -449,7 +393,10 @@ impl ComputedTargetV1 {
         let appearance = self
             .appearance
             .map_or(u8::from(intent.appearance.is_some()), |kind| kind as u8);
-        bytes.push(appearance);
+        bytes.push(appearance | if self.clean_radius.is_some() { 0x80 } else { 0 });
+        if let Some(radius) = self.clean_radius {
+            bytes.extend_from_slice(&radius.get().to_le_bytes());
+        }
         if self.source_identity() {
             bytes.push(u8::from(intent.identity.force_neutral()));
         }
@@ -478,6 +425,10 @@ impl ComputedTargetV1 {
                 .map_err(|_| ProgramCompileError::ResourceExhausted)?;
             bytes.extend_from_slice(b"derived-character.v1");
             bytes.extend_from_slice(&character.identity_bytes());
+        }
+        if let Some(preferred) = self.preferred {
+            bytes.extend_from_slice(b"preferred-paint.v1");
+            bytes.extend_from_slice(&preferred.bytes());
         }
         Ok(*crate::sha256::digest(&bytes).as_bytes())
     }
@@ -508,7 +459,9 @@ impl ComputedTargetV1 {
         let mut bytes = [0; 26];
         bytes[..7].copy_from_slice(&self.source_domain().identity_bytes());
         bytes[7..10].copy_from_slice(&self.anchor.bytes());
-        bytes[10..18].copy_from_slice(&self.max_delta_bits.to_le_bytes());
+        // All declared limits are finite and nonnegative. Reserve a non-number
+        // for absence so a full allowance has its own program identity.
+        bytes[10..18].copy_from_slice(&self.max_delta_bits.unwrap_or(u64::MAX).to_le_bytes());
         bytes[18..].copy_from_slice(&self.preference.to_le_bytes());
         bytes
     }
@@ -522,7 +475,10 @@ impl ComputedTargetV1 {
             .try_reserve_exact(32_usize.max(27 + self.palette_identity_len()))
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
         self.append_identity_bytes_for(&mut bytes, preference);
-        if matches!(self.domain, SourceDomainV1::Palette(_)) {
+        if matches!(
+            self.domain,
+            SourceDomainV1::Palette(_) | SourceDomainV1::Path(_)
+        ) {
             // A graph vertex has a fixed key; every admissible physical color
             // contributes even when two sets have identical channel bounds.
             let mut digest = crate::sha256::Hasher::new();
@@ -536,7 +492,7 @@ impl ComputedTargetV1 {
 
     fn palette_identity_len(&self) -> usize {
         match &self.domain {
-            SourceDomainV1::Palette(rgb) => 4 + 3 * rgb.len(),
+            SourceDomainV1::Palette(rgb) | SourceDomainV1::Path(rgb) => 4 + 3 * rgb.len(),
             _ => 0,
         }
     }
@@ -560,13 +516,8 @@ impl ComputedTargetV1 {
                 bytes.extend_from_slice(&value[..18]);
                 bytes.push(3);
             }
-            identity::CanonicalPreferenceV1::LegacyReferenceOrdered(rank) => {
-                value[18..].copy_from_slice(&rank.to_le_bytes());
-                bytes.extend_from_slice(&value);
-                bytes.push(2);
-            }
         }
-        if let SourceDomainV1::Palette(palette) = &self.domain {
+        if let SourceDomainV1::Palette(palette) | SourceDomainV1::Path(palette) = &self.domain {
             bytes.extend_from_slice(&(palette.len() as u32).to_le_bytes());
             for color in palette.iter() {
                 bytes.extend_from_slice(&color.bytes());
@@ -584,12 +535,24 @@ struct CompiledComputedTargetV1 {
     source_anchor_lab: [f64; 3],
     character: Option<Arc<SourceCharacterV1>>,
     anchor_lab: [f64; 3],
+    /// The same appearance before rounding to codes; what the paint wants.
+    wish_lab: [f64; 3],
     effective_anchor: Srgb8,
     reference_backdrop: Option<Srgb8>,
-    independent_backdrop: bool,
-    // Longest path of selected paints read by this preference. A cycle has no
-    // dependency-first position, even though each appearance renders in order.
-    backdrop_level: Option<usize>,
+    /// Strength in the original scene, carried to any other ground.
+    transport: Option<crate::color_intent::reference_transport::ReferenceTransportV1>,
+    /// Grounds below this paint across all its uses.
+    depth: usize,
+    /// Lies on itself through other paints, so no order can place it last.
+    cyclic: bool,
+    /// Other chosen paints it lies on, in any of its uses.
+    grounds: Box<[usize]>,
+    /// Everything this paint may become. One path serves every use of a pigment.
+    paints: Arc<[Srgb8]>,
+    /// What is true of those paints on any background, and of a denser list
+    /// used only when the ordinary one holds no answer.
+    known: std::sync::OnceLock<Box<[fit::Known]>>,
+    known_wide: std::sync::OnceLock<Box<[fit::Known]>>,
     shared_paint: SharedPaintExposureV1,
     appearance: Option<CompiledOccurrenceSlotV1>,
     appearance_inputs: Box<[usize]>,
@@ -634,96 +597,8 @@ impl SharedPaintExposureV1 {
     }
 }
 
-struct ExactCharacterSourcesV1 {
-    colors: Box<[Srgb8]>,
-    work: u64,
-}
-
 struct SourceCharacterV1 {
     reference: HueChromaReferenceV1,
-    exact: std::sync::OnceLock<ExactCharacterSourcesV1>,
-}
-
-impl SourceCharacterV1 {
-    // Reuse the same finite source set across applications of one color and
-    // across observations. Constant authored frames never need to build it.
-    fn exact_sources(&self) -> Result<&[Srgb8], ()> {
-        let mut work = u64::MAX;
-        self.exact_sources_within(&mut work)?.ok_or(())
-    }
-
-    /// The same logical charge applies to a cold and a cached enumeration.
-    /// Exhaustion returns no restriction, never a partial exact domain.
-    fn exact_sources_within(&self, work: &mut u64) -> Result<Option<&[Srgb8]>, ()> {
-        if let Some(exact) = self.exact.get() {
-            if let Some(rest) = work.checked_sub(exact.work) {
-                *work = rest;
-                return Ok(Some(&exact.colors));
-            }
-            *work = 0;
-            return Ok(None);
-        }
-        fn collect(
-            reference: HueChromaReferenceV1,
-            domain: AssignmentDomainV1,
-            colors: &mut Vec<Srgb8>,
-            work: &mut u64,
-        ) -> Result<bool, ()> {
-            let Some(rest) = work.checked_sub(1) else {
-                return Ok(false);
-            };
-            *work = rest;
-            let (low, high) = domain.bounds();
-            if reference.lower_bound(low, high) > 0.0 {
-                return Ok(true);
-            }
-            if low == high {
-                colors.try_reserve(1).map_err(|_| ())?;
-                colors.push(Srgb8::new(low));
-            } else {
-                let (left, right) = domain.split();
-                if !collect(reference, left, colors, work)?
-                    || !collect(reference, right, colors, work)?
-                {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        let mut colors = Vec::new();
-        let domain = AssignmentDomainV1::Cube {
-            lower: [0; 3],
-            upper: [255; 3],
-        };
-        let initial = *work;
-        if !collect(self.reference, domain, &mut colors, work)? {
-            return Ok(None);
-        }
-        colors.sort_unstable();
-        let _ = self.exact.set(ExactCharacterSourcesV1 {
-            colors: colors.into_boxed_slice(),
-            work: initial - *work,
-        });
-        Ok(Some(
-            &self.exact.get().expect("initialized source set").colors,
-        ))
-    }
-}
-
-/// The declared preference is separate from source identity and maxChange.
-/// Each numeric interpreter resolves the same origin in its own model.
-enum CompiledPreferredIntentV1<'a> {
-    Point {
-        anchor: PreferredPointAnchorV1,
-        tone: Option<(&'a ToneCurveV1, ToneSourceV1<usize>)>,
-    },
-    ImplicitReference,
-}
-
-#[derive(Clone, Copy)]
-enum PreferredPointAnchorV1 {
-    AuthoredSource,
-    ReferenceVisible,
 }
 
 struct EffectiveColorIntentV1<'a> {
@@ -734,23 +609,22 @@ struct EffectiveColorIntentV1<'a> {
 
 impl CompiledComputedTargetV1 {
     fn has_fixed_source_preference(&self) -> bool {
-        (self.opaque || self.declaration.measures_source())
+        (self.opaque
+            || self.declaration.measures_source() && self.declaration.clean_radius.is_none())
             && !self.declaration.reference_appearance()
             && !self.has_explicit_tone()
     }
 
     fn observes_backdrop(&self) -> bool {
-        self.declaration.reference_appearance() || self.backdrop_curve().is_some()
+        self.declaration.reference_appearance()
+            || self.backdrop_curve().is_some()
+            || self.declaration.clean_radius.is_some() && !self.opaque
     }
 
     fn backdrop_curve(&self) -> Option<&ToneCurveV1> {
-        match self.preferred_intent() {
-            CompiledPreferredIntentV1::Point {
-                tone: Some((curve, ToneSourceV1::Backdrop)),
-                ..
-            } => Some(curve),
-            _ => None,
-        }
+        self.effective_intent()?
+            .tone
+            .filter(|_| self.tone_input == Some(ToneSourceV1::Backdrop))
     }
 
     fn has_explicit_tone(&self) -> bool {
@@ -758,26 +632,6 @@ impl CompiledComputedTargetV1 {
             .intent
             .as_ref()
             .is_some_and(|intent| intent.tone.is_some())
-    }
-
-    fn preferred_intent(&self) -> CompiledPreferredIntentV1<'_> {
-        let tone = self
-            .declaration
-            .intent
-            .as_ref()
-            .and_then(|intent| intent.tone.as_ref()?.curve().zip(self.tone_input));
-        if self.declaration.reference_appearance() && !self.has_explicit_tone() {
-            CompiledPreferredIntentV1::ImplicitReference
-        } else {
-            CompiledPreferredIntentV1::Point {
-                anchor: if self.declaration.reference_appearance() {
-                    PreferredPointAnchorV1::ReferenceVisible
-                } else {
-                    PreferredPointAnchorV1::AuthoredSource
-                },
-                tone,
-            }
-        }
     }
 
     fn effective_intent(&self) -> Option<EffectiveColorIntentV1<'_>> {
@@ -797,42 +651,17 @@ impl CompiledComputedTargetV1 {
             .map_or(self.declaration.anchor, |intent| intent.identity.source())
     }
 
+    fn keeps_tint(&self) -> bool {
+        self.character_source() != self.declaration.anchor || self.declaration.prefer_hue_chroma()
+    }
+
     fn effective_anchor(&self) -> Srgb8 {
         self.effective_anchor
     }
 
     fn admits_displacement(&self, visible_lab: [f64; 3]) -> bool {
-        let limit = f64::from_bits(self.declaration.max_delta_bits);
+        let limit = self.declaration.max_delta();
         squared_distance(visible_lab, self.anchor_lab) <= limit * limit
-    }
-
-    /// Every preferred tone and every available source follow the same gray
-    /// axis. A chromatic anchor keeps its a,b preference even when the author
-    /// restricts its actual source colors to gray.
-    fn has_unrestricted_gray_tone(&self) -> bool {
-        if self.backdrop_curve().is_none()
-            || !self.opaque
-            || !self.effective_anchor().is_achromatic()
-            || !matches!(
-                self.search_domain(),
-                AssignmentDomainV1::Gray {
-                    lower: 0,
-                    upper: 255
-                }
-            )
-        {
-            return false;
-        }
-        let intent = self.effective_intent();
-        // Through an opaque paint every source gray is its own visible point.
-        // A raw Gray domain alone does not account for identity or maxChange.
-        (0..=u8::MAX).all(|gray| {
-            let rgb = Srgb8::new([gray; 3]);
-            intent
-                .as_ref()
-                .is_none_or(|intent| intent.identity.contains(rgb))
-                && self.admits_displacement(lab(rgb))
-        })
     }
 
     fn shared_chromatic_family(&self) -> Option<ColorIdentityDomainV1> {
@@ -860,17 +689,14 @@ impl CompiledComputedTargetV1 {
         }
     }
 
-    fn exact_visible_goal(&self) -> bool {
-        !self.opaque && !self.declaration.measures_source() && self.declaration.max_delta_bits == 0
-    }
-
     fn search_domain(&self) -> AssignmentDomainV1<'_> {
         let domain = self.declaration.source_domain();
         let anchor = self.declaration.anchor;
         // The RGB8 → Oklab projection is injective. At zero physical displacement
         // only the authored paint can pass, including through a transparent layer.
-        if self.declaration.measures_source()
-            && f64::from_bits(self.declaration.max_delta_bits) == 0.0
+        // An opaque paint is its own visible color.
+        if (self.declaration.measures_source() || self.opaque && self.effective_anchor() == anchor)
+            && self.declaration.max_delta() == 0.0
             && domain.contains(anchor)
         {
             return AssignmentDomainV1::Palette(std::slice::from_ref(&self.declaration.anchor));
@@ -895,7 +721,7 @@ impl ComputedSelectionV1 {
             ProgramResolutionGoalV1::Quality => self.execution_profile,
             ProgramResolutionGoalV1::FirstFrame => {
                 let mut hash = crate::sha256::Hasher::new();
-                hash.update(b"labcolors.composition.initial-proposals.v3");
+                hash.update(b"labcolors.composition.initial-proposals.v5");
                 hash.update(&self.execution_profile);
                 *hash.finalize().as_bytes()
             }
@@ -1054,20 +880,14 @@ impl ComputedSelectionV1 {
             .try_reserve_exact(self.targets.len())
             .map_err(|_| ProgramCompileError::ResourceExhausted)?;
         for component in &partition.groups {
-            for (rank, &index) in component.targets.iter().enumerate() {
+            for &index in &component.targets {
                 let target = &self.targets[index];
                 let preference = match component.mode {
-                    ProgramSelectionModeV1::OrderedV1 => {
-                        identity::CanonicalPreferenceV1::Ordered(target.declaration.preference)
-                    }
                     ProgramSelectionModeV1::JointPointV1 => {
                         identity::CanonicalPreferenceV1::JointPoint
                     }
                     ProgramSelectionModeV1::JointReferencePeersV1 => {
                         identity::CanonicalPreferenceV1::JointReferencePeers
-                    }
-                    ProgramSelectionModeV1::OrderedReferenceV1 => {
-                        identity::CanonicalPreferenceV1::LegacyReferenceOrdered(rank as u64)
                     }
                 };
                 result.push(identity::ComputedTargetIdentityPreferenceV1 {
@@ -1148,6 +968,14 @@ impl ComputedSelectionV1 {
             for target in &mut factor.targets {
                 *target = old_to_new[*target];
             }
+            for target in factor.subjects.iter_mut().flatten() {
+                *target = old_to_new[*target];
+            }
+        }
+        for target in &mut self.targets {
+            for ground in target.grounds.iter_mut() {
+                *ground = old_to_new[*ground];
+            }
         }
         // An objective travels with its target. Each swap places one target,
         // its physical objective, and its binding at their final ordinal.
@@ -1165,44 +993,6 @@ impl ComputedSelectionV1 {
                 old_to_new.swap(index, next);
             }
             objectives[index].kind = ComputedFactorKindV1::Objective(index);
-        }
-        Ok(())
-    }
-
-    fn objective_factor(&self, target: usize) -> Option<usize> {
-        let index = self
-            .factors
-            .len()
-            .checked_sub(self.targets.len())?
-            .checked_add(target)?;
-        (self.factors.get(index)?.kind == ComputedFactorKindV1::Objective(target)).then_some(index)
-    }
-
-    pub(super) fn compile_peer_schedules<T>(
-        &mut self,
-        topology: &identity::ProgramIdentityGraphV1,
-        graph: &CompiledAppearanceGraph,
-        constraints: &[CompiledPointConstraint<T>],
-    ) -> Result<(), ProgramCompileError> {
-        let mut ports = Vec::new();
-        ports
-            .try_reserve_exact(graph.surface_input_ports().len())
-            .map_err(|_| ProgramCompileError::ResourceExhausted)?;
-        ports.extend(graph.surface_input_ports());
-        for component in &mut self.components {
-            if component.mode != ProgramSelectionModeV1::JointReferencePeersV1
-                || component.inputs.len() < 2
-            {
-                continue;
-            }
-            component.peer_graph = topology.peer_component(
-                component.targets.iter().map(|&i| (i, self.targets[i].id)),
-                component.inputs.iter().map(|&i| (i, ports[i])),
-                component
-                    .constraints
-                    .iter()
-                    .map(|&i| (i, constraints[i].id)),
-            )?;
         }
         Ok(())
     }
@@ -1247,6 +1037,7 @@ impl ComputedSelectionV1 {
     pub(super) fn compile_reference(
         &mut self,
         reference: Option<&reference::ReferenceCompositionV1>,
+        exact: Option<&reference::ReferenceCompositionV1<crate::appearance::ContinuousSrgbV1>>,
     ) -> Result<(), ProgramCompileError> {
         for target in &mut self.targets {
             if !target.declaration.reference_appearance() {
@@ -1269,6 +1060,17 @@ impl ComputedSelectionV1 {
             target.effective_anchor = visible;
             target.anchor_lab = lab(visible);
             target.reference_backdrop = Some(backdrop);
+            // Transport the displayed contrast reported to the caller. Tone
+            // and the authored appearance retain their sub-byte coordinates.
+            target.transport = Some(
+                crate::color_intent::reference_transport::ReferenceTransportV1::new(
+                    visible, backdrop,
+                ),
+            );
+            let (visible, _) = exact
+                .and_then(|value| value.occurrence(occurrence))
+                .ok_or_else(invalid)?;
+            target.wish_lab = fit::encoded_lab(visible.channels());
         }
         Ok(())
     }
@@ -1288,7 +1090,6 @@ pub(super) struct ComputedSelectionV1 {
     total_budget: u64,
     execution_profile: [u8; 32],
     selection_components: Arc<[ProgramSelectionComponentV1]>,
-    point_anchors: Option<Arc<contextual::reference_completion::CompiledPointAnchorsV1>>,
     prior_components: std::collections::HashMap<usize, components::ComponentReuseEntryV1>,
 }
 
@@ -1357,42 +1158,9 @@ struct ComputedComponentV1 {
     material_inputs: Arc<[usize]>,
     visible_materials: Option<Arc<components::VisibleMaterialsV1>>,
     mode: ProgramSelectionModeV1,
-    point_equivalence: Option<PointEquivalenceV1>,
-    backdrop_order: Option<PointBackdropOrderV1>,
-    peer_graph: Option<identity::PeerSearchGraph>,
-}
-
-/// Physical order is independent of authoring IDs and of the symmetric
-/// comparison. Only variables with their own source appear in `locals`.
-struct PointBackdropOrderV1 {
-    locals: Box<[usize]>,
-    ranks: Box<[usize]>,
-    requires_single_context: bool,
-}
-
-/// A substitution proof, not graph symmetry: every grouped source has the
-/// same local feasible set and Point preference for every value of the rest.
-struct PointEquivalenceV1 {
-    representatives: Box<[usize]>,
-    variables: Box<[usize]>,
-    constraints: Box<[usize]>,
 }
 
 impl ComputedComponentV1 {
-    fn uses_reference_search(&self, selection: &ComputedSelectionV1) -> bool {
-        match self.mode {
-            ProgramSelectionModeV1::JointReferencePeersV1 => true,
-            ProgramSelectionModeV1::JointPointV1 => self
-                .targets
-                .iter()
-                .any(|&index| selection.targets[index].declaration.prefer_hue_chroma()),
-            _ => self
-                .targets
-                .iter()
-                .any(|&index| selection.targets[index].declaration.reference_appearance()),
-        }
-    }
-
     fn bind_choice(
         &self,
         bindings: &mut AdmittedAppearanceBindings,
@@ -1413,31 +1181,6 @@ impl ComputedComponentV1 {
                 bindings.opacity_bits(input.id) == Some(input.choice_at(rank).bits())
             })
     }
-    fn point_representative(&self, local: usize) -> usize {
-        self.point_equivalence
-            .as_ref()
-            .map_or(local, |equivalence| equivalence.representatives[local])
-    }
-
-    fn point_variable_count(&self) -> usize {
-        self.point_equivalence
-            .as_ref()
-            .map_or(self.targets.len(), |equivalence| {
-                equivalence.variables.len()
-            })
-    }
-
-    fn point_variable(&self, ordinal: usize) -> usize {
-        self.point_equivalence
-            .as_ref()
-            .map_or(ordinal, |equivalence| equivalence.variables[ordinal])
-    }
-
-    fn point_constraints(&self) -> &[usize] {
-        self.point_equivalence
-            .as_ref()
-            .map_or(&self.constraints, |equivalence| &equivalence.constraints)
-    }
 }
 
 /// The same compiled cone supports both initial and conditional independence.
@@ -1446,6 +1189,8 @@ struct ComputedFactorV1 {
     targets: Box<[usize]>,
     inputs: Box<[usize]>,
     kind: ComputedFactorKindV1,
+    /// The selected paint of every visible use, in the constraint's own order.
+    subjects: Box<[Option<usize>]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1480,23 +1225,6 @@ impl<'a> ComputedTargetsV1<'a> {
 
     fn len(self) -> usize {
         self.indices.map_or(self.all.len(), <[usize]>::len)
-    }
-
-    /// Copy committed sources into the incoming component's execution order.
-    /// The caller tests the resulting tuple against this observation.
-    fn propose_retained(self, prior: Option<&[Srgb8]>, values: &mut [Srgb8]) -> bool {
-        let Some(prior) = prior else {
-            return false;
-        };
-        debug_assert_eq!(self.all.len(), prior.len());
-        debug_assert_eq!(self.len(), values.len());
-        let mut changed = false;
-        for (local, value) in values.iter_mut().enumerate() {
-            let next = prior[self.indices.map_or(local, |indices| indices[local])];
-            changed |= *value != next;
-            *value = next;
-        }
-        changed
     }
 
     fn iter(
@@ -1556,6 +1284,76 @@ pub(super) fn assign_preference(
     Ok(())
 }
 
+/// Small boxes are listed whole; wider ones are sampled along their paths.
+const CUBE_ENUMERATION_LIMIT: u64 = 4_096;
+const SAMPLE_TONES: i32 = 32;
+/// Closer than one gray code, or a gray would win over the tint by rounding.
+const TINT_TONES: u32 = 512;
+const SAMPLE_CHROMAS: [f64; 3] = [0.0, 0.5, 1.0];
+const SAMPLE_ANGLES: [f64; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
+
+fn cube_count(lower: [u8; 3], upper: [u8; 3]) -> u64 {
+    (0..3).fold(1_u64, |count, axis| {
+        count * (u64::from(upper[axis]) - u64::from(lower[axis]) + 1)
+    })
+}
+
+fn sampled_cube(
+    identity: Option<ColorIdentityDomainV1>,
+    lower: [u8; 3],
+    upper: [u8; 3],
+    path: &[Srgb8],
+) -> Vec<Srgb8> {
+    let fits = |rgb: Srgb8| {
+        let bytes = rgb.bytes();
+        (0..3).all(|axis| lower[axis] <= bytes[axis] && bytes[axis] <= upper[axis])
+    };
+    let mut colors: Vec<Srgb8> = path.iter().copied().filter(|&rgb| fits(rgb)).collect();
+    if let Some(identity) = identity {
+        if !identity.neutral() {
+            for step in 0..=TINT_TONES {
+                let lightness = f64::from(step) / f64::from(TINT_TONES);
+                let rgb = identity.tinted(lightness);
+                if fits(rgb) {
+                    colors.push(rgb);
+                }
+                // Where sRGB cannot hold the authored chroma, a slightly
+                // turned hue may stay closer to it than the exact one.
+                if step % 4 == 0 {
+                    colors.extend(identity.turned(lightness).filter(|&rgb| fits(rgb)));
+                }
+            }
+        }
+        for step in -SAMPLE_TONES..=SAMPLE_TONES {
+            let tone = f64::from(step) / f64::from(SAMPLE_TONES);
+            for angle in SAMPLE_ANGLES {
+                colors.extend(
+                    identity
+                        .sample_ray(tone, angle, SAMPLE_CHROMAS)
+                        .filter(|&rgb| fits(rgb)),
+                );
+            }
+        }
+    } else {
+        for gray in 0..=u8::MAX {
+            colors.push(Srgb8::new([gray; 3]));
+        }
+        for r in (0..=255_u8).step_by(32).chain([255]) {
+            for g in (0..=255_u8).step_by(32).chain([255]) {
+                for b in (0..=255_u8).step_by(32).chain([255]) {
+                    let rgb = Srgb8::new([r, g, b]);
+                    if fits(rgb) {
+                        colors.push(rgb);
+                    }
+                }
+            }
+        }
+    }
+    colors.sort_unstable();
+    colors.dedup();
+    colors
+}
+
 pub(super) fn compile_selection(
     graph: &CompiledAppearanceGraph,
     targets: &[Target],
@@ -1572,6 +1370,8 @@ pub(super) fn compile_selection(
     }
     let mut compiled = Vec::new();
     let mut characters = std::collections::HashMap::new();
+    let mut paths = std::collections::HashMap::new();
+    let mut cubes = std::collections::HashMap::new();
     compiled
         .try_reserve_exact(targets.len())
         .map_err(|_| ProgramCompileError::ResourceExhausted)?;
@@ -1583,7 +1383,7 @@ pub(super) fn compile_selection(
             .source_domain()
             .cardinality()
             .ok_or(invalid(ComputedAdmissionErrorV1::InvalidDomain))?;
-        let delta = f64::from_bits(declaration.max_delta_bits);
+        let delta = declaration.max_delta();
         if !delta.is_finite() || delta < 0.0 || !(delta * delta).is_finite() {
             return Err(invalid(ComputedAdmissionErrorV1::InvalidTolerance));
         }
@@ -1607,7 +1407,6 @@ pub(super) fn compile_selection(
                 characters.entry(character_source).or_insert_with(|| {
                     Arc::new(SourceCharacterV1 {
                         reference: HueChromaReferenceV1::new(character_source),
-                        exact: std::sync::OnceLock::new(),
                     })
                 }),
             ))
@@ -1622,14 +1421,64 @@ pub(super) fn compile_selection(
             declaration: declaration.try_clone_v1()?,
             effective_anchor: declaration.anchor,
             reference_backdrop: None,
-            independent_backdrop: false,
-            backdrop_level: Some(0),
+            transport: None,
+            depth: 0,
+            cyclic: false,
+            grounds: Box::new([]),
+            paints: match &declaration.domain {
+                SourceDomainV1::Palette(colors) | SourceDomainV1::Path(colors) => {
+                    Arc::clone(colors)
+                }
+                SourceDomainV1::Gray { lower, upper } => {
+                    (*lower..=*upper).map(|v| Srgb8::new([v; 3])).collect()
+                }
+                SourceDomainV1::Cube { lower, upper } if lower == upper => {
+                    Arc::from([Srgb8::new(*lower)])
+                }
+                SourceDomainV1::Cube { lower, upper }
+                    if cube_count(*lower, *upper) <= CUBE_ENUMERATION_LIMIT =>
+                {
+                    let count = cube_count(*lower, *upper) as usize;
+                    let mut colors = Vec::with_capacity(count);
+                    for r in lower[0]..=upper[0] {
+                        for g in lower[1]..=upper[1] {
+                            for b in lower[2]..=upper[2] {
+                                colors.push(Srgb8::new([r, g, b]));
+                            }
+                        }
+                    }
+                    Arc::from(colors)
+                }
+                SourceDomainV1::Cube { lower, upper } => {
+                    let anchor = declaration.anchor;
+                    let path = match paths.entry(anchor) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                            crate::color_intent::path::pigment_path(anchor, &[])
+                                .map_err(|_| ProgramCompileError::InternalInvariant)?,
+                        ),
+                    };
+                    // The same pigment can serve several roles. Their backgrounds
+                    // and constraints change the ranking, not the sampling grid.
+                    let identity = declaration.intent.as_ref().map(|intent| intent.identity);
+                    Arc::clone(
+                        cubes
+                            .entry((anchor, identity, *lower, *upper))
+                            .or_insert_with(|| {
+                                Arc::from(sampled_cube(identity, *lower, *upper, path))
+                            }),
+                    )
+                }
+            },
+            known: std::sync::OnceLock::new(),
+            known_wide: std::sync::OnceLock::new(),
             shared_paint: SharedPaintExposureV1::Observed(Vec::new()),
             appearance_inputs: Box::new([]),
             appearance_materials: Box::new([]),
             source_anchor_lab,
             character,
             anchor_lab: source_anchor_lab,
+            wish_lab: source_anchor_lab,
             appearance: declaration
                 .intent
                 .as_ref()
@@ -1687,12 +1536,6 @@ pub(super) fn compile_selection(
             compiled.swap(index, preference as usize);
         }
     }
-    let contextual = compiled
-        .iter()
-        .any(|target| target.declaration.intent.is_some());
-    let reference = compiled
-        .iter()
-        .any(|target| target.declaration.reference_appearance());
     Ok(ComputedSelectionV1 {
         targets: compiled.into_boxed_slice(),
         components: Box::new([]),
@@ -1704,15 +1547,8 @@ pub(super) fn compile_selection(
         fixed_constraints: Box::new([]),
         budget,
         total_budget: budget,
-        execution_profile: if reference {
-            contextual::reference_execution_profile_identity(budget)
-        } else if contextual {
-            contextual::execution_profile_identity(budget)
-        } else {
-            execution_profile_identity(budget)
-        },
+        execution_profile: execution_profile_identity(budget),
         selection_components: Arc::from([]),
-        point_anchors: None,
         prior_components: Default::default(),
     })
 }
@@ -1750,480 +1586,11 @@ struct SearchEvidenceV1 {
     open_regions: u64,
 }
 
-impl SearchEvidenceV1 {
-    fn close_region(&mut self) -> Result<(), ()> {
-        self.open_regions = self.open_regions.checked_sub(1).ok_or(())?;
-        Ok(())
-    }
-}
-
 struct SearchResultV1 {
     evidence: SearchEvidenceV1,
     values: Option<Vec<Srgb8>>,
     reference_selections:
         Option<std::sync::Arc<[crate::program_wire::ProgramReferenceSelectionV1]>>,
-}
-
-#[derive(Clone, Copy)]
-struct RegionNodeV1<'a> {
-    depth: usize,
-    domain: AssignmentDomainV1<'a>,
-    lower_score: f64,
-    ordinal: Option<u64>,
-}
-
-fn region_node<'a>(
-    depth: usize,
-    domain: AssignmentDomainV1<'a>,
-    budget: u64,
-    preference: [f64; 3],
-    evidence: &mut SearchEvidenceV1,
-) -> Option<RegionNodeV1<'a>> {
-    if evidence.visited >= budget {
-        return None;
-    }
-    evidence.visited += 1;
-    evidence.regions += 1;
-    evidence.open_regions += 1;
-    Some(RegionNodeV1 {
-        depth,
-        domain,
-        lower_score: domain.lower_score(preference),
-        ordinal: None,
-    })
-}
-
-#[derive(Clone, Copy)]
-enum RegionConstraintV1 {
-    TonalHierarchy {
-        slot: CompiledOccurrenceSlotV1,
-        weaker: CompiledOccurrenceSlotV1,
-        required: f64,
-        weaker_contrast: Option<Wcag22CriterionV1>,
-    },
-    Wcag {
-        slot: CompiledOccurrenceSlotV1,
-        criterion: Wcag22CriterionV1,
-    },
-    Exact {
-        slot: CompiledOccurrenceSlotV1,
-        expected: Srgb8,
-    },
-    NominalSrgb8Visible {
-        slot: CompiledOccurrenceSlotV1,
-    },
-    ContrastOrder {
-        slot: CompiledOccurrenceSlotV1,
-        weaker: CompiledOccurrenceSlotV1,
-        allow_ties: bool,
-    },
-    LightnessOrder {
-        slot: CompiledOccurrenceSlotV1,
-        lighter: CompiledOccurrenceSlotV1,
-        allow_ties: bool,
-    },
-    Separation {
-        slot: CompiledOccurrenceSlotV1,
-        other: Option<CompiledOccurrenceSlotV1>,
-        bounds: crate::constraints::VisibleSeparationBoundsV1,
-    },
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct RegionPointV1 {
-    visible: [u8; 3],
-    backdrop: [u8; 3],
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct RegionConstraintPointV1 {
-    subject: SourceOverCertificateV1,
-    comparison: [u8; 3],
-    weaker: [u8; 3],
-    weaker_backdrop: [u8; 3],
-}
-
-impl RegionConstraintV1 {
-    fn point(
-        self,
-        evaluation: &AppearanceEvaluationView<'_, '_>,
-    ) -> Option<RegionConstraintPointV1> {
-        let slot = match self {
-            Self::Wcag { slot, .. }
-            | Self::Exact { slot, .. }
-            | Self::NominalSrgb8Visible { slot }
-            | Self::ContrastOrder { slot, .. }
-            | Self::LightnessOrder { slot, .. }
-            | Self::Separation { slot, .. }
-            | Self::TonalHierarchy { slot, .. } => slot,
-        };
-        let point = evaluation.occurrence_at(slot)?;
-        let (weaker, weaker_backdrop) = match self {
-            Self::TonalHierarchy { weaker, .. } | Self::ContrastOrder { weaker, .. } => {
-                let pixel = evaluation.occurrence_at(weaker)?;
-                (pixel.visible(), pixel.certificate().backdrop_rgb())
-            }
-            _ => ([0; 3], [0; 3]),
-        };
-        Some(RegionConstraintPointV1 {
-            subject: *point.certificate(),
-            comparison: match self {
-                Self::Separation {
-                    other: Some(peer), ..
-                }
-                | Self::LightnessOrder { lighter: peer, .. } => {
-                    evaluation.occurrence_at(peer)?.visible()
-                }
-                _ => point.certificate().backdrop_rgb(),
-            },
-            weaker,
-            weaker_backdrop,
-        })
-    }
-    fn may_pass(
-        self,
-        lower: RegionConstraintPointV1,
-        upper: RegionConstraintPointV1,
-    ) -> Result<bool, ()> {
-        let visible = (lower.subject.output_rgb(), upper.subject.output_rgb());
-        let backdrop = (lower.comparison, upper.comparison);
-        match self {
-            Self::Wcag { criterion, .. } => {
-                contrast_bounds::source_over_may_pass(lower.subject, upper.subject, criterion)
-            }
-            Self::Exact { expected, .. } => Ok(expected
-                .bytes()
-                .iter()
-                .enumerate()
-                .all(|(i, value)| visible.0[i] <= *value && *value <= visible.1[i])),
-            Self::NominalSrgb8Visible { .. } => {
-                Ok(crate::clean_set::ExactNominalSrgb8CleanSetV2
-                    .intersects_box(visible.0, visible.1))
-            }
-            Self::ContrastOrder { allow_ties, .. } => {
-                let bound = crate::constraints::visible_contrast_order::contrast_box;
-                let stronger = bound([visible.0, visible.1], [backdrop.0, backdrop.1]);
-                let weaker = bound(
-                    [lower.weaker, upper.weaker],
-                    [lower.weaker_backdrop, upper.weaker_backdrop],
-                );
-                Ok(if allow_ties {
-                    stronger[1] >= weaker[0]
-                } else {
-                    stronger[1] > weaker[0]
-                })
-            }
-            Self::LightnessOrder { allow_ties, .. } => {
-                // A passing emission includes a passing nominal point. Exclude the whole
-                // box only if even its lightest right and darkest left cannot be ordered.
-                let (darkest, _) =
-                    crate::spaces::oklab::srgb8_box_oklab_bounds(visible.0, visible.1);
-                let (_, lightest) =
-                    crate::spaces::oklab::srgb8_box_oklab_bounds(backdrop.0, backdrop.1);
-                Ok(
-                    crate::constraints::ProgramVisibleLightnessOrderMeasurementV1::permits(
-                        lightest[0] - darkest[0],
-                        allow_ties,
-                    ),
-                )
-            }
-            Self::Separation { bounds, .. } => {
-                let [minimum, maximum] =
-                    crate::spaces::oklab::srgb8_boxes_distance_bounds(visible, backdrop);
-                Ok(minimum <= bounds.maximum() && maximum >= bounds.minimum())
-            }
-            Self::TonalHierarchy {
-                required,
-                weaker_contrast,
-                ..
-            } => {
-                let luminance = |lower, upper| {
-                    [lower, upper].map(|rgb| {
-                        crate::color_intent::reference_transport::luminance(Srgb8::new(rgb))
-                    })
-                };
-                let stronger = luminance(visible.0, visible.1);
-                let weaker = luminance(lower.weaker, upper.weaker);
-                let background = luminance(backdrop.0, backdrop.1);
-                if let Some(criterion) = weaker_contrast {
-                    let limits =
-                        crate::color_intent::reference_transport::wcag_weak_luminance_limits(
-                            [Srgb8::new(backdrop.0), Srgb8::new(backdrop.1)],
-                            criterion,
-                        );
-                    Ok(CompiledTonalHierarchyV1::pair_possible_with_weak_limits(
-                        required, stronger, weaker, background, limits,
-                    ))
-                } else {
-                    Ok(CompiledTonalHierarchyV1::pair_possible_ratio(
-                        required, stronger, weaker, background,
-                    ))
-                }
-            }
-        }
-    }
-}
-
-fn region_constraints<Evaluation: ProgramConstraintEvaluatorSetV1>(
-    epoch: &ProgramEpochV1<Evaluation>,
-    constraint_indices: Option<&[usize]>,
-) -> Result<Vec<RegionConstraintV1>, ()> {
-    let mut result = Vec::new();
-    if !epoch.graph.supports_rgb_box_endpoints() {
-        return Ok(result);
-    }
-    let count = constraint_indices.map_or(epoch.constraints.len(), <[usize]>::len);
-    let capacity = (0..count).try_fold(0_usize, |total, ordinal| {
-        let index = constraint_indices.map_or(ordinal, |indices| indices[ordinal]);
-        let constraint = &epoch.constraints[index];
-        let entries = if !ProgramEvaluationPhaseV1::Hard.includes(constraint.mode) {
-            0
-        } else {
-            match &constraint.body {
-                CompiledProgramConstraintBodyV1::ComputedVisibleRelation {
-                    occurrences, ..
-                } => occurrences.len().checked_sub(1).ok_or(())?,
-                CompiledProgramConstraintBodyV1::VisibleUnary { .. }
-                | CompiledProgramConstraintBodyV1::VisibleRelation {
-                    invocation:
-                        CompiledCoreRelationInvocationV1::PairSeparation(_)
-                        | CompiledCoreRelationInvocationV1::VisibleLightnessOrder { .. }
-                        | CompiledCoreRelationInvocationV1::VisibleContrastOrder { .. },
-                    ..
-                } => 1,
-                _ => 0,
-            }
-        };
-        total.checked_add(entries).ok_or(())
-    })?;
-    result.try_reserve_exact(capacity).map_err(|_| ())?;
-    for ordinal in 0..count {
-        let index = constraint_indices.map_or(ordinal, |indices| indices[ordinal]);
-        let constraint = &epoch.constraints[index];
-        if !ProgramEvaluationPhaseV1::Hard.includes(constraint.mode) {
-            continue;
-        }
-        if let CompiledProgramConstraintBodyV1::VisibleRelation {
-            reference,
-            candidates,
-            invocation,
-        } = &constraint.body
-        {
-            match invocation {
-                CompiledCoreRelationInvocationV1::PairSeparation(bounds) => {
-                    let [peer] = candidates.as_ref() else {
-                        return Err(());
-                    };
-                    result.push(RegionConstraintV1::Separation {
-                        slot: reference.slot,
-                        other: Some(peer.slot),
-                        bounds: *bounds,
-                    });
-                }
-                CompiledCoreRelationInvocationV1::VisibleContrastOrder { allow_ties } => {
-                    let [peer] = candidates.as_ref() else {
-                        return Err(());
-                    };
-                    result.push(RegionConstraintV1::ContrastOrder {
-                        slot: reference.slot,
-                        weaker: peer.slot,
-                        allow_ties: *allow_ties,
-                    });
-                }
-                CompiledCoreRelationInvocationV1::VisibleLightnessOrder { allow_ties } => {
-                    let [peer] = candidates.as_ref() else {
-                        return Err(());
-                    };
-                    result.push(RegionConstraintV1::LightnessOrder {
-                        slot: reference.slot,
-                        lighter: peer.slot,
-                        allow_ties: *allow_ties,
-                    });
-                }
-                _ => {}
-            }
-        }
-        if let CompiledProgramConstraintBodyV1::ComputedVisibleRelation {
-            occurrences,
-            hierarchy,
-        } = &constraint.body
-        {
-            for (pair, &required) in occurrences.windows(2).zip(hierarchy.ratios()) {
-                // The interval proof cancels one physical backdrop. Separate
-                // positions retain their individual backdrops in the point check.
-                if !epoch.graph.share_backdrop(pair[0].slot, pair[1].slot) {
-                    continue;
-                }
-                result.push(RegionConstraintV1::TonalHierarchy {
-                    slot: pair[0].slot,
-                    weaker: pair[1].slot,
-                    required,
-                    weaker_contrast: None,
-                });
-            }
-        }
-        let CompiledProgramConstraintBodyV1::VisibleUnary {
-            slot, invocation, ..
-        } = constraint.body
-        else {
-            continue;
-        };
-        match epoch.evaluator.constraint_content(invocation) {
-            ProgramConstraintContentV1::Wcag22Srgb8 { criterion, .. } => {
-                result.push(RegionConstraintV1::Wcag { slot, criterion })
-            }
-            ProgramConstraintContentV1::ExactSrgb8 { expected, .. } => {
-                result.push(RegionConstraintV1::Exact { slot, expected })
-            }
-            ProgramConstraintContentV1::NominalSrgb8Visible {
-                release: crate::clean_set::EXACT_NOMINAL_SRGB8_CLEAN_SET_RELEASE_SHA256_V2,
-            } => result.push(RegionConstraintV1::NominalSrgb8Visible { slot }),
-            ProgramConstraintContentV1::VisibleSeparation { bounds, .. } => {
-                result.push(RegionConstraintV1::Separation {
-                    slot,
-                    other: None,
-                    bounds,
-                })
-            }
-            _ => {}
-        }
-    }
-    bind_weaker_contrast(&mut result);
-    Ok(result)
-}
-
-/// A hierarchy pair and a WCAG requirement can share a stronger bound only
-/// when they address the same sealed occurrence (including its backdrop).
-/// Index the WCAG prefix in place, strongest criterion first for each slot.
-/// Preparation is O(n + w log w + h log w) without a second allocation.
-fn bind_weaker_contrast(constraints: &mut [RegionConstraintV1]) {
-    if !constraints
-        .iter()
-        .any(|constraint| matches!(constraint, RegionConstraintV1::TonalHierarchy { .. }))
-    {
-        return;
-    }
-    let mut wcag_count = 0;
-    for index in 0..constraints.len() {
-        if matches!(constraints[index], RegionConstraintV1::Wcag { .. }) {
-            constraints.swap(index, wcag_count);
-            wcag_count += 1;
-        }
-    }
-    if wcag_count == 0 {
-        return;
-    }
-    let (wcag, other) = constraints.split_at_mut(wcag_count);
-    wcag.sort_unstable_by_key(|constraint| match *constraint {
-        RegionConstraintV1::Wcag { slot, criterion } => Some((
-            slot,
-            std::cmp::Reverse(crate::wcag22::twice_minimum_contrast(criterion)),
-        )),
-        _ => None,
-    });
-    for constraint in other {
-        let RegionConstraintV1::TonalHierarchy {
-            weaker,
-            weaker_contrast,
-            ..
-        } = constraint
-        else {
-            continue;
-        };
-        let index = wcag.partition_point(|constraint| {
-            matches!(*constraint, RegionConstraintV1::Wcag { slot, .. } if slot < *weaker)
-        });
-        *weaker_contrast = match wcag.get(index) {
-            Some(RegionConstraintV1::Wcag { slot, criterion }) if slot == weaker => {
-                Some(*criterion)
-            }
-            _ => None,
-        };
-    }
-}
-
-struct RegionPruningV1<'scope> {
-    constraints: Vec<RegionConstraintV1>,
-    lower: Vec<Option<RegionConstraintPointV1>>,
-    endpoint_evaluations: u64,
-    physical: &'scope CompiledAppearanceConeV1,
-}
-
-impl RegionPruningV1<'_> {
-    fn may_pass<Evaluation: ProgramConstraintEvaluatorSetV1>(
-        &mut self,
-        targets: ComputedTargetsV1<'_>,
-        runtime: &mut ProgramEvaluationRuntimeV1<'_>,
-        epoch: &ProgramEpochV1<Evaluation>,
-        scenario_set: NonEmptyScenarioSetV1<'_>,
-        node: RegionNodeV1,
-        values: &[Srgb8],
-    ) -> Result<bool, ProgramSessionEvaluationError<ProgramEvaluatorError<Evaluation>>> {
-        if self.constraints.is_empty() {
-            return Ok(true);
-        }
-        let schema = epoch.observation_group.schema.as_slice();
-        for case_index in 0..scenario_set.len().get() {
-            let observed = scenario_set
-                .physical_values(case_index)
-                .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-            if observed.len() != schema.len() {
-                return Err(ProgramSessionEvaluationError::InternalInvariant);
-            }
-            for high in [false, true] {
-                for (i, target) in targets.iter().enumerate() {
-                    let value = if i < node.depth {
-                        values[i]
-                    } else {
-                        let (lo, hi) = if i == node.depth {
-                            node.domain
-                        } else {
-                            target.declaration.source_domain()
-                        }
-                        .bounds();
-                        Srgb8::new(if high { hi } else { lo })
-                    };
-                    runtime
-                        .bindings
-                        .overwrite_paint_input_at(
-                            target.binding,
-                            EncodedPointPaintValueV1::opaque(value),
-                        )
-                        .map_err(map_program_execution_binding_error)?;
-                }
-                let mut paints = epoch
-                    .graph
-                    .prepare_scoped_surface_cases(
-                        self.physical,
-                        runtime.bindings,
-                        runtime.workspace,
-                    )
-                    .map_err(map_program_execution_binding_error)?;
-                let evaluation = paints.evaluate_physical_case(observed);
-                self.endpoint_evaluations += 1;
-                for (index, constraint) in self.constraints.iter().enumerate() {
-                    let point = constraint
-                        .point(&evaluation)
-                        .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-                    if !high {
-                        self.lower[index] = Some(point);
-                        continue;
-                    }
-                    let possible = constraint
-                        .may_pass(
-                            self.lower[index]
-                                .ok_or(ProgramSessionEvaluationError::InternalInvariant)?,
-                            point,
-                        )
-                        .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
-                    if !possible {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        Ok(true)
-    }
 }
 
 #[cfg(test)]
@@ -2236,280 +1603,6 @@ fn buffer<T: Clone>(len: usize, value: T) -> Result<Vec<T>, ()> {
     result.try_reserve_exact(len).map_err(|_| ())?;
     result.resize(len, value);
     Ok(result)
-}
-
-fn select_component<Evaluation>(
-    selection: &ComputedSelectionV1,
-    component: &ComputedComponentV1,
-    runtime: &mut ProgramEvaluationRuntimeV1<'_>,
-    epoch: &ProgramEpochV1<Evaluation>,
-    scenario_set: NonEmptyScenarioSetV1<'_>,
-    budget: u64,
-    retained: Option<&[Srgb8]>,
-) -> Result<SearchResultV1, ProgramSessionEvaluationError<ProgramEvaluatorError<Evaluation>>>
-where
-    Evaluation: ProgramConstraintEvaluatorSetV1,
-    ProgramConstraintInvocationOf<Evaluation>: Copy,
-{
-    let targets = ComputedTargetsV1::new(selection, Some(component));
-    let count = targets.len();
-    let allocate = |_| ProgramSessionEvaluationError::ResourceExhausted;
-    let mut values = buffer(count, Srgb8::new([0; 3])).map_err(allocate)?;
-    let mut evidence = SearchEvidenceV1 {
-        completion: CompletionV1::BudgetExhausted,
-        numerical_order_unresolved: false,
-        visited: 0,
-        regions: 0,
-        points: 0,
-        endpoint_evaluations: 0,
-        examined: 0,
-        open_regions: 0,
-    };
-    if budget == 0 {
-        return Ok(SearchResultV1 {
-            reference_selections: None,
-            evidence,
-            values: None,
-        });
-    }
-    values
-        .iter_mut()
-        .zip(targets.iter())
-        .for_each(|(value, target)| *value = target.declaration.anchor);
-    let mut authored = true;
-    loop {
-        evidence.visited += 1;
-        evidence.points += 1;
-        if targets
-            .iter()
-            .zip(&values)
-            .all(|(target, &value)| target.declaration.source_domain().contains(value))
-        {
-            evidence.examined += 1;
-            apply_targets::<Evaluation>(targets, runtime, &values)?;
-            if !scan_program_candidate_scoped(
-                runtime,
-                epoch,
-                scenario_set,
-                0,
-                ProgramEvaluationPhaseV1::Hard,
-                ProgramCandidateCollectionV1::none(),
-                ProgramCandidateScanV1::Constraints {
-                    indices: &component.constraints,
-                    physical: Some(&component.physical),
-                },
-            )? {
-                if authored {
-                    evidence.completion = CompletionV1::AuthoredExact;
-                }
-                return Ok(SearchResultV1 {
-                    reference_selections: None,
-                    evidence,
-                    values: Some(values),
-                });
-            }
-        }
-        if !authored
-            || evidence.visited >= budget
-            || !targets.propose_retained(retained, &mut values)
-        {
-            break;
-        }
-        authored = false;
-    }
-    if runtime.goal == ProgramResolutionGoalV1::FirstFrame {
-        return Ok(SearchResultV1 {
-            reference_selections: None,
-            evidence,
-            values: None,
-        });
-    }
-    let mut best_values = buffer(count, Srgb8::new([0; 3])).map_err(allocate)?;
-    let mut scores = buffer(count, 0.0).map_err(allocate)?;
-    let mut best_scores = buffer(count, 0.0).map_err(allocate)?;
-    let constraints = region_constraints(epoch, Some(&component.constraints)).map_err(allocate)?;
-    let lower = buffer(constraints.len(), None).map_err(allocate)?;
-    let mut pruning = RegionPruningV1 {
-        physical: &component.physical,
-        constraints,
-        lower,
-        endpoint_evaluations: 0,
-    };
-    let mut stack = Vec::new();
-    // DFS хранит не более одной второй ветви на каждый шаг деления и одного
-    // продолжения листа на target. Граница следует длинам осей, не произведению.
-    let stack_limit = targets
-        .iter()
-        .try_fold(1_usize, |capacity, target| {
-            capacity.checked_add(target.declaration.source_domain().split_depth() + 1)
-        })
-        .ok_or(ProgramSessionEvaluationError::ResourceExhausted)?;
-    stack
-        .try_reserve_exact(stack_limit)
-        .map_err(|_| ProgramSessionEvaluationError::ResourceExhausted)?;
-    let mut has_best = false;
-    let Some(root) = region_node(
-        0,
-        targets[0].declaration.source_domain(),
-        budget,
-        targets[0].anchor_lab,
-        &mut evidence,
-    ) else {
-        return Ok(SearchResultV1 {
-            reference_selections: None,
-            evidence,
-            values: has_best.then_some(best_values),
-        });
-    };
-    stack.push(root);
-    while let Some(mut node) = stack.pop() {
-        let depth = node.depth;
-        let target = &targets[depth];
-        let volume = node
-            .domain
-            .cardinality()
-            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-        if node.ordinal.is_none() {
-            scores[depth] = node.lower_score;
-            let delta = f64::from_bits(target.declaration.max_delta_bits);
-            let worse = node.lower_score > delta * delta
-                || has_best
-                    && compare_scores(&scores[..=depth], &best_scores[..=depth])
-                        == Ordering::Greater;
-            let possible =
-                !worse && pruning.may_pass(targets, runtime, epoch, scenario_set, node, &values)?;
-            evidence.endpoint_evaluations = pruning.endpoint_evaluations;
-            if !possible {
-                evidence
-                    .close_region()
-                    .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
-                continue;
-            }
-            if volume > 64 {
-                let (left, right) = node.domain.split();
-                let Some(left) = region_node(depth, left, budget, target.anchor_lab, &mut evidence)
-                else {
-                    return Ok(SearchResultV1 {
-                        reference_selections: None,
-                        evidence,
-                        values: has_best.then_some(best_values),
-                    });
-                };
-                let Some(right) =
-                    region_node(depth, right, budget, target.anchor_lab, &mut evidence)
-                else {
-                    return Ok(SearchResultV1 {
-                        reference_selections: None,
-                        evidence,
-                        values: has_best.then_some(best_values),
-                    });
-                };
-                let (first, second) = if left.lower_score <= right.lower_score {
-                    (left, right)
-                } else {
-                    (right, left)
-                };
-                // Обе непересекающиеся ветви уже приняты; теперь закрываем родителя.
-                evidence
-                    .close_region()
-                    .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
-                stack.push(second);
-                stack.push(first);
-                continue;
-            }
-            node.ordinal = Some(0);
-            stack.push(node);
-            continue;
-        }
-        if evidence.visited == budget {
-            return Ok(SearchResultV1 {
-                reference_selections: None,
-                evidence,
-                values: has_best.then_some(best_values),
-            });
-        }
-        evidence.visited += 1;
-        evidence.points += 1;
-        let ordinal = node
-            .ordinal
-            .ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
-        let value = node.domain.value(ordinal);
-        if ordinal + 1 < volume {
-            // Продолжение сохраняет открытое обязательство всей листовой области.
-            stack.push(RegionNodeV1 {
-                ordinal: Some(ordinal + 1),
-                ..node
-            });
-        } else {
-            evidence
-                .close_region()
-                .map_err(|_| ProgramSessionEvaluationError::InternalInvariant)?;
-        }
-        values[depth] = value;
-        scores[depth] = squared_distance(lab(value), target.anchor_lab);
-        let delta = f64::from_bits(target.declaration.max_delta_bits);
-        let worse_prefix = has_best
-            && compare_scores(&scores[..=depth], &best_scores[..=depth]) == Ordering::Greater;
-        if scores[depth] > delta * delta || worse_prefix {
-            continue;
-        }
-        if depth + 1 < count {
-            let Some(next) = region_node(
-                depth + 1,
-                targets[depth + 1].declaration.source_domain(),
-                budget,
-                targets[depth + 1].anchor_lab,
-                &mut evidence,
-            ) else {
-                return Ok(SearchResultV1 {
-                    reference_selections: None,
-                    evidence,
-                    values: has_best.then_some(best_values),
-                });
-            };
-            stack.push(next);
-            continue;
-        }
-        evidence.examined += 1;
-        apply_targets::<Evaluation>(targets, runtime, &values)?;
-        if !scan_program_candidate_scoped(
-            runtime,
-            epoch,
-            scenario_set,
-            0,
-            ProgramEvaluationPhaseV1::Hard,
-            ProgramCandidateCollectionV1::none(),
-            ProgramCandidateScanV1::Constraints {
-                indices: &component.constraints,
-                physical: Some(&component.physical),
-            },
-        )? && (!has_best
-            || compare_scores(&scores, &best_scores).then_with(|| values.cmp(&best_values))
-                == Ordering::Less)
-        {
-            best_values.copy_from_slice(&values);
-            best_scores.copy_from_slice(&scores);
-            has_best = true;
-        }
-    }
-    // Пустой стек не доказывает полноту: потерянная ветвь оставит обязательство.
-    if evidence.open_regions != 0 {
-        return Err(ProgramSessionEvaluationError::InternalInvariant);
-    }
-    evidence.completion = CompletionV1::Complete;
-    Ok(SearchResultV1 {
-        reference_selections: None,
-        evidence,
-        values: has_best.then_some(best_values),
-    })
-}
-
-fn compare_scores(left: &[f64], right: &[f64]) -> Ordering {
-    left.iter()
-        .zip(right)
-        .map(|(a, b)| a.total_cmp(b))
-        .find(|order| *order != Ordering::Equal)
-        .unwrap_or(Ordering::Equal)
 }
 
 fn apply<Evaluation>(
@@ -2545,10 +1638,8 @@ where
 
 pub(crate) struct ComputedStoppedV1 {
     pub(super) diagnostics: crate::program_diagnostics::ProgramDiagnosticsV1,
-    pub(super) identity: ComputedIdentityV1,
     pub(super) observation: RevisionBoundObservationV1,
     search: SearchEvidenceV1,
-    execution_profile: [u8; 32],
 }
 
 impl session_private::EvidenceSealed for ComputedStoppedV1 {}
@@ -2569,34 +1660,18 @@ pub(crate) enum ComputedOptimalityV1 {
     Unfinished,
 }
 
-pub(super) fn prepare_point_anchors<E: ProgramConstraintEvaluatorSetV1>(
+pub(super) fn prepare_reference<E: ProgramConstraintEvaluatorSetV1>(
     epoch: &mut ProgramEpochV1<E>,
     previous: Option<(
         PriorCompilationV1<'_, E>,
         crate::appearance::ChangedAppearanceInputsV1,
     )>,
 ) -> Result<(), ProgramCompileError> {
-    let (points, prior_components) = match previous {
-        Some(((old, verified), changed)) => {
-            components::unchanged_anchors(old, epoch, verified, &changed)?
-        }
-        None => Default::default(),
-    };
-    let needed = matches!(&epoch.target_selection, CompiledTargetSelectionV1::Computed(selection) if selection.components.iter().any(|component| matches!(component.mode, ProgramSelectionModeV1::JointPointV1 | ProgramSelectionModeV1::JointReferencePeersV1)));
-    if needed {
-        let anchors = contextual::reference_completion::CompiledPointAnchorsV1::new(epoch, &points)
-            .map_err(|error| match error {
-                contextual::reference_completion::ReferenceCompletionErrorV1::ResourceExhausted => {
-                    ProgramCompileError::ResourceExhausted
-                }
-                _ => ProgramCompileError::InternalInvariant,
-            })?;
+    if let Some(((old, verified), changed)) = previous {
+        let prior = components::unchanged_components(old, epoch, verified, &changed)?;
         if let CompiledTargetSelectionV1::Computed(selection) = &mut epoch.target_selection {
-            selection.point_anchors = Some(Arc::new(anchors));
+            selection.prior_components = prior;
         }
-    }
-    if let CompiledTargetSelectionV1::Computed(selection) = &mut epoch.target_selection {
-        selection.prior_components = prior_components;
     }
     Ok(())
 }
@@ -2659,14 +1734,7 @@ impl<Evaluation: ProgramConstraintEvaluatorSetV1> ComputedVerifiedV1<Evaluation>
         self.reference_selections.as_ref()
     }
     pub(super) fn optimality(&self) -> ComputedOptimalityV1 {
-        // Each verified component retains its own search proof through observation reuse.
-        // Completing the byte domain suffices only for a discrete selection policy.
-        if self
-            .components
-            .iter()
-            .zip(self.selection_components.iter())
-            .all(|(verified, component)| verified.proves_optimum(component.mode()))
-        {
+        if self.components.iter().all(|component| component.finished()) {
             ComputedOptimalityV1::Exact
         } else {
             ComputedOptimalityV1::Unfinished
@@ -2844,10 +1912,8 @@ where
             &mut runtime,
             epoch,
             scenarios,
-            arena.storage_mut(),
             reusable,
             &mut plan.reuse_history,
-            &mut plan.reference_completion,
             &observation,
         )?;
         (selected, components.into())
@@ -2869,7 +1935,7 @@ where
                 .iter()
                 .any(|target| target.declaration.intent.is_some())
             {
-                contextual::recheck_intents(selection, &mut runtime, epoch, scenarios, &values)?;
+                fit::recheck(selection, &mut runtime, epoch, scenarios, &values)?;
             }
             #[cfg(test)]
             if let Some(corrupted) = CORRUPT_FINAL_SOURCE.with(|value| value.take()) {
@@ -2974,8 +2040,6 @@ where
             )?;
             let evidence = ComputedStoppedV1 {
                 diagnostics,
-                identity,
-                execution_profile: profile,
                 observation,
                 search: selected.evidence,
             };
@@ -2991,12 +2055,9 @@ where
 }
 
 mod components;
-mod contextual;
-mod contrast_bounds;
+mod fit;
+mod observed;
 pub(super) use components::{ComponentReuseHistoryV1, compile_components, partition_components};
-pub(super) use contextual::reference_completion::ReferenceCompletionScratchV1;
-#[cfg(test)]
-pub(super) use contextual::reference_completion::tests::incoming_test_hook as reference_completion_incoming_test_hook;
 mod witness;
 
 #[cfg(test)]

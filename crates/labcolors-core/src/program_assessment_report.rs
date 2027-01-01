@@ -31,6 +31,10 @@ pub enum ProgramConstraintAssessmentV1 {
         verdict: ProgramAssessmentVerdictV1,
         measurement: crate::constraints::ProgramVisibleSeparationMeasurementV1,
     },
+    VisibleLpc {
+        verdict: ProgramAssessmentVerdictV1,
+        measurement: crate::constraints::ProgramVisibleLpcMeasurementV1,
+    },
     VisibleLightnessOrder {
         verdict: ProgramAssessmentVerdictV1,
         measurement: crate::constraints::ProgramVisibleLightnessOrderMeasurementV1,
@@ -161,9 +165,7 @@ pub enum ProgramReferencePreferenceV1 {
 /// При исчерпании выделенного объёма поиска компонента сохраняет свой режим.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramSelectionModeV1 {
-    OrderedV1,
     JointPointV1,
-    OrderedReferenceV1,
     JointReferencePeersV1,
 }
 
@@ -545,6 +547,20 @@ fn copy_assessment(
             rejected_blue_interval: evidence.measurement().classification().endpoints(),
         },
         ProgramConstraintResultV1::Pass(ProgramConstraintPassEvidenceV1::VisibleUnary(
+            CoreProgramPassEvidenceV1::VisibleLpc(evidence),
+        )) => ProgramConstraintAssessmentV1::VisibleLpc {
+            verdict,
+            measurement: *evidence.measurement().value(),
+        },
+        ProgramConstraintResultV1::Violation(
+            ProgramConstraintViolationEvidenceV1::VisibleUnary(
+                CoreProgramViolationEvidenceV1::VisibleLpc(evidence),
+            ),
+        ) => ProgramConstraintAssessmentV1::VisibleLpc {
+            verdict,
+            measurement: *evidence.measurement().value(),
+        },
+        ProgramConstraintResultV1::Pass(ProgramConstraintPassEvidenceV1::VisibleUnary(
             CoreProgramPassEvidenceV1::VisibleSeparation(evidence),
         )) => ProgramConstraintAssessmentV1::VisibleSeparation {
             verdict,
@@ -647,7 +663,7 @@ mod tests {
             );
         }
         draft.push_output(program::OutputSlotIdV1::new(12), material);
-        draft.set_assignment(Vec::new());
+        draft.set_composition(Vec::new());
         super::super::compile_draft(draft)
             .map_err(|error| format!("compile: {error:?}"))?
             .instantiate(1)

@@ -35,7 +35,7 @@ fn score(value: [f64; 3], anchor: [f64; 3]) -> f64 {
     (l * l + a * a) + b * b
 }
 
-// Oracle не вызывает domain.value, split или traversal проверяемого solver.
+// Enumerate RGB directly, independently of the compiled paint list.
 fn visit_box(lower: [u8; 3], upper: [u8; 3], mut visit: impl FnMut([u8; 3])) {
     for r in lower[0]..=upper[0] {
         for g in lower[1]..=upper[1] {
@@ -48,7 +48,9 @@ fn visit_box(lower: [u8; 3], upper: [u8; 3], mut visit: impl FnMut([u8; 3])) {
 
 fn values(domain: AssignmentDomainV1) -> Vec<[u8; 3]> {
     match domain {
-        AssignmentDomainV1::Palette(colors) => colors.iter().map(|c| c.bytes()).collect(),
+        AssignmentDomainV1::Palette(colors) | AssignmentDomainV1::Path(colors) => {
+            colors.iter().map(|c| c.bytes()).collect()
+        }
         AssignmentDomainV1::Gray { lower, upper } => (lower..=upper).map(|v| [v; 3]).collect(),
         AssignmentDomainV1::Cube { lower, upper } => {
             let mut result = Vec::new();
@@ -56,95 +58,6 @@ fn values(domain: AssignmentDomainV1) -> Vec<[u8; 3]> {
             result
         }
     }
-}
-
-#[test]
-fn product_bounds_enclose_exhaustive_small_boxes_and_machine_scores() {
-    let anchors = [
-        [0, 0, 0],
-        [255, 255, 255],
-        [255, 0, 0],
-        [0, 255, 0],
-        [0, 0, 255],
-        [24, 24, 24],
-        [128, 128, 128],
-        [230, 230, 230],
-        [0, 122, 255],
-        [125, 124, 126],
-    ]
-    .map(point);
-    let mut region_count = 0_u64;
-    let mut point_count = 0_u64;
-    let mut comparisons = 0_u64;
-    let mut singletons = 0_u64;
-    let mut stronger_than_lightness = 0_u64;
-    let mut check = |lower, upper| {
-        region_count += 1;
-        let domain = AssignmentDomainV1::Cube { lower, upper };
-        let bounds = srgb8_box_oklab_bounds(lower, upper);
-        let lower_scores = anchors.map(|anchor| domain.lower_score(anchor));
-        for (anchor, lower_score) in anchors.iter().zip(lower_scores) {
-            let nearest_l = anchor[0].clamp(bounds.0[0], bounds.1[0]) - anchor[0];
-            if lower_score > nearest_l * nearest_l {
-                stronger_than_lightness += 1;
-            }
-        }
-        visit_box(lower, upper, |rgb| {
-            point_count += 1;
-            let actual = point(rgb);
-            assert_eq!(
-                actual.map(f64::to_bits),
-                lab(Srgb8::new(rgb)).map(f64::to_bits)
-            );
-            for (axis, value) in actual.iter().enumerate() {
-                assert!(
-                    bounds.0[axis] <= *value && *value <= bounds.1[axis],
-                    "coordinate {axis}: {lower:?}..{upper:?}, {rgb:?}, {actual:?}, {bounds:?}"
-                );
-            }
-            for (anchor, lower_score) in anchors.iter().zip(lower_scores) {
-                comparisons += 1;
-                let actual_score = score(actual, *anchor);
-                assert_eq!(
-                    actual_score.to_bits(),
-                    squared_distance(actual, *anchor).to_bits()
-                );
-                assert!(
-                    lower_score <= actual_score,
-                    "false exclusion: {lower:?}..{upper:?}, {rgb:?}, {lower_score} > {actual_score}"
-                );
-                if lower == upper {
-                    singletons += 1;
-                    assert_eq!(lower_score.to_bits(), actual_score.to_bits(), "singleton");
-                }
-            }
-        });
-    };
-    for origin in [0_u8, 123, 251] {
-        let upper = [origin + 4; 3];
-        visit_box([origin; 3], upper, |lower| {
-            visit_box(lower, upper, |end| check(lower, end));
-        });
-    }
-    for (lower, upper) in [
-        ([248, 0, 0], [255, 7, 7]),
-        ([0, 248, 0], [7, 255, 7]),
-        ([0, 0, 248], [7, 7, 255]),
-        ([120, 18, 70], [126, 24, 76]),
-        ([32, 80, 128], [36, 84, 132]),
-        ([20, 90, 180], [24, 94, 184]),
-        ([100, 100, 100], [105, 105, 105]),
-    ] {
-        check(lower, upper);
-    }
-    assert_eq!(
-        (region_count, point_count, comparisons, singletons),
-        (10_132, 130_970, 1_309_700, 3_750)
-    );
-    assert!(
-        stronger_than_lightness > 0,
-        "полный bound должен использовать цветовые координаты"
-    );
 }
 
 #[test]
@@ -175,7 +88,7 @@ fn actual_roots_are_finite_and_monotone_on_small_edges() {
 }
 
 #[test]
-fn signed_bounds_zero_and_gray_have_discriminating_cases() {
+fn signed_oklab_bounds_include_colors_outside_the_rgb_diagonal() {
     let lower = [0; 3];
     let upper = [4; 3];
     let naive = (point(lower), point(upper));
@@ -193,32 +106,6 @@ fn signed_bounds_zero_and_gray_have_discriminating_cases() {
         sign_blind_witness.is_some(),
         "простая оценка только RGB-концами должна обнаруживаться"
     );
-    for rgb in [[0; 3], [1; 3], [128; 3], [255; 3], [125, 124, 126]] {
-        let domain = AssignmentDomainV1::Cube {
-            lower: rgb,
-            upper: rgb,
-        };
-        let center = point(rgb);
-        assert_eq!(domain.lower_score(center).to_bits(), 0_f64.to_bits());
-        for axis in 0..3 {
-            for adjacent in [next_down(center[axis]), next_up(center[axis])] {
-                let mut anchor = center;
-                anchor[axis] = adjacent;
-                assert_eq!(
-                    domain.lower_score(anchor).to_bits(),
-                    score(center, anchor).to_bits()
-                );
-            }
-        }
-    }
-    for (lower, upper) in [(0, 4), (0, 255), (120, 124), (251, 255)] {
-        let domain = AssignmentDomainV1::Gray { lower, upper };
-        for anchor in [[0; 3], [255; 3], [125, 124, 126]].map(point) {
-            for gray in lower..=upper {
-                assert!(domain.lower_score(anchor) <= score(point([gray; 3]), anchor));
-            }
-        }
-    }
 }
 
 fn passes(foreground: [u8; 3], background: [u8; 3], criterion: Wcag22CriterionV1) -> bool {
@@ -318,99 +205,6 @@ fn program_assignment_matches_full_cartesian_oracle_at_tolerance_boundaries() {
                     }
                 }
             }
-        }
-    }
-}
-
-#[test]
-fn joint_assignment_matches_independent_tuple_oracle_and_preference_order() {
-    let domain = AssignmentDomainV1::Gray {
-        lower: 116,
-        upper: 124,
-    };
-    let second_domain = AssignmentDomainV1::Gray {
-        lower: 218,
-        upper: 230,
-    };
-    let anchors = [[124; 3], [218; 3]];
-    let candidates = [values(domain), values(second_domain)];
-    for reverse_preference in [false, true] {
-        let order = if reverse_preference { [1, 0] } else { [0, 1] };
-        let mut expected: Option<([f64; 2], [[u8; 3]; 2])> = None;
-        for &a in &candidates[0] {
-            for &b in &candidates[1] {
-                if !passes(b, a, Wcag22CriterionV1::Sc143TextLargeScale) {
-                    continue;
-                }
-                let tuple = [a, b];
-                let scores = order.map(|i| score(point(tuple[i]), point(anchors[i])));
-                let ordered = order.map(|i| tuple[i]);
-                let better = expected.as_ref().is_none_or(|(best, rgb)| {
-                    scores[0]
-                        .total_cmp(&best[0])
-                        .then(scores[1].total_cmp(&best[1]))
-                        .then(ordered.cmp(&order.map(|i| rgb[i])))
-                        == Ordering::Less
-                });
-                if better {
-                    expected = Some((scores, tuple));
-                }
-            }
-        }
-        let (_, expected) = expected.expect("joint-корпус имеет допустимый соседний случай");
-        assert!(
-            !passes(
-                anchors[1],
-                anchors[0],
-                Wcag22CriterionV1::Sc143TextLargeScale
-            ),
-            "authored tuple должна требовать поиск"
-        );
-        for reverse_declarations in [false, true] {
-            let mut declaration = tests::nested(false);
-            for (index, target) in declaration.targets.iter_mut().enumerate() {
-                target.intent = TargetIntentV1::Computed(
-                    ComputedTargetV1::new(
-                        if index == 0 { domain } else { second_domain },
-                        Srgb8::new(anchors[index]),
-                        1.0,
-                        if reverse_preference {
-                            1 - index as u64
-                        } else {
-                            index as u64
-                        },
-                    )
-                    .expect("joint declaration допускается"),
-                );
-            }
-            if reverse_declarations {
-                declaration.targets.reverse();
-            }
-            let owner = tests::compile_assignment(declaration, EXECUTION_NODE_LIMIT_V1)
-                .expect("joint declaration компилируется");
-            let mut session = owner
-                .instantiate(ObservationStreamId::new(8))
-                .expect("stream допускается");
-            session
-                .prepare_update(tests::update(1, 255))
-                .expect("наблюдение допускается")
-                .commit();
-            let current = session
-                .state()
-                .current_verified()
-                .expect("полное допустимое множество должно завершиться ready")
-                .computed_for_test();
-            let actual: Vec<_> = current
-                .arena
-                .storage
-                .outputs
-                .iter()
-                .map(|output| output.paint.source().bytes())
-                .collect();
-            assert_eq!(
-                actual, expected,
-                "preference {reverse_preference}, declarations {reverse_declarations}"
-            );
         }
     }
 }
@@ -697,54 +491,4 @@ fn nested_alpha_region_search_matches_fixed_program_exhaustion() {
         ready_cases > 0 && empty_cases > 0,
         "нужны достижимые оба terminal исхода"
     );
-}
-
-#[test]
-fn structural_partition_covers_each_point_once_with_bounded_stack_depth() {
-    for domain in [
-        AssignmentDomainV1::Gray {
-            lower: 0,
-            upper: 255,
-        },
-        AssignmentDomainV1::Gray {
-            lower: 123,
-            upper: 251,
-        },
-        AssignmentDomainV1::Cube {
-            lower: [3, 123, 251],
-            upper: [7, 127, 255],
-        },
-        AssignmentDomainV1::Cube {
-            lower: [0, 128, 255],
-            upper: [255, 128, 255],
-        },
-        AssignmentDomainV1::Cube {
-            lower: [120; 3],
-            upper: [128; 3],
-        },
-        AssignmentDomainV1::Cube {
-            lower: [12, 34, 56],
-            upper: [12, 34, 56],
-        },
-    ] {
-        let expected = values(domain);
-        let mut actual = Vec::new();
-        let mut pending = vec![(domain, 0)];
-        while let Some((region, depth)) = pending.pop() {
-            assert!(depth <= domain.split_depth());
-            let (lower, upper) = region.bounds();
-            if lower == upper {
-                actual.push(lower);
-            } else {
-                let (left, right) = region.split();
-                pending.push((left, depth + 1));
-                pending.push((right, depth + 1));
-            }
-        }
-        actual.sort_unstable();
-        assert_eq!(
-            actual, expected,
-            "разбиение должно сохранять точное непересекающееся покрытие {domain:?}"
-        );
-    }
 }

@@ -22,10 +22,10 @@ pub use kernel::{evaluate_wcag22_hex, evaluate_wcag22_srgb8};
 const PROFILE_SOURCE_JSON: &str = include_str!("../contracts/wcag22-srgb8-v1.json");
 const PROOF_SOURCE_JSON: &str = include_str!("../contracts/wcag22-srgb8-q55-proof-v1.json");
 const PROOF_SOURCE_SHA256: &str =
-    "c19e95949edefb63d498a7e8774864785d7d483c769831b52b9ae773fda545f6";
+    "c695b23147fd7fa15129270d38d27cf0714aaf1724f527378b8b30ba4fba1877";
 const PROOF_PAYLOAD_SHA256: &str =
-    "390b96d2871a3bc406902f1ffa8d76d35646d888d07e48ebf73a2d79afa19e5e";
-const VERIFIER_SHA256: &str = "355a54f1ff62ae86fa1fe33452e19ea02dfc129d863056fc3be6fb29948cdcf5";
+    "272b1e8ecbc33b7ed6455c47e75e02a0f42f20fb218bae22567ebacca109fe7a";
+const VERIFIER_SHA256: &str = "f05129bd50bed55bcf95ca70ff0f508d25da5cb3e3f263440c91556f391fb4f0";
 
 /// Идентификатор immutable normative profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,12 +231,6 @@ pub(crate) fn measure_wcag22_srgb8(
         foreground_luminance: kernel::luminance_bounds(foreground),
         background_luminance: kernel::luminance_bounds(background),
     }
-}
-
-/// Exact minimum ratio in units of one half, projected from the normative
-/// kernel for conservative search. Never used to issue a WCAG decision.
-pub(crate) fn twice_minimum_contrast(criterion: Wcag22CriterionV1) -> u8 {
-    kernel::twice_minimum_contrast(criterion)
 }
 
 /// Total production decision for the admitted final-sRGB8 domain.

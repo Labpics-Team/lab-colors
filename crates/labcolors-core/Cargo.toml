@@ -15,7 +15,6 @@ rust-version.workspace = true
 default = []
 
 [dependencies]
-rustc_apfloat = { workspace = true }
 
 [dev-dependencies]
 serde_json = "1"

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { copyColorFrame, parseColorContext } from "../authoring-frame.js";
+import { copyColorFrame, describeUnavailableFrame, parseColorContext } from "../authoring-frame.js";
 import { lowerColorSystem } from "../authoring-graph.js";
 
 const canvas = { kind: "input", id: "canvas", ordinal: 0 };
@@ -96,6 +96,21 @@ test("field conflict and budget limit keep nominal scope and exact Core witness 
     assert.deepEqual(frame.diagnostics.find((entry) => entry.kind === "requirement").fieldWitness,
       { input: "canvas", coordinate: [1, 2], nominal: [1, 0, 0] });
   }
+});
+
+test("the search outcome takes precedence over any one rejected candidate", () => {
+  const context = parseColorContext(graph, { canvas: descriptor(), paper: "#ffffff" });
+  for (const [reason, expected] of [["limit", "search-limit"], ["ambiguous-preference", "ambiguous-preference"]]) {
+    const frame = copyColorFrame({...snapshot("incomplete"), reason}, graph, context);
+    assert.equal(frame.diagnostics[0].kind, expected);
+    assert.equal(frame.diagnostics[1].evidence, "candidate-witness");
+    const message = describeUnavailableFrame(frame);
+    assert.ok(message.includes(expected));
+    assert.ok(!message.includes("ink"));
+  }
+  const conflict = copyColorFrame(snapshot("unsatisfied"), graph, context);
+  assert.match(describeUnavailableFrame(conflict), /conflict.*candidate/);
+  assert.doesNotMatch(describeUnavailableFrame(conflict), /ink/);
 });
 
 test("independent diagnostics project Core dependency origin and preserve fixed requirements", () => {

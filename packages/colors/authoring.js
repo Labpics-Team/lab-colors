@@ -68,7 +68,6 @@ export function resolutionPriority(options, operation, allowAnchors = false) {
   return priority;
 }
 
-const roleTargetIndex = new WeakMap();
 const runtimeAnchors = new WeakMap();
 export function acceptedAnchors(runtime) { return runtimeAnchors.get(runtime); }
 
@@ -85,16 +84,7 @@ export function prepareAnchorRuntime(runtime, graph, options, operation) {
 }
 
 function roleTargets(graph) {
-  let byRole = roleTargetIndex.get(graph);
-  if (byRole === undefined) {
-    byRole = new Map();
-    for (const [target, {role}] of graph.targets) {
-      if (!byRole.has(role.id)) byRole.set(role.id, []);
-      byRole.get(role.id).push(target);
-    }
-    roleTargetIndex.set(graph, byRole);
-  }
-  return byRole;
+  return graph.roleTargets;
 }
 
 export function colorAnchorEdits(graph, changes, path) {
@@ -127,9 +117,15 @@ function roleId(value) {
 
 function number(value, path, min, max) {
   if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
-    authoringError(path, "number is outside the declared domain");
+    authoringError(path, `expected a finite number in [${min}, ${max}]`);
   }
   return value === 0 ? 0 : value;
+}
+
+// One shift step is one CSS Color 4 editing step: 0.02 Oklab.
+const SHIFT_STEPS = 50;
+function shiftValue(value, path) {
+  return number(value, path, 0, 100) / SHIFT_STEPS;
 }
 
 function array(value, path, minLength, maxLength) {
@@ -171,17 +167,21 @@ function chromaRange(value, path) {
 
 function roleOptions(value = {}) {
   const path = "role.options";
-  allowedKeys(value, ["domain", "identity", "maxChange", "prefer"], path);
+  allowedKeys(value, ["domain", "identity", "shift", "prefer"], path);
   const prefer = read(value, "prefer", path);
   if (prefer !== undefined && prefer !== "hue-and-chroma" && prefer !== "pigment") authoringError(`${path}.prefer`, "expected hue-and-chroma or pigment");
-  let domain = read(value, "domain", path) ?? "srgb";
-  if (domain !== "srgb" && domain !== "neutral") {
+  let domain = read(value, "domain", path);
+  if (domain !== undefined && domain !== "srgb" && domain !== "neutral") {
     const at = `${path}.domain`;
-    allowedKeys(domain, ["palette"], at);
-    const palette = array(read(domain, "palette", at), at + ".palette", 1, MAX_SECTION_ENTRIES_V1)
-      .map((color, index) => authoredRgb(color, `${at}.palette[${index}]`));
-    if (new Set(palette.map((color) => color.join(","))).size !== palette.length) authoringError(at, "palette members must be distinct");
-    domain = Object.freeze({ palette: Object.freeze(palette) });
+    allowedKeys(domain, ["palette", "path"], at);
+    const samples = read(domain, "path", at);
+    if (samples !== undefined && read(domain, "palette", at) !== undefined) authoringError(at, "choose a path or a palette");
+    // Samples of a path may be empty: the pigment alone already defines one.
+    const [kind, colors, minimum] = samples === undefined ? ["palette", read(domain, "palette", at), 1] : ["path", samples, 0];
+    const members = array(colors, `${at}.${kind}`, minimum, MAX_SECTION_ENTRIES_V1)
+      .map((color, index) => authoredRgb(color, `${at}.${kind}[${index}]`));
+    if (new Set(members.map((color) => color.join(","))).size !== members.length) authoringError(at, `${kind} members must be distinct`);
+    domain = Object.freeze({ [kind]: Object.freeze(members) });
   }
   const identity = read(value, "identity", path);
   let copiedIdentity;
@@ -196,8 +196,8 @@ function roleOptions(value = {}) {
       ...(lightness === undefined ? {} : { lightness: range(lightness, `${path}.identity.lightness`, 0, 1) }),
     });
   }
-  const maxChange = read(value, "maxChange", path);
-  const checkedMaxChange = maxChange === undefined ? undefined : number(maxChange, `${path}.maxChange`, 0, 2);
+  const shift = read(value, "shift", path);
+  const checkedMaxChange = shift === undefined ? undefined : shiftValue(shift, `${path}.shift`);
   return Object.freeze({ domain, identity: copiedIdentity, maxChange: checkedMaxChange, prefer });
 }
 
@@ -219,9 +219,20 @@ function localUse(value, owner, path) {
   return node;
 }
 
+// CSS Color 4 local-MINDE defines one editing step as 0.02 ΔE OK.
+export function jndRange(value, path) {
+  const step = 0.02;
+  const [min, max] = range(value, path, 0, 2 / step);
+  return Object.freeze([min * step, max * step]);
+}
+
 function separationPolicy(value, path, hasReference) {
   if (value === undefined) return undefined;
   if (Array.isArray(value)) return range(value, path, 0, 2);
+  if (Object.hasOwn(record(value, path), "jnd")) {
+    allowedKeys(value, ["jnd"], path);
+    return jndRange(read(value, "jnd", path), path + ".jnd");
+  }
   allowedKeys(value, ["reference"], path);
   if (!hasReference) authoringError(path, "reference separation requires an authored reference context");
   const at = path + ".reference";
@@ -235,14 +246,90 @@ export function isAdaptiveUse({role, policy}) {
   return role.adaptive || policy.character !== undefined;
 }
 
+/** Sort key only. Core projects the swatches itself. */
+function oklabLightness(rgb) {
+  const [r, g, b] = rgb.map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  return 0.2104542553 * Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    + 0.7936177850 * Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    - 0.0040720468 * Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+}
+
+/**
+ * Successive levels as a design system lists them: each swatch is the ground of
+ * the next one. White, gray, white alternates; three rising grays keep rising.
+ * The result is an ordinary tone curve, so grounds between the listed ones work too.
+ */
+function layerCurve(value, path) {
+  const steps = new Map();
+  const shifted = (from, before, after) =>
+    Object.freeze(from.map((channel, i) => Math.min(255, Math.max(0, channel + after[i] - before[i]))));
+  const add = (from, to, at) => {
+    const key = from.join();
+    const known = steps.get(key);
+    if (known && known[1].join() !== to.join()) authoringError(at, "one ground leads to two different layers");
+    if (!known) steps.set(key, Object.freeze([from, to]));
+  };
+  const ladders = array(value, path, 1, MAX_SECTION_ENTRIES_V1).map((ladder, i) =>
+    array(ladder, `${path}[${i}]`, 2, MAX_SECTION_ENTRIES_V1).map((swatch, j) => authoredRgb(swatch, `${path}[${i}][${j}]`)));
+  for (const [i, ladder] of ladders.entries()) {
+    for (let j = 1; j < ladder.length; j++) add(ladder[j - 1], ladder[j], `${path}[${i}][${j}]`);
+  }
+  // Nesting can go deeper than the list: repeat the last step.
+  for (const ladder of ladders) {
+    const [before, last] = ladder.slice(-2);
+    if (!steps.has(last.join())) add(last, shifted(last, before, last), path);
+  }
+  // Core reads a ground by its Oklab lightness and expects grounds in that order.
+  const curve = [...steps.values()].map(step => [oklabLightness(step[0]), step]).sort((a, b) => a[0] - b[0])
+    .map(([lightness, step], i, sorted) => {
+      if (i > 0 && lightness - sorted[i - 1][0] < 1e-9) authoringError(path, "two different grounds have the same lightness");
+      return step;
+    });
+  // The exact ends take the step of the nearest listed ground.
+  for (const [end, [from, to]] of [[0, curve[0]], [255, curve.at(-1)]]) {
+    const edge = Object.freeze([end, end, end]);
+    if (from.join() === edge.join()) continue;
+    const stop = Object.freeze([edge, shifted(edge, from, to)]);
+    if (end === 0) curve.unshift(stop);
+    else curve.push(stop);
+  }
+  return curve;
+}
+
 function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
   if (value === undefined) value = {};
-  allowedKeys(value, ["contrast", "opacity", "tone", "separation", "character", "match"], path);
+  allowedKeys(value, ["contrast", "opacity", "tone", "separation", "character", "match", "clean", "shift", "lpc", "prefer"], path);
+  let maxChange = read(value, "shift", path);
+  if (maxChange !== undefined) {
+    if (!role) authoringError(path + ".shift", "only the original application selects the shared paint");
+    maxChange = shiftValue(maxChange, path + ".shift");
+  }
+  let clean = read(value, "clean", path);
+  if (clean !== undefined && clean !== "require") {
+    const at = path + ".clean";
+    if (!role) authoringError(at, "only the original application selects the shared paint");
+    allowedKeys(clean, ["within"], at);
+    clean = Object.freeze({within: number(read(clean, "within", at), at + ".within", Number.MIN_VALUE, 2)});
+  }
+  const declaredPreferred = read(value, "prefer", path);
+  if (declaredPreferred !== undefined && !role) authoringError(path + ".prefer", "only the original application selects the shared paint");
+  const declaredRole = declaredPreferred !== null && typeof declaredPreferred === "object" && !Array.isArray(declaredPreferred)
+    ? roles.get(declaredPreferred) : undefined;
+  let preferred, preferredRole;
+  if (declaredPreferred !== undefined) {
+    if (declaredRole === undefined) preferred = authoredRgb(declaredPreferred, path + ".prefer");
+    else {
+      if (declaredRole.owner !== owner) authoringError(path + ".prefer", "preferred paint belongs to another declaration", "color_foreign_reference");
+      preferredRole = declaredPreferred;
+    }
+  }
   const match = read(value, "match", path);
   if (match !== undefined && match !== "visible" && match !== "pigment") {
     authoringError(path + ".match", "expected visible or pigment");
   }
   if (match !== undefined && !role) authoringError(path + ".match", "the original application chooses the shared paint");
+  const declaredLpc = read(value, "lpc", path);
+  const lpc = declaredLpc === undefined ? undefined : range(declaredLpc, path + ".lpc", 0, 108);
   const contrast = read(value, "contrast", path);
   if (contrast !== undefined && !contrastCriteria.has(contrast)) authoringError(`${path}.contrast`, "unknown contrast criterion");
   const authoredOpacity = read(value, "opacity", path);
@@ -270,7 +357,8 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
   }
   let prefer = role?.options.prefer;
   if (match === "visible") prefer = undefined;
-  else if (match === "pigment") prefer = "pigment";
+  // Widening a local paint limit must not switch it to the composite.
+  else if (match === "pigment" || maxChange !== undefined && tone !== "reference") prefer = "pigment";
   else if (prefer === undefined && character !== undefined) prefer = "hue-and-chroma";
   let copiedCharacter;
   if (character !== undefined) {
@@ -296,10 +384,15 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
   if (tone === "reference") {
     copiedTone = tone;
   } else if (tone !== undefined) {
-    allowedKeys(tone, ["from", "curve"], `${path}.tone`);
+    allowedKeys(tone, ["from", "curve", "layers"], `${path}.tone`);
+    const layers = read(tone, "layers", `${path}.tone`);
+    if (layers !== undefined && read(tone, "curve", `${path}.tone`) !== undefined) {
+      authoringError(`${path}.tone`, "choose layers or a curve");
+    }
     const input = read(tone, "from", `${path}.tone.from`);
     const from = input === undefined ? undefined : inputSurface(input, owner, `${path}.tone.from`);
-    const curve = array(read(tone, "curve", path), `${path}.tone.curve`, 2, MAX_SECTION_ENTRIES_V1)
+    const curve = layers !== undefined ? layerCurve(layers, `${path}.tone.layers`)
+      : array(read(tone, "curve", path), `${path}.tone.curve`, 2, MAX_SECTION_ENTRIES_V1)
       .map((point, i) => Object.freeze(array(point, `${path}.tone.curve[${i}]`, 2, 2)
         .map((coordinate, j) => {
           const coordinatePath = `${path}.tone.curve[${i}][${j}]`;
@@ -321,7 +414,8 @@ function usePolicy(value, owner, path, defaultOpacity, hasReference, role) {
     }
     copiedTone = Object.freeze({ from, curve: Object.freeze(curve) });
   }
-  return Object.freeze({ contrast, opacity, tone: copiedTone, character: copiedCharacter, prefer,
+  if ((preferred || preferredRole) && !role.adaptive && !copiedCharacter) authoringError(path + ".prefer", "a fixed paint cannot choose another color");
+  return Object.freeze({ contrast, lpc, opacity, clean, maxChange, preferred, preferredRole, match, tone: copiedTone, character: copiedCharacter, prefer,
     separation: separationPolicy(separation, `${path}.separation`, hasReference) });
 }
 
@@ -369,7 +463,12 @@ function selectedMaterialUses(entries, namedUses, relationsByUse) {
     neighbors.get(left).push(right);
     neighbors.get(right).push(left);
   }
-  const occurrences = new Set(Array.from(namedUses.values(), ({use}) => uses.get(use)));
+  const occurrences = new Set();
+  for (const {use} of namedUses.values()) {
+    const node = uses.get(use);
+    occurrences.add(node);
+    for (const companion of node.companions ?? []) occurrences.add(companion);
+  }
   for (const node of occurrences) {
     const source = sources.get(node.source) ?? node;
     sources.set(node, source);
@@ -414,7 +513,7 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
       authoredRgb(read(referenceInput, key, `colors.options.reference.${key}`), `colors.options.reference.${key}`),
     ]),
   );
-  const systemOptions = Object.freeze({ cleanliness, reference, stableReference });
+  const systemOptions = Object.freeze({ cleanliness, reference, stableReference, namedUses: namedUses !== undefined });
   const owner = {};
   const roleAnchors = new Map();
   const surfaceNames = new Set();
@@ -510,6 +609,27 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
     return use;
   }
 
+  // Only the first occurrence selects the paint. The remaining grounds impose
+  // their own visibility constraints even when no separate token exposes them.
+  function apply(role, against, policy, source, path) {
+    const grouped = Array.isArray(against);
+    const grounds = grouped ? array(against, path, 1, MAX_SECTION_ENTRIES_V1) : [against];
+    const parents = grounds.map((ground, i) => surface(ground, owner, grouped ? `${path}s[${i}]` : path));
+    if (!grouped) return declareUse(role, against, parents[0], policy, source);
+    const companions = [];
+    const first = declareUse(role, grounds[0], parents[0], policy, source, companions);
+    const { opacity, contrast, lpc, separation, clean } = policy;
+    const shared = Object.freeze({ opacity, contrast, lpc, separation, clean });
+    const applications = [first];
+    for (let i = 1; i < grounds.length; i++) {
+      const use = declareUse(role, grounds[i], parents[i], shared, uses.get(first));
+      companions.push(uses.get(use));
+      applications.push(use);
+    }
+    Object.freeze(companions);
+    return Object.freeze(applications);
+  }
+
   const declareRole = (id, anchor, options, adaptive) => {
     const checkedId = roleId(id);
     const copiedAnchor = authoredRgb(anchor, "role.anchor");
@@ -520,11 +640,10 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
       id: checkedId,
       anchor: copiedAnchor,
       on(against, policy) {
-        const grouped = Array.isArray(against);
-        const grounds = grouped ? array(against, "role.on.surfaces", 1, MAX_SECTION_ENTRIES_V1) : [against];
-        const parents = grounds.map((ground, index) => surface(ground, owner,
-          grouped ? `role.on.surfaces[${index}]` : "role.on.surface"));
         const copiedPolicy = usePolicy(policy, owner, "role.on.policy", 1, reference !== undefined, roles.get(handle));
+        if (copiedPolicy.clean?.within !== undefined && (!adaptive && !copiedPolicy.character || Array.isArray(against) && against.length > 1)) {
+          authoringError("role.on.policy.clean", "a preference needs one adaptive application; use require to constrain every ground");
+        }
         if (!adaptive && copiedPolicy.character === undefined && copiedPolicy.tone !== undefined) authoringError("role.on.policy.tone", "a fixed role cannot adapt its tone");
         if (copiedPolicy.tone === "reference" && reference === undefined) {
           authoringError("role.on.policy.tone", "reference tone requires an authored reference context");
@@ -532,20 +651,7 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
         if (copiedPolicy.tone === "reference" && copiedPolicy.prefer === "pigment") {
           authoringError("role.on.policy.tone", 'reference tone follows the visible composition; a pigment role accepts a tone curve');
         }
-        if (!grouped) return declareUse(handle, against, parents[0], copiedPolicy);
-        const companions = [];
-        const first = declareUse(handle, grounds[0], parents[0], copiedPolicy, undefined, companions);
-        const source = uses.get(first);
-        const { opacity, contrast, separation } = copiedPolicy;
-        const sharedPolicy = Object.freeze({ opacity, contrast, separation });
-        const applications = [first];
-        for (let index = 1; index < grounds.length; index++) {
-          const use = declareUse(handle, grounds[index], parents[index], sharedPolicy, source);
-          companions.push(uses.get(use));
-          applications.push(use);
-        }
-        Object.freeze(companions);
-        return Object.freeze(applications);
+        return apply(handle, against, copiedPolicy, undefined, "role.on.surface");
       },
     });
     roles.set(handle, Object.freeze({ kind: "role", owner, id: checkedId, anchor: copiedAnchor, adaptive, options: copiedOptions }));
@@ -576,11 +682,10 @@ export function createAuthoringGraph(options, stableReference, namedUses) {
     fixed(id, anchor) { return declareRole(id, anchor, undefined, false); },
     reapply(application, against, policy) {
       const source = localUse(application, owner, "reapply.application");
-      const parent = surface(against, owner, "reapply.surface");
       const copied = usePolicy(policy, owner, "reapply.policy", source.policy.opacity, reference !== undefined);
       if (copied.tone !== undefined) authoringError("reapply.policy.tone", "tone belongs to the original selection");
       if (copied.character !== undefined) authoringError("reapply.policy.character", "character belongs to the original selection");
-      return declareUse(application.role, against, parent, copied, source);
+      return apply(application.role, against, copied, source, "reapply.surface");
     },
     separate(left, right, bounds) {
       const first = localUse(left, owner, "separate.left"), second = localUse(right, owner, "separate.right");

@@ -158,7 +158,7 @@ test("malformed physical policies fail before compilation", () => {
   for (const relative of [[0.9, 0.2], [0, 1.1]]) {
     assert.throws(() => c.role("unsafe", "#112233", { identity: { chroma: {relative} } }), ColorAuthoringError);
   }
-  assert.throws(() => c.role("unsafe", "#112233", { maxChange: Number.MAX_VALUE }), ColorAuthoringError);
+  assert.throws(() => c.role("unsafe", "#112233", { shift: Number.MAX_VALUE }), ColorAuthoringError);
   assert.throws(() => c.role("unsafe", "#112233", { saturation: 1 }), ColorAuthoringError);
   assert.doesNotThrow(() => c.role("unsafe", "#112233"));
   assert.doesNotThrow(() => c.role("neutral", "#333333", { domain: "neutral", identity: { lightness: [0.1, 0.8] } }));

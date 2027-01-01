@@ -11,6 +11,8 @@ builder канонических Program-байтов. [Справочник API
 
 Для раннего кадра на однотонных поверхностях вызовите `program.resolve(surfaces: map, priority: .firstFrame)`. Приложение может передать карту текущих `opacities` тому же вызову. Состояние `ready` означает, что весь кадр прошёл проверку. Если стартовых предложений недостаточно, состояние будет `incomplete` и `paint` не выдаст цвет. Обычный `resolve` на тех же входах и той же программе продолжает подбор качества, заново проверяя стартовые предложения.
 
+`let accent = try ink.preferClean(within: 0.01).on(surface: page)` — предпочесть более чистую краску в радиусе 0.01 Oklab. Если такой нет, допустимый цвет останется. Другие применения `ink` не меняются.
+
 ## Одна обводка на весь переход прозрачностей
 
 ```swift
@@ -81,7 +83,7 @@ worker вызывает [Native conformance](../../.github/workflows/native-conf
 
 [Wire-векторы V3](../../conformance/program-authoring-v3.json) независимо
 задают байты computed domains, visible identity, tone, separation, reference
-appearance, тональной иерархии и пустого assignment. Swift, Kotlin и JavaScript
+appearance, тональной иерархии и пустой композиции. Swift, Kotlin и JavaScript
 сравнивают полные декларации с ними. Нативный потребитель проверяет смену
 светлого и тёмного контекста, возврат к исходному виду, типизированные оценки
 reference и сохранность предыдущего снимка после освобождения runtime.

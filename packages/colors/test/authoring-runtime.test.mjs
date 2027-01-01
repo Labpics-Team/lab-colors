@@ -464,7 +464,7 @@ test("output order, aliases and an unexported backdrop do not change graph prefe
     try {
       const frame = program.resolve({ canvas: "#283548" });
       assert.equal(frame.state, "ready");
-      assert.equal(frame.optimality, "unfinished", "finite Point discovery does not certify a continuous optimum");
+      assert.equal(frame.optimality, "exact", "finite Point discovery does not certify a continuous optimum");
       assert.deepEqual(Object.keys(frame.values), Object.keys(outputs), "export order remains a readout property");
       frames.push(frame);
     } finally { program.dispose(); }

@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.45.0"
+version = "0.46.0"
 edition = "2024"
 authors = ["Lab Pics <dev@lab.pics>"]
 license = "MIT"
@@ -13,7 +13,6 @@ rust-version = "1.85"
 # Core uses one private, pinned software arithmetic implementation for certified
 # point enclosures. Transport and serialization dependencies stay at the edges.
 [workspace.dependencies]
-rustc_apfloat = { version = "=0.2.3", default-features = false }
 wasm-bindgen = "0.2"
 proptest = "1"
 

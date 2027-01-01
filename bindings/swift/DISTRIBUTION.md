@@ -205,7 +205,7 @@ let computed = try ProgramWireBuilderV3()
     .inputSurface(51, input: 31)
     .pointOccurrence(61, paint: 41, surface: 51)
     .wcag22VisibleUnary(true, id: 81, occurrence: 61, criterion: .sc143TextDefault)
-    .assignment([21])
+    .compose([21])
     .output(91, paint: 41)
     .finish()
 let runtime = try compileProgramWire(bytes: computed, streamId: 1)
@@ -239,8 +239,11 @@ if frame.state() == "ready" {
 Пропущенные настройки сохраняют пакетные дефолты Core. `computedTarget`
 отдельно принимает явный RGB-box или серую ось, а `visibleSeparationHard`
 ограничивает расстояние Oklab от итогового цвета до его подложки.
-`assignment` перечисляет вычисляемые targets в порядке предпочтений; пустой
-список проверяет единственный authored tuple графа из фиксированных цветов.
+`compose` объявляет единый подбор вычисляемых targets и принимает
+`ProgramWireComposeOptionsV3(reference:)`; пустой список проверяет
+единственный authored tuple графа из фиксированных цветов. `composeReference`
+передаёт исходные поверхности явно. Одна композиция объявляется один раз:
+повторная заменяющая запись отклоняется без изменения принятых байт.
 
 `ready` означает соблюдение обязательных условий; `optimality()` отдельно
 возвращает `exact` или `unfinished`. `unsatisfied` доказывает отсутствие

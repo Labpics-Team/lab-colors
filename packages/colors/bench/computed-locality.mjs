@@ -12,11 +12,9 @@ const packageRoot = process.argv[2] === undefined
 const components = Number(process.argv[3] ?? 8);
 const protocol = measurementProtocol({ samples: process.argv[4], warmups: process.argv[5], frames: process.argv[6] });
 const pattern = process.argv[7] ?? "independent";
-const selectionMode = process.argv[8] ?? "joint-reference-peers-v1";
+const selectionMode = "joint-reference-peers-v1";
 assert.ok(Number.isInteger(components) && components >= 1 && components <= 256, "components: 1..256");
 assert.ok(["independent", "shared-input"].includes(pattern), "pattern: independent | shared-input");
-assert.ok(["joint-reference-peers-v1", "ordered-reference-v1"].includes(selectionMode),
-  "selection mode: joint-reference-peers-v1 | ordered-reference-v1");
 const inputCount = pattern === "independent" ? components : 1;
 const inputs = Array.from({ length: inputCount }, (_, index) => `canvas${index}`);
 const phases = ["localChange", "unchanged", "restore", "unchanged"];
@@ -69,10 +67,7 @@ async function compile() {
 
 function check(frame, context, revision, digest) {
   assert.equal(frame.state, "ready");
-  // Only the authored reference proves the continuous symmetric minimum.
-  // Every adapted frame still has to match the finite witness below.
-  const authored = inputs.every((name) => context[name][0] === 255);
-  assert.equal(frame.optimality, authored || selectionMode === "ordered-reference-v1" ? "exact" : "unfinished");
+  assert.equal(frame.optimality, "exact");
   assert.equal(frame.revision, BigInt(revision));
   assert.deepEqual(frame.context, context);
   assert.equal(Object.keys(frame.values).length, components * 2);
@@ -97,8 +92,7 @@ function check(frame, context, revision, digest) {
   }
   for (const selection of frame.reference) {
     assert.equal(selection.preference, "reference-strength");
-    assert.deepEqual(selection.capacity, selectionMode === "ordered-reference-v1"
-      ? { ratioLower: 1, ratioUpper: 1, complete: true } : null);
+    assert.equal(selection.capacity, null);
     assert.equal(selection.outputs.length, 1);
     assert.equal(selection.cases.length, 1);
     const name = selection.outputs[0];
@@ -111,8 +105,7 @@ function check(frame, context, revision, digest) {
     assert.deepEqual(evidence.actualBackdrop, observed);
     assert.deepEqual(evidence.actualVisible, frame.values[name].rgb);
   }
-  // Compare identical displayed work even when the proof policy changes.
-  // Its reported optimality and capacity are asserted separately above.
+  // The checksum compares displayed work, not the search trace.
   digest.update(JSON.stringify([frame.state, physical]));
 }
 

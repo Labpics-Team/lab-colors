@@ -4,6 +4,7 @@
 
 ## Выполнить задачу
 
+- [Описать свою дизайн-систему](../.agents/skills/design-system/SKILL.md)
 - [Перенести тему Radix](how-to/radix-themes.md)
 - [Связать MaterialTheme с Lab Colors](how-to/compose-material3.md)
 - [Выбрать одну краску для нескольких фонов](reference/javascript-program.md#роли-и-локальные-применения)

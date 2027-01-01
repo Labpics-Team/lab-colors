@@ -1,9 +1,9 @@
 import { cleanlinessPresentationModel, rasterPaintProposal } from "./pkg/labcolors.js";
 import { acceptWithRasterRows } from "./program-transaction.js";
 import { ProgramWireError, PROGRAM_WIRE_TOO_MANY_ENTRIES } from "./program-wire/encoding.js";
-import { authoringError } from "./authoring.js";
+import { authoringError, ColorAuthoringError } from "./authoring.js";
 import { opacityAt } from "./authoring-material-field.js";
-import { copyColorFrame, cssColor, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
+import { copyColorFrame, cssColor, describeUnavailableFrame, parseColorContext, rebindColorContext, resolveColorContext, updateColorSnapshot } from "./authoring-frame.js";
 
 export function readBitmap(image) {
   const prototype = globalThis.ImageData?.prototype;
@@ -101,7 +101,8 @@ export function captureRasterReference(draw, authoredReference, graph, runtime, 
   let revision = 1n;
   const original = resolveColorContext(runtime, graph, authoredContext(authoredReference, graph), 1n);
   if (original.state !== "ready") {
-    authoringError("raster.reference", "the authored reference has no ready composition", "color_invalid_context");
+    throw new ColorAuthoringError("color_invalid_context", "raster.reference",
+      "the authored reference has no ready composition: " + describeUnavailableFrame(original), {cause: original});
   }
   const expectations = paintExpectations(graph, original);
   const reference = readBitmap(draw(original));

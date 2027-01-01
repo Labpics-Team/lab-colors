@@ -9,6 +9,14 @@ const ADAPTIVE: &[u8] = include_bytes!("fixtures/material-coordinate-adaptive.lc
 const FIXED: &[u8] = include_bytes!("fixtures/material-coordinate-fixed.lcpw");
 const VARYING_OUTPUT: &[u8] = include_bytes!("fixtures/material-coordinate-varying-output.lcpw");
 
+fn outline(context: &str) -> [u8; 3] {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../conformance/program-runtime-v1.json"))
+            .expect("shared program samples must be JSON");
+    serde_json::from_value(fixture["materialOutline"][context].clone())
+        .unwrap_or_else(|error| panic!("missing or invalid outline for {context}: {error}"))
+}
+
 #[test]
 fn native_material_renderer_compares_registered_bytes_once_per_immutable_input() -> Result<(), Error>
 {
@@ -270,7 +278,7 @@ fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_
     let mut session = compile_color_program_owned(doc)?.instantiate(1)?;
     let rgb = [18; 3];
     let current = session.update_observed_view(1, matte(&rgb))?;
-    assert_eq!(current.outputs()[0].source().bytes(), [121, 166, 185]);
+    assert_eq!(current.outputs()[0].source().bytes(), outline("dark"));
     let report = current
         .assessment_report()
         .expect("ready field carries its assessments");
@@ -289,7 +297,7 @@ fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_
     let update = session.prepare_observed_view(2, matte(&[32, 32, 34]))?;
     assert_eq!(
         update.snapshot().outputs()[0].source().bytes(),
-        [124, 170, 189]
+        outline("slate")
     );
     assert!(
         !update
@@ -320,7 +328,7 @@ fn document_binds_all_point_entry_points_and_rejected_updates_keep_the_accepted_
         current.outputs()
     );
     let changed = session.update_observed_view(2, matte(&[32, 32, 34]))?;
-    assert_eq!(changed.outputs()[0].source().bytes(), [124, 170, 189]);
+    assert_eq!(changed.outputs()[0].source().bytes(), outline("slate"));
     Ok(())
 }
 
@@ -470,7 +478,7 @@ fn one_pigment_passes_every_byte_and_replay_distinguishes_ports() -> Result<(), 
     let stable = session
         .prepare_byte_material_field(2, matte(&background), FIELD, Goal::Quality)?
         .commit();
-    assert_eq!(stable.outputs()[0].source().bytes(), [121, 166, 185]);
+    assert_eq!(stable.outputs()[0].source().bytes(), outline("dark"));
     let cells = stable.assessment_report().expect("verified field").cells();
     assert_eq!(cells.len(), 256);
     for (byte, cell) in cells.iter().enumerate() {
@@ -500,7 +508,7 @@ fn one_pigment_passes_every_byte_and_replay_distinguishes_ports() -> Result<(), 
         session.prepare_byte_material_field(3, matte(&[32, 32, 34]), FIELD, Goal::Quality)?;
     assert_eq!(
         changed.snapshot().outputs()[0].source().bytes(),
-        [124, 170, 189]
+        outline("slate")
     );
     drop(changed);
     assert_eq!(
@@ -533,13 +541,14 @@ fn each_fixed_failure_matches_the_corresponding_scalar_composition() -> Result<(
     let field = field_session
         .prepare_byte_material_field(1, matte(&background), FIELD, Goal::Quality)?
         .commit();
-    let failures = check_scalar_failures(&field, |byte| {
+    let full = check_scalar_failures(&field, |byte| {
         [
             (7, f64::from(255 - byte) / 255.0),
             (13, f64::from(byte) / 255.0),
         ]
     })?;
-    assert_eq!(failures, 154);
+    // Exhaustive emission check in authoring-material-field.test.mjs.
+    assert_eq!(full, (56..=184).collect::<Vec<_>>());
     let bounded = compile_program_wire(&endpoint_document(
         FIXED,
         &[(7, 0.95, 0.15), (13, 0.05, 0.75)],
@@ -566,14 +575,15 @@ fn each_fixed_failure_matches_the_corresponding_scalar_composition() -> Result<(
             ),
         ]
     })?;
-    assert!((1..256).contains(&failures) && failures != 154);
+    assert!((1..256).contains(&failures.len()));
+    assert_ne!(failures, full);
     Ok(())
 }
 
 fn check_scalar_failures(
     field: &labcolors_core::program_wire::ProgramSnapshotV1,
     opacities: impl Fn(u8) -> [(u32, f64); 2],
-) -> Result<usize, Error> {
+) -> Result<Vec<u8>, Error> {
     let mut scalar_session = compile_program_wire(FIXED)?.instantiate(2)?;
     let background = [18; 3];
     assert_eq!(field.state(), State::Unsatisfied);
@@ -601,7 +611,7 @@ fn check_scalar_failures(
             "byte {byte}"
         );
     }
-    Ok(failed.iter().filter(|flag| **flag).count())
+    Ok((0..=u8::MAX).filter(|&k| failed[usize::from(k)]).collect())
 }
 
 #[test]

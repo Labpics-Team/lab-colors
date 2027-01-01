@@ -2,6 +2,13 @@ import { authoringError, ColorAuthoringError, observationInputs } from "./author
 import * as wasm from "./pkg/labcolors.js";
 import { borrowForAcceptance, programIngressError, withRuntimeOperation } from "./program-transaction.js";
 
+// Both ordinary contexts and placed scenes need named inputs before copying:
+// Object.entries(new Map()) would silently turn a supplied context into {}.
+export function isInputMap(value) {
+  try { return typeof value === "object" && Object.prototype.toString.call(value) === "[object Object]"; }
+  catch { return false; }
+}
+
 const observations = new WeakMap();
 const areas = new WeakMap();
 const scenes = new WeakMap();
@@ -278,7 +285,7 @@ export function pixelGrid(options) {
       return retainArea(grid, {mask: bytes}, () => storage().mask(bytes));
     },
     scene(inputs, placements) {
-      if (!inputs || typeof inputs !== "object") invalid("pixelGrid.scene", "expected surface inputs");
+      if (!isInputMap(inputs)) invalid("pixelGrid.scene", "expected surface inputs");
       const scene = registerPlacements(placements, grid);
       let values;
       try {

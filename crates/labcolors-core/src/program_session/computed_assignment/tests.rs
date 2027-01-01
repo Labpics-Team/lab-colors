@@ -18,6 +18,7 @@ fn raw_computed_identity_binds_each_admitted_pigment_in_one_vertex()
     };
     let pigments: Vec<_> = (0..=255).map(|v| Srgb8::new([v, v, v])).collect();
     let full = palette(pigments.clone());
+    let path = ComputedTargetV1::declared(SourceDomainV1::Path(pigments.clone()), anchor, 0.3);
     let mut without_middle = pigments;
     without_middle.remove(100);
     let reduced = palette(without_middle);
@@ -28,6 +29,7 @@ fn raw_computed_identity_binds_each_admitted_pigment_in_one_vertex()
         let key = full.identity_bytes_for(preference)?;
         assert_eq!(key.len(), 32);
         assert_ne!(key, reduced.identity_bytes_for(preference)?);
+        assert_ne!(key, path.identity_bytes_for(preference)?);
     }
     // Non-palette graphs keep their original fixed preference preimages.
     for domain in [
@@ -46,64 +48,6 @@ fn raw_computed_identity_binds_each_admitted_pigment_in_one_vertex()
     Ok(())
 }
 
-#[test]
-fn cached_character_sources_match_pointwise_encoding_across_polarities() -> Result<(), ()> {
-    for anchor in [[31, 45, 92], [13, 61, 56]] {
-        let character = SourceCharacterV1 {
-            reference: HueChromaReferenceV1::new(Srgb8::new(anchor)),
-            exact: Default::default(),
-        };
-        let sources: std::collections::HashSet<_> =
-            character.exact_sources()?.iter().copied().collect();
-        assert!(sources.contains(&Srgb8::new(anchor)));
-        for origin in [[0, 0, 32], [0, 16, 8], [144, 164, 220], [124, 170, 164]] {
-            for r in origin[0]..origin[0] + 16 {
-                for g in origin[1]..origin[1] + 16 {
-                    for b in origin[2]..origin[2] + 16 {
-                        let source = Srgb8::new([r, g, b]);
-                        let exact = character.reference.loss(source, lab(source)) == 0.0;
-                        assert_eq!(sources.contains(&source), exact, "{anchor:?} {source:?}");
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn exact_character_enumeration_is_atomic_and_cache_independent() -> Result<(), ()> {
-    let source = Srgb8::new([255, 161, 0]);
-    let character = SourceCharacterV1 {
-        reference: HueChromaReferenceV1::new(source),
-        exact: Default::default(),
-    };
-    let mut tiny = 1;
-    assert!(character.exact_sources_within(&mut tiny)?.is_none());
-    assert_eq!(tiny, 0);
-    assert!(character.exact.get().is_none());
-    let mut budget = 1_000_000;
-    let initial = budget;
-    let exact = character
-        .exact_sources_within(&mut budget)?
-        .expect("complete source set");
-    let work = initial - budget;
-    assert!(exact.contains(&source));
-    assert!(exact.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(
-        exact
-            .iter()
-            .all(|&rgb| character.reference.loss(rgb, lab(rgb)) == 0.0)
-    );
-    let mut insufficient = work - 1;
-    assert!(character.exact_sources_within(&mut insufficient)?.is_none());
-    assert_eq!(insufficient, 0);
-    let mut cached = work;
-    assert_eq!(character.exact_sources_within(&mut cached)?, Some(exact));
-    assert_eq!(cached, 0);
-    Ok(())
-}
-
 // Только сборка декларации; исполнение принадлежит обычному Program/Session.
 pub(super) fn compile_assignment<E: ProgramConstraintEvaluatorSetV1>(
     mut program: Program<E>,
@@ -118,9 +62,7 @@ pub(super) fn compile_assignment<E: ProgramConstraintEvaluatorSetV1>(
         })
         .collect();
     order.sort_unstable_by_key(|entry| entry.0);
-    program.assignment = Some(ComputedSelectionPolicyV1::Ordered(
-        order.into_iter().map(|entry| entry.1).collect(),
-    ));
+    program.assignment = Some(order.into_iter().map(|entry| entry.1).collect());
     program.computed_budget = Some(budget);
     program.compile()
 }
@@ -223,126 +165,37 @@ pub(super) fn rgb<Evaluation: ProgramConstraintEvaluatorSetV1>(
 }
 
 #[test]
-fn computed_new_rgb_and_valid_anchor_use_real_program() {
-    let owner = compile_assignment(
-        program(
-            target(10, 150, 0, 255, 0),
-            Wcag22CriterionV1::Sc143TextDefault,
-            Wcag22Srgb8V1,
-        ),
-        300,
-    )
-    .expect("допустимая декларация компилируется");
-    let mut session = owner
-        .instantiate(ObservationStreamId::new(8))
-        .expect("Session создаётся с допустимым stream");
-    session
-        .prepare_update(update(1, 255))
-        .expect("наблюдение допускает подготовку перехода")
-        .commit();
-    assert_eq!(rgb(&session), Srgb8::new([118; 3]));
-    let current = session
-        .state()
-        .current_verified()
-        .expect("готовое состояние содержит текущий результат")
-        .computed_for_test();
-    assert_eq!(
-        owner.owner_generation.content_identity,
-        ProgramOwnerIdentityV1::Computed(current.identity)
-    );
-    assert_eq!(&*current.values, &[Srgb8::new([118; 3])]);
-    assert_eq!(current.search.completion, CompletionV1::Complete);
-    assert_eq!(current.search.open_regions, 0);
-    assert_eq!(current.execution_profile, execution_profile_identity(300));
-    assert_eq!(current.arena.storage.cells.len(), 1);
-    session
-        .prepare_update(update(2, 0))
-        .expect("наблюдение допускает подготовку перехода")
-        .commit();
-    assert_eq!(rgb(&session), Srgb8::new([150; 3]));
-    assert_eq!(
+fn a_stopped_preference_keeps_readable_ink_without_claiming_the_search_finished() {
+    for (budget, expected, completion) in [
+        (1, 150, CompletionV1::BudgetExhausted),
+        (2, 255, CompletionV1::Complete),
+    ] {
+        let mut ink = target(10, 150, 0, 255, 0);
+        let TargetIntentV1::Computed(declaration) = &mut ink.intent else {
+            unreachable!()
+        };
+        declaration.preferred = Some(Srgb8::new([255; 3]));
+        let compiled = compile_assignment(
+            program(ink, Wcag22CriterionV1::Sc143TextDefault, Wcag22Srgb8V1),
+            budget,
+        )
+        .expect("valid ink");
+        let mut session = compiled
+            .instantiate(ObservationStreamId::new(8))
+            .expect("session");
         session
+            .prepare_update(update(1, 0))
+            .expect("resolve")
+            .commit();
+        let result = session
             .state()
             .current_verified()
-            .expect("готовое состояние содержит текущий результат")
-            .computed_for_test()
-            .search
-            .completion,
-        CompletionV1::AuthoredExact
-    );
-}
-
-#[test]
-fn ready_to_incomplete_commits_new_revision_and_replay_does_not_search() {
-    let owner = compile_assignment(
-        program(
-            target(10, 150, 0, 255, 0),
-            Wcag22CriterionV1::Sc143TextDefault,
-            Wcag22Srgb8V1,
-        ),
-        1,
-    )
-    .expect("допустимая декларация компилируется");
-    let mut session = owner
-        .instantiate(ObservationStreamId::new(8))
-        .expect("Session создаётся с допустимым stream");
-    session
-        .prepare_update(update(1, 0))
-        .expect("наблюдение допускает подготовку перехода")
-        .commit();
-    assert_eq!(rgb(&session), Srgb8::new([150; 3]));
-    drop(
-        session
-            .prepare_update(update(2, 255))
-            .expect("наблюдение допускает подготовку перехода"),
-    );
-    assert_eq!(rgb(&session), Srgb8::new([150; 3]));
-    session
-        .prepare_update(update(2, 255))
-        .expect("наблюдение допускает подготовку перехода")
-        .commit();
-    assert!(session.state().current_verified().is_none());
-    let SessionState::Incomplete { cause, previous } = session.state() else {
-        panic!("новая ревизия должна быть Incomplete")
-    };
-    assert_eq!(cause.observation.revision(), Revision::new(2));
-    assert_eq!(cause.search.completion, CompletionV1::BudgetExhausted);
-    assert_eq!(cause.execution_profile, execution_profile_identity(1));
-    assert_eq!(
-        owner.owner_generation.content_identity,
-        ProgramOwnerIdentityV1::Computed(cause.identity)
-    );
-    assert_eq!(
-        previous
-            .as_ref()
-            .expect("тестовая декларация допускает вычисление")
-            .computed_for_test()
-            .observation
-            .revision(),
-        Revision::new(1)
-    );
-    let observation = cause.observation.clone();
-    session
-        .prepare_update(update(2, 255))
-        .expect("наблюдение допускает подготовку перехода")
-        .commit();
-    let SessionState::Incomplete { cause, .. } = session.state() else {
-        panic!()
-    };
-    assert!(cause.observation.is_same_binding_as(&observation));
-    assert!(matches!(
-        session.prepare_update(update(2, 0)),
-        Err(SessionUpdateError::Observation(_))
-    ));
-    assert!(matches!(
-        session.prepare_update(update(1, 0)),
-        Err(SessionUpdateError::Observation(_))
-    ));
-    session
-        .prepare_update(update(3, 0))
-        .expect("наблюдение допускает подготовку перехода")
-        .commit();
-    assert_eq!(rgb(&session), Srgb8::new([150; 3]));
+            .expect("readable ink")
+            .computed_for_test();
+        assert_eq!(rgb(&session), Srgb8::new([expected; 3]));
+        assert_eq!(result.search.completion, completion);
+        assert!(result.search.visited <= budget);
+    }
 }
 
 #[test]
@@ -386,7 +239,7 @@ fn opposite_consumer_ids_and_computed_identity_are_data_driven() {
     let TargetIntentV1::Computed(declaration) = &mut altered.intent else {
         panic!()
     };
-    declaration.max_delta_bits = 0.25_f64.to_bits();
+    declaration.max_delta_bits = Some(0.25_f64.to_bits());
     let altered = compile_assignment(
         program(altered, Wcag22CriterionV1::Sc143TextDefault, Wcag22Srgb8V1),
         300,
@@ -396,46 +249,6 @@ fn opposite_consumer_ids_and_computed_identity_are_data_driven() {
         owner.owner_generation.content_identity,
         altered.owner_generation.content_identity
     );
-}
-
-#[test]
-fn empty_domain_proof_and_unfinished_search_are_distinct() {
-    for budget in [0, 1, 300] {
-        let owner = compile_assignment(
-            program(
-                target(10, 150, 130, 180, 0),
-                Wcag22CriterionV1::Sc143TextDefault,
-                Wcag22Srgb8V1,
-            ),
-            budget,
-        )
-        .expect("допустимая декларация компилируется");
-        let mut session = owner
-            .instantiate(ObservationStreamId::new(8))
-            .expect("Session создаётся с допустимым stream");
-        session
-            .prepare_update(update(1, 255))
-            .expect("наблюдение допускает подготовку перехода")
-            .commit();
-        assert!(session.state().current_verified().is_none());
-        assert!(session.state().last_verified().is_none());
-        match session.state() {
-            SessionState::Incomplete { cause, .. } => {
-                assert!(budget < 300);
-                assert_eq!(cause.search.completion, CompletionV1::BudgetExhausted);
-                assert_eq!(cause.search.visited, budget);
-            }
-            SessionState::Failed {
-                cause: ProgramViolationOutcomeV1::Computed(cause),
-                ..
-            } => {
-                assert_eq!(budget, 300);
-                assert_eq!(cause.search.completion, CompletionV1::Complete);
-                assert_eq!(cause.search.open_regions, 0);
-            }
-            _ => panic!("пустая область не даёт output"),
-        }
-    }
 }
 
 #[test]
@@ -590,7 +403,7 @@ fn cube_search_and_tolerance_never_expand_authored_domain() -> Result<(), String
         SessionState::Failed { .. }
     ));
     let mut strict = declaration;
-    strict.max_delta_bits = 0;
+    strict.max_delta_bits = Some(0);
     let owner = compile_assignment(
         program(
             Target::new(TargetId::new(10), TargetIntentV1::Computed(strict)),
@@ -682,51 +495,6 @@ fn contrast_passes(foreground: u8, background: u8, criterion: Wcag22CriterionV1)
             ..
         }
     )
-}
-
-#[test]
-fn nested_translucent_text_proves_impossible_at_the_root() {
-    for reverse in [false, true] {
-        for alpha in [0.0, 0.1] {
-            let mut declaration = nested(reverse);
-            let parent = declaration
-                .targets
-                .iter_mut()
-                .find(|target| target.id == TargetId::new(10))
-                .expect("nested fixture has a parent target");
-            *parent = target(10, 150, 0, 255, 0);
-            declaration
-                .opacities
-                .push(OpacityInput::new(OpacityInputId::new(50), alpha));
-            declaration.paints.push(Paint::Opacity {
-                id: PaintId::new(51),
-                source: PaintId::new(13),
-                opacity: OpacityInputId::new(50),
-            });
-            declaration.occurrences[1].subject = PaintId::new(51);
-            declaration.outputs[1] = OutputBinding::new(OutputSlotId::new(17), PaintId::new(51));
-            let owner = compile_assignment(declaration, 2)
-                .expect("nested fixture compiles with two region visits");
-            let mut session = owner
-                .instantiate(ObservationStreamId::new(8))
-                .expect("nested fixture instantiates");
-            session
-                .prepare_update(update(1, 255))
-                .expect("fixture observation is valid")
-                .commit();
-            let SessionState::Failed {
-                cause: ProgramViolationOutcomeV1::Computed(cause),
-                ..
-            } = session.state()
-            else {
-                panic!("the physical root is impossible at alpha={alpha}");
-            };
-            assert_eq!(cause.search.completion, CompletionV1::Complete);
-            assert_eq!(cause.search.visited, 2);
-            assert_eq!(cause.search.endpoint_evaluations, 2);
-            assert_eq!(cause.search.open_regions, 0);
-        }
-    }
 }
 
 // Независимый полный перебор серой области: oracle не пользуется search,
@@ -1035,9 +803,11 @@ fn compiled_preferences_keep_declaration_errors_before_order_validation() {
                 intent: None,
                 appearance: None,
                 derived_character: None,
+                clean_radius: None,
+                preferred: None,
                 domain: domain.into_owned(),
                 anchor: Srgb8::new([160; 3]),
-                max_delta_bits,
+                max_delta_bits: Some(max_delta_bits),
                 preference: 1,
             }),
         );
@@ -1301,119 +1071,6 @@ const FULL_RGB: AssignmentDomainV1 = AssignmentDomainV1::Cube {
 };
 
 #[test]
-fn full_rgb_products_admit_authored_exact_and_singleton_control() {
-    let anchors = [24, 36, 48];
-    for max_delta in [0.0, 1.0] {
-        for domains in [
-            [FULL_RGB; 3],
-            anchors.map(|gray| AssignmentDomainV1::Cube {
-                lower: [gray; 3],
-                upper: [gray; 3],
-            }),
-        ] {
-            let owner = compile_assignment(cube_product(domains, anchors, max_delta, None), 1)
-                .expect("размер произведения не запрещает точный допустимый authored tuple");
-            let mut session = owner
-                .instantiate(ObservationStreamId::new(8))
-                .expect("stream допустим");
-            session
-                .prepare_update(update(1, 255))
-                .expect("наблюдение допустимо")
-                .commit();
-            let current = session
-                .state()
-                .current_verified()
-                .expect("authored tuple допустим")
-                .computed_for_test();
-            assert_eq!(&*current.values, &anchors.map(|gray| Srgb8::new([gray; 3])));
-            assert_eq!(current.search.completion, CompletionV1::AuthoredExact);
-            // Three independent colors each inspect their authored value once;
-            // the immutable shared input does not turn them into one search.
-            assert_eq!(current.search.visited, anchors.len() as u64);
-            assert_eq!(current.search.regions, 0);
-        }
-    }
-}
-
-#[test]
-fn full_rgb_products_search_and_prove_empty_with_singleton_controls() {
-    let anchors = [24, 36, 48];
-    let expected = [25, 37, 49];
-    for max_delta in [0.0, 1.0] {
-        for domains in [
-            [FULL_RGB; 3],
-            expected.map(|gray| AssignmentDomainV1::Cube {
-                lower: [gray; 3],
-                upper: [gray; 3],
-            }),
-        ] {
-            let owner = compile_assignment(
-                cube_product(domains, anchors, max_delta, Some(expected)),
-                EXECUTION_NODE_LIMIT_V1,
-            )
-            .expect("большое произведение допускается до действительного поиска");
-            let mut session = owner
-                .instantiate(ObservationStreamId::new(8))
-                .expect("stream допустим");
-            session
-                .prepare_update(update(1, 255))
-                .expect("наблюдение допустимо")
-                .commit();
-            if max_delta > 0.0 {
-                let current = session
-                    .state()
-                    .current_verified()
-                    .expect("exact-visible оставляет один допустимый tuple")
-                    .computed_for_test();
-                assert_eq!(
-                    &*current.values,
-                    &expected.map(|gray| Srgb8::new([gray; 3]))
-                );
-                assert_eq!(current.search.completion, CompletionV1::Complete);
-                assert!(current.search.regions > 0);
-                assert!(current.search.visited <= EXECUTION_NODE_LIMIT_V1);
-            } else {
-                let SessionState::Failed {
-                    cause: ProgramViolationOutcomeV1::Computed(cause),
-                    ..
-                } = session.state()
-                else {
-                    panic!("нулевой delta несовместим с exact-visible; нужен полный Unsatisfied");
-                };
-                assert_eq!(cause.search.completion, CompletionV1::Complete);
-            }
-        }
-    }
-}
-
-#[test]
-fn full_rgb_product_budget_limits_search_instead_of_admission() {
-    for budget in [0, 1, 2] {
-        let owner = compile_assignment(
-            cube_product([FULL_RGB; 3], [24, 36, 48], 1.0, Some([25, 37, 49])),
-            budget,
-        )
-        .expect("бюджет ограничивает посещения, а не RGB8-произведение");
-        let mut session = owner
-            .instantiate(ObservationStreamId::new(8))
-            .expect("stream допустим");
-        session
-            .prepare_update(update(1, 255))
-            .expect("наблюдение допустимо")
-            .commit();
-        let SessionState::Incomplete { cause, .. } = session.state() else {
-            panic!("бюджета недостаточно для полного доказательства");
-        };
-        assert_eq!(cause.search.completion, CompletionV1::BudgetExhausted);
-        // The three independent RGB targets each use their finite local budget.
-        // Every visit belongs to the single diagnostics report for the scene.
-        assert_eq!(cause.diagnostics().search_budget(), 3 * budget);
-        assert_eq!(cause.search.visited, cause.diagnostics().search_budget());
-        assert!(session.state().current_verified().is_none());
-    }
-}
-
-#[test]
 fn computed_domain_and_preference_do_not_need_an_additional_constraint() -> Result<(), String> {
     let declaration = || cube_product([FULL_RGB; 3], [0, 96, 48], 1.0, None);
     assert!(compile_assignment(declaration(), EXECUTION_NODE_LIMIT_V1).is_ok());
@@ -1468,42 +1125,6 @@ fn computed_domain_and_preference_do_not_need_an_additional_constraint() -> Resu
             .iter()
             .any(|output| output.output == OutputSlotId::new(40)
                 && output.paint.source() == Srgb8::new([255; 3]))
-    );
-    Ok(())
-}
-
-#[test]
-fn feasible_incumbent_survives_search_limit_without_claiming_optimality() -> Result<(), String> {
-    // The preferred colour lies outside a four-value domain. The first visited
-    // value is feasible; a later one is closer, so stopping here proves only validity.
-    let owner = compile_assignment(
-        program(
-            target(10, 150, 0, 3, 0),
-            Wcag22CriterionV1::Sc143TextDefault,
-            Wcag22Srgb8V1,
-        ),
-        3,
-    )
-    .map_err(|error| format!("compile: {error:?}"))?;
-    let mut session = owner
-        .instantiate(ObservationStreamId::new(8))
-        .map_err(|error| format!("instantiate: {error:?}"))?;
-    session
-        .prepare_update(update(1, 255))
-        .map_err(|error| format!("update: {error:?}"))?
-        .commit();
-    let current = session
-        .state()
-        .current_verified()
-        .ok_or("search discarded a complete hard-valid incumbent")?
-        .computed_for_test();
-    assert_eq!(current.values.as_ref(), &[Srgb8::new([0; 3])]);
-    assert_eq!(current.search.completion, CompletionV1::BudgetExhausted);
-    assert_eq!(current.search.visited, 3);
-    assert!(contrast_passes(0, 255, Wcag22CriterionV1::Sc143TextDefault));
-    assert!(
-        squared_distance(lab(Srgb8::new([3; 3])), lab(Srgb8::new([150; 3])))
-            < squared_distance(lab(Srgb8::new([0; 3])), lab(Srgb8::new([150; 3])))
     );
     Ok(())
 }

@@ -22,6 +22,7 @@ function stamp(frame, start) {
   return {ms: performance.now()-start, state: frame.state, optimality: frame.optimality, reason: frame.reason,
     stroke: frame.values?.stroke?.rgb};
 }
+const {materialOutline} = JSON.parse(readFileSync(new URL("../../../conformance/program-runtime-v1.json", import.meta.url)));
 const initialMemory = footprint();
 const start = performance.now();
 const c = colors(), ground = c.surface("matte");
@@ -50,7 +51,7 @@ try {
   let matte = "#121212", footer = "#eeeeee";
   const cold = p.resolve({matte,footer});
   const ready = performance.now();
-  assert.deepEqual(cold.values.stroke.rgb, [121,166,185]);
+  assert.deepEqual(cold.values.stroke.rgb, materialOutline.dark);
   const readyMemory = footprint();
   const local = [], fresh = [], repeated = [], first = [];
   for (let i=0; i<updates; i++) {

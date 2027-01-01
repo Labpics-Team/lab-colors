@@ -87,8 +87,6 @@ use crate::wcag22::Wcag22CriterionV1;
 
 pub(crate) mod composition_layout;
 pub(crate) mod computed_assignment;
-mod search_probe;
-use search_probe::{SearchCell, SearchProbe};
 mod placement;
 pub(crate) mod raster_proposals;
 mod reference;
@@ -1035,16 +1033,6 @@ pub(crate) trait ProgramConstraintEvaluatorSetV1: Sized {
         invocation: Self::Invocation,
     ) -> ProgramConstraintAssessmentResultV1<Self>;
 
-    /// A numeric hint for a proposed pigment on a frozen backdrop. The complete
-    /// proposal still needs the ordinary assessment on every participating use.
-    fn allows_source_hint(
-        &self,
-        _target: ProgramPointTargetV1,
-        _invocation: Self::Invocation,
-    ) -> Option<bool> {
-        None
-    }
-
     fn bind_backdrop_separation(_bounds: VisibleSeparationBoundsV1) -> Option<Self::Invocation> {
         None
     }
@@ -1076,19 +1064,6 @@ pub(crate) trait ProgramConstraintEvaluatorSetV1: Sized {
     fn constraint_content(&self, invocation: Self::Invocation) -> ProgramConstraintContentV1;
 }
 
-fn allows_point_hint<E: ProgramPointEvaluatorV1>(
-    evaluator: &E,
-    target: ProgramPointTargetV1,
-    invocation: ProgramPointInvocation<E>,
-) -> Option<bool> {
-    let measured =
-        <E as Evaluator<ProgramPointTargetV1>>::evaluate(evaluator, &target, &invocation).ok()?;
-    Some(matches!(
-        evaluator.classify(&invocation, &measured),
-        HardDecision::Pass(_)
-    ))
-}
-
 impl<Evaluation> ProgramConstraintEvaluatorSetV1 for Evaluation
 where
     Evaluation: ProgramPointEvaluatorV1,
@@ -1109,14 +1084,6 @@ where
 
     fn pass_binding(evidence: &Self::PassEvidence) -> ProgramVisiblePointBindingV1 {
         *evidence.binding()
-    }
-
-    fn allows_source_hint(
-        &self,
-        target: ProgramPointTargetV1,
-        invocation: Self::Invocation,
-    ) -> Option<bool> {
-        allows_point_hint(self, target, invocation)
     }
 
     fn violation_binding(evidence: &Self::ViolationEvidence) -> ProgramVisiblePointBindingV1 {
@@ -1236,16 +1203,8 @@ macro_rules! define_core_program_evaluators_v1 {
 
             fn reusable_point_verdict(invocation: Self::Invocation) -> bool {
                 matches!(invocation, CoreProgramConstraintInvocationV1::Wcag22Srgb8(_)
-                    | CoreProgramConstraintInvocationV1::VisibleSeparation(_))
-            }
-
-            fn allows_source_hint(&self, target: ProgramPointTargetV1, invocation: Self::Invocation) -> Option<bool> {
-                match invocation {
-                    $(CoreProgramConstraintInvocationV1::$variant(invocation) => {
-                        let evaluator: $evaluator = $evaluator_value;
-                        allows_point_hint(&evaluator, target, invocation)
-                    }),+
-                }
+                    | CoreProgramConstraintInvocationV1::VisibleSeparation(_)
+                    | CoreProgramConstraintInvocationV1::VisibleLpc(_))
             }
 
             fn copy_pass_evidence(evidence: &Self::PassEvidence) -> Option<Self::PassEvidence> {
@@ -1289,6 +1248,10 @@ define_core_program_evaluators_v1! {
     NominalSrgb8Visible {
         evaluator: crate::constraints::NominalSrgb8VisibleV2 = crate::constraints::NominalSrgb8VisibleV2,
         invocation: ()
+    },
+    VisibleLpc {
+        evaluator: crate::constraints::VisibleLpcV1 = crate::constraints::VisibleLpcV1,
+        invocation: crate::constraints::VisibleLpcBoundsV1
     },
     VisibleSeparation {
         evaluator: VisibleSeparationV1 = VisibleSeparationV1,
@@ -1374,33 +1337,6 @@ impl ObservationGroup {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ComputedSelectionPolicyV1 {
-    Ordered(Vec<TargetId>),
-    ReferenceComposition(Vec<TargetId>),
-    AuthoredComposition {
-        legacy_reference_order: Vec<TargetId>,
-    },
-}
-
-impl ComputedSelectionPolicyV1 {
-    pub(crate) fn legacy_order(&self) -> &[TargetId] {
-        match self {
-            Self::Ordered(order) | Self::ReferenceComposition(order) => order,
-            Self::AuthoredComposition {
-                legacy_reference_order,
-            } => legacy_reference_order,
-        }
-    }
-
-    pub(crate) fn authored_composition(&self) -> bool {
-        matches!(
-            self,
-            Self::AuthoredComposition { .. } | Self::ReferenceComposition(_)
-        )
-    }
-}
-
 /// Immutable generic point Program.
 pub struct Program<Evaluation>
 where
@@ -1411,7 +1347,7 @@ where
     targets: Vec<Target>,
     families: Vec<FamilyDeclarationV2>,
     joint_selection: Option<MaterialisedSelectionV1>,
-    assignment: Option<ComputedSelectionPolicyV1>,
+    assignment: Option<Vec<TargetId>>,
     reference_inputs: Option<Vec<(SurfaceInputPortId, Srgb8)>>,
     // Original physical paints for reference-derived requirements, independent of edited anchors.
     relation_reference_paints: Option<Vec<(TargetId, Srgb8)>>,
@@ -1548,12 +1484,7 @@ where
         previous: Option<PriorCompilationV1<'_, Evaluation>>,
         expanded_material_rows: bool,
     ) -> Result<CompiledProgram<Evaluation>, ProgramCompileError> {
-        computed_assignment::assign_preference(
-            &mut self.targets,
-            self.assignment
-                .as_ref()
-                .map(ComputedSelectionPolicyV1::legacy_order),
-        )?;
+        computed_assignment::assign_preference(&mut self.targets, self.assignment.as_deref())?;
         let epoch = prepare_program(self, expanded_material_rows, previous)?;
         Ok(CompiledProgram {
             owner_generation: Shared::new(epoch),
@@ -1623,18 +1554,9 @@ impl CoreProgramDraftV1 {
         self.program.relation_reference_paints = Some(paints);
     }
 
-    pub(crate) fn set_assignment(&mut self, order: Vec<TargetId>) {
-        self.program.assignment = Some(ComputedSelectionPolicyV1::Ordered(order));
-    }
-
-    pub(crate) fn set_reference_composition(&mut self, targets: Vec<TargetId>) {
-        self.program.assignment = Some(ComputedSelectionPolicyV1::ReferenceComposition(targets));
-    }
-
-    pub(crate) fn set_composition(&mut self, legacy_reference_order: Vec<TargetId>) {
-        self.program.assignment = Some(ComputedSelectionPolicyV1::AuthoredComposition {
-            legacy_reference_order,
-        });
+    /// Every adjustable target belongs to one composition.
+    pub(crate) fn set_composition(&mut self, targets: Vec<TargetId>) {
+        self.program.assignment = Some(targets);
     }
 
     pub(crate) fn push_family(&mut self, family: FamilyDeclarationV2) {
@@ -2591,7 +2513,6 @@ where
     projected_origins: Box<[(OccurrenceId, OccurrenceId)]>,
     // Retain authored canonical inputs for lazy private continuous preparation.
     // The established ordered path still evaluates only its byte reference.
-    reference_inputs: Option<Box<[(SurfaceInputPortId, Srgb8)]>>,
     observation_group: CompiledObservationGroupV1,
     occurrence_contexts: Box<[CompiledOccurrenceContextV1]>,
     // Полная таблица контекстов Occurrence сохраняется для presentation binding;
@@ -2654,25 +2575,6 @@ impl<E: ProgramConstraintEvaluatorSetV1> ProgramEpochV1<E> {
             bindings.set_opacity(port, alpha)?;
         }
         Ok(())
-    }
-
-    fn authored_materials(
-        &self,
-        observation: &RevisionBoundObservationV1,
-        case: crate::observation::PhysicalValuesV1<'_>,
-        inputs: &[usize],
-    ) -> bool {
-        let values = observation
-            .materials()
-            .map(AsRef::as_ref)
-            .unwrap_or_default();
-        inputs.iter().all(|&input| {
-            let port = self.material_ports[input];
-            let alpha = case.material.map_or(values[input], |material| {
-                material.opacity(port, values[input])
-            });
-            self.binding_template.opacity_bits(port) == Some(alpha.bits())
-        })
     }
 }
 
@@ -3131,9 +3033,6 @@ where
                 presentation_cache,
                 evaluation_arenas: ProgramEvaluationArenaPoolV1::new(),
                 reuse_history,
-                reference_completion: computed_assignment::ReferenceCompletionScratchV1::empty(
-                    &self.owner_generation,
-                ),
                 family_artifacts,
             },
         ))
@@ -4704,7 +4603,6 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
 {
     None,
-    Search(&'buffers mut SearchProbe),
     Report {
         cells: &'buffers mut Vec<ProgramConstraintCellV1<Evaluation>>,
         relation_members: &'buffers mut Vec<ProgramRelationMemberEvidenceV1>,
@@ -4731,8 +4629,7 @@ impl<'capture> ProgramRelationEvidenceAccumulatorV1<'capture> {
     {
         let expected = NonZeroUsize::new(candidate_count).ok_or(())?;
         let relation_members = match capture {
-            ProgramConstraintEvidenceCaptureV1::None
-            | ProgramConstraintEvidenceCaptureV1::Search(_) => None,
+            ProgramConstraintEvidenceCaptureV1::None => None,
             ProgramConstraintEvidenceCaptureV1::Report {
                 relation_members, ..
             } => {
@@ -4984,9 +4881,6 @@ where
     // Bounded exact-support history for committed field changes. It owns no
     // observation or epoch lease and only seeds the full final recheck.
     reuse_history: computed_assignment::ComponentReuseHistoryV1,
-    // Initialized only by the private incoming continuous operation.
-    // This scratch retains no epoch lease and does not affect ordinary search.
-    reference_completion: computed_assignment::ReferenceCompletionScratchV1<Evaluation>,
     // Последнее owning-поле Plan: Session сначала уничтожает evidence/arenas,
     // затем executable artifact storage этой generation.
     family_artifacts: BoundFamilyArtifactBundleV2,
@@ -5060,8 +4954,6 @@ where
         _permit: SessionObservationBindingPermitV1,
     ) -> Result<SessionDecision<Self::Verified, Self::Violation, Self::Incomplete>, Self::Error>
     {
-        #[cfg(test)]
-        computed_assignment::reference_completion_incoming_test_hook(self, &owner.0, &observation);
         if matches!(
             owner.0.target_selection,
             CompiledTargetSelectionV1::Computed(_)
@@ -5134,7 +5026,6 @@ where
         presentation_cache,
         evaluation_arenas,
         reuse_history: _,
-        reference_completion: _,
         family_artifacts,
     } = plan;
     let mut arena = evaluation_arenas
@@ -5653,6 +5544,12 @@ enum ProgramCandidateScanV1<'a, Evaluation: ProgramConstraintEvaluatorSetV1> {
         indices: &'a [usize],
         physical: Option<&'a CompiledAppearanceConeV1>,
     },
+    // A single infallible condition, with no frame or report to collect.
+    Probe {
+        index: &'a usize,
+        physical: &'a CompiledAppearanceConeV1,
+        failed_case: &'a core::cell::Cell<usize>,
+    },
     // A search probe retains original case ordinals. It may reject a tuple,
     // but cannot materialize outputs or stand in for a complete-frame scan.
     Cases {
@@ -5690,10 +5587,33 @@ where
     Evaluation: ProgramConstraintEvaluatorSetV1,
     ProgramConstraintInvocationOf<Evaluation>: Copy,
 {
+    let mut counterexample = None;
     let (previous, constraint_indices, physical, case_indices) = match scope {
         ProgramCandidateScanV1::Full { previous } => (previous, None, None, None),
         ProgramCandidateScanV1::Constraints { indices, physical } => {
             (None, Some(indices), physical, None)
+        }
+        ProgramCandidateScanV1::Probe {
+            index,
+            physical,
+            failed_case,
+        } => {
+            if !matches!(
+                collection.evidence,
+                ProgramConstraintEvidenceCaptureV1::None
+            ) || collection.outputs.is_some()
+                || collection.point_causal.is_some()
+                || collection.physical_case.is_some()
+            {
+                return Err(ProgramSessionEvaluationError::InternalInvariant);
+            }
+            counterexample = Some(failed_case);
+            (
+                None,
+                Some(std::slice::from_ref(index)),
+                Some(physical),
+                None,
+            )
         }
         ProgramCandidateScanV1::Cases {
             indices,
@@ -5775,12 +5695,8 @@ where
     let mut prepared_paints = None;
     let scan_count = case_indices.map_or(case_count, <[usize]>::len);
     let constraint_count = constraint_indices.map_or(epoch.constraints.len(), <[usize]>::len);
-    if let ProgramConstraintEvidenceCaptureV1::Search(probe) = &mut evidence {
-        probe
-            .begin(scan_count, constraint_count)
-            .map_err(|()| ProgramSessionEvaluationError::ResourceExhausted)?;
-    }
-    for ordinal in 0..scan_count {
+    let start = counterexample.map_or(0, core::cell::Cell::get);
+    for ordinal in (start..scan_count).chain(0..start) {
         let case_index = case_indices.map_or(ordinal, |cases| cases[ordinal]);
         let values = scenario_set
             .physical_values(case_index)
@@ -6018,55 +5934,41 @@ where
                         occurrence: *occurrence,
                         context: binding.context,
                     };
-                    if let ProgramConstraintEvidenceCaptureV1::Search(probe) = &mut evidence {
-                        let verdict = || {
-                            assess().map(|decision| matches!(decision, HardDecision::Violation(_)))
-                        };
-                        let violation = if Evaluation::reusable_point_verdict(*invocation) {
-                            probe.point_verdict(index, point.target(), verdict)?
-                        } else {
-                            verdict()?
-                        };
-                        (subject, None, violation)
-                    } else {
-                        let (result, is_violation) = match assess()? {
-                            HardDecision::Pass(evidence) => {
-                                debug_assert_eq!(
-                                    Evaluation::pass_binding(&evidence).physical(),
-                                    source.visible_point_binding(),
-                                );
-                                debug_assert_eq!(
-                                    Evaluation::pass_binding(&evidence).context(),
-                                    binding.context,
-                                );
-                                (
-                                    ProgramConstraintResultV1::Pass(
-                                        ProgramConstraintPassEvidenceV1::VisibleUnary(evidence),
-                                    ),
-                                    false,
-                                )
-                            }
-                            HardDecision::Violation(evidence) => {
-                                debug_assert_eq!(
-                                    Evaluation::violation_binding(&evidence).physical(),
-                                    source.visible_point_binding(),
-                                );
-                                debug_assert_eq!(
-                                    Evaluation::violation_binding(&evidence).context(),
-                                    binding.context,
-                                );
-                                (
-                                    ProgramConstraintResultV1::Violation(
-                                        ProgramConstraintViolationEvidenceV1::VisibleUnary(
-                                            evidence,
-                                        ),
-                                    ),
-                                    true,
-                                )
-                            }
-                        };
-                        (subject, Some(result), is_violation)
-                    }
+                    let (result, is_violation) = match assess()? {
+                        HardDecision::Pass(evidence) => {
+                            debug_assert_eq!(
+                                Evaluation::pass_binding(&evidence).physical(),
+                                source.visible_point_binding(),
+                            );
+                            debug_assert_eq!(
+                                Evaluation::pass_binding(&evidence).context(),
+                                binding.context,
+                            );
+                            (
+                                ProgramConstraintResultV1::Pass(
+                                    ProgramConstraintPassEvidenceV1::VisibleUnary(evidence),
+                                ),
+                                false,
+                            )
+                        }
+                        HardDecision::Violation(evidence) => {
+                            debug_assert_eq!(
+                                Evaluation::violation_binding(&evidence).physical(),
+                                source.visible_point_binding(),
+                            );
+                            debug_assert_eq!(
+                                Evaluation::violation_binding(&evidence).context(),
+                                binding.context,
+                            );
+                            (
+                                ProgramConstraintResultV1::Violation(
+                                    ProgramConstraintViolationEvidenceV1::VisibleUnary(evidence),
+                                ),
+                                true,
+                            )
+                        }
+                    };
+                    (subject, Some(result), is_violation)
                 }
                 CompiledProgramConstraintBodyV1::IntrinsicUnary {
                     target_id,
@@ -6377,13 +6279,11 @@ where
                 }
             };
             if constraint.mode.rejects_candidate() && is_violation {
+                if let Some(failed_case) = counterexample {
+                    failed_case.set(case_index);
+                    return Ok(true);
+                }
                 has_hard_violation = true;
-            }
-            if let ProgramConstraintEvidenceCaptureV1::Search(probe) = &mut evidence {
-                probe.cells.push(SearchCell {
-                    case: case_index,
-                    violation: is_violation,
-                });
             }
             if let ProgramConstraintEvidenceCaptureV1::Report { cells, .. } = &mut evidence {
                 let result = result.ok_or(ProgramSessionEvaluationError::InternalInvariant)?;
@@ -6586,14 +6486,12 @@ where
         &graph,
         &mut program.targets,
         program.joint_selection.as_ref(),
-        program
-            .assignment
-            .as_ref()
-            .map(ComputedSelectionPolicyV1::legacy_order),
+        program.assignment.as_deref(),
         computed_budget,
     )?;
     if let CompiledTargetSelectionV1::Computed(selection) = &mut target_selection {
-        selection.compile_reference(authored.as_ref())?;
+        let exact = reference::compile_continuous(&mut program, &graph, &binding_template)?;
+        selection.compile_reference(authored.as_ref(), exact.as_ref())?;
     }
     let reference = relation_reference.or(authored);
     let all_occurrence_contexts = compile_occurrence_contexts(&graph, &program.occurrences)?;
@@ -6687,10 +6585,7 @@ where
     })?;
     let preferences = match (&target_selection, &partition) {
         (CompiledTargetSelectionV1::Computed(selection), Some(partition))
-            if program
-                .assignment
-                .as_ref()
-                .is_some_and(ComputedSelectionPolicyV1::authored_composition) =>
+            if program.assignment.is_some() =>
         {
             selection.identity_preferences(partition)?
         }
@@ -6733,9 +6628,6 @@ where
         if let Some(layout) = &compiled_identity.execution {
             selection.canonicalize_inputs(layout, &graph)?;
         }
-        if let Some(topology) = &compiled_identity.selection_topology {
-            selection.compile_peer_schedules(topology, &graph, &constraints)?;
-        }
     }
     let families = program.families.into_boxed_slice();
     let mut epoch = ProgramEpochV1 {
@@ -6748,7 +6640,6 @@ where
         binding_template,
         material_ports: material_ports.into_boxed_slice(),
         projected_origins: program.projected_origins.into_boxed_slice(),
-        reference_inputs: program.reference_inputs.map(Vec::into_boxed_slice),
         observation_group: CompiledObservationGroupV1 {
             id: program.observation_group.id,
             schema: observation_schema,
@@ -6764,7 +6655,7 @@ where
         field,
         target_selection,
     };
-    computed_assignment::prepare_point_anchors(&mut epoch, previous)?;
+    computed_assignment::prepare_reference(&mut epoch, previous)?;
     Ok(epoch)
 }
 

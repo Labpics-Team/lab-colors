@@ -545,15 +545,6 @@ impl<'a> DeclaredFieldViewV1<'a> {
         &self.field.stops
     }
 
-    pub(crate) fn coordinate_for(self, input: usize) -> Option<usize> {
-        let i = self
-            .all
-            .inputs
-            .binary_search_by_key(&input, |field| field.input)
-            .ok()?;
-        Some(self.all.inputs[self.all.axes[self.all.inputs[i].axis].first].input)
-    }
-
     pub(crate) fn coordinate_input_index(self) -> usize {
         self.all.inputs[self.all.axes[self.field.axis].first].input
     }
